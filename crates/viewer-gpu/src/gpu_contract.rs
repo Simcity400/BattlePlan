@@ -542,7 +542,9 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
         label: Some("BattlePlan viewer"),
         required_features: features,
         required_limits: required_limits(&limits, base_limits),
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: (4 << 20)..(8 << 20),
+        },
         ..Default::default()
     }
 }

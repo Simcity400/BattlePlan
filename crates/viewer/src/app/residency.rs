@@ -54,6 +54,11 @@ impl<C, S> PendingScene<C, S> {
             .is_some_and(|built| Arc::ptr_eq(&built, content))
             && self.samples == samples
     }
+
+    pub(super) fn request_stop(&self) {
+        self.keep.store(false, Ordering::Release);
+        self.stop.request();
+    }
 }
 
 impl<C, S> Drop for PendingScene<C, S> {
@@ -68,6 +73,22 @@ pub(super) type SceneBuild = PendingScene<crate::document::Content, Scene>;
 pub(super) struct LateParts {
     parts: mpsc::Receiver<ShownPart>,
     stop: content_reader_layers::stop::Stop,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LateParts {
+    pub(super) fn request_stop(&self) {
+        self.stop.request();
+    }
+
+    pub(super) fn shutdown(mut self) {
+        self.stop.request();
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl Drop for LateParts {
@@ -437,9 +458,9 @@ impl Viewer {
                 wake.request_repaint();
             });
         match spawned {
-            Ok(_) => {
+            Ok(handle) => {
                 self.scene_build = Some(build);
-                self.scene_parts = Some(LateParts { parts, stop: parts_stop });
+                self.scene_parts = Some(LateParts { parts, stop: parts_stop, handle: Some(handle) });
             }
             Err(error) => {
                 let error = error.to_string();

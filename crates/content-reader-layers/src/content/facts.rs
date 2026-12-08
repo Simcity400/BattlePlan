@@ -28,8 +28,18 @@ const UNEQUIPPED: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
 const LEVEL: i32 = 19;
-const KEPT_CHUNKS: usize = 24;
+const KEPT_CHUNKS: usize = 1;
 const MAX_MANIFEST: usize = 1 << 30;
+
+static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
+
+fn decompress_fact(compressed: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
+    let mut decompressor = engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?;
+    let mut out = vec![0u8; raw_len];
+    let len = decompressor.decompress(&mut out, compressed)?;
+    out.truncate(len);
+    Ok(out)
+}
 
 pub fn is_art(path: &[u8]) -> bool {
     is_art_under(ART_POLICY, path)
@@ -148,6 +158,7 @@ struct Chunk {
 
 pub trait PackSource: Send + Sync {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()>;
+    fn release(&self) {}
 }
 
 impl PackSource for Vec<u8> {
@@ -279,7 +290,7 @@ impl Pack {
         }
         let mut manifest = vec![0; compressed];
         source.read_at(offset + 14, &mut manifest)?;
-        let manifest = zstd::bulk::decompress(&manifest, raw)?;
+        let manifest = decompress_fact(&manifest, raw)?;
         let mut input = Input(&manifest);
         let art_policy = input.u32()?;
         if art_policy != ART_POLICY {
@@ -483,6 +494,13 @@ impl Pack {
         self
     }
 
+    pub fn clear_kept(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|error| error.into_inner());
+        kept.clear();
+        kept.shrink_to_fit();
+        self.source.release();
+    }
+
     pub fn tables(&self) -> Result<engine_executable::executable_tables::Tables, String> {
         self.tables
             .get_or_init(|| {
@@ -584,7 +602,7 @@ impl Pack {
         }
         let mut compressed = vec![0; chunk.compressed as usize];
         self.source.read_at(chunk.at, &mut compressed)?;
-        let raw = zstd::bulk::decompress(&compressed, chunk.raw as usize)?;
+        let raw = decompress_fact(&compressed, chunk.raw as usize)?;
         if raw.len() != chunk.raw as usize {
             return Err(invalid("a fact pack chunk is damaged"));
         }

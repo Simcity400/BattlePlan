@@ -7599,6 +7599,52 @@ fn present_audio(
     owner.frame(source, frame);
 }
 
+impl Viewer {
+    pub(crate) fn shutdown(&mut self) {
+        if let Some(loading) = &self.loading {
+            loading.request_stop();
+        }
+        self.early.request_stop();
+        if let Some(build) = &self.scene_build {
+            build.request_stop();
+        }
+        if let Some(parts) = &self.scene_parts {
+            parts.request_stop();
+        }
+        let scene_parts = self.scene_parts.take();
+        self.scene_build = None;
+        self.close_playhead();
+        self.forget_overlay_builds();
+        self.early.shutdown();
+        if let Some(document) = &self.document {
+            document.content.release_loading();
+        }
+        self.scene = None;
+        self.document = None;
+        self.startup_content = None;
+        self.faction_highlight = Default::default();
+        self.looks = None;
+        self.window_layout = None;
+        self.placements = None;
+        self.visual_check = None;
+        self.overlay_frame = None;
+        self.overlay_tables = None;
+        self.overlay_lay_ins = None;
+        self.overlay_shown = None;
+        if let Some(parts) = scene_parts {
+            parts.shutdown();
+        }
+        if let Some(loading) = self.loading.take() {
+            loading.shutdown();
+        }
+        if let Some(dropper) = self.dropper.take() {
+            dropper.flush();
+        }
+        self.worker_pool = None;
+        self.shared_pool = None;
+    }
+}
+
 impl Drop for Viewer {
     fn drop(&mut self) {
         if self.capture.as_ref().is_some_and(|capture| capture.exit) {

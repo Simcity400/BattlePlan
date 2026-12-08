@@ -981,6 +981,55 @@ struct DeviceSources {
 
 static SOURCES: Mutex<Vec<DeviceSources>> = Mutex::new(Vec::new());
 
+pub fn prune_caches() {
+    let mut retired_cores = Retired(Vec::new());
+    {
+        let mut devices = DEVICE_CORES.lock();
+        retired_cores.0.extend(devices.extract_if(.., |entry| {
+            entry.cores.retain(|_, cores| {
+                cores.retain(|(_, core, _)| core.strong_count() != 0);
+                !cores.is_empty()
+            });
+            entry.cores.shrink_to_fit();
+            entry.cores.is_empty() && entry.building.is_empty()
+        }));
+        devices.shrink_to_fit();
+    }
+    drop(retired_cores);
+    let mut retired_sources = Retired(Vec::new());
+    {
+        let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
+        retired_sources.0.extend(devices.extract_if(.., |entry| {
+            entry.sources.retain(|source| source.strong_count() != 0);
+            entry.sources.shrink_to_fit();
+            entry.sources.is_empty()
+        }));
+        devices.shrink_to_fit();
+    }
+    drop(retired_sources);
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    let mut retired_cores = Retired(Vec::new());
+    {
+        let mut devices = DEVICE_CORES.lock();
+        retired_cores
+            .0
+            .extend(devices.extract_if(.., |entry| entry.device == *device));
+        devices.shrink_to_fit();
+    }
+    drop(retired_cores);
+    let mut retired_sources = Retired(Vec::new());
+    {
+        let mut devices = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
+        retired_sources
+            .0
+            .extend(devices.extract_if(.., |entry| entry.device == *device));
+        devices.shrink_to_fit();
+    }
+    drop(retired_sources);
+}
+
 impl Source {
     fn get(
         device: &wgpu::Device,
@@ -2718,7 +2767,7 @@ impl<T> Drop for Retired<T> {
 
 fn instance_defaults() -> wgpu::InstanceDescriptor {
     let backends = if cfg!(windows) {
-        wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+        wgpu::Backends::VULKAN
     } else {
         wgpu::Backends::default()
     };
@@ -2728,20 +2777,35 @@ fn instance_defaults() -> wgpu::InstanceDescriptor {
     }
 }
 
+pub fn fresh_instance() -> wgpu::Instance {
+    wgpu::Instance::new(instance_defaults().with_env())
+}
+
 pub fn instance() -> wgpu::Instance {
     static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
     INSTANCE
-        .get_or_init(|| wgpu::Instance::new(instance_defaults().with_env()))
+        .get_or_init(fresh_instance)
         .clone()
+}
+
+pub fn dx12_fallback_instance() -> Option<wgpu::Instance> {
+    if !cfg!(windows) || std::env::var_os("WGPU_BACKEND").is_some() {
+        return None;
+    }
+    let desc = wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    Some(wgpu::Instance::new(desc))
 }
 
 #[cfg(all(test, windows))]
 mod instance_tests {
     #[test]
-    fn windows_defaults_request_directx_and_vulkan() {
+    fn windows_defaults_request_vulkan_first() {
         assert_eq!(
             super::instance_defaults().backends,
-            wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+            wgpu::Backends::VULKAN,
         );
     }
 }

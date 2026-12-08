@@ -66,8 +66,46 @@ pub fn snapshot(shell: &Shell) -> Value {
     let recording_memory: Vec<Value> = shell
         .readers
         .iter()
-        .map(|(role, reader)| (role, reader.native().memory()))
-        .map(|(role, (memory, followers_kept))| json!({ "role": role.0, "directory": memory.directory, "cache": memory.cache, "cacheCap": memory.cache_cap, "materialised": memory.materialised, "materialisedCap": memory.materialised_cap, "followedOwn": memory.followed_own, "followersKept": followers_kept, "lexicons": memory.lexicons, "facts": memory.facts, "marks": memory.marks }))
+        .map(|(role, reader)| {
+            let native = reader.native();
+            let (memory, followers_kept) = native.memory();
+            let live = native.live_memory();
+            json!({
+                "role": role.0,
+                "directory": memory.directory,
+                "cache": memory.cache,
+                "cacheCap": memory.cache_cap,
+                "materialised": memory.materialised,
+                "materialisedCap": memory.materialised_cap,
+                "kept": memory.kept,
+                "keptEpochs": memory.kept_epochs,
+                "followedOwn": memory.followed_own,
+                "followersKept": followers_kept,
+                "lexicons": memory.lexicons,
+                "facts": memory.facts,
+                "marks": memory.marks,
+                "hasMapReader": native.has_map_reader(),
+                "live": {
+                    "followedBytes": live.followed_bytes,
+                    "formedCount": live.formed_count,
+                    "formedBytes": live.formed_bytes,
+                    "standingsBytes": live.standings_bytes,
+                    "walksKept": live.walks_kept,
+                    "windowsStocks": live.windows_stocks,
+                    "windowsShutBuckets": live.windows_shut_buckets,
+                    "windowsShutEntries": live.windows_shut_entries,
+                    "windowsShutBytes": live.windows_shut_bytes,
+                    "windowsOpenEntries": live.windows_open_entries,
+                    "windowsOpenBytes": live.windows_open_bytes,
+                    "windowsKeptHeld": live.windows_kept_held,
+                    "windowsKeptBytes": live.windows_kept_bytes,
+                    "windowsCursorBytes": live.windows_cursor_bytes,
+                    "spansCount": live.spans_count,
+                    "logsCount": live.logs_count,
+                    "rawLogsCount": live.raw_logs_count,
+                }
+            })
+        })
         .collect();
     let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
     let area = shell.dashboard_area();
@@ -115,6 +153,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "memory": {
             "privateBytes": platform::meter::memory().private,
             "workingSetBytes": platform::meter::memory().working_set,
+            "privateWorkingSetBytes": platform::meter::memory().private_working_set,
             "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
         },

@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 content-reader-image.workspace = true
 content-reader-parser.workspace = true
-engine-allocation.workspace = true
+engine-allocation = { workspace = true, features = ["zstd"] }
 engine-executable.workspace = true
 job-priority.workspace = true
 miniz_oxide = "0.8"

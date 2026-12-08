@@ -633,7 +633,17 @@ impl<'r> Ctx<'r> {
         }
         let shared: &[Need] = needs;
         let order: &[usize] = order;
-        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = self.inner.threads.run(|| order.par_iter().with_max_len(1).map(|&at| (at, decode(&shared[at]))).collect());
+        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = self.inner.threads.run(|| {
+            order
+                .par_iter()
+                .with_max_len(1)
+                .map(|&at| {
+                    let result = decode(&shared[at]);
+                    engine_allocation::collect();
+                    (at, result)
+                })
+                .collect()
+        });
         for (at, result) in results {
             needs[at].epoch = Some(result);
         }
@@ -701,7 +711,12 @@ impl<'r> Ctx<'r> {
             s.lanes.iter_mut().for_each(serve);
         } else {
             let lanes = &mut s.lanes;
-            self.inner.threads.run(|| lanes.par_iter_mut().with_max_len(1).for_each(serve));
+            self.inner.threads.run(|| {
+                lanes.par_iter_mut().with_max_len(1).for_each(|lane| {
+                    serve(lane);
+                    engine_allocation::collect();
+                });
+            });
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {

@@ -170,6 +170,8 @@ impl Gpu {
         map.device.set_device_lost_callback(move |reason, message| {
             *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{reason:?}: {message}"));
         });
+        shader_pipeline::artwork::share_device(map.device.clone(), map.queue.clone());
+        recording::set_spare_cap(1 << 20);
         Ok(Self { map, format, lost })
     }
 
@@ -576,6 +578,8 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     army: crate::details::army::Army,
     army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
+    recycle_gpu: bool,
+    last_trim: std::time::Instant,
     exit: bool,
 }
 
@@ -790,7 +794,7 @@ impl Shell {
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
         map.restyle(&styled.logical, &styled.logical_styles, reduced);
         let wake_pool = Arc::clone(&wake);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(2, 4);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let mut shell = Self {
             app,
@@ -941,6 +945,8 @@ impl Shell {
             army: crate::details::army::Army::default(),
             army_pressed: None,
             leader_pressed: None,
+            recycle_gpu: false,
+            last_trim: std::time::Instant::now(),
             exit: false,
             gpu,
         };
@@ -1012,6 +1018,10 @@ impl Shell {
                 None => break,
             }
         }
+        content_reader_layers::release_playback_caches();
+        recording::broadcast_workers(engine_heap::return_freed);
+        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+        engine_heap::purge_all();
     }
 
     pub fn fail_jobs(&mut self, jobs: u32) {
@@ -1288,6 +1298,10 @@ impl Shell {
         self.gpu.lost().is_some()
     }
 
+    pub fn take_recycle_gpu(&mut self) -> bool {
+        std::mem::take(&mut self.recycle_gpu)
+    }
+
     fn lose_device(&mut self, why: String) {
         self.counts.device_losses += 1;
         self.redraw = true;
@@ -1309,21 +1323,32 @@ impl Shell {
         }
     }
 
-    pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<(), String> {
+    pub fn replace_gpu(&mut self, gpu: Gpu) -> Result<Gpu, String> {
+        self.dashboard.forget();
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
+        self.art.drop_atlas();
+        self.frame_scenes.clear();
+        self.menu_scene = None;
+        self.popout_menu_scene = None;
+        self.brand_art = None;
+        self.renderer_size = [0, 0];
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| unstarted(&error))?;
         self.details.forget();
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
         self.popout_chrome = None;
+        self.overlaying = None;
+        self.export_texture = None;
+        self.map_still = None;
         self.tables.forget();
         self.army.forget();
-        self.gpu = gpu;
+        let old = std::mem::replace(&mut self.gpu, gpu);
+        self.redraw = true;
         self.dress();
-        Ok(())
+        Ok(old)
     }
 
     fn previewed(&self) -> app_state::settings::Settings {
@@ -1486,6 +1511,7 @@ impl Shell {
         let dt = self.resting + input.dt;
         self.time += input.dt;
         self.renderer.set_clock(self.time);
+        engine_heap::collect_periodic();
         self.redraw = false;
         self.deadline = f64::INFINITY;
         self.window_ppp = input.pixels_per_point;
@@ -1616,6 +1642,12 @@ impl Shell {
         let mut out = out;
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
+        }
+        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+            self.last_trim = std::time::Instant::now();
+            engine_heap::return_freed();
+            recording::broadcast_workers(engine_heap::return_freed);
+            dashboard_engine::broadcast_workers(engine_heap::return_freed);
         }
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
@@ -5654,6 +5686,11 @@ impl Shell {
                 if self.dashboard.shown().is_some_and(|key| key.role == role && key.recording == recording) {
                     self.dashboard.clear(&mut self.renderer);
                 }
+                content_reader_layers::release_playback_caches();
+                shader_pipeline::artwork::release_caches();
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
             }
             AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
                 self.pool.run(move || {
@@ -5700,7 +5737,23 @@ impl Shell {
                 }));
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
-            AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
+            AppEffect::Map(_, MapEffect::Destroy { token }) => {
+                self.map.destroy(token);
+                for reader in self.readers.values() {
+                    reader.native().release_map_caches();
+                }
+                content_reader_layers::release_playback_caches();
+                shader_pipeline::artwork::release_caches();
+                self.gpu.queue().submit(std::iter::empty());
+                let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+                if !self.map.is_open() {
+                    self.recycle_gpu = true;
+                    self.redraw = true;
+                }
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
+            }
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
                 self.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
@@ -5797,8 +5850,12 @@ impl Shell {
         }
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
+        let received = !done.is_empty();
         for one in done {
             self.reply(one);
+        }
+        if received && self.pool.in_flight() == 0 {
+            content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
         if !update_events.is_empty() {
@@ -6419,11 +6476,19 @@ impl Shell {
         if !self.details_shown() {
             return;
         }
+        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
+        if !any_game_window && self.games.is_empty() {
+            return;
+        }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);
         let service = self.games.bind(&device, &queue, format);
         let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok());
+        let reading = if any_game_window {
+            self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok())
+        } else {
+            None
+        };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
@@ -6435,6 +6500,9 @@ impl Shell {
             }
         }
         self.games.panels(&device, &queue, format);
+        if self.games.is_empty() {
+            self.games.release_unused();
+        }
     }
 
     fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer::game_windows::Service>) {

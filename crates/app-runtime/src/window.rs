@@ -381,7 +381,7 @@ impl ApplicationHandler<Back> for Main {
                 return event_loop.exit();
             }
         };
-        let instance = viewer::embed::instance();
+        let instance = viewer::embed::fresh_instance();
         let surface = match instance.create_surface(Arc::clone(&window)) {
             Ok(surface) => surface,
             Err(error) => {
@@ -746,7 +746,7 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool
     Ok(())
 }
 
-fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
+fn frames(window: Arc<Winit>, mut instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
@@ -886,14 +886,16 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             window.pre_present_notify();
             shell.gpu().queue().present(texture);
         }
+        let recycle = turned != Turn::DeviceLost && shell.take_recycle_gpu();
         match turned {
             Turn::DeviceLost => {
-                let gpu = Gpu::new(&instance, None, Some(shell.gpu().format))?;
-                shell.replace_gpu(gpu)?;
-                surface = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
+                let next_instance = viewer::embed::fresh_instance();
+                let gpu = Gpu::new(&next_instance, None, Some(shell.gpu().format))?;
+                let old = shell.replace_gpu(gpu)?;
+                surface = next_instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
                 configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 if let Some(held) = popped.as_mut() {
-                    let remade = instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                    let remade = next_instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
                     match remade {
                         Ok(remade) => {
                             held.surface = remade;
@@ -902,6 +904,41 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                         Err(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
                     }
                 }
+                viewer::embed::drop_device(old.device());
+                old.queue().submit(std::iter::empty());
+                let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
+                old.device().destroy();
+                drop(old);
+                instance = next_instance;
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
+            }
+            Turn::Drawn | Turn::Hidden | Turn::Idle if recycle => {
+                let next_instance = viewer::embed::fresh_instance();
+                let gpu = Gpu::new(&next_instance, None, Some(shell.gpu().format))?;
+                let old = shell.replace_gpu(gpu)?;
+                surface = next_instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
+                configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                if let Some(held) = popped.as_mut() {
+                    let remade = next_instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                    match remade {
+                        Ok(remade) => {
+                            held.surface = remade;
+                            held.configured = held.state.size;
+                        }
+                        Err(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
+                    }
+                }
+                viewer::embed::drop_device(old.device());
+                old.queue().submit(std::iter::empty());
+                let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
+                old.device().destroy();
+                drop(old);
+                instance = next_instance;
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle => match action {
                 SurfaceAction::Draw | SurfaceAction::Skip => {}

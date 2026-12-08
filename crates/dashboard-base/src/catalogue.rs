@@ -49,7 +49,22 @@ pub fn installed<'a>(
     let cache = &options.options.cache_dir;
     let localisation = localisation::read_shared(&content.layers, &recorded_language, |layers, language| localisation::read_cached(layers, language, cache))?;
     let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read)?;
+    content.layers.release_caches();
     Ok(assembled(content, Presentation::default(), localisation, sprites, verification, Vec::new(), recorded_language, &settings(options)))
+}
+
+pub fn installed_art<'a>(
+    content: Arc<ResolvedContent>,
+    recording: &replay_data::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    options: &ContentOptions,
+) -> io::Result<Catalogue> {
+    let mut verification = Vec::new();
+    content::check_identities(recording, sessions, options.allow_unverified, &mut verification)?;
+    let recorded_language = content::language_of(recording);
+    let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read)?;
+    content.layers.release_caches();
+    Ok(assembled(content, Presentation::default(), Arc::new(localisation::Localisation::default()), sprites, verification, Vec::new(), recorded_language, &settings(options)))
 }
 
 pub fn read_scripted_content(

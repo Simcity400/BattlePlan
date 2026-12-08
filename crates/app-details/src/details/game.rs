@@ -604,6 +604,17 @@ impl Games {
         self.kinds.iter().find(|kind| kind.spec.endpoint == endpoint)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    pub fn release_unused(&mut self) {
+        if self.held.is_empty() {
+            self.service = None;
+            *self.art.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        }
+    }
+
     pub fn has(&self, id: DetailId) -> bool {
         self.held.contains_key(&id)
     }

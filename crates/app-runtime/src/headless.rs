@@ -136,7 +136,7 @@ fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(
 
 pub const POPOUT_SIZE: [u32; 2] = [640, 360];
 
-pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
+pub fn run(mut shell: Shell, run: &Run<'_>, mut instance: wgpu::Instance) -> Result<(), String> {
     shell.enable_trace();
     let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
     let steps = script::parse(&text)?;
@@ -149,7 +149,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let popout: std::cell::RefCell<Option<(app_state::Token, Offscreen)>> = std::cell::RefCell::new(None);
     let mut measured = crate::measure::Session::default();
     let peak = measured.peak();
-    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
+    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>, instance: &mut wgpu::Instance| -> Result<(), String> {
         let mut dt = dt;
         loop {
             let end = crate::input::turn_end(events);
@@ -162,13 +162,23 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             } else {
                 shell.turn_offscreen(input, window, &target.texture).0
             };
-            if turned == Turn::DeviceLost {
-                let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
-                shell.replace_gpu(gpu)?;
+            if turned == Turn::DeviceLost || shell.take_recycle_gpu() {
+                let next_instance = viewer::embed::fresh_instance();
+                let gpu = Gpu::new(&next_instance, None, Some(shell.gpu().format))?;
+                let old = shell.replace_gpu(gpu)?;
                 *target = Offscreen::new(shell.gpu(), window.size);
                 if let Some((_, held)) = popout.borrow_mut().as_mut() {
                     *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
                 }
+                viewer::embed::drop_device(old.device());
+                old.queue().submit(std::iter::empty());
+                let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
+                old.device().destroy();
+                drop(old);
+                *instance = next_instance;
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
             }
             for ask in shell.take_popout() {
                 match ask {
@@ -215,7 +225,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Press(label) => {
                 let mut at = shell.find(&label);
                 for _ in 0..PRESS_FRAMES {
-                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events, &mut instance)?;
                     let now = shell.find(&label);
                     if now.is_some() && now == at {
                         break;
@@ -231,7 +241,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     if id.is_some() {
                         break;
                     }
-                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events, &mut instance)?;
                     id = shell.find_node_id(&label);
                 }
                 let target_node = id.ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
@@ -267,7 +277,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     }
                     left -= 1;
                     app.push(app_state::app::AppEvent::Tick(0.0));
-                    turn(&mut shell, &mut target, &window, 1.0 / 60.0, &mut app, &mut events)?;
+                    turn(&mut shell, &mut target, &window, 1.0 / 60.0, &mut app, &mut events, &mut instance)?;
                 }
             }
             Action::Resize(size) => {
@@ -280,13 +290,13 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Frames { count, dt } => {
                 for _ in 0..count {
-                    turn(&mut shell, &mut target, &window, dt, &mut app, &mut events)?;
+                    turn(&mut shell, &mut target, &window, dt, &mut app, &mut events, &mut instance)?;
                 }
             }
             Action::Settle => {
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events, &mut instance)?;
                 shell.settle();
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events, &mut instance)?;
             }
             Action::Visible(on) => window.minimised = !on,
             Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
@@ -305,7 +315,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Measure(step) => {
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
                     app.extend(more);
-                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events, &mut instance);
                     crate::measure::sample_memory(&peak, shell);
                     turned
                 };
@@ -324,7 +334,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         }
     }
     if !app.is_empty() || !events.is_empty() {
-        turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+        turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events, &mut instance)?;
     }
     Ok(())
     };

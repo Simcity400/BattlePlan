@@ -7,6 +7,7 @@ pub struct Memory {
     pub private: u64,
     pub peak_private: u64,
     pub working_set: u64,
+    pub private_working_set: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -219,13 +220,43 @@ mod os {
             let memory = if alive {
                 raw
             } else {
-                Memory { private: 0, peak_private: raw.peak_private, working_set: 0 }
+                Memory { private: 0, peak_private: raw.peak_private, working_set: 0, private_working_set: 0 }
             };
             Ok(ProcessMemory { pid: self.pid, alive, memory })
         }
     }
 
+    #[repr(C)]
+    struct ProcessMemoryCountersEx2 {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+        private_working_set_size: usize,
+        shared_commit_usage: u64,
+    }
+
     fn sample_handle(handle: HANDLE) -> io::Result<Memory> {
+        // SAFETY: ProcessMemoryCountersEx2 matches Windows' PROCESS_MEMORY_COUNTERS_EX2 layout and is plain data.
+        let mut ex2: ProcessMemoryCountersEx2 = unsafe { std::mem::zeroed() };
+        let ex2_size = u32::try_from(size_of::<ProcessMemoryCountersEx2>()).unwrap_or(u32::MAX);
+        ex2.cb = ex2_size;
+        // SAFETY: the out-pointer is a correctly sized local and the process handle is open with query rights.
+        if unsafe { GetProcessMemoryInfo(handle, (&raw mut ex2).cast(), ex2_size) } != 0 {
+            return Ok(Memory {
+                private: ex2.private_usage as u64,
+                peak_private: ex2.peak_pagefile_usage as u64,
+                working_set: ex2.working_set_size as u64,
+                private_working_set: ex2.private_working_set_size as u64,
+            });
+        }
         // SAFETY: the counters struct is plain data that the call fills; zero is a valid starting value.
         let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
         let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(u32::MAX);
@@ -239,6 +270,7 @@ mod os {
             private: counters.PrivateUsage as u64,
             peak_private: counters.PeakPagefileUsage as u64,
             working_set: counters.WorkingSetSize as u64,
+            private_working_set: counters.WorkingSetSize as u64,
         })
     }
 
@@ -382,7 +414,8 @@ mod os {
                 .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
                 .map_or(0, |kb| kb * 1024)
         };
-        Memory { private: field("RssAnon:"), peak_private: field("VmHWM:"), working_set: field("VmRSS:") }
+        let rss_anon = field("RssAnon:");
+        Memory { private: rss_anon, peak_private: field("VmHWM:"), working_set: field("VmRSS:"), private_working_set: rss_anon }
     }
 
     fn clock(id: libc::clockid_t) -> u64 {

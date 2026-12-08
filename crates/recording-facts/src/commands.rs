@@ -17,7 +17,7 @@ pub const GAP_REASON: &str = "No session of this branch was recorded at this hou
 pub struct Records {
     pub sessions: Vec<SessionStart>,
     pub branches: Vec<BranchStart>,
-    pub controls: Vec<ControlRecord>,
+    pub controls: Arc<[ControlRecord]>,
 }
 
 #[derive(Debug, Default)]

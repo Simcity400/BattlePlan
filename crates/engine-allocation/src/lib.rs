@@ -25,7 +25,7 @@ thread_local! {
 }
 
 static COLLECT: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
-const COLLECT_EVERY: std::time::Duration = std::time::Duration::from_millis(25);
+const COLLECT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub fn set_collect(collect: Option<fn()>) {
     COLLECT.store(

@@ -18,7 +18,7 @@ use content_reader_politics::faction_templates::{Catalog as FactionTemplates, Fa
 use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_script::localization_binding::BoundLocalization;
 use content_reader_politics::idea_names::{self, CountryLook, IdeaCountry};
-use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
+use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent, IdeaTags};
 use content_reader_politics::names::NameLists;
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
@@ -52,17 +52,16 @@ fn text_of(bytes: &[u8], what: &str) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8"))
 }
 
-pub struct Politics<'a> {
-    pub ideas: &'a IdeaContent,
-    pub characters: &'a Characters,
-    pub names: &'a NameLists,
-}
-
 pub trait Holder {
     fn layers(&self) -> Result<&ResolvedLayers, String>;
     fn tables(&self) -> Option<Tables>;
     fn localisation(&self) -> Result<&Localisation, String>;
-    fn politics(&self) -> Result<Politics<'_>, String>;
+    fn idea_tags(&self) -> Result<&IdeaTags, String> {
+        Ok(&self.ideas()?.tags)
+    }
+    fn ideas(&self) -> Result<&IdeaContent, String>;
+    fn characters(&self) -> Result<&Characters, String>;
+    fn names(&self) -> Result<&NameLists, String>;
     fn events(&self) -> Result<&LazyEvents, String>;
     fn refused(&self, _why: &str, _token: &str) {}
 }
@@ -102,16 +101,16 @@ fn role_of(mask: u64) -> Result<Role, String> {
     }
 }
 
-fn idea_of<'a>(from: &dyn Holder, politics: &Politics<'a>, token: &str) -> Result<Option<&'a Idea>, String> {
-    politics.ideas.idea(token).map_err(|gap| {
+fn idea_of<'a>(from: &dyn Holder, ideas: &'a IdeaContent, token: &str) -> Result<Option<&'a Idea>, String> {
+    ideas.idea(token).map_err(|gap| {
         let why = gap.to_string();
         from.refused(&why, token);
         why
     })
 }
 
-fn advisor_of<'a>(from: &dyn Holder, politics: &Politics<'a>, token: &str) -> Result<Option<&'a AdvisorRole>, String> {
-    politics.characters.advisor(token).map_err(|gap| {
+fn advisor_of<'a>(from: &dyn Holder, characters: &'a Characters, token: &str) -> Result<Option<&'a AdvisorRole>, String> {
+    characters.advisor(token).map_err(|gap| {
         let why = gap.to_string();
         from.refused(&why, token);
         why
@@ -294,7 +293,7 @@ impl Decoded {
     }
 
     pub fn idea_categories(&self, from: &dyn Holder) -> Result<IdeaCategories, String> {
-        let (categories, gap) = from.politics()?.ideas.tags.categories();
+        let (categories, gap) = from.idea_tags()?.categories();
         Ok(IdeaCategories { categories: categories.iter().map(idea_category_of).collect(), gap: gap.map(ToString::to_string) })
     }
 
@@ -421,7 +420,9 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(&self.sprites, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+            let result = scoped(from, || content_reader_gfx::gfx::read(layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"));
+            layers.release_caches();
+            result
         })
     }
 
@@ -515,15 +516,16 @@ impl Decoded {
     }
 
     pub fn idea(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::Idea>, String> {
-        let politics = from.politics()?;
-        Ok(idea_of(from, &politics, token)?.map(|idea| dataset::definitions::Idea { name_key: idea.name.clone().filter(|name| !name.is_empty()), law: idea.law, slot: idea.group.clone() }))
+        let ideas = from.ideas()?;
+        Ok(idea_of(from, ideas, token)?.map(|idea| dataset::definitions::Idea { name_key: idea.name.clone().filter(|name| !name.is_empty()), law: idea.law, slot: idea.group.clone() }))
     }
 
     pub fn idea_name(&self, from: &dyn Holder, query: dataset::definitions::IdeaNameQuery<'_>) -> Result<Option<dataset::definitions::IdeaName>, String> {
-        let politics = from.politics()?;
-        if idea_of(from, &politics, query.token)?.is_none() {
+        let ideas = from.ideas()?;
+        if idea_of(from, ideas, query.token)?.is_none() {
             return Ok(None);
         }
+        let names = from.names()?;
         let localisation = from.localisation()?;
         let look = CountryLook {
             name_tag: query.name_tag,
@@ -532,14 +534,14 @@ impl Decoded {
             civil_war: query.civil_war.ok_or("whether the country is in a civil war is not recorded"),
         };
         let country = IdeaCountry { tag: query.tag, slot: query.slot, look: Some(look) };
-        Ok(Some(match idea_names::idea_name(politics.ideas, politics.names, localisation, query.token, country)? {
+        Ok(Some(match idea_names::idea_name(ideas, names, localisation, query.token, country)? {
             idea_names::IdeaName::Key(key) => dataset::definitions::IdeaName::Key(key),
             idea_names::IdeaName::Generated(name) => dataset::definitions::IdeaName::Generated(name),
         }))
     }
 
     pub fn idea_category(&self, from: &dyn Holder, slot: &str) -> Result<Option<String>, String> {
-        let (categories, gap) = from.politics()?.ideas.tags.categories();
+        let (categories, gap) = from.idea_tags()?.categories();
         match categories.iter().find(|category| category.slots.iter().any(|held| held == slot)) {
             Some(category) => Ok(Some(category.name.clone())),
             None => gap.map_or(Ok(None), |gap| Err(gap.to_string())),
@@ -666,12 +668,12 @@ impl Decoded {
     }
 
     pub fn idea_category_info(&self, from: &dyn Holder, name: &str) -> Result<Option<IdeaCategory>, String> {
-        from.politics()?.ideas.tags.resolve(name).map(|found| found.map(idea_category_of)).map_err(|gap| gap.to_string())
+        from.idea_tags()?.resolve(name).map(|found| found.map(idea_category_of)).map_err(|gap| gap.to_string())
     }
 
     pub fn idea_icon(&self, from: &dyn Holder, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<IconAsset>, String> {
-        let politics = from.politics()?;
-        let idea = idea_of(from, &politics, token)?;
+        let ideas = from.ideas()?;
+        let idea = idea_of(from, ideas, token)?;
         let sprites = self.sprites(from)?;
         if let Some(idea) = idea {
             for name in idea.sprite_candidates(tag) {
@@ -681,7 +683,8 @@ impl Decoded {
             }
             return Ok(None);
         }
-        let role = advisor_of(from, &politics, token).ok().flatten();
+        let characters = from.characters()?;
+        let role = advisor_of(from, characters, token).ok().flatten();
         let advisor = character.filter(|text| !text.is_empty()).or_else(|| role.map(|role| role.character.as_str()));
         if let Some(script_token) = advisor
             && let Some(info) = self.character_info(from, script_token)?
@@ -697,8 +700,8 @@ impl Decoded {
     }
 
     pub fn idea_description_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let politics = from.politics()?;
-        let idea = idea_of(from, &politics, token)?;
+        let ideas = from.ideas()?;
+        let idea = idea_of(from, ideas, token)?;
         let localisation = from.localisation()?;
         let base = idea.map_or(token, |idea| idea.token.as_str());
         let own = format!("{base}_desc");
@@ -715,7 +718,7 @@ impl Decoded {
     }
 
     pub fn character_info(&self, from: &dyn Holder, script_token: &str) -> Result<Option<CharacterInfo>, String> {
-        let characters = from.politics()?.characters;
+        let characters = from.characters()?;
         let name_lookup = characters.name(script_token);
         let portrait_lookup = characters.portraits(script_token);
         if matches!((&name_lookup, &portrait_lookup), (Ok(None), Ok(None))) {
@@ -762,8 +765,8 @@ impl Decoded {
     }
 
     pub fn advisor_character(&self, from: &dyn Holder, idea_token: &str) -> Result<Option<Advisor>, String> {
-        let politics = from.politics()?;
-        advisor_of(from, &politics, idea_token).map(|found| found.map(|role| Advisor { character: role.character.clone(), slot: role.slot.clone() }))
+        let characters = from.characters()?;
+        advisor_of(from, characters, idea_token).map(|found| found.map(|role| Advisor { character: role.character.clone(), slot: role.slot.clone() }))
     }
 
     pub fn special_project(&self, from: &dyn Holder, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
@@ -1812,7 +1815,7 @@ mod source {
             hash.update(b"recording-facts/definitions/v1");
             hash.update(&(language.len() as u64).to_le_bytes());
             hash.update(language.as_bytes());
-            hash.update(blake3::hash(self.content.pack()).as_bytes());
+            hash.update(&self.content.pack_digest());
         }
     }
 }

@@ -181,7 +181,13 @@ impl Installed {
 
     fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
         self.catalogue
-            .get_or_init(|| self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(|error| format!("Couldn’t read the art of the installation: {error}")))
+            .get_or_init(|| {
+                let result = self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
+                if let Some(pack) = &self.pack {
+                    pack.clear_kept();
+                }
+                result
+            })
             .as_ref()
             .map_err(|why| unavailable(why.clone()))
     }
@@ -330,13 +336,25 @@ fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build
     Arc::new(Installed { pack, flags, build, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() })
 }
 
+struct SliceSource(recording::FactSlice);
+
+impl content_reader_layers::content::facts::PackSource for SliceSource {
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, out)
+    }
+
+    fn release(&self) {
+        self.0.release();
+    }
+}
+
 fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
-    let (format, bytes) = recorded.reader().facts().shared(recording_facts::SESSION_FACTS).ok_or_else(|| "Art cannot be drawn: the recording holds no content facts".to_owned())?;
+    let (format, slice) = recorded.reader().facts().slice(recording_facts::SESSION_FACTS).ok_or_else(|| "Art cannot be drawn: the recording holds no content facts".to_owned())?;
     if format != recording_facts::SESSION_FACTS_FORMAT {
         return Err(format!("Art cannot be drawn: the recording's content facts are in format {format}, which this build does not read"));
     }
-    let length = bytes.len() as u64;
-    Pack::open(bytes as Arc<dyn content_reader_layers::content::facts::PackSource>, 0, length).map(Arc::new).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
+    let length = slice.len();
+    Pack::open(Arc::new(SliceSource(slice)), 0, length).map(Arc::new).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
 }
 
 pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
@@ -350,14 +368,23 @@ pub fn catalogue_of(recorded: &Recorded, played: Result<Arc<ResolvedContent>, St
     let sessions: Vec<replay_data::identity::Identity> = recorded.sessions.iter().map(|session| session.identity.clone()).collect();
     Box::new(move || {
         let played = played.clone().map_err(std::io::Error::other)?;
-        dashboard_base::catalogue::installed(played, &identity, &sessions, &content).map(Arc::new)
+        let result = dashboard_base::catalogue::installed_art(Arc::clone(&played), &identity, &sessions, &content).map(Arc::new);
+        played.layers.release_caches();
+        result
     })
 }
 
 pub fn read_native(recorded: &Recorded, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
     let content = options(game, user, cache);
     let (pack, played) = dashboard_base::stamps::span("art: content", || play(recorded, &content));
-    let flags = played.clone().and_then(|played| dashboard_base::facts::in_scope(pack.as_deref(), || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}")));
+    let flags = played.clone().and_then(|played| {
+        let result = dashboard_base::facts::in_scope(pack.as_deref(), || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+        played.layers.release_caches();
+        result
+    });
+    if let Some(pack) = &pack {
+        pack.clear_kept();
+    }
     let build = catalogue_of(recorded, played, content);
     installed(pack, flags, build)
 }
@@ -388,6 +415,19 @@ impl Art {
         self.crowded.clear();
         self.retries.clear();
         self.asked.clear();
+        self.revision += 1;
+    }
+
+    pub fn drop_atlas(&mut self) {
+        self.sprites.clear();
+        self.missing.clear();
+        self.crowded.clear();
+        self.retries.clear();
+        self.blanks.clear();
+        self.looks.clear();
+        self.asked.clear();
+        self.retired.clear();
+        self.unregistered.clear();
         self.revision += 1;
     }
 

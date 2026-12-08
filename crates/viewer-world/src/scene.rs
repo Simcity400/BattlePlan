@@ -1005,6 +1005,7 @@ impl Scene {
             province_colors: None,
             compiled_terrain: viewer_terrain::terrain_shader::Terrain::new(
                 device,
+                queue,
                 &assets.terrain_shader,
                 &assets.heightmap.indices,
                 [assets.map.width, assets.map.height],

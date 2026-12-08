@@ -479,7 +479,7 @@ fn a_binary_scaled_series_above_9223_round_trips_exactly_through_hours_every_lev
         let read = crate::chart_read::read(&mut source, None, 0, last, shift).unwrap();
         assert_eq!(read.edge.population.state[&7].scaled_by(scale), Fixed::from_ratio(i128::from(v_max), 32_768), "shift {shift} edge");
         if shift == 12 {
-            assert_eq!(read.closed[0][&7].sum.extent(), (v_lo, v_hi));
+            assert_eq!(read.closed.sum_at(0, 7).unwrap().extent(), (v_lo, v_hi));
         }
     }
 }

@@ -164,6 +164,23 @@ impl Cache {
         store.entries.insert(item, Entry { tick: AtomicU64::new(tick), bytes, held });
     }
 
+    pub fn trim_to(&self, target: u64) {
+        if self.held() <= target {
+            return;
+        }
+        let mut store = self.write();
+        let mut order: Vec<(u64, Item, u64)> = store.entries.iter().map(|(item, entry)| (entry.tick.load(Ordering::Relaxed), *item, entry.bytes)).collect();
+        order.sort_unstable_by_key(|&(tick, ..)| tick);
+        for (_, oldest, size) in order {
+            if self.held() <= target {
+                break;
+            }
+            if store.entries.remove(&oldest).is_some() {
+                self.forget(oldest, size);
+            }
+        }
+    }
+
     fn forget(&self, item: Item, bytes: u64) {
         self.held.fetch_sub(bytes, Ordering::Relaxed);
         if directory(&item) {

@@ -103,7 +103,7 @@ fn run(args: Args) -> Result<(), String> {
     viewer_runtime::parallel::name_shared_pool();
     if args.headless {
         let headless = move || {
-            let instance = viewer::embed::instance();
+            let instance = viewer::embed::fresh_instance();
             let gpu = Gpu::new(&instance, None, None)?;
             dashboard_base::stamps::mark("device ready");
             let scale = args.scale.unwrap_or(1.0);
@@ -112,7 +112,7 @@ fn run(args: Args) -> Result<(), String> {
             dashboard_base::stamps::mark("shell ready");
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
             let run = crate::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
-            crate::headless::run(shell, &run, &instance)
+            crate::headless::run(shell, &run, instance)
         };
         let frames = std::thread::Builder::new().name("battleplan frames".into()).stack_size(crate::window::FRAME_STACK).spawn(headless).map_err(|error| error.to_string())?;
         return frames.join().map_err(|_| "The headless run stopped unexpectedly.".to_owned())?;

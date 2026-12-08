@@ -1426,7 +1426,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
             folder_layer("over", &over, Vec::new()),
         ],
         coverage: CoveragePolicy::default(),
-        effective: Arc::new(BTreeMap::new()),
+        effective: Arc::new(EffectiveList::default()),
         uncovered_reads: Default::default(),
         context: [0; 32],
         recorded_projection: Default::default(),
@@ -1451,7 +1451,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
             folder_layer("over", &root.join("empty"), vec!["gfx/world".into()]),
         ],
         coverage: CoveragePolicy::default(),
-        effective: Arc::new(BTreeMap::new()),
+        effective: Arc::new(EffectiveList::default()),
         uncovered_reads: Default::default(),
         context: [0; 32],
         recorded_projection: Default::default(),
@@ -2472,14 +2472,9 @@ fn a_covered_folder_file_gone_or_appearing_after_verification_is_a_change() {
     layers.finish().unwrap();
     let layer = &layers.layers[0];
     let name = b"common/a.txt".as_slice();
-    let (file, _) = layer.files.get_key_value(name).unwrap();
-    let listed = layer.inventory_paths.as_ref().unwrap().get(name).unwrap();
-    let (folded, authored) = layer.lookup.folders.get_key_value(name).unwrap();
-    let paths: BTreeSet<_> = [file, listed, folded, authored]
-        .into_iter()
-        .map(|path| path.as_ptr())
-        .collect();
-    assert_eq!(paths.len(), 1);
+    assert!(layer.files.contains_key(name));
+    assert!(layer.inventory_paths.as_ref().unwrap().iter().any(|path| path == name));
+    assert_eq!(layer.lookup.folders.get(name), Some(name));
     let assert_changed = |error: io::Error, path: &str| {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
         assert!(
@@ -3348,7 +3343,7 @@ fn has_file_dollar_lookup_precedes_the_effective_file_without_payload_reads() {
         ..ResolvedLayers::default()
     };
     layers.finish().unwrap();
-    assert_eq!(layers.effective.get(request.as_slice()).unwrap().layer, 0);
+    assert_eq!(layers.effective.get_layer(request.as_slice()), Some(0));
     LOADS.with(|loads| loads.set(0));
     for _ in 0..2 {
         assert!(layers.has_file("gfx/interface/e.dds$secret").unwrap());

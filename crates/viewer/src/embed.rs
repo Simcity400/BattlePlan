@@ -23,6 +23,16 @@ pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
 
+pub fn fresh_instance() -> wgpu::Instance {
+    shader_pipeline::gpu::fresh_instance()
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    viewer_runtime::device_shared::drop_device(device);
+    shader_pipeline::gpu::drop_device(device);
+    viewer_borders::border_pass::drop_device(device);
+}
+
 #[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -39,17 +49,44 @@ impl Gpu {
         };
         let lifecycle = shader_pipeline::gpu::device_lifecycle();
         pollster::block_on(async {
-            let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-            let adapter = match &setup.native_adapter_selector {
-                Some(select) => select(&adapters, compatible)?,
+            let mut active_instance = instance.clone();
+            let primary_adapters = active_instance.enumerate_adapters(wgpu::Backends::all()).await;
+            let select = match &setup.native_adapter_selector {
+                Some(select) => select,
                 None => return Err("The map names no adapter choice".to_owned()),
             };
+            let primary = select(&primary_adapters, compatible);
+            let needs_fallback = match &primary {
+                Ok(adapter) => adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+                Err(_) => true,
+            };
+            let adapter = if needs_fallback
+                && compatible.is_none()
+                && let Some(fallback_inst) = shader_pipeline::gpu::dx12_fallback_instance()
+            {
+                let dx_adapters = fallback_inst.enumerate_adapters(wgpu::Backends::DX12).await;
+                match select(&dx_adapters, None) {
+                    Ok(dx) if dx.get_info().device_type != wgpu::DeviceType::Cpu => {
+                        active_instance = fallback_inst;
+                        dx
+                    }
+                    Ok(dx) => primary.unwrap_or_else(|_| {
+                        active_instance = fallback_inst;
+                        dx
+                    }),
+                    Err(_) => primary?,
+                }
+            } else {
+                primary?
+            };
+            drop(primary_adapters);
             let (device, queue) = adapter
                 .request_device(&(setup.device_descriptor)(&adapter))
                 .await
                 .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
             drop(lifecycle);
-            Ok(Self { instance: instance.clone(), adapter, adapters, device, queue })
+            let adapters = vec![adapter.clone()];
+            Ok(Self { instance: active_instance, adapter, adapters, device, queue })
         })
     }
 
@@ -262,10 +299,21 @@ pub struct Map(Option<Held>);
 
 impl Drop for Map {
     fn drop(&mut self) {
-        let Some(Held { ctx, viewer, frame, state, .. }) = self.0.take() else { return };
+        let Some(Held { ctx, mut viewer, frame, state, .. }) = self.0.take() else { return };
+        viewer.shutdown();
+        let device = state.device.clone();
+        let queue = state.queue.clone();
         drop((viewer, frame, ctx));
-        let _held = shader_pipeline::gpu::device_lifecycle();
-        drop(state);
+        {
+            let _held = shader_pipeline::gpu::device_lifecycle();
+            drop(state);
+        }
+        viewer_runtime::device_shared::prune();
+        shader_pipeline::gpu::prune_caches();
+        viewer_borders::border_pass::prune_planned();
+        queue.submit(std::iter::empty());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        drop((queue, device));
     }
 }
 
