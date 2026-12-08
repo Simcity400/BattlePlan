@@ -899,8 +899,11 @@ pub struct PowerSpending {
     holders: Kept<u32, HolderSpend>,
     ordinal_meta: Kept<(u32, u32), ResolvedItem>,
     ruling_parties: HashMap<u32, BTreeMap<u32, String>>,
-    emitted: HashMap<u32, Vec<RowId>>,
+    emitted: HashMap<u32, HashSet<RowId>>,
     dirty: BTreeSet<u32>,
+    dirty_whole: BTreeSet<u32>,
+    dirty_parts: HashMap<u32, Vec<(String, Option<String>, Option<(u64, u64)>)>>,
+    removed: bool,
     refused: bool,
     rebuilding: bool,
     population: Option<Population>,
@@ -921,6 +924,9 @@ impl PowerSpending {
             ruling_parties: HashMap::new(),
             emitted: HashMap::new(),
             dirty: BTreeSet::new(),
+            dirty_whole: BTreeSet::new(),
+            dirty_parts: HashMap::new(),
+            removed: false,
             refused: false,
             rebuilding: false,
             population: None,
@@ -1033,8 +1039,10 @@ impl PowerSpending {
     }
 
     fn prune(&mut self) {
-        let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
-        self.keyed.retain(|row| shown.contains(row));
+        if std::mem::take(&mut self.removed) {
+            let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+            self.keyed.retain(|row| shown.contains(row));
+        }
         self.keyed.settle();
     }
 
@@ -1042,6 +1050,9 @@ impl PowerSpending {
         self.shown.clear();
         self.emitted.clear();
         self.dirty.clear();
+        self.dirty_whole.clear();
+        self.dirty_parts.clear();
+        self.removed = false;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.population = None;
@@ -1480,24 +1491,7 @@ impl PowerSpending {
         (ResolvedItem { category_id, category_name, category_paint, kind: grouped, item_key: Some(h.finish()), item_name, note: kind_note }, true)
     }
 
-    fn sync_slot(&mut self, slot: u32, holders: &Holders) {
-        let Some(country) = holders.country(slot) else {
-            if let Some(old) = self.emitted.remove(&slot) {
-                for id in old {
-                    self.shown.remove(id);
-                }
-            }
-            return;
-        };
-        let Some(hs) = self.holders.get(&slot) else {
-            if let Some(old) = self.emitted.remove(&slot) {
-                for id in old {
-                    self.shown.remove(id);
-                }
-            }
-            return;
-        };
-
+    fn emit_whole(shown: &mut Shown<RowId>, slot: u32, country: &fold::Country, hs: &HolderSpend) -> RowId {
         let owner = country.key.as_str();
         let owner_name = match &country.cells[0] {
             Cell::Text(text) => text.clone(),
@@ -1511,11 +1505,8 @@ impl PowerSpending {
             Cell::Art(art) => Some(art.clone()),
             _ => None,
         };
-
-        let mut next_ids: Vec<RowId> = Vec::new();
         let blocked_reason = (!hs.seen_covered).then(|| hs.pending_reason.as_deref().unwrap_or(COVERAGE_NOT_RECORDED));
         let short = hs.short.as_deref();
-
         let (whole_val, whole_comp) = match blocked_reason {
             Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
             None => {
@@ -1528,94 +1519,142 @@ impl PowerSpending {
                 (val, comp)
             }
         };
-
-        let whole_row = Row {
-            owner,
-            parent: None,
-            part: None,
-            name: owner_name,
-            paint: owner_paint,
-            art: owner_art,
-            value: whole_val,
-            composition: whole_comp,
-        };
+        let whole_row = Row { owner, parent: None, part: None, name: owner_name, paint: owner_paint, art: owner_art, value: whole_val, composition: whole_comp };
         let whole_key = whole_row.key();
         let mut whole_cells = whole_row.cells();
         whole_cells.push(Cell::Empty);
         whole_cells.push(Cell::Value(hs.gained.value()));
         whole_cells.push(Cell::Value(hs.lost_at_cap.value()));
         let whole_id = RowId::whole(slot);
-        self.shown.set(whole_id, whole_key, whole_cells);
-        next_ids.push(whole_id);
+        shown.set(whole_id, whole_key, whole_cells);
+        whole_id
+    }
 
-        if blocked_reason.is_none() {
+    fn emit_category(shown: &mut Shown<RowId>, keyed: &mut Keyed, slot: u32, owner: &str, short: Option<&str>, cat_id: &str, cat: &CategorySpend) -> RowId {
+        let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note(short)).map(known_text);
+        let art = category_art(cat_id, &cat.name.text);
+        let cat_row = Row { owner, parent: None, part: Some(cat_id), name: cat.name.text.clone(), paint: cat.paint, art, value: cat.acc.value(short), composition: comp_text };
+        let cat_key = cat_row.key();
+        let mut cat_cells = cat_row.cells();
+        cat_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(cat.last)))));
+        cat_cells.push(Cell::Empty);
+        cat_cells.push(Cell::Empty);
+        let row_id = RowId::category(slot, cat_id);
+        keyed.set(&cat_key, category_key(cat_id, cat.paint, &cat.name));
+        shown.set(row_id, cat_key, cat_cells);
+        row_id
+    }
+
+    fn emit_kind(shown: &mut Shown<RowId>, keyed: &mut Keyed, slot: u32, owner: &str, short: Option<&str>, cat_id: &str, kind_id: &str, kind: &KindSpend) -> RowId {
+        let kind_row = Row {
+            owner,
+            parent: Some(cat_id),
+            part: Some(kind_id),
+            name: kind.name.text.clone(),
+            paint: None,
+            art: None,
+            value: kind.acc.value(short),
+            composition: kind.acc.reason_note(short).map(known_text),
+        };
+        let kind_key = kind_row.key();
+        let mut kind_cells = kind_row.cells();
+        kind_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(kind.last)))));
+        kind_cells.push(Cell::Empty);
+        kind_cells.push(Cell::Empty);
+        let row_id = RowId::kind(slot, cat_id, kind_id);
+        keyed.set(&kind_key, kind.name.key.clone());
+        shown.set(row_id, kind_key, kind_cells);
+        row_id
+    }
+
+    fn emit_item(shown: &mut Shown<RowId>, keyed: &mut Keyed, slot: u32, owner: &str, short: Option<&str>, cat_id: &str, parent: &str, item_key: (u64, u64), item: &ItemSpend) -> RowId {
+        let part_str = format!("{:016x}{:016x}", item_key.0, item_key.1);
+        let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note(short)).map(known_text);
+        let item_row = Row { owner, parent: Some(parent), part: Some(part_str.as_str()), name: item.name.text.clone(), paint: None, art: None, value: item.acc.value(short), composition: item_comp };
+        let row_key = item_row.key();
+        let mut item_cells = item_row.cells();
+        item_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(item.last)))));
+        item_cells.push(Cell::Empty);
+        item_cells.push(Cell::Empty);
+        let row_id = RowId::item(slot, cat_id, item_key);
+        keyed.set(&row_key, item.name.key.clone());
+        shown.set(row_id, row_key, item_cells);
+        row_id
+    }
+
+    fn sync_slot_partial(&mut self, slot: u32, parts: &[(String, Option<String>, Option<(u64, u64)>)], holders: &Holders) {
+        let Some(country) = holders.country(slot) else {
+            self.sync_slot(slot, holders);
+            return;
+        };
+        let Some(hs) = self.holders.get(&slot) else {
+            self.sync_slot(slot, holders);
+            return;
+        };
+        if !hs.seen_covered || !self.emitted.contains_key(&slot) {
+            self.sync_slot(slot, holders);
+            return;
+        }
+        let owner = country.key.as_str();
+        let short = hs.short.as_deref();
+        let emitted = self.emitted.get_mut(&slot).expect("emitted slot checked");
+        emitted.insert(Self::emit_whole(&mut self.shown, slot, country, hs));
+        for (cat_id, kind_id, item_key) in parts {
+            let Some(cat) = hs.categories.get(cat_id) else { continue };
+            emitted.insert(Self::emit_category(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat));
+            match (kind_id.as_deref(), *item_key) {
+                (Some(kind_id), Some(key)) => {
+                    if let Some(kind) = cat.kinds.get(kind_id) {
+                        emitted.insert(Self::emit_kind(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, kind));
+                        if let Some(item) = kind.items.get(&key) {
+                            emitted.insert(Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, key, item));
+                        }
+                    }
+                }
+                (_, Some(key)) => {
+                    if let Some(item) = cat.items.get(&key) {
+                        emitted.insert(Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat_id, key, item));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sync_slot(&mut self, slot: u32, holders: &Holders) {
+        let Some(country) = holders.country(slot) else {
+            if let Some(old) = self.emitted.remove(&slot) {
+                for id in old {
+                    self.shown.remove(id);
+                    self.removed = true;
+                }
+            }
+            return;
+        };
+        let Some(hs) = self.holders.get(&slot) else {
+            if let Some(old) = self.emitted.remove(&slot) {
+                for id in old {
+                    self.shown.remove(id);
+                    self.removed = true;
+                }
+            }
+            return;
+        };
+
+        let owner = country.key.as_str();
+        let short = hs.short.as_deref();
+        let mut next_ids: HashSet<RowId> = HashSet::new();
+        next_ids.insert(Self::emit_whole(&mut self.shown, slot, country, hs));
+
+        if hs.seen_covered {
             for (cat_id, cat) in &hs.categories {
-                let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note(short)).map(known_text);
-                let art = category_art(cat_id, &cat.name.text);
-                let cat_row = Row {
-                    owner,
-                    parent: None,
-                    part: Some(cat_id.as_str()),
-                    name: cat.name.text.clone(),
-                    paint: cat.paint,
-                    art,
-                    value: cat.acc.value(short),
-                    composition: comp_text,
-                };
-                let cat_key = cat_row.key();
-                let mut cat_cells = cat_row.cells();
-                cat_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(cat.last)))));
-                cat_cells.push(Cell::Empty);
-                cat_cells.push(Cell::Empty);
-                let row_id = RowId::category(slot, cat_id);
-                self.keyed.set(&cat_key, category_key(cat_id, cat.paint, &cat.name));
-                self.shown.set(row_id, cat_key, cat_cells);
-                next_ids.push(row_id);
-
+                next_ids.insert(Self::emit_category(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat));
                 for (kind_id, kind) in &cat.kinds {
-                    let kind_row = Row {
-                        owner,
-                        parent: Some(cat_id.as_str()),
-                        part: Some(kind_id.as_str()),
-                        name: kind.name.text.clone(),
-                        paint: None,
-                        art: None,
-                        value: kind.acc.value(short),
-                        composition: kind.acc.reason_note(short).map(known_text),
-                    };
-                    let kind_key = kind_row.key();
-                    let mut kind_cells = kind_row.cells();
-                    kind_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(kind.last)))));
-                    kind_cells.push(Cell::Empty);
-                    kind_cells.push(Cell::Empty);
-                    let row_id = RowId::kind(slot, cat_id, kind_id);
-                    self.keyed.set(&kind_key, kind.name.key.clone());
-                    self.shown.set(row_id, kind_key, kind_cells);
-                    next_ids.push(row_id);
+                    next_ids.insert(Self::emit_kind(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, kind));
                 }
                 let placed = cat.items.iter().map(|item| (cat_id.as_str(), item)).chain(cat.kinds.iter().flat_map(|(kind_id, kind)| kind.items.iter().map(move |item| (kind_id.as_str(), item))));
                 for (parent, (&item_key, item)) in placed {
-                    let part_str = format!("{:016x}{:016x}", item_key.0, item_key.1);
-                    let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note(short)).map(known_text);
-                    let item_row = Row {
-                        owner,
-                        parent: Some(parent),
-                        part: Some(part_str.as_str()),
-                        name: item.name.text.clone(),
-                        paint: None,
-                        art: None,
-                        value: item.acc.value(short),
-                        composition: item_comp,
-                    };
-                    let row_key = item_row.key();
-                    let mut item_cells = item_row.cells();
-                    item_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(item.last)))));
-                    item_cells.push(Cell::Empty);
-                    item_cells.push(Cell::Empty);
-                    let row_id = RowId::item(slot, cat_id, item_key);
-                    self.keyed.set(&row_key, item.name.key.clone());
-                    self.shown.set(row_id, row_key, item_cells);
-                    next_ids.push(row_id);
+                    next_ids.insert(Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, parent, item_key, item));
                 }
             }
         }
@@ -1624,6 +1663,7 @@ impl PowerSpending {
             for &id in old {
                 if !next_ids.contains(&id) {
                     self.shown.remove(id);
+                    self.removed = true;
                 }
             }
         }
@@ -1656,7 +1696,8 @@ impl Fold for PowerSpending {
                 seen_this_hour.insert(key as u32);
             }
             if payments.complete() {
-                for (row_slot, key) in payments.rows() {
+                let rows = if payments.whole { payments.rows() } else { payments.touched() };
+                for (row_slot, key) in rows {
                     let holder = (key >> 72) as u32;
                     let row_hour = (key >> 40) as u32 as i32;
                     let currency = ((key >> 32) & 0xff) as u8;
@@ -1666,7 +1707,8 @@ impl Fold for PowerSpending {
                 }
             }
             if days.complete() {
-                for (row_slot, key) in days.rows() {
+                let rows = if days.whole { days.rows() } else { days.touched() };
+                for (row_slot, key) in rows {
                     let holder = (key >> 72) as u32;
                     let row_hour = (key >> 40) as u32 as i32;
                     let currency = ((key >> 32) & 0xff) as u8;
@@ -1682,7 +1724,8 @@ impl Fold for PowerSpending {
                 }
             }
             if gains.complete() {
-                for (row_slot, key) in gains.rows() {
+                let rows = if gains.whole { gains.rows() } else { gains.touched() };
+                for (row_slot, key) in rows {
                     let holder = (key >> 72) as u32;
                     let row_hour = (key >> 40) as u32 as i32;
                     let currency = ((key >> 32) & 0xff) as u8;
@@ -1818,7 +1861,8 @@ impl Fold for PowerSpending {
         }
 
         if payments.complete() {
-            for (row_slot, key) in payments.rows() {
+            let rows = if payments.whole { payments.rows() } else { payments.touched() };
+            for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1852,12 +1896,17 @@ impl Fold for PowerSpending {
                     fresh
                 };
                 self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
-                self.dirty.insert(holder);
+                self.dirty_parts.entry(holder).or_default().push((
+                    resolved.category_id,
+                    resolved.kind.map(|(k, _)| k),
+                    resolved.item_key,
+                ));
             }
         }
 
         if days.complete() {
-            for (row_slot, key) in days.rows() {
+            let rows = if days.whole { days.rows() } else { days.touched() };
+            for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1896,12 +1945,17 @@ impl Fold for PowerSpending {
                     fresh
                 };
                 self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
-                self.dirty.insert(holder);
+                self.dirty_parts.entry(holder).or_default().push((
+                    resolved.category_id,
+                    resolved.kind.map(|(k, _)| k),
+                    resolved.item_key,
+                ));
             }
         }
 
         if gains.complete() {
-            for (row_slot, key) in gains.rows() {
+            let rows = if gains.whole { gains.rows() } else { gains.touched() };
+            for (row_slot, key) in rows {
                 let holder = (key >> 72) as u32;
                 let row_hour = (key >> 40) as u32 as i32;
                 let currency = ((key >> 32) & 0xff) as u8;
@@ -1923,7 +1977,7 @@ impl Fold for PowerSpending {
                     hs.lost_at_cap.add(capped_raw, exact, LOSS_NOT_RECORDED);
                     true
                 });
-                self.dirty.insert(holder);
+                self.dirty_whole.insert(holder);
             }
         }
 
@@ -1941,9 +1995,20 @@ impl Fold for PowerSpending {
             self.dirty.extend(holders.changed().iter().copied());
         }
 
-        let dirty: Vec<u32> = std::mem::take(&mut self.dirty).into_iter().collect();
-        for slot in dirty {
+        let dirty = std::mem::take(&mut self.dirty);
+        let dirty_whole = std::mem::take(&mut self.dirty_whole);
+        let mut dirty_parts = std::mem::take(&mut self.dirty_parts);
+        for &slot in &dirty {
+            dirty_parts.remove(&slot);
             self.sync_slot(slot, holders);
+        }
+        for (slot, parts) in dirty_parts {
+            self.sync_slot_partial(slot, &parts, holders);
+        }
+        for slot in dirty_whole {
+            if !dirty.contains(&slot) {
+                self.sync_slot_partial(slot, &[], holders);
+            }
         }
 
         let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
@@ -2036,7 +2101,7 @@ impl Fold for PowerSpending {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         for id in self.shown.ids() {
-            self.emitted.entry(id.0).or_default().push(id);
+            self.emitted.entry(id.0).or_default().insert(id);
         }
         self.holders.import(HOLDERS, records, holder_of)?;
         self.ordinal_meta.import(ORDINALS, records, resolved_of)?;

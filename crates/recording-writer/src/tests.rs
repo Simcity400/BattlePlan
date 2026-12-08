@@ -901,7 +901,7 @@ struct TallyForms {
 impl crate::Forms for TallyForms {
     fn begin_run(&mut self, _begin: &crate::RunBegin<'_>, tables: &mut crate::FormTables<'_>) -> io::Result<()> {
         use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Seed, TableSpec};
-        let decl = |name: &str, kind: FormKind| FormDecl { name: name.to_owned(), kind, carry: Carry::None, seed: Seed::Run, carry_table: false };
+        let decl = |name: &str, kind: FormKind| FormDecl::derived(name.to_owned(), kind, Carry::None, Seed::Run, false, 1);
         let totals = tables.form(decl("tally", FormKind::Totals));
         let state = tables.declare(TableSpec::state(TableId::Form(totals), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]));
         let logged = tables.form(decl("tally log", FormKind::Log));

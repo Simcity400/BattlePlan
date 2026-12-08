@@ -211,9 +211,17 @@ impl Totals {
         held.since = hour;
     }
 
-    fn lower_all(&mut self, hour: i32, why: &str) {
+    fn lower_all(&mut self, hour: i32, why: &str) -> Vec<Id> {
         let ids: Vec<Id> = self.held.keys().copied().collect();
+        let mut changed = Vec::new();
         for id in ids {
+            let needs_change = self
+                .held
+                .get(&id)
+                .is_some_and(|held| held.rates.values().any(|rate| *rate != Rate::Known(0)) || held.lower.is_none());
+            if !needs_change {
+                continue;
+            }
             if let Some(held) = self.held.get_mut(&id) {
                 if held.rates.values().any(|rate| *rate != Rate::Known(0)) {
                     Self::rebank(held, hour);
@@ -224,25 +232,28 @@ impl Totals {
                 if held.lower.is_none() {
                     held.lower = Some(why.to_owned());
                 }
+                changed.push(id);
             }
         }
+        changed
     }
 
-    fn count(&mut self, at: &Hour<'_>) -> bool {
+    fn count(&mut self, at: &Hour<'_>) -> (bool, Vec<Id>) {
         let state = self.inner.shown();
         if let Some(why) = state.missing.as_deref() {
             let why = why.to_owned();
-            self.lower_all(at.hour, &why);
-            return true;
+            let changed = self.lower_all(at.hour, &why);
+            return (false, changed);
         }
-        let mut dirty = false;
+        let mut columns_changed = false;
+        let mut changed_ids = Vec::new();
         let table = &state.table;
         let measured: Vec<usize> = (0..table.columns().len()).filter(|&c| (self.spec.measured)(&table.columns()[c].key)).collect();
         for &c in &measured {
             let column = &table.columns()[c];
             if !self.measured.iter().any(|m| m.key == column.key) {
                 self.measured.push(column.clone());
-                dirty = true;
+                columns_changed = true;
             }
         }
         let named: Vec<Option<usize>> = self.spec.named.iter().map(|k| table.column(k)).collect();
@@ -255,16 +266,20 @@ impl Totals {
             let rates: BTreeMap<String, Rate> = measured.iter().map(|&c| (table.columns()[c].key.to_string(), rate_of(table.cell(row, c).value()))).collect();
             let cells: Vec<Cell> = named.iter().map(|c| c.map_or(Cell::Empty, |c| table.cell(row, c).clone())).collect();
             let key = keys.and_then(|k| k.get(&r.key)).map(dataset::keyed::NameKey::bytes);
-            if !self.held.contains_key(&id) {
-                dirty = true;
+            if let Some(existing) = self.held.get(&id) {
+                let key_changed = key.is_some() && existing.key != key;
+                let rates_changed = existing.rates != rates;
+                let named_changed = existing.named != cells;
+                if !(key_changed || rates_changed || named_changed) {
+                    continue;
+                }
             }
+            changed_ids.push(id);
             let held = self.held.get_or_insert_with(id, || Held { from, to, since: at.hour, rates: BTreeMap::new(), banked: BTreeMap::new(), lower: None, named: Vec::new(), key: None });
             if key.is_some() && held.key != key {
                 held.key = key;
-                dirty = true;
             }
             if held.rates != rates {
-                dirty = true;
                 Self::rebank(held, at.hour);
                 if let Some(why) = rates.values().find_map(|rate| if let Rate::Unread(why) = rate { Some(why) } else { None }) {
                     held.lower.get_or_insert_with(|| if why.is_empty() { UNREAD.to_owned() } else { why.clone() });
@@ -273,12 +288,11 @@ impl Totals {
             }
             if held.named != cells {
                 held.named = cells;
-                dirty = true;
             }
         }
         let gone: Vec<Id> = self.held.iter().filter(|(id, held)| !seen.contains(id) && held.rates.values().any(|r| *r != Rate::Known(0))).map(|(id, _)| *id).collect();
         for id in gone {
-            dirty = true;
+            changed_ids.push(id);
             if let Some(held) = self.held.get_mut(&id) {
                 Self::rebank(held, at.hour);
                 for rate in held.rates.values_mut() {
@@ -286,59 +300,81 @@ impl Totals {
                 }
             }
         }
-        dirty
+        (columns_changed, changed_ids)
+    }
+
+    fn emit_row(shown: &mut Shown<Id>, keyed: &mut Keyed, spec: &Spec, measured: &[Column], width: usize, first: usize, id: Id, held: &Held) {
+        let mut cells = Vec::with_capacity(width);
+        cells.push(held.from.map_or(Cell::Empty, |f| Cell::Value(Value::known(Fixed::from(i64::from(f))))));
+        cells.push(Cell::Value(Value::known(Fixed::from(i64::from(held.to)))));
+        cells.extend(held.named.iter().cloned().chain(std::iter::repeat(Cell::Empty)).take(spec.named.len()));
+        cells.push(Cell::Value(Value::known(Fixed::from(i64::from(held.since)))));
+        for c in measured {
+            cells.push(Cell::Value(match held.rates.get(&*c.key) {
+                Some(Rate::Known(raw)) => Fixed::new(*raw, DECIMALS).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), |f| if *raw == 0 { Value::Zero } else { Value::known(f) }),
+                Some(Rate::Unread(why)) => Value::NotRecorded(reason(why)),
+                None => Value::Zero,
+            }));
+        }
+        for c in measured {
+            let raw = held.banked.get(&*c.key).copied().unwrap_or(0);
+            cells.push(Cell::Value(match (Fixed::new(raw, 0), &held.lower) {
+                (Err(_), _) => Value::NotRecorded(reason(TOO_LARGE)),
+                (Ok(fixed), Some(why)) => Value::partial(fixed, reason(why), Bound::AtLeast),
+                (Ok(_), None) if raw == 0 => Value::Zero,
+                (Ok(fixed), None) => Value::known(fixed),
+            }));
+        }
+        debug_assert_eq!(cells.len(), first + 2 * measured.len());
+        let key = match (held.from, id.2) {
+            (Some(from), 0) if spec.named.is_empty() => format!("{from}>{}", held.to),
+            (Some(from), design) => format!("{from}>{}>{design}", held.to),
+            (None, design) => format!("?>{}>{design}", held.to),
+        };
+        let row = RowKey::new(key);
+        if let Some(name) = held.key.as_deref().and_then(|bytes| dataset::keyed::NameKey::of(bytes).ok())
+            && keyed.get(&row) != Some(&name)
+        {
+            keyed.set(&row, name);
+        }
+        shown.set(id, row, cells);
     }
 
     fn emit(&mut self) {
-        let kept: BTreeSet<String> = self.held.iter().flat_map(|(_, held)| held.rates.keys().chain(held.banked.keys()).cloned()).collect();
-        for key in kept {
-            if !self.measured.iter().any(|m| *m.key == *key) {
-                self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_data::NumberFormat::new(DECIMALS))));
+        self.emit_changed(None);
+    }
+
+    fn emit_changed(&mut self, changed: Option<&[Id]>) {
+        if changed.is_none() {
+            let kept: BTreeSet<String> = self.held.iter().flat_map(|(_, held)| held.rates.keys().chain(held.banked.keys()).cloned()).collect();
+            for key in kept {
+                if !self.measured.iter().any(|m| *m.key == *key) {
+                    self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_data::NumberFormat::new(DECIMALS))));
+                }
             }
         }
         let columns = self.columns();
-        if self.shown.columns() != columns.as_slice() {
+        let reset = self.shown.columns() != columns.as_slice();
+        if reset {
             self.shown.reset(columns);
         }
         let width = self.shown.columns().len();
         let first = base(&self.spec).len();
         let measured = self.measured.clone();
-        self.shown.clear();
-        for (id, held) in self.held.iter() {
-            let mut cells = Vec::with_capacity(width);
-            cells.push(held.from.map_or(Cell::Empty, |f| Cell::Value(Value::known(Fixed::from(i64::from(f))))));
-            cells.push(Cell::Value(Value::known(Fixed::from(i64::from(held.to)))));
-            cells.extend(held.named.iter().cloned().chain(std::iter::repeat(Cell::Empty)).take(self.spec.named.len()));
-            cells.push(Cell::Value(Value::known(Fixed::from(i64::from(held.since)))));
-            for c in &measured {
-                cells.push(Cell::Value(match held.rates.get(&*c.key) {
-                    Some(Rate::Known(raw)) => Fixed::new(*raw, DECIMALS).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), |f| if *raw == 0 { Value::Zero } else { Value::known(f) }),
-                    Some(Rate::Unread(why)) => Value::NotRecorded(reason(why)),
-                    None => Value::Zero,
-                }));
+        match changed {
+            Some(ids) if !reset => {
+                for &id in ids {
+                    if let Some(held) = self.held.get(&id) {
+                        Self::emit_row(&mut self.shown, &mut self.keyed, &self.spec, &measured, width, first, id, held);
+                    }
+                }
             }
-            for c in &measured {
-                let raw = held.banked.get(&*c.key).copied().unwrap_or(0);
-                cells.push(Cell::Value(match (Fixed::new(raw, 0), &held.lower) {
-                    (Err(_), _) => Value::NotRecorded(reason(TOO_LARGE)),
-                    (Ok(fixed), Some(why)) => Value::partial(fixed, reason(why), Bound::AtLeast),
-                    (Ok(_), None) if raw == 0 => Value::Zero,
-                    (Ok(fixed), None) => Value::known(fixed),
-                }));
+            _ => {
+                self.shown.clear();
+                for (&id, held) in self.held.iter() {
+                    Self::emit_row(&mut self.shown, &mut self.keyed, &self.spec, &measured, width, first, id, held);
+                }
             }
-            debug_assert_eq!(cells.len(), first + 2 * measured.len());
-            let key = match (held.from, id.2) {
-                (Some(from), 0) if self.spec.named.is_empty() => format!("{from}>{}", held.to),
-                (Some(from), design) => format!("{from}>{}>{design}", held.to),
-                (None, design) => format!("?>{}>{design}", held.to),
-            };
-            let row = RowKey::new(key);
-            if let Some(name) = held.key.as_deref().and_then(|bytes| dataset::keyed::NameKey::of(bytes).ok())
-                && self.keyed.get(&row) != Some(&name)
-            {
-                self.keyed.set(&row, name);
-            }
-            self.shown.set(*id, row, cells);
         }
         self.shown.populate(Population::default());
     }
@@ -354,9 +390,11 @@ impl Fold for Totals {
         let changed = self.inner.settle();
         if let Some(why) = at.try_holders().and_then(|h| h.holding().refused()) {
             let why = why.to_owned();
-            self.lower_all(at.hour, &why);
+            let ids = self.lower_all(at.hour, &why);
             self.refused = Some(why);
-            self.emit();
+            if !ids.is_empty() {
+                self.emit_changed(Some(&ids));
+            }
             return;
         }
         let rebuilding = std::mem::take(&mut self.rebuilding);
@@ -364,8 +402,11 @@ impl Fold for Totals {
             return;
         }
         let refused = self.refused.take().is_some();
-        if self.count(at) || refused || rebuilding || self.shown.shown().table.columns().len() != self.columns().len() {
+        let (columns_changed, ids) = self.count(at);
+        if columns_changed || refused || rebuilding || self.shown.shown().table.columns().len() != self.columns().len() {
             self.emit();
+        } else if !ids.is_empty() {
+            self.emit_changed(Some(&ids));
         }
     }
 
