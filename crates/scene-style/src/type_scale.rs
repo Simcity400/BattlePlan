@@ -128,6 +128,7 @@ impl TypeScale {
             TypeRole::DataStrong => &mut self.data_strong,
             TypeRole::Label => &mut self.label,
             TypeRole::LabelStrong => &mut self.label_strong,
+            TypeRole::LabelFigure => &mut self.label_figure,
             TypeRole::Micro => &mut self.micro,
             TypeRole::ShellBrand => &mut self.shell_brand,
             TypeRole::ShellCampaign => &mut self.shell_campaign,

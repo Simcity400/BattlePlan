@@ -220,6 +220,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 

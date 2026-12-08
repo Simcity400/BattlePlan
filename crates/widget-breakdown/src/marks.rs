@@ -4,7 +4,7 @@ use scene_marks::{ClipId, Color, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Moving, Out, Ranked, Slide};
-use widget_core::paint::{hatch, lift_plate};
+use widget_core::paint::hatch;
 
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark};
 use crate::level::Piece;
@@ -113,10 +113,7 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     let paint = out.layered(list.rows.iter().map(|r| (r.slot, r.top)));
     for i in paint {
         let row = &list.rows[i];
-        let plate = row.slot.child("plate");
-        let ranked = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, reach: row.height, plate, up: row.slot.child("up"), down: row.slot.child("down"), lift: false });
-        out.b.set_slot(ranked.plate);
-        lift_plate(out, plate, Rect::new(list.rect.x0 - cx.styles.breakdown.lift_outset, 0.0, list.rect.x1 + cx.styles.breakdown.lift_outset, row.height), cx);
+        let _ = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down") });
         out.b.set_slot(slots[i]);
         out.group(row.group, row.stamp, |out| draw(&row.marks, row.slot, cx, out, wrap));
     }

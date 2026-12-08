@@ -238,6 +238,13 @@ struct Progressing {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+struct OpeningProgress {
+    token: Token,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
+    latest: Option<app_base::ui_types::UpdatingRecording>,
+}
+
 impl crate::export::Watch for Progressing {
     fn progress(&mut self, progress: app_state::export::Progress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
@@ -294,9 +301,20 @@ struct MapStillHeld {
 
 const MAP_STILL_SIZE: [u32; 2] = [960, 540];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullScreen {
+    Main,
+    PopOut,
+}
+
+struct Overlaying {
+    texture: wgpu::Texture,
+    drawn: Option<crate::headless::draw::PixelClip>,
+}
+
 enum MapAt<'a> {
     Page,
-    Tile(app_state::layout::PlacementId, embed::Area),
+    Tile(embed::Area),
     Lend(&'a crate::details::battle::Lend),
     PopOut { area: embed::Area, pixels_per_point: f32, focused: bool },
 }
@@ -335,6 +353,7 @@ struct Routing {
     typed_key: Option<char>,
     shortcut_text: Option<char>,
     copied_key: bool,
+    header_press: Option<(app_state::layout::PlacementId, f64, egui::Pos2)>,
 }
 
 #[derive(Default)]
@@ -430,6 +449,7 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     pub(crate) published: crate::publish::Shared,
+    opening: BTreeMap<Role, OpeningProgress>,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
@@ -489,6 +509,7 @@ pub struct Shell {
     installed: Installed,
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
+    raised: Option<app_state::layout::PlacementId>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -503,6 +524,12 @@ pub struct Shell {
     window_asks: Vec<crate::chrome::WindowAsk>,
     renderer_size: Pixels,
     maximised: bool,
+    pub(crate) full_screen: Option<FullScreen>,
+    overlaying: Option<Overlaying>,
+    popout_central: egui::Rect,
+    popout_menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
+    popout_window_asks: Vec<crate::chrome::WindowAsk>,
+    overlay_pixels: Option<crate::overlay_window::Pixels>,
     frame_scenes: Vec<(app_base::chrome_host::FramePlane, scene_render::WidgetId, scene_marks::Scene, bool)>,
     menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
     pub(crate) usage: Usage,
@@ -762,6 +789,7 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
+            opening: BTreeMap::new(),
             exporting: None,
             export_held: None,
             export_shot: None,
@@ -821,6 +849,7 @@ impl Shell {
             installed: Installed::Unasked,
             announcement: None,
             lift: None,
+            raised: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -835,6 +864,12 @@ impl Shell {
             window_asks: Vec::new(),
             renderer_size: [0, 0],
             maximised: false,
+            full_screen: None,
+            overlaying: None,
+            popout_central: egui::Rect::ZERO,
+            popout_menu_scene: None,
+            popout_window_asks: Vec::new(),
+            overlay_pixels: None,
             frame_scenes: Vec::new(),
             menu_scene: None,
             usage: Usage::default(),
@@ -947,6 +982,7 @@ impl Shell {
 
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
+        self.cancel_opening();
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -1451,7 +1487,7 @@ impl Shell {
             (Some(MapSurface::Page), None, _) => self.map_pass(sample, input.focused, MapAt::Page),
             (Some(MapSurface::Widget(_)), None, Some((id, area))) => {
                 let sample = sample.map(|sample| self.tile_sample(id, sample));
-                self.map_pass(sample, input.focused, MapAt::Tile(id, area));
+                self.map_pass(sample, input.focused, MapAt::Tile(area));
             }
             _ => {
                 self.lent = None;
@@ -1487,6 +1523,9 @@ impl Shell {
                 self.due_for("widget motion", f64::from(after));
             }
             self.passes.end(Pass::Dashboard);
+        }
+        if self.opening.values().any(|entry| entry.latest.is_some()) {
+            self.due_for("updating recording", 0.05);
         }
         if let Some(after) = self.app.leaving().due() {
             self.due_for("closing deadline", after);
@@ -1546,7 +1585,7 @@ impl Shell {
         }
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: self.app.map_options(MapSurface::Page) };
+        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: key.0.clone(), branch: key.1, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
             (Ok(inputs), Some(reader)) => (inputs, reader),
@@ -1628,8 +1667,9 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page),
-            map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
+            map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+            map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
             },
@@ -1669,6 +1709,7 @@ impl Shell {
             text: &*self.text,
             brand: self.brand_art,
             maximised: self.maximised,
+            full_screen: self.full_screen == Some(FullScreen::Main),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1680,6 +1721,10 @@ impl Shell {
         }
         let mut queue = VecDeque::new();
         let mut lift = None;
+        let span = self.chrome.timeline_span();
+        if span != self.app.timeline_span() {
+            queue.push_back(AppEvent::TimelineSpan(span));
+        }
         let focus = self.app.input().focus();
         match out.typing.map(Surface::Text) {
             Some(field) if focus != field => queue.push_back(AppEvent::Input(InputEvent::Focus(field))),
@@ -1951,6 +1996,10 @@ impl Shell {
         Some(crate::groups::shown_hour(time, sampled, branch.extent))
     }
 
+    pub(crate) fn dashboard_area(&self) -> scene_marks::Rect {
+        pixels(self.central, self.pixels_per_point)
+    }
+
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
         let (scope, _) = self.country_scope()?;
         read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
@@ -2201,8 +2250,8 @@ impl Shell {
         );
     }
 
-    pub(crate) fn map_settings_of(&self, surface: MapSurface) -> dashboard_core::protocol::ResolvedMapSettings {
-        crate::map_settings::resolve(&self.game_settings.game, self.app.map_scopes(surface))
+    pub(crate) fn map_settings(&self) -> dashboard_core::protocol::ResolvedMapSettings {
+        crate::map_settings::resolve(&self.game_settings.game, &self.app.settings().value().map.choices)
     }
 
     pub fn vsync(&self) -> bool {
@@ -2297,7 +2346,7 @@ impl Shell {
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing });
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0 });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -2330,7 +2379,7 @@ impl Shell {
             MapAt::Tile(..) => Surface::Map(2),
         };
         let place = self.app.map_place().unwrap_or(MapSurface::Page);
-        let settings = self.map_settings_of(place);
+        let settings = self.map_settings();
         if self.map.settings(&settings, self.map_host()).is_some() {
             self.drain([AppEvent::Map(place, MapEvent::Retry)].into());
         }
@@ -2359,35 +2408,37 @@ impl Shell {
                 self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
-                self.map.options(&self.app.map_options(MapSurface::Page));
+                self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
             }
-            MapAt::Tile(id, area) => {
+            MapAt::Tile(area) => {
                 self.lent = None;
-                self.map.options(&self.app.map_options(MapSurface::Widget(id)));
+                self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
                 self.lent = None;
                 map_ppp = pixels_per_point * zoom;
-                self.map.options(&app_state::map::ViewerOptions { picker_hidden: true, ..self.app.map_options(MapSurface::PopOut) });
+                self.map.options(&self.app.map_options());
                 (area, focused, sample)
             }
         };
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing });
+        let apart = crate::overlay_window::NATIVE && match at {
+            MapAt::Page => self.full_screen == Some(FullScreen::Main),
+            MapAt::PopOut { .. } => self.full_screen == Some(FullScreen::PopOut),
+            MapAt::Tile(_) | MapAt::Lend(_) => false,
+        };
+        let canvas = self.tokens.colour(scene_style::ColourRole::SurfaceCanvas);
+        self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
+        let reveal = if self.look.reduced { 0.0 } else { self.tokens.motion.page.seconds() };
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
         self.map_cursor = frame.cursor;
-        if let Some(text) = frame.missed {
-            self.announcement = Some(text);
-            self.redraw = true;
-        }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
-        if let Some(scope) = self.app.map_scope(place) {
-            queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(|change| AppEvent::MapChoice(scope.clone(), change)));
-        }
+        queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(AppEvent::MapChoice));
         if let Some(token) = frame.token {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(place, MapEvent::Changed { token, generation: frame.generation, change })));
         }
@@ -2580,6 +2631,20 @@ impl Shell {
             let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
             rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
         }
+        let expansion = self.chrome.expansion().filter(|expansion| rects.contains_key(&expansion.placement));
+        if let Some(expansion) = expansion
+            && let Some(tile) = rects.get(&expansion.placement).copied()
+        {
+            let (edge, offset) = (inset * ppp, self.dashboard.offset());
+            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + edge + offset, area.x1 - edge, area.y1 - edge + offset);
+            let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
+            rects.insert(expansion.placement, scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1)));
+            if self.raised != Some(expansion.placement) {
+                self.dashboard.raise(expansion.placement, &mut self.renderer);
+            }
+        }
+        self.raised = expansion.map(|expansion| expansion.placement);
+        self.dashboard.set_solo(expansion.map(|expansion| (expansion.placement, expansion.others)), &mut self.renderer);
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let mut placements = self.app.pages().placements().to_vec();
@@ -2602,6 +2667,7 @@ impl Shell {
         let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
         let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
+        let expanded = self.app.expanded();
         let shown = crate::dashboard::Shown {
             placements: &placements,
             page: self.app.pages().shown(),
@@ -2613,6 +2679,7 @@ impl Shell {
             player: player_tag.as_deref(),
             countries: countries_list.as_ref(),
             editing,
+            expanded,
             groups: &held_groups,
             group_hours,
             compared: compared.clone(),
@@ -2631,6 +2698,9 @@ impl Shell {
             let catalogue = self.app.pages().catalogue();
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
+                presentation.expand = Some(if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand });
+            }
             for placement in &placements {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
                 let Some(choices) = spec.kind.choices() else { continue };
@@ -2713,7 +2783,7 @@ impl Shell {
     fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {
         use crate::details::Pane;
         use crate::details::battle::{Body, Pass};
-        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, PixelClip, PreparedPass};
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip, PreparedPass};
         let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
         let size = [target.width(), target.height()];
         let shown = self.details_shown();
@@ -2776,11 +2846,20 @@ impl Shell {
                 panes.push(Pane::Layered { widget, clip, body, front });
             }
         }
-        let layers = crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome));
-        let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
+        let apart = self.full_screen == Some(FullScreen::Main) && crate::overlay_window::NATIVE;
+        let layers = if apart {
+            drop(panes);
+            map_pass.map(|(pass, clip)| vec![Layer::Map { pass, clip }]).unwrap_or_default()
+        } else {
+            crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome))
+        };
+        let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: if apart { Vec::new() } else { vec![&mut self.renderer] }, layers };
         let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
             self.post(About::Fact(FRAME.into()), undrawn("The frame", &why), Dismissal::ByUser);
+        }
+        if apart {
+            self.draw_overlay(size);
         }
     }
 
@@ -2819,8 +2898,71 @@ impl Shell {
         std::mem::take(&mut self.popout_asks)
     }
 
+    pub fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
+        self.window_asks.push(ask);
+    }
+
     pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.window_asks)
+    }
+
+    pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
+        if self.full_screen != at {
+            self.full_screen = at;
+            if at.is_none() {
+                self.overlaying = None;
+                self.overlay_pixels = None;
+            }
+            self.redraw = true;
+        }
+    }
+
+    pub fn full_screen(&self) -> Option<FullScreen> {
+        self.full_screen
+    }
+
+    pub fn take_overlay(&mut self) -> Option<crate::overlay_window::Pixels> {
+        self.overlay_pixels.take()
+    }
+
+    fn draw_overlay(&mut self, size: [u32; 2]) {
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
+        let scale = self.pixels_per_point;
+        let map_scale = scale * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom()));
+        let bounds = PixelClip::union(self.chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart.and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size)));
+        let held = self.overlaying.as_ref().and_then(|held| held.drawn);
+        let Some(dirty) = PixelClip::union(bounds, held) else { return };
+        let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
+        if self.overlaying.as_ref().is_none_or(|held| [held.texture.width(), held.texture.height()] != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("full-screen controls"),
+                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.gpu.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            self.overlaying = Some(Overlaying { texture, drawn: None });
+        }
+        let Some(held) = self.overlaying.as_mut() else { return };
+        let mut apart_pass = crate::headless::draw::MapApart(&mut self.map);
+        let layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }, Layer::Above { renderer: 0 }, Layer::Chrome(&mut self.chrome)];
+        let passes = DrawPasses { canvas_clear: Some(scene_style::Colour::TRANSPARENT), renderers: vec![&mut self.renderer], layers };
+        let drawn = DrawLayout::screen(size, scale).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: &held.texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
+        if let Err(why) = drawn {
+            self.post(About::Fact(FRAME.into()), undrawn("The full-screen controls", &why), Dismissal::ByUser);
+            return;
+        }
+        match crate::headless::read_premultiplied(&self.gpu, &held.texture, dirty) {
+            Ok(bgra) => {
+                held.drawn = bounds;
+                self.overlay_pixels = Some(crate::overlay_window::Pixels { surface: size, dirty: crate::overlay_window::Painted { origin: [dirty.x, dirty.y], size: [dirty.width, dirty.height] }, bgra });
+            }
+            Err(why) => self.post(About::Fact(FRAME.into()), format!("The full-screen controls couldn’t be read back: {why}"), Dismissal::ByUser),
+        }
     }
 
     pub fn window_maximised(&mut self, maximised: bool) {
@@ -3067,51 +3209,159 @@ impl Shell {
         let _in = InFrame::enter();
         let zoom = map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let open = self.map.is_open();
-        let mut plate_events = Vec::new();
-        for event in frame.events {
-            if open {
-                self.map.input(in_map_points(event, 1.0 / zoom));
-            } else {
-                plate_events.push(event);
-            }
-        }
-        let area = embed::Area { x: 0, y: 0, width: frame.size[0], height: frame.size[1] };
-        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        let full_screen = self.full_screen == Some(FullScreen::PopOut);
         let tokens = self.chrome.tokens();
         let reduced = self.chrome.reduced();
-        let chrome = self.popout_chrome.get_or_insert_with(|| crate::chrome::new_chrome(self.gpu.device(), self.gpu.format, &tokens, &FamilyStyles::at(Scale::new(1.0).expect("a unit scale")), reduced));
+        let text = Arc::clone(&self.text);
+        let chrome = self.popout_chrome.get_or_insert_with(|| {
+            let mut chrome = crate::chrome::new_chrome(self.gpu.device(), self.gpu.format, &tokens, &FamilyStyles::at(Scale::new(1.0).expect("a unit scale")), reduced);
+            chrome.measure_with(text as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
+            chrome
+        });
+        let ours = chrome.drawn_bounds();
+        let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
+        for event in &frame.events {
+            let pointer = match event {
+                egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
+                _ => None,
+            };
+            if open && !pointer.is_some_and(over_ours) && !matches!(event, egui::Event::Key { key: egui::Key::F11, .. }) {
+                self.map.input(in_map_points(event.clone(), 1.0 / zoom));
+            }
+        }
+        let bar = (self.popout_central.top() * frame.pixels_per_point).round().max(0.0) as u32;
+        let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
+        let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
+        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        let header = self.header_shown();
+        let game = &self.game_settings;
+        let countries = header.as_ref().map_or(&[][..], |header| &header.list[..]);
+        let flag = self.chrome.campaign_flag();
         let plate = crate::chrome::PopOutShown {
+            app: &self.app,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
-            loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut),
+            loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
+            map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },
+            flag,
+            full_screen,
+            maximised: frame.maximised,
         };
-        let out = chrome.run_popout(&plate, plate_events, frame.size, frame.pixels_per_point, frame.focused);
+        let Some(chrome) = self.popout_chrome.as_mut() else { return crate::popout::PopOutOutput::default() };
+        let out = chrome.run_popout(&plate, frame.events, frame.size, frame.pixels_per_point, frame.focused);
+        self.popout_central = out.central;
         for act in out.acts {
             match act {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
                 Act::App(event) => self.act(*event),
+                Act::Window(ask) => self.popout_window_asks.push(ask),
                 _ => {}
             }
         }
+        self.paint_popout_menus(frame.size, frame.pixels_per_point);
         let mut output = crate::popout::PopOutOutput { platform: Some(out.platform), drawn: false };
+        let apart = full_screen && crate::overlay_window::NATIVE;
+        let menus = self.popout_menu_scene.as_ref().map(|(id, _)| *id);
         if let Some(texture) = texture.filter(|_| frame.visible) {
             let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
-            let full = PixelClip { x: 0, y: 0, width: frame.size[0], height: frame.size[1] };
+            let map_clip = PixelClip { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
             let mut layers: Vec<Layer<'_>> = Vec::new();
             if open {
-                layers.push(Layer::Map { pass: &mut self.map, clip: Some(full) });
+                layers.push(Layer::Map { pass: &mut self.map, clip: Some(map_clip) });
             }
-            if let Some(chrome) = self.popout_chrome.as_mut() {
-                layers.push(Layer::Chrome(chrome));
+            if !apart {
+                if let Some(id) = menus {
+                    layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });
+                }
+                if let Some(chrome) = self.popout_chrome.as_mut() {
+                    layers.push(Layer::Chrome(chrome));
+                }
             }
-            let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: Vec::new(), layers };
+            let renderers = if !apart && menus.is_some() { vec![&mut self.renderer] } else { Vec::new() };
+            let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers, layers };
             let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
                 Err(why) => self.post(About::Fact(FRAME.into()), undrawn("The pop-out map", &why), Dismissal::ByUser),
             }
         }
+        if apart {
+            self.draw_popout_overlay(frame.size, frame.pixels_per_point, menus);
+        }
         output
+    }
+
+    fn paint_popout_menus(&mut self, size: [u32; 2], pixels_per_point: f32) {
+        let Some(chrome) = self.popout_chrome.as_ref() else { return };
+        if !chrome.has_menus() && self.popout_menu_scene.is_none() {
+            return;
+        }
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let (build, wants) = chrome.build_menus(&cx, pixels_per_point);
+        let placement = scene_render::Placement { rect: scene_marks::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32), layer: scene_render::Layer::Detached };
+        if self.popout_menu_scene.is_none()
+            && let Ok(id) = self.renderer.add_widget(placement)
+        {
+            self.popout_menu_scene = Some((id, scene_marks::Scene::new()));
+        }
+        let Some((id, scene)) = self.popout_menu_scene.as_mut() else { return };
+        let _ = self.renderer.set_placement(*id, placement);
+        scene.reconcile(build, scene_marks::Fades::NONE);
+        let patch = scene.patch();
+        if !patch.is_empty()
+            && let Err(why) = self.renderer.apply(*id, &patch)
+        {
+            self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
+        }
+        self.frame_wants.extend(wants);
+    }
+
+    fn draw_popout_overlay(&mut self, size: [u32; 2], scale: f32, menus: Option<scene_render::WidgetId>) {
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
+        let map_scale = scale * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
+        let apart = self.map.apart_bounds().map(|rect| scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom())).and_then(|rect| PixelClip::from_points(rect, map_scale).intersect_target(size));
+        let Some(chrome) = self.popout_chrome.as_mut() else { return };
+        let bounds = PixelClip::union(chrome.drawn_bounds().and_then(|rect| PixelClip::from_points(rect, scale).intersect_target(size)), apart);
+        let held = self.overlaying.as_ref().and_then(|held| held.drawn);
+        let Some(dirty) = PixelClip::union(bounds, held) else { return };
+        let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
+        if self.overlaying.as_ref().is_none_or(|held| [held.texture.width(), held.texture.height()] != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("full-screen controls"),
+                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.gpu.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            self.overlaying = Some(Overlaying { texture, drawn: None });
+        }
+        let Some(held) = self.overlaying.as_mut() else { return };
+        let mut apart_pass = crate::headless::draw::MapApart(&mut self.map);
+        let mut layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }];
+        if let Some(id) = menus {
+            layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });
+        }
+        layers.push(Layer::Chrome(chrome));
+        let passes = DrawPasses { canvas_clear: Some(scene_style::Colour::TRANSPARENT), renderers: vec![&mut self.renderer], layers };
+        let drawn = DrawLayout::screen(size, scale).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: &held.texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
+        if let Err(why) = drawn {
+            self.post(About::Fact(FRAME.into()), undrawn("The full-screen controls", &why), Dismissal::ByUser);
+            return;
+        }
+        match crate::headless::read_premultiplied(&self.gpu, &held.texture, dirty) {
+            Ok(bgra) => {
+                held.drawn = bounds;
+                self.overlay_pixels = Some(crate::overlay_window::Pixels { surface: size, dirty: crate::overlay_window::Painted { origin: [dirty.x, dirty.y], size: [dirty.width, dirty.height] }, bgra });
+            }
+            Err(why) => self.post(About::Fact(FRAME.into()), format!("The full-screen controls couldn’t be read back: {why}"), Dismissal::ByUser),
+        }
+    }
+
+    pub fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+        std::mem::take(&mut self.popout_window_asks)
     }
 
     fn central_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
@@ -4279,6 +4529,15 @@ impl Shell {
         {
             return;
         }
+        if let egui::Event::Key { key: egui::Key::F11, pressed, .. } = &event
+            && self.app.page() == Location::Map
+            && self.app.map_place() == Some(MapSurface::Page)
+        {
+            if *pressed {
+                self.window_asks.push(crate::chrome::WindowAsk::FullScreen(self.full_screen != Some(FullScreen::Main)));
+            }
+            return;
+        }
         self.chrome.note_input(std::slice::from_ref(&event));
         if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = &event {
             self.routing.pointer = Some(*at);
@@ -4471,6 +4730,7 @@ impl Shell {
         let mut scroll = None;
         let mut used_wheel = false;
         let mut from = focused;
+        let mut expand = None;
         let time_ms = (self.time * 1000.0) as u64;
         match event {
             egui::Event::PointerMoved(at) => {
@@ -4489,6 +4749,17 @@ impl Shell {
                     egui::PointerButton::Secondary => Some(widget_core::Button::Secondary),
                     egui::PointerButton::Middle | egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
                 };
+                if let (Some(over), Some(widget_core::Button::Primary), true) = (focused, button, *pressed) {
+                    let placement = self.dashboard.widgets()[over].placement;
+                    let header = self.seen.on_header_background(placement, px(*pos));
+                    let (delay, reach) = self.chrome.context().options(|options| (options.input_options.max_double_click_delay, options.input_options.max_click_dist));
+                    let now = self.time;
+                    let twice = header && self.routing.header_press.take_if(|(held, at, from)| *held == placement && now - *at <= delay && from.distance(*pos) <= reach).is_some();
+                    self.routing.header_press = (header && !twice).then_some((placement, now, *pos));
+                    if twice {
+                        expand = Some(app_state::frame::Expand::Toggle(placement));
+                    }
+                }
                 if let (Some(over), Some(button)) = (focused, button) {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
@@ -4541,6 +4812,13 @@ impl Shell {
                     intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
             }
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt && !modifiers.shift => {
+                let placement = focused.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement).or(self.app.expanded());
+                expand = placement.map(app_state::frame::Expand::Toggle);
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } if self.app.expanded().is_some() && focused.is_none_or(|at| self.dashboard.drilled(at).is_none()) => {
+                expand = Some(app_state::frame::Expand::Restore);
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } => match (focused, nav(*key)) {
                 (Some(widget), Some(nav)) => {
                     if let widget_core::Nav::Char(ch) = nav
@@ -4582,8 +4860,12 @@ impl Shell {
         if let Some(key) = scroll {
             self.scroll_key(key);
         }
+        if let Some(expand) = expand {
+            self.act(AppEvent::Expand(expand));
+        }
         if let egui::Event::MouseWheel { unit, delta, .. } = event
             && !used_wheel
+            && self.app.expanded().is_none()
         {
             let per = match unit {
                 egui::MouseWheelUnit::Point => 1.0,
@@ -4611,6 +4893,9 @@ impl Shell {
     }
 
     fn scroll_key(&mut self, key: egui::Key) {
+        if self.app.expanded().is_some() {
+            return;
+        }
         let page = self.central.height();
         let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
         let by = match key {
@@ -4709,6 +4994,11 @@ impl Shell {
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_owned(), value))));
                     }
                 }
+                IntentAction::Expand => {
+                    if let Some(placement) = placement {
+                        self.act(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
+                    }
+                }
                 IntentAction::ChromeOnly => {}
             }
         }
@@ -4775,7 +5065,7 @@ impl Shell {
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
-            map: self.map_settings_of(MapSurface::Page),
+            map: self.map_settings(),
             backdrop: self.backdrop_pixels.as_ref(),
         };
         crate::export::Inputs::of(job, &chosen)
@@ -4790,6 +5080,7 @@ impl Shell {
             ExportEffect::Pick { token, name, output } => {
                 let title = match output {
                     app_state::export::Output::Video => crate::export::dialog::TITLE_VIDEO,
+                    app_state::export::Output::Loop(_) => crate::export::dialog::TITLE_LOOP,
                     app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
                 };
                 let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
@@ -4936,7 +5227,7 @@ impl Shell {
             return (None, None);
         };
         let output = job.config.output;
-        if output == app_state::export::Output::Video && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
+        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
             self.export_summary = Some((job.clone(), None));
             if let Some(reader) = self.export_reader(&job) {
                 self.pool.run(
@@ -4965,8 +5256,45 @@ impl Shell {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
 
+    fn cancel_opening(&mut self) {
+        for entry in self.opening.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.opening.clear();
+    }
+
+    fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
+        if let Some(previous) = self.opening.remove(&role) {
+            previous.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = Arc::clone(&self.wake);
+        let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+            let _ = tx.send(update);
+            (wake)();
+        });
+        self.opening.insert(role, OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None });
+        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) }
+    }
+
     fn protect(&mut self) {
         self.published.set(self.protection());
+        if *self.app.leaving() != app_state::leaving::Leaving::Staying {
+            self.cancel_opening();
+        } else {
+            self.opening.retain(|role, entry| {
+                let active = self.app.campaigns().slot(*role).is_some_and(|slot| match slot.state() {
+                    Campaign::Opening { token, .. } => *token == entry.token,
+                    Campaign::Open { following: Some(following), .. } => following.token == entry.token,
+                    _ => false,
+                });
+                if !active {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+                active
+            });
+        }
         let awaiting = self.app.snapshot().awaiting;
         self.dispatched.retain(|(request, token, stopped)| {
             let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
@@ -5157,8 +5485,9 @@ impl Shell {
                     },
                     None => Ok(None),
                 };
+                let control = self.begin_opening(role, token);
                 self.pool.run(move || {
-                    let result = replace.and_then(|replace| io::open_watched(&path, &joins, || match replace {
+                    let result = replace.and_then(|replace| io::open_watched_with(&path, &joins, &control, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
                     })).and_then(|opened| match revision {
@@ -5169,9 +5498,13 @@ impl Shell {
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
-                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let control = self.begin_opening(role, token);
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen_with(&path, &joins, &control).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
+                if let Some(entry) = self.opening.remove(&role) {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
                 }
@@ -5212,7 +5545,7 @@ impl Shell {
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
                     Ok(source) => {
-                        let settings = self.map_settings_of(surface);
+                        let settings = self.map_settings();
                         let host = self.map_host();
                         self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host))
                     }
@@ -5293,11 +5626,27 @@ impl Shell {
                 self.chrome.focus_search();
             }
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
-            AppEffect::Exit => self.exit = true,
+            AppEffect::Exit => {
+                self.cancel_opening();
+                self.exit = true;
+            }
         }
     }
 
     fn replies(&mut self) {
+        for entry in self.opening.values_mut() {
+            let mut latest = None;
+            while let Ok(update) = entry.rx.try_recv() {
+                latest = Some(update);
+            }
+            if let Some(update) = latest {
+                entry.latest = Some(app_base::ui_types::UpdatingRecording {
+                    quantity: update.quantity(),
+                    hover: update.hover_stale_names(),
+                });
+                self.redraw = true;
+            }
+        }
         let progressed = self.exporting.as_ref().and_then(|running| running.progress.lock().unwrap_or_else(PoisonError::into_inner).take().map(|progress| (running.token, progress)));
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
@@ -5328,6 +5677,9 @@ impl Shell {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 let (recording, reader) = *opened;
                 let reader = Arc::new(reader);
                 let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
@@ -5351,6 +5703,9 @@ impl Shell {
                 }
             }
             Done::Opened { role, token, result: Err(why) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
             Done::Listed { token, born, result } => {
@@ -5803,6 +6158,7 @@ enum IntentAction {
     Retry,
     ShowDetails(String),
     Rows(&'static str, Vec<Arc<str>>),
+    Expand,
     ChromeOnly,
 }
 
@@ -5826,11 +6182,12 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
             FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
-            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => IntentAction::ChromeOnly,
+            FrameControl::Expand => IntentAction::Expand,
+            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
-            Action::ChooseHolder => IntentAction::OpenPopover(Popover::Settings),
+            Action::ChooseHolder { .. } => IntentAction::OpenPopover(Popover::Settings),
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -6107,6 +6464,12 @@ impl Shell {
     }
 }
 
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_opening();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -6193,13 +6556,14 @@ mod tests {
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
             (Intent::Control(FrameControl::Measure), IntentAction::OpenPopover(Popover::Measure)),
+            (Intent::Control(FrameControl::Expand), IntentAction::Expand),
             (Intent::Control(FrameControl::Grip), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Icon), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::ChooseHolder), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::State(Action::ChooseHolder { tag: "GER".into() }), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),

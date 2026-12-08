@@ -65,6 +65,13 @@ pub struct ChildNaming {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct Numbered {
+    pub column: &'static str,
+    pub by: &'static str,
+    pub missing: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Naming {
     pub dataset: &'static str,
     pub country: Option<Country>,
@@ -72,6 +79,7 @@ pub struct Naming {
     pub resolver: Option<Resolver>,
     pub child: Option<ChildNaming>,
     pub hides: Option<Hides>,
+    pub numbered: Option<Numbered>,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -149,7 +157,11 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str) -> Naming {
-    Naming { dataset, country, rest, resolver: None, child: None, hides: None }
+    Naming { dataset, country, rest, resolver: None, child: None, hides: None, numbered: None }
+}
+
+const fn numbered(naming: Naming, numbered: Numbered) -> Naming {
+    Naming { numbered: Some(numbered), ..naming }
 }
 
 const fn hiding(naming: Naming, hides: Hides) -> Naming {
@@ -256,7 +268,10 @@ pub const NAMINGS: &[Naming] = &[
     ),
     resolved(naming("intelligence.operations-log", None, OPERATION), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
     resolved(naming("intelligence.raid-log", None, RAID), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
-    resolved(naming("land.battles-log", None, LAND_LOG_PLACE), Some("place"), &["place", "province"], native_land::battles_log::named),
+    numbered(
+        resolved(naming("land.battles-log", None, LAND_LOG_PLACE), Some("place"), &["place", "province"], native_land::battles_log::named),
+        Numbered { column: "number", by: "place", missing: native_land::battles_log::NOT_NUMBERED },
+    ),
     resolved(naming("land.battle-details", None, LAND_PLACE), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
     resolved(naming("naval.battles-log", None, SEA_PLACE), Some("battle"), &["battle"], native_naval::battles_log::named),
     with_children(

@@ -6,20 +6,18 @@ fn policy_text(
     let key = format!("NAVY_REPAIR_POLICY_{}", row.repair_mode);
     loc.get(&key)
         .ok_or_else(|| format!("Naval repair policy label {key} is unavailable"))?;
-    localise(loc, &key, &[])
+    localise(loc, &key, &[]).map(|text| format!("{text}\n"))
 }
-fn settings_text(row: &replay_data::rows::NavalRepairTaskForceRow) -> String {
-    let flag = |value| if value != 0 { "On" } else { "Off" };
-    let target = if row.repair_target == 0 {
-        String::new()
-    } else {
-        format!("Repair target: province {}\n", row.repair_target)
-    };
-    format!(
-        "Split for repair: {}\nAutomatic reinforcement: {}\n{target}",
-        flag(row.repair_split),
-        flag(row.auto_reinforcement)
-    )
+fn on_off(loc: &Localisation, on: bool) -> Result<String, String> {
+    localise(loc, if on { "ENABLED" } else { "DISABLED" }, &[])
+}
+fn split_text(row: &replay_data::rows::NavalRepairTaskForceRow, loc: &Localisation) -> Result<String, String> {
+    let state = on_off(loc, row.repair_split != 0)?;
+    localise(loc, "NAVY_REPAIR_POLICY_SPLIT", &[("ON_OFF", Arg::Text(&state))])
+}
+fn home_base_text(automated: bool, loc: &Localisation) -> Result<String, String> {
+    let state = on_off(loc, automated)?;
+    localise(loc, "AUTOMATE_HOME_BASE", &[("VALUE", Arg::Text(&state))]).map(|text| format!("{text}\n"))
 }
 pub(super) fn append(context: &Context<'_>, members: &[u64], out: &mut Tooltip) {
     let settings = match context.frame.complete::<tables::NavalRepairTaskForces>() {
@@ -38,15 +36,8 @@ pub(super) fn append(context: &Context<'_>, members: &[u64], out: &mut Tooltip) 
             .map_err(|_| "Naval repair settings are absent for this task force".to_owned());
         match setting {
             Ok(row) => {
-                super::append(
-                    out,
-                    context,
-                    true,
-                    "naval repair priority",
-                    policy_text(row, context.loc)
-                        .map(|priority| format!("Repair priority: {priority}\n")),
-                );
-                out.body.push_str(&settings_text(row));
+                super::append(out, context, true, "naval repair priority", policy_text(row, context.loc));
+                super::append(out, context, true, "naval repair split", split_text(row, context.loc));
             }
             Err(why) => refuse(out, "naval repair settings", why),
         }
@@ -54,11 +45,7 @@ pub(super) fn append(context: &Context<'_>, members: &[u64], out: &mut Tooltip) 
             && let Ok(index) = tasks.binary_search_by_key(id, |row| row.id)
             && let Ok(fleet) = fleets.binary_search_by_key(&tasks[index].fleet, |row| row.fleet)
         {
-            out.body.push_str(if fleets[fleet].automated_homebase != 0 {
-                "Automatic home base: On\n"
-            } else {
-                "Automatic home base: Off\n"
-            });
+            super::append(out, context, true, "naval home base", home_base_text(fleets[fleet].automated_homebase != 0, context.loc));
         }
         match context
             .frame
@@ -102,19 +89,23 @@ pub(super) fn append(context: &Context<'_>, members: &[u64], out: &mut Tooltip) 
 mod tests {
     use super::*;
     #[test]
-    fn naval_management_hover_uses_recorded_policy_labels_and_independent_controls() {
-        let loc = Localisation::default();
-        let row = replay_data::rows::NavalRepairTaskForceRow {
-            repair_mode: 72,
-            repair_split: 1,
-            auto_reinforcement: 0,
-            repair_target: 9,
-            ..Default::default()
-        };
-        assert!(policy_text(&row, &loc).is_err());
-        let flags = settings_text(&row);
-        assert!(flags.contains("Split for repair: On"));
-        assert!(flags.contains("Automatic reinforcement: Off"));
-        assert!(flags.contains("province 9"));
+    fn naval_repair_lines_are_the_games_own_localised_text_with_no_english_of_ours() {
+        let loc: Localisation = [
+            ("NAVY_REPAIR_POLICY_2", "policy two"),
+            ("NAVY_REPAIR_POLICY_SPLIT", "split $ON_OFF|H$\n"),
+            ("AUTOMATE_HOME_BASE", "home $VALUE$"),
+            ("ENABLED", "yes"),
+            ("DISABLED", "no"),
+        ]
+        .into_iter()
+        .map(|(key, text)| (key.to_owned(), text.to_owned()))
+        .collect();
+        let row = replay_data::rows::NavalRepairTaskForceRow { repair_mode: 2, repair_split: 1, auto_reinforcement: 1, repair_target: 9, ..Default::default() };
+        assert_eq!(policy_text(&row, &loc).unwrap(), "policy two\n", "the priority is the localised key alone, with no label of ours");
+        assert_eq!(split_text(&row, &loc).unwrap(), "split \u{11}Hyes\u{11}!\n", "the state is the localised ENABLED, in the highlight the key asks for");
+        assert_eq!(home_base_text(false, &loc).unwrap(), "home no\n");
+        let unknown = replay_data::rows::NavalRepairTaskForceRow { repair_mode: 72, ..row };
+        assert!(policy_text(&unknown, &Localisation::default()).is_err(), "a policy with no label is refused by name");
+        assert!(split_text(&row, &Localisation::default()).is_ok_and(|text| text.contains("NAVY_REPAIR_POLICY_SPLIT")), "with no localisation the line reads as its raw key, as everywhere");
     }
 }

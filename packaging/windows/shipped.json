@@ -226,6 +226,20 @@
         ]
       },
       {
+        "name": "gif (Rust library)",
+        "use": "Writes exported GIF loops.",
+        "files": [
+          "LICENSES/gif-LICENSE-MIT.txt"
+        ]
+      },
+      {
+        "name": "color_quant",
+        "use": "Chooses each exported GIF frame's palette.",
+        "files": [
+          "LICENSES/color_quant-LICENSE-MIT.txt"
+        ]
+      },
+      {
         "name": "byteorder-lite",
         "use": "Byte-order reading, used by the image library.",
         "files": [

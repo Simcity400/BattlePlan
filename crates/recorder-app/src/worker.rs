@@ -11,7 +11,6 @@ use recorder::controller::{
     self, CaptureOutcome, Control, Discovery, GameProcess, LoadedCampaign, Omission, Probe,
     Recording, Refusal, SetAside, Stage, Stop, Undiscarded, Waiting,
 };
-use replay::campaign::recorded::Recorded;
 use replay_files::recording_files;
 use replay_settings::{
     exit::{Exit, Receipt, What},
@@ -1407,7 +1406,7 @@ impl Recorder {
         });
         match saved {
             Some(path) => {
-                let span = Recorded::open_path(&path).ok().and_then(|recorded| recorded.hour_span());
+                let span = app.open_recorded(&path).ok().and_then(|recorded| recorded.hour_span());
                 let bytes = fs::metadata(&path).ok().map(|metadata| metadata.len());
                 let named = campaign_of(&path);
                 self.update(app, |inner| {
