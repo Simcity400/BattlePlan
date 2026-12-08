@@ -830,7 +830,7 @@ impl<'u> Menu<'u> {
             m.boxed(grow(column(c.menu_item_gap)), |m| {
                 let sense = if shown.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
                 let (title, ()) = m.hit(id.with("title"), Look::Bare, sense, Style { align_items: AlignItems::BASELINE, ..row(c.menu_row_gap) }, |m, _| {
-                    m.wrapped(shown.title, TypeRole::BodyStrong, c.overlay_ink);
+                    m.text(shown.title, TypeRole::BodyStrong, c.overlay_ink);
                     if let Some(quantity) = shown.quantity {
                         m.text(quantity, TypeRole::Label, c.overlay_quiet_ink);
                     }
