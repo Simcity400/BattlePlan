@@ -1,5 +1,5 @@
 use egui::{Align, Color32, FontFamily, Id, Layout as Flow, Painter, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
-use scene_style::{ChromeStyle, FamilyStyles, RadiusRole, SpaceRole, Tokens, TypeRole};
+use scene_style::{ChromeStyle, FamilyStyles, FrameStyle, RadiusRole, SpaceRole, Tokens, TypeRole};
 
 use crate::button::{Kind, Size, button};
 use crate::text::{colour, radius, styled_text};
@@ -102,9 +102,22 @@ impl Hooks<'static> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Theme<'a> {
+    pub chrome: &'a ChromeStyle,
+    pub frame: &'a FrameStyle,
+    pub tokens: &'a Tokens,
+}
+
+impl<'a> Theme<'a> {
+    pub fn of(styles: &'a FamilyStyles, tokens: &'a Tokens) -> Self {
+        Self { chrome: &styles.chrome, frame: &styles.frame, tokens }
+    }
+}
+
 struct Look<'a> {
     c: &'a ChromeStyle,
-    styles: &'a FamilyStyles,
+    frame: &'a FrameStyle,
     tokens: &'a Tokens,
 }
 
@@ -178,7 +191,7 @@ fn spinner(ui: &Ui, look: &Look<'_>, rect: Rect, reduced: bool) {
     let r = (f32::midpoint(rect.width().min(rect.height()), 0.0) - stroke * 0.5).max(0.0);
     let painter = ui.painter();
     painter.circle_stroke(rect.center(), r, Stroke::new(stroke, look.ink(c.shell_track)));
-    let period = (look.styles.frame.spinner_turn_ms as f32 / 1000.0).max(f32::EPSILON);
+    let period = (look.frame.spinner_turn_ms as f32 / 1000.0).max(f32::EPSILON);
     let turn = if reduced { 0.0 } else { (ui.input(|input| input.time) as f32 / period).fract() * std::f32::consts::TAU };
     let start = turn - std::f32::consts::FRAC_PI_2;
     let steps = c.icon_arc_steps_count.max(2) as usize;
@@ -320,8 +333,8 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
     out
 }
 
-pub fn status(ui: &mut Ui, styles: &FamilyStyles, tokens: &Tokens, id: Id, status: &Status<'_>, layout: Layout, hooks: &Hooks<'_>) -> Option<Press> {
-    let look = Look { c: &styles.chrome, styles, tokens };
+pub fn status(ui: &mut Ui, theme: Theme<'_>, id: Id, status: &Status<'_>, layout: Layout, hooks: &Hooks<'_>) -> Option<Press> {
+    let look = Look { c: theme.chrome, frame: theme.frame, tokens: theme.tokens };
     match layout {
         Layout::Plate => plate(ui, &look, id, status, hooks),
         Layout::Inline => inline(ui, &look, id, status, hooks),
@@ -339,7 +352,7 @@ mod tests {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(640.0, 480.0));
         let mut press = None;
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-            press = status(ui, &styles, &tokens, Id::new("status under test"), shown, layout, hooks);
+            press = status(ui, Theme::of(&styles, &tokens), Id::new("status under test"), shown, layout, hooks);
         });
         output.textures_delta.clear();
         let nodes = output.platform_output.accesskit_update.map(|update| update.nodes.into_iter().filter_map(|(_, node)| Some((node.label()?.to_owned(), node.description().map(str::to_owned), node.bounds()?))).collect()).unwrap_or_default();
