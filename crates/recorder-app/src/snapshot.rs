@@ -70,7 +70,6 @@ pub struct Snapshot {
     pub session: Option<String>,
     pub flag: Option<FlagImage>,
     pub omitted: Option<OmittedLoads>,
-    pub capture_mode: Option<&'static str>,
     pub build_warning: Option<String>,
     pub behind: Option<u64>,
     pub session_key: Option<u64>,

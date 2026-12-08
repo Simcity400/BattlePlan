@@ -13,7 +13,6 @@ use std::sync::Arc;
 pub enum View {
     Main,
     Settings,
-    Record,
     Recordings,
 }
 
@@ -22,7 +21,6 @@ impl View {
         match self {
             View::Main => None,
             View::Settings | View::Recordings => Some(View::Main),
-            View::Record => Some(View::Settings),
         }
     }
 }

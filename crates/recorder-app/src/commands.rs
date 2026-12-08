@@ -4,7 +4,7 @@ use crate::{
     startup,
     worker::{Recorder, recordings_changed, save_folder},
 };
-use replay_data::{identity::is_campaign_uuid, scope::CaptureMode};
+use replay_data::identity::is_campaign_uuid;
 use replay_settings::{
     exit::What,
     recorder_settings::{NextLoad, RecorderSettings},
@@ -106,7 +106,6 @@ pub struct SettingsPatch {
     pub auto_save: Option<bool>,
     pub start_with_windows: Option<bool>,
     pub start_with_replay: Option<bool>,
-    pub capture_mode: Option<CaptureMode>,
 }
 
 pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, String> {
@@ -122,9 +121,6 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
             set(&mut settings.record_every_campaign, patch.record_every_campaign);
             set(&mut settings.auto_save, patch.auto_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
-            if let Some(mode) = patch.capture_mode {
-                settings.capture_mode = mode;
-            }
         })
     })?;
     recorder.settings_changed();
