@@ -1,5 +1,6 @@
 pub mod army;
 pub mod battle;
+pub mod battle_rows;
 pub mod drill;
 pub mod flow;
 pub mod factory_parts;
