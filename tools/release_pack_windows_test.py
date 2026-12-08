@@ -473,6 +473,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
                 "$PLUGINSDIR/nsExec.dll",
+                "$PLUGINSDIR/user-path.ps1",
             ],
         )
 
@@ -582,6 +583,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
                 "$PLUGINSDIR/nsExec.dll",
+                "$PLUGINSDIR/user-path.ps1",
             ],
         )
         strict = subprocess.run(
@@ -612,6 +614,42 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.skipTest("LOCALAPPDATA not set")
         with self.assertRaises(rpw.PackError):
             rpw.ensure_not_user_appdata(Path(local) / "BattlePlan" / "scratch-attempt")
+
+
+@unittest.skipUnless(shutil.which("powershell"), "the installer's PATH script runs in Windows PowerShell")
+class UserPath(unittest.TestCase):
+    """The installer edits the user PATH through packaging/windows/user-path.ps1, never through NSIS
+    strings, which stop at 1024 characters: a longer PATH read back empty and setup replaced it."""
+
+    def entry(self, action, value, folder):
+        script = ROOT / "packaging" / "windows" / "user-path.ps1"
+        command = (f". '{script}'; $out = {action} $env:BP_VALUE $env:BP_FOLDER; "
+                   "if ($null -eq $out) { 'UNCHANGED' } else { '[' + $out + ']' }")
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
+                              env={**os.environ, "BP_VALUE": value, "BP_FOLDER": folder}, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = done.stdout.strip()
+        return None if out == "UNCHANGED" else out[1:-1]
+
+    def test_a_long_path_keeps_every_entry_and_gains_or_loses_only_the_install_folder(self):
+        folder = "D:/Apps/Programs/BattlePlan".replace("/", os.sep)
+        long = ";".join(f"C:/Tools/tool-{n:03}/bin".replace("/", os.sep) for n in range(70))
+        self.assertGreater(len(long), 1024, "longer than an NSIS string")
+        added = self.entry("Add-PathEntry", long, folder)
+        self.assertEqual(added, f"{long};{folder}")
+        self.assertIsNone(self.entry("Add-PathEntry", added, folder + os.sep), "a folder already listed, with or without its slash, isn't added twice")
+        self.assertEqual(self.entry("Remove-PathEntry", added, folder), long)
+        self.assertIsNone(self.entry("Remove-PathEntry", long, folder), "a PATH without the folder is left alone")
+
+    def test_the_folder_alone_is_removed_to_nothing_and_unexpanded_entries_stay_as_written(self):
+        folder = "C:/Programs/BattlePlan".replace("/", os.sep)
+        self.assertEqual(self.entry("Add-PathEntry", "", folder), folder)
+        self.assertEqual(self.entry("Remove-PathEntry", folder, folder), "")
+        kept = "%USERPROFILE%/bin;;%LOCALAPPDATA%/Tools".replace("/", os.sep)
+        self.assertEqual(self.entry("Add-PathEntry", kept, folder), kept + ";" + folder, "entries stay unexpanded and as written")
+        trailing = "C:/a;C:/b;".replace("/", os.sep)
+        added = self.entry("Add-PathEntry", trailing, folder)
+        self.assertEqual(self.entry("Remove-PathEntry", added, folder), trailing, "install then uninstall gives back the PATH exactly")
 
 
 if __name__ == "__main__":
