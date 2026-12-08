@@ -489,7 +489,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
         return;
     }
     let clip = picker_id(field.pick).with("clip");
-    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + c.field_height + c.button_small_height, |(_, content, _)| content);
+    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + m.kit.field().height + m.kit.button(Size::Small).height, |(_, content, _)| content);
     let mut chosen = None;
     m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
     if let Some(chosen) = chosen {
@@ -845,7 +845,7 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
 }
 
 fn header_button(m: &mut Menu<'_>, id: egui::Id, icon: Icon, label: &str, pressed: bool) -> egui::Response {
-    m.icon_toggle(id, icon, label, pressed)
+    m.icon_toggle(id, icon, label, pressed, chrome_controls::Availability::Open)
 }
 
 fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, skip: &[Rect]) -> (Option<InspectAsk>, Option<(Use, String)>) {
@@ -1062,7 +1062,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
                 }
             });
-            let grip = c.popover_action_size;
+            let grip = m.kit.icon_button().hit;
             let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: auto(), bottom: length(0.0) }, size: build::sq(grip, grip), ..Default::default() };
             let (resize, ()) = m.hit(id().with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
             if resize.hovered() || resize.dragged() {

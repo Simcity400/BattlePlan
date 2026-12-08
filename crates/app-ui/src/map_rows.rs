@@ -262,7 +262,7 @@ fn switch_control_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &
     flip.response
 }
 
-pub fn samples_options(pub fn samples_options(global: &Global, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
+pub fn samples_options(global: &Global, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
     let mut options = vec![(None, format!("Default ({})", samples_label(global.parent.graphics.samples)))];
     options.extend(app_state::map_settings::SAMPLE_COUNTS.iter().filter(|count| supported.is_none_or(|supported| supported.contains(&u32::from(**count)))).map(|count| (Some(*count), samples_label(u32::from(*count)))));
     options
@@ -305,7 +305,7 @@ pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &
     m.setting_row(&global.label(label, Choice::Switch(switch)), Height::Row, |m| switch_control_as(m, global, switch, label, id, None, acts))
 }
 
-pub fn failure(pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
+pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
     m.notice(kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
 }
 
