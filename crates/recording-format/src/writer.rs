@@ -1932,7 +1932,6 @@ impl<S: Sink> FileWriter<S> {
             tables.push(out);
         }
 
-        // Coalesced read of kept year pages so we avoid thousands of small seek_read syscalls.
         let mut kept_pages: Vec<(usize, usize, usize, YearPage)> = Vec::with_capacity(kept_year_extents.len());
         if !kept_year_extents.is_empty() {
             kept_year_extents.sort_unstable_by_key(|&(_, _, _, ext)| ext.offset);
@@ -1988,7 +1987,6 @@ impl<S: Sink> FileWriter<S> {
             }
         }
 
-        // Coalesced streaming copy of all source extents into self.sink in offset order.
         if !jobs.is_empty() {
             jobs.sort_unstable_by_key(|(ext, _)| ext.offset);
             const MAX_WIN: usize = 8 << 20;
