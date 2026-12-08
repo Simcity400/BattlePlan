@@ -4,6 +4,7 @@ pub mod banked;
 pub mod catalogue;
 pub mod categories;
 pub mod chart_read;
+pub mod closed;
 pub mod commands;
 pub mod countries;
 pub mod definitions;

@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
+use dataset::closed::{CHUNK_BUCKETS, ClosedBuckets, ClosedChunk};
 use dataset::fold::refusal_of;
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
 use dataset::live::GAP;
@@ -32,26 +33,198 @@ pub struct Walked {
 
 pub type Shut = (BTreeMap<u64, Bucket>, Coverage);
 
+#[derive(Clone, Debug, Default)]
+pub struct ShutChunks {
+    pub chunks: Vec<(i64, Arc<ClosedChunk>)>,
+    pub coverage: Vec<Coverage>,
+}
+
 pub trait Buckets {
     fn span(&self) -> Span;
 
-    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String>;
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<ShutChunks>, String>;
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String>;
 }
 
+const COMPACT_SMALL_CHUNKS: usize = 16;
+
+#[derive(Default)]
+struct ShutStore {
+    chunks: BTreeMap<i64, Arc<ClosedChunk>>,
+    coverage: BTreeMap<i64, Coverage>,
+}
+
+impl ShutStore {
+    fn contains(&self, bucket: i64) -> bool {
+        self.coverage.contains_key(&bucket)
+    }
+
+    fn insert_range(&mut self, buckets: Range<i64>, shut: ShutChunks) {
+        for (bucket, covered) in buckets.zip(shut.coverage) {
+            self.coverage.insert(bucket, covered);
+        }
+        for (first, chunk) in shut.chunks {
+            if !chunk.is_empty() {
+                self.chunks.insert(first, chunk);
+            }
+        }
+        self.compact_small_runs();
+    }
+
+    fn insert_single(&mut self, bucket: i64, chunk: Arc<ClosedChunk>, covered: Coverage) {
+        self.coverage.insert(bucket, covered);
+        if !chunk.is_empty() {
+            self.chunks.insert(bucket, chunk);
+        }
+        self.compact_small_runs();
+    }
+
+    fn compact_small_runs(&mut self) {
+        let mut run_keys: Vec<i64> = Vec::new();
+        let mut run_chunks: Vec<Arc<ClosedChunk>> = Vec::new();
+        let mut run_len = 0usize;
+        let mut expected_next: Option<i64> = None;
+        let mut to_merge: Vec<(i64, Vec<i64>, Vec<Arc<ClosedChunk>>)> = Vec::new();
+
+        for (&first, chunk) in &self.chunks {
+            let len = chunk.len();
+            let contiguous = expected_next == Some(first);
+            let small = len < CHUNK_BUCKETS / 2;
+            if small && (run_keys.is_empty() || (contiguous && run_len + len <= CHUNK_BUCKETS)) {
+                run_keys.push(first);
+                run_chunks.push(Arc::clone(chunk));
+                run_len += len;
+                expected_next = Some(first + len as i64);
+                continue;
+            }
+            if run_keys.len() >= COMPACT_SMALL_CHUNKS {
+                to_merge.push((run_keys[0], std::mem::take(&mut run_keys), std::mem::take(&mut run_chunks)));
+            } else {
+                run_keys.clear();
+                run_chunks.clear();
+            }
+            run_len = 0;
+            expected_next = None;
+            if small {
+                run_keys.push(first);
+                run_chunks.push(Arc::clone(chunk));
+                run_len = len;
+                expected_next = Some(first + len as i64);
+            }
+        }
+        if run_keys.len() >= COMPACT_SMALL_CHUNKS {
+            to_merge.push((run_keys[0], run_keys, run_chunks));
+        }
+
+        for (first, keys, chunks) in to_merge {
+            let merged = Arc::new(ClosedChunk::merge(&chunks));
+            for key in keys {
+                self.chunks.remove(&key);
+            }
+            self.chunks.insert(first, merged);
+        }
+    }
+
+    fn slice(&self, range: Range<i64>, lost: &impl Fn(i64) -> String) -> Result<ClosedBuckets, String> {
+        if range.is_empty() {
+            return Ok(ClosedBuckets::default());
+        }
+        let mut slices: Vec<(Arc<ClosedChunk>, u8, u8)> = Vec::new();
+        let mut cursor = range.start;
+        for (&first, chunk) in self.chunks.range(..range.end) {
+            let end = first + chunk.len() as i64;
+            if end <= cursor {
+                continue;
+            }
+            if first > cursor {
+                return Err(lost(cursor));
+            }
+            let skip = (cursor - first) as u8;
+            let take = (end.min(range.end) - cursor) as u8;
+            slices.push((Arc::clone(chunk), skip, take));
+            cursor += i64::from(take);
+            if cursor >= range.end {
+                break;
+            }
+        }
+        if cursor < range.end {
+            return Err(lost(cursor));
+        }
+        Ok(ClosedBuckets::from_slices(slices))
+    }
+
+    fn stats(&self) -> (usize, usize, usize) {
+        let buckets = self.coverage.len();
+        let entries: usize = self.chunks.values().map(|c| c.runs_count()).sum();
+        let bytes = self.coverage.len() * (std::mem::size_of::<(i64, Coverage)>() + 16)
+            + self.chunks.len() * (std::mem::size_of::<(i64, Arc<ClosedChunk>)>() + 16)
+            + self.chunks.values().map(|c| c.bytes()).sum::<usize>();
+        (buckets, entries, bytes)
+    }
+}
+
 #[derive(Default)]
 pub struct Stock {
-    shut: BTreeMap<i64, (Arc<BTreeMap<u64, Bucket>>, Coverage)>,
+    shut: ShutStore,
     open: Option<Open>,
     kept: Arc<Kept>,
     pub form_cursor: Option<recorder_forms::windows::SeriesCursor>,
     pub reader_cursor: Option<crate::reader_windows::ReaderCursor>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StockMemory {
+    pub shut_buckets: usize,
+    pub shut_entries: usize,
+    pub shut_bytes: usize,
+    pub open_entries: usize,
+    pub open_bytes: usize,
+    pub kept_held: usize,
+    pub kept_bytes: usize,
+    pub cursor_bytes: usize,
+}
+
+impl StockMemory {
+    pub fn total_bytes(self) -> usize {
+        self.shut_bytes + self.open_bytes + self.kept_bytes + self.cursor_bytes
+    }
+}
+
 impl Stock {
+    pub fn drop_active_state(&mut self) {
+        self.open = None;
+        self.kept.clear();
+        self.form_cursor = None;
+        self.reader_cursor = None;
+    }
+
     pub fn kept_held(&self) -> usize {
         self.kept.held()
+    }
+
+    pub fn memory(&self) -> StockMemory {
+        let (shut_buckets, shut_entries, shut_bytes) = self.shut.stats();
+        let (open_entries, open_bytes) = self.open.as_ref().map_or((0, 0), |open| {
+            let changes_entries: usize = open.changes.iter().map(|(_, c)| c.len()).sum();
+            let entries = open.entered.len() + changes_entries;
+            let bytes = open.entered.len() * (std::mem::size_of::<(u64, Held)>() + 16)
+                + open.changes.capacity() * std::mem::size_of::<(i32, Vec<(u64, Held)>)>()
+                + changes_entries * std::mem::size_of::<(u64, Held)>();
+            (entries, bytes)
+        });
+        let cursor_bytes = self.form_cursor.as_ref().map_or(0, recorder_forms::windows::SeriesCursor::bytes)
+            + self.reader_cursor.as_ref().map_or(0, crate::reader_windows::ReaderCursor::bytes);
+        StockMemory {
+            shut_buckets,
+            shut_entries,
+            shut_bytes,
+            open_entries,
+            open_bytes,
+            kept_held: self.kept.held(),
+            kept_bytes: self.kept.bytes(),
+            cursor_bytes,
+        }
     }
 }
 
@@ -165,9 +338,8 @@ pub fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour:
     let (a, b) = (bucket_of(first, shift), bucket_of(last, shift));
     let edge = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MAX).max(span.first());
     let ahead = b.saturating_add((b - a).max(1));
-    stock.shut.retain(|bucket, _| (a..ahead).contains(bucket));
     stock.kept.keep(a..ahead);
-    if let Some(open) = stock.open.take_if(|open| (a..b).contains(&open.bucket) && !stock.shut.contains_key(&open.bucket)) {
+    if let Some(open) = stock.open.take_if(|open| (a..b).contains(&open.bucket) && !stock.shut.contains(open.bucket)) {
         let bucket_end = i32::try_from(bucket_start(open.bucket + 1, shift)).unwrap_or(i32::MAX) - 1;
         let through = open.window.through();
         let mut changes = open.changes;
@@ -184,35 +356,30 @@ pub fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour:
                 timeline.push((open.edge - 1, open.entered.into_iter().collect()));
             }
             timeline.extend(changes);
-            if let Ok(mut closed) = chart_read::closed_of(span, open.edge, &timeline, shift, open.bucket..open.bucket + 1)
-                && let Some(read) = closed.pop()
+            if let Ok(mut chunks) = chart_read::closed_chunks_of(span, open.edge, &timeline, shift, open.bucket..open.bucket + 1, true)
+                && let Some((_, chunk)) = chunks.pop()
             {
-                let buckets = shown(read);
                 let covered = coverage_of_timeline(&timeline, open.edge, bucket_end);
-                stock.kept.saw(open.bucket, &buckets);
-                stock.shut.insert(open.bucket, (Arc::new(buckets), covered));
+                stock.shut.insert_single(open.bucket, chunk, covered);
             }
         }
     }
     let mut at = a;
     while at < b {
-        if stock.shut.contains_key(&at) {
+        if stock.shut.contains(at) {
             at += 1;
             continue;
         }
-        let end = (at..b).find(|bucket| stock.shut.contains_key(bucket)).unwrap_or(b);
+        let end = (at..b).find(|bucket| stock.shut.contains(*bucket)).unwrap_or(b);
         let Some(read) = source.closed(shift, at..end, going)? else { return Ok(None) };
-        for (bucket, (buckets, covered)) in (at..end).zip(read) {
-            stock.kept.saw(bucket, &buckets);
-            stock.shut.insert(bucket, (Arc::new(buckets), covered));
-        }
+        stock.shut.insert_range(at..end, read);
         at = end;
     }
     if !going() {
         return Ok(None);
     }
     let lost = |bucket: i64| format!("{instance} lost bucket {bucket} of its window");
-    let coverage = (a..b).map(|bucket| stock.shut.get(&bucket).map(|(_, covered)| *covered).ok_or_else(|| lost(bucket))).collect::<Result<Vec<Coverage>, String>>()?;
+    let coverage = (a..b).map(|bucket| stock.shut.coverage.get(&bucket).copied().ok_or_else(|| lost(bucket))).collect::<Result<Vec<Coverage>, String>>()?;
     let reused = stock.open.as_mut().filter(|open| open.bucket == b && open.first == first);
     let window = match reused {
         Some(open) => {
@@ -227,7 +394,7 @@ pub fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour:
             Arc::clone(&open.window)
         }
         None => {
-            let closed = (a..b).map(|bucket| stock.shut.get(&bucket).map(|(buckets, _)| Arc::clone(buckets)).ok_or_else(|| lost(bucket))).collect::<Result<Vec<_>, String>>()?;
+            let closed = stock.shut.slice(a..b, &lost)?;
             let opened = edge > span.first();
             let walked = source.hours(if opened { edge - 1 } else { edge }, last)?;
             let (entered, hours) = if opened { (walked.first, walked.hours.into_iter().skip(1).collect::<Vec<_>>()) } else { (BTreeMap::new(), walked.hours) };
@@ -244,4 +411,26 @@ pub fn chart(source: &mut dyn Buckets, instance: &Instance, scope: &Scope, hour:
 
 fn gains_of(hours: impl IntoIterator<Item = (i32, Vec<(u64, Held)>)>) -> Vec<(i32, Gain)> {
     hours.into_iter().map(|(hour, changes)| (hour, Gain::Series(chart_read::Gain::Hour { hour, changes }))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_drop_active_state_clears_open_kept_and_cursors() {
+        let mut stock = Stock::default();
+        let span = Span::new(0, 64).unwrap();
+        let read = Read::assembled(0, 0, ClosedBuckets::default(), BTreeMap::new(), 0, 10);
+        let window = Window::keeping(Base::Series(Box::new(read)), span.first(), 10, Vec::new(), Arc::clone(&stock.kept));
+        let mut entered = BTreeMap::new();
+        entered.insert(1, Held::Value(42));
+        stock.open = Some(Open { bucket: 0, first: 0, edge: 0, entered, changes: Vec::new(), window });
+        assert!(stock.memory().open_bytes > 0);
+        stock.drop_active_state();
+        let mem = stock.memory();
+        assert_eq!(mem.open_bytes, 0);
+        assert_eq!(mem.kept_held, 0);
+        assert_eq!(mem.cursor_bytes, 0);
+    }
 }

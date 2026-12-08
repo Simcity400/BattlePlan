@@ -50,7 +50,7 @@ struct Dual {
 
 fn commanded(plan: &Plan, campaign: &mut Campaign) -> Arc<recording_facts::commands::Records> {
     let packets = plan.packets();
-    let records = Arc::new(recording_facts::commands::Records { sessions: packets.sessions, branches: Vec::new(), controls: packets.controls });
+    let records = Arc::new(recording_facts::commands::Records { sessions: packets.sessions, branches: Vec::new(), controls: Arc::from(packets.controls) });
     let (Some(&(_, first, _)), Some(&(_, _, last))) = (campaign.stretches.first(), campaign.stretches.last()) else { return records };
     let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
     let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &recording_facts::commands::Scanned::default()).expect("the generated packets index");
@@ -517,12 +517,14 @@ struct Held {
 impl Held {
     fn add(&mut self, answer: &WindowAnswer) {
         let Base::Series(read) = &answer.slice.window.base else { return };
-        for (key, bucket) in read.closed.iter().flat_map(|closed| closed.iter()) {
-            match (*key == dataset::level::RECORDED, bucket.reason.is_some(), bucket.sum.flags & widget_core::model::series::flag::VALUE != 0) {
-                (true, true, _) => self.dark += 1,
-                (false, true, _) => self.missing += 1,
-                (false, false, true) => self.values += 1,
-                _ => {}
+        for i in 0..read.closed.len() {
+            for (key, bucket) in read.closed.to_map(i) {
+                match (key == dataset::level::RECORDED, bucket.reason.is_some(), bucket.sum.flags & widget_core::model::series::flag::VALUE != 0) {
+                    (true, true, _) => self.dark += 1,
+                    (false, true, _) => self.missing += 1,
+                    (false, false, true) => self.values += 1,
+                    _ => {}
+                }
             }
         }
     }
@@ -539,8 +541,8 @@ fn same_window(answer: &WindowAnswer, reference: &dataset::chart_read::Read, sha
     if answer.coverage.len() != read.closed.len() || answer.coverage.iter().any(|covered| covered.hours != covered.recorded + covered.unrecorded + covered.gap) {
         return Some(format!("a closed bucket does not say what each of its hours was: {:?}", answer.coverage));
     }
-    if let Some(at) = read.closed.iter().zip(&reference.closed).position(|(got, want)| **got != crate::windows::shown((**want).clone())) {
-        return Some(format!("bucket {} differs: {:?} against today's {:?}", reference.first + at as i64, read.closed[at], reference.closed[at]));
+    if let Some(at) = (0..read.closed.len()).position(|i| read.closed.to_map(i) != crate::windows::shown(reference.closed.to_map(i))) {
+        return Some(format!("bucket {} differs: {:?} against today's {:?}", reference.first + at as i64, read.closed.to_map(at), reference.closed.to_map(at)));
     }
     if read.entered != reference.entered {
         return Some(format!("the window enters its open bucket with {:?} where today's enters with {:?}", read.entered, reference.entered));
@@ -1097,7 +1099,7 @@ fn the_hours_of_a_recording_still_written_past_its_newest_command_packet_read_as
     let dual = dual_with(&plan, &Covering::none(), false, Box::new(recording_writer::NoForms), true);
     let mut records = (*dual.records).clone();
     let arrived = 10;
-    records.controls.truncate(arrived);
+    records.controls = records.controls[..arrived].to_vec().into();
     let dual = Dual { records: Arc::new(records), ..dual };
     let (on, live) = dual.on_reader(None);
     assert!(on.reader().branches().runs.iter().any(|run| run.live), "the last run is still being written");

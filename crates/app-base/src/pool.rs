@@ -85,21 +85,43 @@ impl<D: Send + 'static> Pool<D> {
             let (queue, finished, wake, cpu, ringer) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake), Arc::clone(&cpu), ringer.clone());
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).stack_size(FRAME_STACK).spawn(move || {
                 let mut trimmed = std::time::Instant::now();
+                let mut dirty = false;
                 loop {
                     let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
                     let task = match waiting {
                         Ok(task) => task,
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {
-                            if trimmed.elapsed() >= std::time::Duration::from_secs(5) {
+                            if dirty && trimmed.elapsed() >= std::time::Duration::from_millis(500) {
                                 engine_heap::return_freed();
                                 trimmed = std::time::Instant::now();
+                                dirty = false;
                             }
-                            let Ok(task) = queue.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
-                            task
+                            if dirty {
+                                let received = queue.lock().unwrap_or_else(PoisonError::into_inner).recv_timeout(std::time::Duration::from_millis(250));
+                                match received {
+                                    Ok(task) => task,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                                        engine_heap::return_freed();
+                                        trimmed = std::time::Instant::now();
+                                        dirty = false;
+                                        continue;
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                }
+                            } else {
+                                let Ok(task) = queue.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
+                                task
+                            }
                         }
                     };
                     let done = task();
+                    dirty = true;
+                    if trimmed.elapsed() >= std::time::Duration::from_millis(500) {
+                        engine_heap::return_freed();
+                        trimmed = std::time::Instant::now();
+                        dirty = false;
+                    }
                     cpu[at].store(platform::meter::thread_cpu_ns(), Ordering::Relaxed);
                     if let Some(done) = done {
                         if finished.send(Some(done)).is_err() {

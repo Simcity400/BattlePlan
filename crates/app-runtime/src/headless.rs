@@ -159,6 +159,17 @@ impl Driver {
         self.target = Offscreen::new(shell.gpu(), size);
     }
 
+    fn install_gpu(&mut self, shell: &mut Shell, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(), String> {
+        let (old, prev_shared) = shell.replace_gpu(gpu, pipeline_cache_bytes)?;
+        self.target = Offscreen::new(shell.gpu(), self.window.size);
+        if let Some((_, held)) = self.popout.as_mut() {
+            *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
+        }
+        let old_instance = std::mem::replace(&mut self.instance, shell.gpu().instance().clone());
+        shell.retire_gpu_async(old, Some(old_instance), prev_shared);
+        Ok(())
+    }
+
     pub fn turn(&mut self, shell: &mut Shell, dt: f64, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         let mut dt = dt;
         loop {
@@ -173,12 +184,10 @@ impl Driver {
                 shell.turn_offscreen(input, &self.window, &self.target.texture).0
             };
             if turned == Turn::DeviceLost {
-                let gpu = Gpu::new(&self.instance, None, Some(shell.gpu().format))?;
-                shell.replace_gpu(gpu)?;
-                self.target = Offscreen::new(shell.gpu(), self.window.size);
-                if let Some((_, held)) = self.popout.as_mut() {
-                    *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
-                }
+                let gpu = Gpu::open_recycled(shell.gpu().format)?;
+                self.install_gpu(shell, gpu, None)?;
+            } else if let Some((gpu, cache)) = shell.take_recycled_gpu() {
+                self.install_gpu(shell, gpu, cache.as_deref())?;
             }
             for ask in shell.take_popout() {
                 match ask {
@@ -322,6 +331,13 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Settle => {
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
                 shell.settle();
+                if let Some((gpu, cache)) = shell.wait_recycled_gpu() {
+                    driver.install_gpu(&mut shell, gpu, cache.as_deref())?;
+                }
+                shell.wait_gpu_retire();
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }
             Action::Visible(on) => driver.window.minimised = !on,

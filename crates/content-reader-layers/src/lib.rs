@@ -16,6 +16,6 @@ pub use content::{
     ChangedLayer, GameExecutable, GatherOptions, GatheredContent, HashStats, LayerRole, NATIVE_EXECUTABLE,
     NATIVE_EXECUTABLE_UNPROVEN, ResolveOptions, WINDOWS_EXECUTABLE,
     ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, playback,
-    playback_shared, resolve,
+    playback_shared, release_playback_caches, resolve,
     resolve_cancellable,
 };

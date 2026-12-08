@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::tenures::Tenures;
 use dataset::{Commands, Facts, Identities, Names};
 use content_reader_localisation::localisation::Localisation;
-use recording::{Line, Reader};
+use recording::{FactSlice, Line, Reader};
 use replay_data::identity::Identity;
 
 use crate::content::{Content, Scripting};
@@ -20,14 +20,14 @@ pub const NO_IDENTITIES: &str = "Country identities are read only from a written
 pub const NO_TENURES: &str = "Who held each tag over the branch is read only from a written recording";
 pub const NO_COMMANDS: &str = "Player commands are read from a written recording's command packets, and none were given here";
 
-fn content(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Result<Content, Arc<str>> {
+fn content(pack: Option<(u32, FactSlice)>, identity: Option<&Identity>, withheld: Option<&str>) -> Result<Content, Arc<str>> {
     if let Some(why) = withheld {
         return Err(Arc::from(why));
     }
     match (pack, identity) {
         (None, _) => Err(Arc::from(NO_CONTENT)),
         (Some((SESSION_FACTS_FORMAT, _)), None) => Err(Arc::from(NO_SESSION)),
-        (Some((SESSION_FACTS_FORMAT, bytes)), Some(identity)) => Ok(Content::new(bytes, identity.clone())),
+        (Some((SESSION_FACTS_FORMAT, slice)), Some(identity)) => Ok(Content::new(slice, identity.clone())),
         (Some((format, _)), _) => Err(Arc::from(format!("The recording's content facts are in format {format}, which this build does not read, so names and definitions are not read from them"))),
     }
 }
@@ -54,6 +54,7 @@ fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) ->
 }
 
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
+    let pack = pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes)));
     Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES)) }
 }
 
@@ -81,7 +82,7 @@ impl Localised {
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> (Facts, Localised) {
-    let content = content(reader.facts().shared(SESSION_FACTS), session, withheld).map(Arc::new);
+    let content = content(reader.facts().slice(SESSION_FACTS), session, withheld).map(Arc::new);
     let facts = Facts { tenures: Arc::new(crate::tenures(reader, line)), ..assemble(&content, Identities::unavailable(NO_IDENTITIES)) };
     (facts, Localised(content))
 }

@@ -43,7 +43,7 @@ pub struct Native {
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     show_hidden: bool,
     memberships: Mutex<HashMap<u64, crate::groups::Held>>,
-    map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
+    map: Mutex<Option<Result<Arc<viewer::embed::on_reader::OnReader>, String>>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
 }
 
@@ -193,7 +193,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok((Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs }, replaced_in_place))
+        Ok((Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new() }, recording, identity, choices: chosen_runs }, replaced_in_place))
     }
 
     pub fn reader(&self) -> &Reader {
@@ -217,18 +217,47 @@ impl Native {
     }
 
     pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
-        self.map
-            .get_or_init(|| {
-                let main = self.main.ok_or(NO_HISTORY)?;
-                viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
-            })
-            .clone()
+        let mut slot = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = slot.as_ref() {
+            return held.clone();
+        }
+        let made = match self.main {
+            Some(main) => viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main)
+                .map(Arc::new)
+                .map_err(|why| format!("The map couldn’t read this recording: {why}")),
+            None => Err(NO_HISTORY.to_owned()),
+        };
+        *slot = Some(made.clone());
+        made
+    }
+
+    pub fn release_map_caches(&self) {
+        *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
+            if let Ok((live, _)) = held {
+                live.release_inactive_caches();
+            }
+        }
+        self.reader().release_inactive_caches();
     }
 
     pub fn memory(&self) -> (recording::ReaderMemory, usize) {
         let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = lives.values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();
         (self.reader().memory(), kept)
+    }
+
+    pub fn live_memory(&self) -> dashboard_live::LiveMemory {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut total = dashboard_live::LiveMemory::default();
+        for (live, _) in lives.values().filter_map(|held| held.as_ref().ok()) {
+            total += live.memory();
+        }
+        total
+    }
+
+    pub fn has_map_reader(&self) -> bool {
+        self.map.lock().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
     pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {

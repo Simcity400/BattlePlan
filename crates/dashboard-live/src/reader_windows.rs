@@ -18,7 +18,7 @@ use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf, UNREADABLE};
 use crate::on_reader::{OnReader, refusal};
-use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, Shut, pieces_of, shown};
+use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, ShutChunks, pieces_of};
 
 pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
 pub const NOT_OVER_TIME: &str = "not held over time";
@@ -157,9 +157,9 @@ impl Buckets for FromForm<'_> {
         self.span
     }
 
-    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<ShutChunks>, String> {
         if buckets.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(ShutChunks::default()));
         }
         let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
@@ -173,8 +173,9 @@ impl Buckets for FromForm<'_> {
         if !going() {
             return Ok(None);
         }
-        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.name))?;
-        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+        let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.name))?;
+        let coverage = buckets.map(|bucket| coverage_of(&timeline, start(bucket), start(bucket + 1) - 1)).collect();
+        Ok(Some(ShutChunks { chunks, coverage }))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
@@ -208,9 +209,9 @@ impl Buckets for FromWalk<'_> {
         self.span
     }
 
-    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<ShutChunks>, String> {
         if buckets.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(ShutChunks::default()));
         }
         let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
@@ -223,8 +224,9 @@ impl Buckets for FromWalk<'_> {
         if !going() {
             return Ok(None);
         }
-        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.instance))?;
-        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+        let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.instance))?;
+        let coverage = buckets.map(|bucket| coverage_of(&timeline, start(bucket), start(bucket + 1) - 1)).collect();
+        Ok(Some(ShutChunks { chunks, coverage }))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
@@ -240,6 +242,15 @@ pub struct ReaderCursor {
     rows: HashMap<u128, Box<[Option<i64>]>>,
     holding: Holding,
     shown: BTreeMap<u64, Held>,
+}
+
+impl ReaderCursor {
+    pub fn bytes(&self) -> usize {
+        let rows = self.rows.capacity() * (std::mem::size_of::<(u128, Box<[Option<i64>]>)>() + 8)
+            + self.rows.values().map(|slice| slice.len() * std::mem::size_of::<Option<i64>>()).sum::<usize>();
+        let shown = self.shown.len() * (std::mem::size_of::<(u64, Held)>() + 16);
+        rows + shown
+    }
 }
 
 pub struct FromReader<'a> {
@@ -715,9 +726,9 @@ impl Buckets for FromReader<'_> {
         self.span
     }
 
-    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<ShutChunks>, String> {
         if buckets.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(ShutChunks::default()));
         }
         let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
@@ -731,8 +742,9 @@ impl Buckets for FromReader<'_> {
         if !going() {
             return Ok(None);
         }
-        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
-        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+        let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
+        let coverage = buckets.map(|bucket| coverage_of(&timeline, start(bucket), start(bucket + 1) - 1)).collect();
+        Ok(Some(ShutChunks { chunks, coverage }))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {

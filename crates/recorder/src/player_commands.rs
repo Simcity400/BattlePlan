@@ -46,7 +46,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
             json!({ "branch": branch, "metric": "player-issued synchronized gameplay orders per observed unpaused real minute", "analysis": analysis, "origin_scope": "APM counts player-issued gameplay orders during unpaused play. Paused orders are separate counts and paused time is excluded. AI-country orders and automatic maintenance are excluded. Autonomous execution of a battle plan adds no player orders. Exact APM requires complete provenance; confirmed_orders_per_minute remains available with ambiguous kinds listed separately. Missing capture coverage withholds both rates. Local camera and keyboard activity are not replicated." })
         );
         if events {
-            for control in &replay.controls {
+            for control in replay.controls.iter() {
                 if let ControlRecord::PlayerCommands { session, packet } = control {
                     if packet.branch != branch {
                         continue;

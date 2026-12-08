@@ -229,12 +229,12 @@ impl Viewed<'_> {
     }
 }
 
-fn bucket_scores(bucket: &BTreeMap<u64, Bucket>, slot: u32, region: u32) -> Option<(Value, Value)> {
-    let holder = match bucket.get(&series_key(slot, region)).and_then(summarised_tile) {
+fn bucket_scores(closed: &dataset::closed::ClosedBuckets, index: usize, slot: u32, region: u32) -> Option<(Value, Value)> {
+    let holder = match closed.bucket_at(index, series_key(slot, region)).as_ref().and_then(summarised_tile) {
         Some(_) => slot,
         None => NavalRegionControlRow::EVERY_VIEWER,
     };
-    let side = |measure| sided::key(holder, region, measure).and_then(|key| bucket.get(&key)).and_then(views::lanes::score_bucket);
+    let side = |measure| sided::key(holder, region, measure).and_then(|key| closed.bucket_at(index, key)).as_ref().and_then(views::lanes::score_bucket);
     views::lanes::paired((side(Measure::Friendly), side(Measure::Enemy)))
 }
 
@@ -272,10 +272,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for &key in read.entered.keys() {
         collect(key);
     }
-    for bucket in &read.closed {
-        for &key in bucket.keys() {
-            collect(key);
-        }
+    let mut closed_keys = BTreeSet::new();
+    read.closed.keys_in(&mut closed_keys);
+    for key in closed_keys {
+        collect(key);
     }
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain
@@ -294,12 +294,19 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let lane = lanes.entry(region).or_default();
         let scored = scores.entry(region).or_default();
         let every_key = series_key(every, region);
-        for (i, bucket) in read.closed.iter().enumerate() {
+        for i in 0..read.closed.len() {
             let at = read.first + i as i64;
             let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
             let (tile, pair) = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((slot, ..)) => (bucket.get(&series_key(*slot, region)).and_then(summarised_tile).or_else(|| bucket.get(&every_key).and_then(summarised_tile)), bucket_scores(bucket, *slot, region)),
+                Some((slot, ..)) => (
+                    read.closed
+                        .bucket_at(i, series_key(*slot, region))
+                        .as_ref()
+                        .and_then(summarised_tile)
+                        .or_else(|| read.closed.bucket_at(i, every_key).as_ref().and_then(summarised_tile)),
+                    bucket_scores(&read.closed, i, *slot, region),
+                ),
                 None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => (Some(Tile::Level(Value::NotRecorded(reason(MOVED)))), None),
                 None => (None, None),
             };

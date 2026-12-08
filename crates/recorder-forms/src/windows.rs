@@ -757,7 +757,6 @@ pub fn history_from(reader: &Reader, line: &Line, generation: &Generation, name:
     let lights: Vec<Option<Dark>> = standings.runs.iter().map(|run| light(name, &run.stood)).collect::<Result<_, _>>()?;
     let column = |field: Field| ColumnId { table, field };
     let mut batch = reader.batch(generation);
-    batch.follow(recording::Follow::Own);
     let mut planned = Vec::with_capacity(standings.runs.len());
     let mut carried_run = cur.run.clone();
     let mut carried_hour = cur.hour;
@@ -975,7 +974,7 @@ impl Timeline {
 
     pub fn put(&mut self, hour: i32, changes: Vec<(u64, Held)>) {
         let changes: BTreeMap<u64, Held> = changes.into_iter().collect();
-        let mut moved = Vec::with_capacity(changes.len());
+        let mut moved = Vec::new();
         for (key, held) in changes {
             let was = self.shown.get(&key).unwrap_or(&Held::Absent);
             if *was == held {
@@ -1005,6 +1004,18 @@ pub struct SeriesCursor {
     shown: BTreeMap<u64, Held>,
     gone: Option<TableId>,
     seeded: bool,
+}
+
+impl SeriesCursor {
+    pub fn bytes(&self) -> usize {
+        let cells = self.lines.cells.len() * (std::mem::size_of::<(u64, [Cell<'static>; 2])>() + 16);
+        let inherited = self.lines.inherited.as_ref().map_or(0, |inh| {
+            inh.lines.len() * (std::mem::size_of::<(u64, [Cell<'static>; 2])>() + 16)
+                + inh.gone.len() * (std::mem::size_of::<u64>() + 8)
+        });
+        let shown = self.shown.len() * (std::mem::size_of::<(u64, Held)>() + 16);
+        cells + inherited + shown
+    }
 }
 
 pub fn series_timeline(reader: &Reader, line: &Line, generation: &Generation, name: &str, form: FormId, first: i32, through: i32) -> Result<Vec<(i32, Vec<(u64, Held)>)>, Refusal> {
@@ -1149,7 +1160,6 @@ pub fn series_timeline_with(
     };
     let column = |field: Field| ColumnId { table, field };
     let mut batch = reader.batch(generation);
-    batch.follow(recording::Follow::Own);
     let mut planned = Vec::with_capacity(standings.runs.len());
     for ((run, dark), &seeded) in standings.runs.iter().zip(&lights).zip(&held_gone) {
         if dark.is_some() {

@@ -39,13 +39,13 @@ impl ShieldStyle {
                 Err(error) => {
                     let recorded = layers.recorded_only();
                     warnings.clear();
-                    let guis = content_reader_gui::gui::native::read_layers(&recorded)?;
-                    let name = content_reader_gui::gui::native::window_button_sprite(
-                        &guis,
+                    let name = content_reader_gui::gui::native::window_button_sprite_in_layers(
+                        &recorded,
                         TOP_BAR,
                         PLAYER_FLAG,
                         &mut warnings,
                     )?;
+                    recorded.release_caches();
                     let sprites = crate::catalogue::recorded_sprites(&recorded);
                     let sprites = (*sprites).as_ref().map_err(|why| invalid(why.clone()))?;
                     let sprite = crate::catalogue::created_gui_sprite(sprites, &name)?;
@@ -74,12 +74,15 @@ impl ShieldStyle {
         warnings: &mut Vec<String>,
     ) -> io::Result<crate::catalogue::MaskedShield> {
         let layers = &catalogue.content.layers;
-        let name = content_reader_gui::gui::native::window_button_sprite(
-            catalogue.guis()?,
-            TOP_BAR,
-            PLAYER_FLAG,
-            warnings,
-        )?;
+        let name = layers.artwork("interface windows", |stack| {
+            content_reader_gui::gui::native::window_button_sprite_in_layers(
+                stack,
+                TOP_BAR,
+                PLAYER_FLAG,
+                warnings,
+            )
+        })?;
+        layers.release_caches();
         let sprite = crate::catalogue::created_gui_sprite(&catalogue.sprites, &name)?;
         let shield = crate::catalogue::MaskedShield::load(layers.presentation(), sprite, decode)?;
         if layers.presentation().shows_visual_mods() {

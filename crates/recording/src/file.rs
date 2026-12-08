@@ -163,6 +163,83 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
     }
 }
 
+struct SpilledFact {
+    length: u64,
+    load: crate::facts::FactLoader,
+    file: std::sync::OnceLock<Result<std::fs::File, String>>,
+}
+
+impl SpilledFact {
+    fn open_temp() -> io::Result<std::fs::File> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir();
+        for _ in 0..32 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("bp-fact-{pid}-{seq}.tmp"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create_new(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+                const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+                opts.attributes(FILE_ATTRIBUTE_TEMPORARY).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+            }
+            match opts.open(&path) {
+                Ok(file) => {
+                    #[cfg(unix)]
+                    let _ = std::fs::remove_file(&path);
+                    return Ok(file);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not create temporary fact file"))
+    }
+
+    fn backed(&self) -> io::Result<&std::fs::File> {
+        let res = self.file.get_or_init(|| {
+            use std::io::Write;
+            let bytes = (self.load)().map_err(|e| e.to_string())?;
+            let mut file = Self::open_temp().map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            Ok(file)
+        });
+        res.as_ref().map_err(|e| io::Error::other(e.clone()))
+    }
+}
+
+impl crate::ReadAt for SpilledFact {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.length)
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        let file = self.backed()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            let mut done = 0usize;
+            while done < out.len() {
+                let n = file.seek_read(&mut out[done..], offset + done as u64)?;
+                if n == 0 {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "spilled fact truncated"));
+                }
+                done += n;
+            }
+            Ok(())
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            file.read_exact_at(out, offset)
+        }
+    }
+}
+
 fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
     let mut packs = Vec::with_capacity(file.facts().len());
     for listed in file.facts() {
@@ -171,11 +248,22 @@ fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
                 Some(table) => Pack::Table(table),
                 None => continue,
             }
-        } else {
-            match file.fact(&listed.name).map_err(refused)? {
-                Some((_, bytes)) => Pack::Raw(std::sync::Arc::new(bytes)),
-                None => continue,
+        } else if let Some((_, read, offset, length)) = file.fact_extent(&listed.name).map_err(refused)? {
+            Pack::Sliced { read, offset, length, loaded: Arc::new(std::sync::OnceLock::new()) }
+        } else if let Some((_, length, load)) = file.fact_loader(&listed.name).map_err(refused)? {
+            let spilled: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(SpilledFact {
+                length,
+                load,
+                file: std::sync::OnceLock::new(),
+            });
+            Pack::Sliced {
+                read: spilled,
+                offset: 0,
+                length,
+                loaded: Arc::new(std::sync::OnceLock::new()),
             }
+        } else {
+            continue;
         };
         packs.push(FactPack { name: listed.name.clone(), format: listed.format, pack });
     }
@@ -767,7 +855,7 @@ impl Source for File {
             let info = self.info(run, column.table)?;
             if info.kind(column.field).is_some() {
                 let epochs = if year == 0 {
-                    vec![EpochEntry { first: dir.start.first, last: dir.through.max(dir.start.first), closed: dir.finished, keys: table.keys, changes: 0, parts: Vec::new() }]
+                    vec![EpochEntry { first: dir.start.first, last: dir.through.max(dir.start.first), closed: dir.finished, keys: table.keys, changes: 0, parts: crate::source::EpochParts::empty() }]
                 } else {
                     Vec::new()
                 };

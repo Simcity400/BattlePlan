@@ -19,10 +19,16 @@ use viewer_world::scene::{Overlay, Request, Scene, SceneInput};
 
 use super::{Drawer, PRESENTATION_FILTER, Presented, Stamp};
 
+struct EarlyBuild {
+    receiver: mpsc::Receiver<Result<EarlyReady, String>>,
+    stop: content_reader_layers::stop::Stop,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
 #[derive(Default)]
 pub(super) struct EarlyState {
     pending: Option<mpsc::Receiver<EarlyMap>>,
-    building: Option<(mpsc::Receiver<Result<EarlyReady, String>>, content_reader_layers::stop::Stop)>,
+    building: Option<EarlyBuild>,
     ready: Option<EarlyReady>,
 }
 
@@ -39,8 +45,8 @@ struct EarlyReady {
 
 impl Drop for EarlyState {
     fn drop(&mut self) {
-        if let Some((_, stop)) = self.building.take() {
-            stop.request();
+        if let Some(build) = self.building.take() {
+            build.stop.request();
         }
     }
 }
@@ -51,11 +57,29 @@ impl EarlyState {
         self.pending = Some(receiver);
     }
 
+    pub(super) fn request_stop(&self) {
+        if let Some(build) = &self.building {
+            build.stop.request();
+        }
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        self.pending = None;
+        if let Some(mut build) = self.building.take() {
+            build.stop.request();
+            drop(build.receiver);
+            if let Some(handle) = build.handle.take() {
+                let _ = handle.join();
+            }
+        }
+        self.ready = None;
+    }
+
     pub(super) fn clear(&mut self, dropper: Option<&Dropper>) {
         self.pending = None;
-        if let Some((receiver, stop)) = self.building.take() {
-            stop.request();
-            retire(dropper, receiver);
+        if let Some(build) = self.building.take() {
+            build.stop.request();
+            retire(dropper, build.receiver);
         }
         if let Some(ready) = self.ready.take() {
             retire(dropper, ready);
@@ -94,8 +118,8 @@ impl EarlyState {
                                 let _ = sender.send(built);
                                 viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
                             });
-                        if spawned.is_ok() {
-                            self.building = Some((result, stop));
+                        if let Ok(handle) = spawned {
+                            self.building = Some(EarlyBuild { receiver: result, stop, handle: Some(handle) });
                         }
                     }
                 }
@@ -105,8 +129,8 @@ impl EarlyState {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some((receiver, _)) = &self.building {
-            match receiver.try_recv() {
+        if let Some(build) = &self.building {
+            match build.receiver.try_recv() {
                 Ok(Ok(ready)) => {
                     self.building = None;
                     self.ready = Some(ready);

@@ -535,6 +535,23 @@ impl Lanes {
         }
     }
 
+    pub fn clear_unkept(&mut self) {
+        let keys: Vec<LaneKey> = self.held.keys().copied().filter(|key| !self.interest.kept(&key.1)).collect();
+        for key in keys {
+            if let Some((lane, _)) = self.held.get_mut(&key) {
+                let before = lane.sizes();
+                lane.keep(|followed| followed == Some(Follow::Own));
+                lane.drop_decoders();
+                let (now, empty) = (lane.sizes(), lane.is_empty());
+                if empty {
+                    self.held.remove(&key);
+                }
+                self.count(&key, before, false);
+                self.count(&key, now, true);
+            }
+        }
+    }
+
     pub fn trim(&mut self, cap: u64, decoders: u64) {
         self.shed(cap, |followed| followed.is_some());
         if self.bytes > cap {
@@ -551,6 +568,27 @@ impl Lanes {
             }
         }
         self.shed(cap, |followed| followed == Some(Follow::Own));
+        let own_cap = cap.min(1536 << 10);
+        if self.own > own_cap {
+            let tick = self.tick;
+            for (.., key) in self.order(|lane| lane.own > 0) {
+                if self.own <= own_cap {
+                    break;
+                }
+                let Some((lane, used)) = self.held.get_mut(&key) else { continue };
+                if *used == tick {
+                    continue;
+                }
+                let before = lane.sizes();
+                lane.keep(|followed| followed != Some(Follow::Own));
+                let (now, empty) = (lane.sizes(), lane.is_empty());
+                if empty {
+                    self.held.remove(&key);
+                }
+                self.count(&key, before, false);
+                self.count(&key, now, true);
+            }
+        }
         if self.decoders > decoders {
             for (.., key) in self.order(|lane| lane.decoders > 0) {
                 if self.decoders <= decoders {

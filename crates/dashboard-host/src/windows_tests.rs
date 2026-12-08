@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use dataset::level::{Bucket, RECORDED};
+use dataset::level::Bucket;
 use recording::{Choices, Limits, Reader};
 use recording_format::{Cell, FileWriter, Refresh, RunId, RunStart, StartReason};
 use timeline::Span;
@@ -65,7 +65,7 @@ fn a_window_bucket_says_which_hours_were_recorded_dark_and_between_sessions() {
     assert_eq!(total(|c| c.unrecorded), 6, "the six hours without the table are unrecorded, never zero");
     assert_eq!(total(|c| c.gap), 60, "the hours between the two sessions are a gap");
     let Base::Series(read) = &answer.slice.window.base else { panic!("a chart window holds a series") };
-    let dark: Vec<&Bucket> = read.closed.iter().filter_map(|buckets| buckets.get(&RECORDED)).filter(|recorded| recorded.dark.is_some()).collect();
+    let dark: Vec<&Bucket> = (0..read.closed.len()).filter_map(|i| read.closed.recorded_at(i)).filter(|recorded| recorded.dark.is_some()).collect();
     assert!(!dark.is_empty() && dark.iter().all(|recorded| recorded.sum.flags & flag::MISSING != 0), "a bucket holding dark hours marks the recording's coverage missing there");
 }
 
