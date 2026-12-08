@@ -38,6 +38,12 @@ Geometry starts both anchors at the defender, then points toward the first attac
 
 [Land combat marker joins and placement](../../crates/viewer-counter-kit/src/combat_markers.rs)
 
+## Derive land combat progress on every surface
+
+The game never stores land combat progress. It computes it each time from both sides' organisation sums over every participant, reserves included, then applies the half default below a total of one, the extreme-attacker guard and the clamp. The recording keeps exactly those inputs: the ordered `LandCombats` members and `Divisions.organisation`. Format 102 (#466) therefore retired the stored `LandCombatProgress` progress and direction columns instead of recording them twice, and no format restores them. The map marker, the combat window heading and the dashboard's land battle details all call one shared function. A participant without a recorded organisation withholds that hour's progress and names the participant, and a missing `Divisions` table withholds it with the table's refusal. Organisation is stored at its display step, so a derived percentage can differ from the game's last digit near a boundary, as the owner accepted in [ADR 0903](0903-recorded-display-precision.md#record-display-values-at-their-printed-precision).
+
+[Shared progress arithmetic](../../crates/game-base/src/land_combat_progress.rs) · [Battle details progress](../../crates/native-land/src/detail/land_battle.rs)
+
 ## Keep naval combat and result icon decisions with the prepared hour
 
 ### Decision

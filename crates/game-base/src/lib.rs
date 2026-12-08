@@ -12,6 +12,7 @@ pub mod equipment_names;
 pub mod fixed5;
 pub mod fuel_demand;
 pub mod industrial_organisations;
+pub mod land_combat_progress;
 pub mod lexicon;
 pub mod modifier_breakdown;
 pub mod modifiers;
