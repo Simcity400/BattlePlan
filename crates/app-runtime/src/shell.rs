@@ -219,6 +219,7 @@ pub enum Done {
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64), String> },
     MapStill { key: MapStillKey, result: Result<app_capture::Shot, String> },
+    BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
@@ -448,6 +449,7 @@ pub struct Shell {
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
     map_still: Option<MapStillHeld>,
+    battle_art: Vec<scene_marks::ArtId>,
     picking: bool,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
@@ -786,6 +788,7 @@ impl Shell {
             export_texture: None,
             backdrop_pixels: None,
             map_still: None,
+            battle_art: Vec::new(),
             picking: false,
             export_encoder: None,
             export_jobs: 0,
@@ -3344,6 +3347,10 @@ impl Shell {
         for (id, rect) in self.battles.take_resizes() {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
         }
+        self.battle_art.extend(self.battles.take_freed_art());
+        for want in self.battles.follow_backdrops() {
+            self.draw_backdrop(want);
+        }
         if self.battles.advance(dt) {
             self.due_for("battle playing", 1.0 / 60.0);
             self.redraw = true;
@@ -3418,6 +3425,62 @@ impl Shell {
         for id in closing {
             self.act(AppEvent::Details(DetailsEvent::Close(id)));
         }
+    }
+
+    fn draw_backdrop(&mut self, want: crate::details::battle::WantedBackdrop) {
+        let (Some((recording, branch)), Some([x, z])) = (self.app.campaigns().shown(), self.map.sea_anchor(want.key.province)) else {
+            self.battles.backdrop_waits(want.id);
+            return;
+        };
+        let extent = branch.extent;
+        let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(want.hour), width: want.key.size[0], height: want.key.size[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
+        let place = app_state::map::Place { x, z, height: crate::details::battle::BACKDROP_HEIGHT };
+        let framed = app_state::export::Framed { hour: want.hour, place: Some(place), viewport: None, drill: None, map: self.app.map_options() };
+        let job = app_state::export::Job { recording: recording.id.clone(), branch: want.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("battle-backdrop.png")), framed };
+        let (Ok(inputs), Some(reader)) = (self.export_inputs(&job), self.export_reader(&job)) else {
+            self.battles.backdrop_waits(want.id);
+            return;
+        };
+        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+        self.export_jobs += 1;
+        let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        let (id, key, hour) = (want.id, want.key, want.hour);
+        self.pool.run_named(
+            "battle backdrop".to_owned(),
+            move || {
+                let result = (|| {
+                    let recipe = crate::export::freeze(inputs, &reader)?;
+                    let control = crate::export::Control::default();
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
+                })();
+                Done::BattleBackdrop { id, key, result }
+            },
+            move |why| Done::BattleBackdrop { id, key, result: Err(why) },
+        );
+    }
+
+    fn backdrop_drawn(&mut self, id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, shot: &app_capture::Shot) {
+        let queue = self.gpu.queue().clone();
+        let mut tiles = Vec::new();
+        for (y0, x0, w, h) in crate::details::battle::backdrop_tiles([shot.width, shot.height]) {
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for row in y0..y0 + h {
+                let start = ((row * shot.width + x0) * 4) as usize;
+                rgba.extend_from_slice(&shot.rgba[start..start + (w * 4) as usize]);
+            }
+            let art = self.battle_art.pop().unwrap_or_else(|| self.art.reserve());
+            match self.renderer.set_art(&queue, art, "battle backdrop", w, h, &rgba) {
+                Ok(()) => tiles.push((scene_marks::Rect::new(x0 as f32, y0 as f32, (x0 + w) as f32, (y0 + h) as f32), art)),
+                Err(why) => {
+                    self.battle_art.push(art);
+                    crate::missing::met("Battle backdrop", &why.to_string(), None);
+                }
+            }
+        }
+        let old = self.battles.backdrop_drawn(id, crate::details::battle::Backdrop { key, tiles });
+        self.battle_art.extend(old);
+        self.redraw = true;
     }
 
     fn walk_battle(&mut self, want: crate::details::battle::WantedRows) {
@@ -5852,6 +5915,10 @@ impl Shell {
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+            Done::BattleBackdrop { id, key, result } => match result {
+                Ok(shot) => self.backdrop_drawn(id, key, &shot),
+                Err(why) => crate::missing::met("Battle backdrop", &why, None),
+            },
             Done::MapStill { key, result } => {
                 if let Some(held) = self.map_still.as_mut().filter(|held| held.key == key) {
                     match result {

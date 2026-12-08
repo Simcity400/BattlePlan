@@ -605,6 +605,46 @@ impl RowsState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackdropKey {
+    pub size: [u32; 2],
+    pub jumps: u64,
+    pub province: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backdrop {
+    pub key: BackdropKey,
+    pub tiles: Vec<(Rect, scene_marks::ArtId)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WantedBackdrop {
+    pub id: DetailId,
+    pub key: BackdropKey,
+    pub hour: i32,
+    pub branch: u64,
+}
+
+pub const BACKDROP_HEIGHT: f32 = 80.0;
+pub const BACKDROP_TILE: u32 = 1024;
+
+pub fn backdrop_tiles(size: [u32; 2]) -> Vec<(u32, u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut y = 0;
+    while y < size[1] {
+        let h = BACKDROP_TILE.min(size[1] - y);
+        let mut x = 0;
+        while x < size[0] {
+            let w = BACKDROP_TILE.min(size[0] - x);
+            out.push((y, x, w, h));
+            x += w;
+        }
+        y += h;
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WantedRows {
     pub id: DetailId,
@@ -647,6 +687,8 @@ pub struct Held {
     pub scrubbing: bool,
     pub pointer: Option<surface::Pointer>,
     pub arranged: Option<Arranged>,
+    pub backdrop: Option<Backdrop>,
+    backdrop_asked: Option<BackdropKey>,
     widget: Option<WidgetId>,
     scene: Scene,
     rect: Rect,
@@ -699,6 +741,8 @@ impl Held {
             scrubbing: false,
             pointer: None,
             arranged: None,
+            backdrop: None,
+            backdrop_asked: None,
             widget: None,
             scene: Scene::new(),
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -990,6 +1034,7 @@ pub struct Battles {
     held: BTreeMap<DetailId, Held>,
     viewport: Option<Rect>,
     resizes: Vec<(DetailId, Area)>,
+    freed_art: Vec<scene_marks::ArtId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1073,10 +1118,11 @@ impl Battles {
         let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
-            if let Some(held) = self.held.remove(&id)
-                && let Some(widget) = held.widget
-            {
-                let _ = renderer.remove_widget(widget);
+            if let Some(held) = self.held.remove(&id) {
+                self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
+                if let Some(widget) = held.widget {
+                    let _ = renderer.remove_widget(widget);
+                }
             }
         }
         let mut wanted = Vec::new();
@@ -1148,6 +1194,46 @@ impl Battles {
         if let Some(held) = self.held.get_mut(&id) {
             held.land_course_loaded(result);
         }
+    }
+
+    pub fn follow_backdrops(&mut self) -> Vec<WantedBackdrop> {
+        let mut wanted = Vec::new();
+        for (&id, held) in &mut self.held {
+            if held.kind != BattleKind::Naval {
+                continue;
+            }
+            let (Some(arranged), Some(selection), Some(clock), Some(hour)) = (held.arranged, held.selection(), held.clock.as_ref(), held.shown_hour()) else { continue };
+            let Some(province) = selection.province else { continue };
+            let branch = selection.scope.branch;
+            let size = [arranged.game.width(), arranged.game.height()].map(|side| side.round().max(1.0) as u32);
+            let key = BackdropKey { size, jumps: clock.jumps(), province };
+            if held.backdrop.as_ref().is_some_and(|backdrop| backdrop.key == key) || held.backdrop_asked == Some(key) {
+                continue;
+            }
+            held.backdrop_asked = Some(key);
+            wanted.push(WantedBackdrop { id, key, hour, branch });
+        }
+        wanted
+    }
+
+    pub fn backdrop_waits(&mut self, id: DetailId) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.backdrop_asked = None;
+        }
+    }
+
+    pub fn backdrop_drawn(&mut self, id: DetailId, backdrop: Backdrop) -> Vec<scene_marks::ArtId> {
+        match self.held.get_mut(&id) {
+            Some(held) if held.backdrop_asked == Some(backdrop.key) => {
+                let old = held.backdrop.replace(backdrop);
+                old.map(|old| old.tiles.into_iter().map(|(_, art)| art).collect()).unwrap_or_default()
+            }
+            _ => backdrop.tiles.into_iter().map(|(_, art)| art).collect(),
+        }
+    }
+
+    pub fn take_freed_art(&mut self) -> Vec<scene_marks::ArtId> {
+        std::mem::take(&mut self.freed_art)
     }
 
     pub fn naval_detail_loaded(&mut self, id: DetailId, result: Result<Option<game_model::naval_battle::NavalBattleDetail>, String>) {
@@ -1461,6 +1547,7 @@ impl Look<'_> {
         held.naval_detail.hash_into(&mut hasher);
         held.sinking.hash_into(&mut hasher);
         held.rows.hash_into(&mut hasher);
+        held.backdrop.as_ref().map(|backdrop| (backdrop.key.size, backdrop.key.jumps, backdrop.tiles.iter().map(|(_, art)| art.0).collect::<Vec<_>>())).hash(&mut hasher);
         if let Some(clock) = &held.clock {
             [clock.hour(), clock.span().first, clock.span().last].hash(&mut hasher);
             clock.position().to_bits().hash(&mut hasher);
@@ -1623,6 +1710,38 @@ mod tests {
         clock.step(5);
         assert_eq!(clock.resume_from(), 105, "a seek reads again from where it landed");
         assert_eq!(clock.sample(1).generation, clock.jumps());
+    }
+
+    #[test]
+    fn a_backdrop_wider_than_an_art_page_is_cut_into_tiles_that_cover_it_once() {
+        let tiles = backdrop_tiles([2096, 1462]);
+        assert_eq!(tiles.len(), 6, "three columns by two rows at twice the scale: {tiles:?}");
+        let area: u64 = tiles.iter().map(|&(_, _, w, h)| u64::from(w) * u64::from(h)).sum();
+        assert_eq!(area, 2096 * 1462);
+        assert!(tiles.iter().all(|&(_, _, w, h)| w <= BACKDROP_TILE && h <= BACKDROP_TILE));
+        assert_eq!(backdrop_tiles([1048, 731]), [(0, 0, 1024, 731), (0, 1024, 24, 731)]);
+    }
+
+    #[test]
+    fn a_naval_window_asks_for_one_backdrop_per_size_and_jump_and_none_while_it_plays() {
+        let mut battles = Battles::default();
+        let mut held = Held::new(BattleKind::Naval, "combat:42:100@100.7".into());
+        let mut chosen = selection(BattleKind::Naval);
+        chosen.result = None;
+        held.linked(Ok(chosen));
+        let metrics = Metrics { header: 44.0, transport: 56.0, land_pane: 520.0, naval_pane: 460.0, narrow_at: 800.0, narrow_scale: 0.74, margin: 16.0 };
+        held.arranged = Some(battle_layout::arrange(BattleKind::Naval, (1048.0, 731.0), (1600.0, 1000.0), false, &metrics));
+        battles.held.insert(DetailId(1), held);
+        let first = battles.follow_backdrops();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].key.size, [1048, 731]);
+        assert!(battles.follow_backdrops().is_empty(), "one still per opening while it is drawn");
+        let clock = battles.get_mut(DetailId(1)).unwrap().clock.as_mut().unwrap();
+        clock.play();
+        clock.advance(2.0);
+        assert!(battles.follow_backdrops().is_empty(), "playing never asks for another still");
+        battles.get_mut(DetailId(1)).unwrap().clock.as_mut().unwrap().seek(120.0);
+        assert_eq!(battles.follow_backdrops().len(), 1, "a jump asks for a new still");
     }
 
     #[test]

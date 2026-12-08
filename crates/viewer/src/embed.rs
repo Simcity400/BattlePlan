@@ -583,6 +583,12 @@ impl Map {
         Ok(crate::battle::View::open(content, replay, battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
     }
 
+    pub fn sea_anchor(&self, province: u32) -> Option<[f32; 2]> {
+        let held = self.0.as_ref()?;
+        let (content, _) = held.viewer.battle_source()?;
+        content.counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
+    }
+
     pub fn holds(&self, battle: &crate::battle::View) -> bool {
         self.0.as_ref().and_then(|held| held.viewer.battle_source()).is_some_and(|(content, _)| battle.same_content(&content))
     }
