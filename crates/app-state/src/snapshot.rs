@@ -141,6 +141,7 @@ pub struct Page {
     pub columns: u16,
     pub height: f32,
     pub widgets: Vec<Widget>,
+    pub expanded: Option<PlacementId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -344,6 +345,7 @@ impl App {
             columns: arrangement.columns,
             height: arrangement.height,
             widgets,
+            expanded: self.expanded(),
         };
         let page_list = document.pages.iter().map(|page| PageEntry { id: page.id.clone(), label: page.label.clone(), unsaved: unsaved_pages.contains(&page.id) }).collect();
         let held = self.map();
