@@ -122,7 +122,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
         if let Some(keys) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
-            let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
+            let x = l.geo.rank_x + cx.styles.ranked_row.rank_width + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
             rank_cues(out, keys.marks, (keys.up, keys.down), mark, cx);
         }
