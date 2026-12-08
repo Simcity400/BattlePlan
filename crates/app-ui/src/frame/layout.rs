@@ -1368,6 +1368,9 @@ mod tests {
             let first = l.rect_of(Ctl::Tool(Tool::Settings)).expect("Map Settings");
             assert!(chip.x1 <= first.x0, "{width}: the chip leads the map tools");
             assert!(l.items.iter().any(|p| p.kind == Kind::Spinner && p.rect.x0 >= chip.x0 && p.rect.x1 <= chip.x1), "{width}: a turning arc leads the chip");
+            let texts: Vec<_> = l.items.iter().filter_map(|p| match &p.kind { Kind::Text { text, .. } => Some((text.as_str(), p.rect)), _ => None }).collect();
+            assert!(texts.iter().all(|(_, rect)| rect.y0 >= l.main.y1 || rect.y1 <= l.main.y0 || rect.x1 <= l.main.x0 || rect.x0 >= l.main.x1), "{width}: loading draws no text into the map area: {texts:?}");
+            assert!(texts.iter().all(|(text, _)| !text.contains("Rivers")), "{width}: the parts still loading live only in the chip's tooltip, never as text in the bar: {texts:?}");
         }
     }
 

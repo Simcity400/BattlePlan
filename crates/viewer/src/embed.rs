@@ -426,6 +426,7 @@ impl Map {
         viewport.focused = Some(view.focused);
         held.viewer.set_scrubbing(view.scrubbing);
         held.viewer.chrome_apart = view.apart;
+        held.viewer.host_canvas = held.canvas;
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }

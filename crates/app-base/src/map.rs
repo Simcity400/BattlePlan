@@ -25,12 +25,38 @@ pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was clos
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
+const LOADING_PARTS_SHOWN: usize = 6;
+
 pub fn loading_parts(parts: &[&str]) -> String {
     let title = |part: &str| part.split(' ').map(|word| {
         let mut letters = word.chars();
         letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
     }).collect::<Vec<_>>().join(" ");
-    parts.iter().map(|part| title(part)).collect::<Vec<_>>().join(", ")
+    let mut distinct: Vec<&str> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !distinct.contains(part) {
+            distinct.push(part);
+        }
+    }
+    let shown = if distinct.len() > LOADING_PARTS_SHOWN { LOADING_PARTS_SHOWN - 1 } else { distinct.len() };
+    let mut line: Vec<String> = distinct[..shown].iter().map(|part| title(part)).collect();
+    if shown < distinct.len() {
+        line.push(format!("+{} More", distinct.len() - shown));
+    }
+    line.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_loading_chips_tooltip_names_the_parts_still_loading_in_title_case_and_folds_a_long_list() {
+        assert_eq!(super::loading_parts(&[]), "");
+        assert_eq!(super::loading_parts(&["rivers", "orders and arrows", "rivers"]), "Rivers, Orders And Arrows", "each part once, Title Case, no sentence or prefix");
+        let six = ["a", "b", "c", "d", "e", "f"];
+        assert_eq!(super::loading_parts(&six), "A, B, C, D, E, F", "six fit");
+        let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        assert_eq!(super::loading_parts(&nine), "A, B, C, D, E, +4 More", "more than six show the first five and how many more");
+    }
 }
 
 pub struct Folders {
