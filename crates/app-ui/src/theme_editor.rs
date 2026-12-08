@@ -1,3 +1,4 @@
+use app_base::chrome_host::{InspectAsk, Inspected, Paint, UsageAsk, Use};
 use app_state::app::{App, AppEvent};
 use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Half, Panels, Pattern, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
 use egui::{Pos2, Rect, Sense, Vec2};
@@ -8,21 +9,19 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Look, Menu, build};
-use crate::settings_page::DraftRefused;
+use crate::settings_page::{DraftRefused, eased, since};
 
 pub const EDIT_THEME: &str = "Edit Theme";
 pub const CREATE_THEME: &str = "Create Theme";
 pub const SAVE_CHANGES: &str = "Save Changes";
 pub const CANCEL: &str = "Cancel";
-pub const SELECT_A_COLOUR: &str = "Select a colour below";
 pub const INSPECT: &str = "Inspect";
 pub const MINIMISE: &str = "Minimise";
 pub const RESTORE: &str = "Restore";
 pub const CLOSE: &str = "Close";
 pub const NAME: &str = "Name";
-pub const APPEARANCE: &str = "Appearance";
 pub const COLOURS: &str = "Colours";
-pub const TWO_COLOURS: &str = "Two colours, rest derived";
+pub const SIMPLE: &str = "Simple";
 pub const ADVANCED: &str = "Advanced";
 pub const FILTER: &str = "Filter Colours";
 pub const BACKGROUND: &str = "Background";
@@ -33,21 +32,24 @@ pub const DERIVED: &str = "Derived";
 pub const CHART_COLOURS: &str = "Chart Colours";
 pub const MORE_SERIES: &str = "More";
 pub const FEWER_SERIES: &str = "Fewer";
+pub const COLOUR_BLIND_SAFE_LABEL: &str = "Colour-Blind Safe";
 pub const COLOUR_BLIND_SAFE: &str = "Every pair stays apart for colour-blind viewers.";
 pub const BACK_TO_DERIVED: &str = "Back To Derived";
 pub const STYLE: &str = "Style";
 pub const BACKDROP: &str = "Backdrop";
-pub const CLEAR_NOT_YET: &str = "Clear · Not Available Yet";
+pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
 pub const GLASS: &str = "Glass";
 pub const CORNERS: &str = "Corners";
+pub const EACH_CORNER: &str = "Each Corner";
 pub const FONTS: &str = "Fonts";
+pub const FIND_FONT: &str = "Find A Font";
 pub const ROUND: &str = "Round";
 pub const CHOOSE_A_COLOUR: &str = "Choose A Colour";
 pub const HEX: &str = "HEX";
 pub const RGB: &str = "RGB";
-pub const CANT_DRAW: &str = "These colours can’t be used yet";
+pub const OPACITY: &str = "Opacity";
 
 pub fn shown_series() -> usize {
     scene_style::BuiltInTheme::all().iter().flat_map(|theme| theme.halves.iter().map(|half| half.series.len())).max().unwrap_or_default()
@@ -78,27 +80,60 @@ pub fn role_label(role: ColourRole) -> String {
     role.name().split('-').map(|word| word.chars().next().map(|first| first.to_uppercase().chain(word.chars().skip(1)).collect::<String>()).unwrap_or_default()).collect::<Vec<_>>().join(" ")
 }
 
+pub fn uses_label(count: usize) -> String {
+    if count == 1 { "1 Use".to_owned() } else { format!("{count} Uses") }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Colours,
+    Style,
+}
+
 #[derive(Clone, Debug, Default)]
 struct State {
     at: Option<Pos2>,
     size: Option<Vec2>,
     minimised: bool,
     advanced: bool,
-    corners_advanced: bool,
+    tab: Tab,
+    each_corner: bool,
     selected: Option<Pick>,
     inspecting: bool,
     filter: String,
     more_series: bool,
-    opened: bool,
-    picker: Option<Rect>,
+    opened: Option<f64>,
+    picker: Option<Pick>,
+    still: Option<(Pos2, f64)>,
+    shown: Vec<Use>,
+    full: f32,
+}
+
+pub struct Seen<'a> {
+    pub refused: &'a DraftRefused,
+    pub fonts: Option<&'a [scene_text::InstalledFamily]>,
+    pub uses: &'a [Use],
+    pub inspected: Option<&'a Inspected>,
+}
+
+pub fn id() -> egui::Id {
+    egui::Id::new("theme editor")
 }
 
 fn state_id() -> egui::Id {
     egui::Id::new("theme editor state")
 }
 
-fn picker_id(pick: Pick) -> egui::Id {
-    egui::Id::new(("theme editor picker", pick))
+fn asks_id() -> egui::Id {
+    egui::Id::new("theme editor asks")
+}
+
+type Asks = (Option<UsageAsk>, Option<InspectAsk>, Vec<Rect>);
+
+pub fn asks(ctx: &egui::Context) -> Asks {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<(u64, Asks)>(asks_id())).filter(|(at, _)| at.saturating_add(1) >= pass).map(|(_, asks)| asks).unwrap_or_default()
 }
 
 fn half_of(theme: &Theme, half: Half) -> &ThemeHalf {
@@ -127,6 +162,44 @@ fn drawn(kit: &Kit, pick: Pick) -> Option<scene_style::Colour> {
 
 fn current(kit: &Kit, half: &ThemeHalf, pick: Pick) -> Option<scene_style::Colour> {
     input_text(half, pick).and_then(|text| app_state::look::parse_colour(text).ok()).or_else(|| drawn(kit, pick))
+}
+
+fn mapped(pick: Pick) -> &'static [ColourRole] {
+    match pick {
+        Pick::Background => &[ColourRole::SurfaceCanvas],
+        Pick::Accent => &[ColourRole::Accent],
+        Pick::Glow => &[ColourRole::BackdropGlowA, ColourRole::BackdropGlowB],
+        Pick::Role(_) | Pick::Series(_) => &[],
+    }
+}
+
+pub fn paints(tokens: &scene_style::Tokens, half: &ThemeHalf, pick: Pick) -> Vec<Paint> {
+    match pick {
+        Pick::Role(role) => vec![Paint::Role(role)],
+        Pick::Series(slot) => vec![Paint::Series(slot)],
+        Pick::Background | Pick::Accent | Pick::Glow => {
+            let value = input_text(half, pick).and_then(|text| app_state::look::parse_colour(text).ok());
+            let mut roles: Vec<ColourRole> = Vec::new();
+            for input in [Pick::Background, Pick::Accent, Pick::Glow] {
+                let same = input == pick || value.is_some_and(|value| input_text(half, input).and_then(|text| app_state::look::parse_colour(text).ok()) == Some(value));
+                if same {
+                    for role in mapped(input) {
+                        if !roles.contains(role) {
+                            roles.push(*role);
+                        }
+                    }
+                }
+            }
+            if let Some(value) = value {
+                for role in ColourRole::ALL {
+                    if tokens.colour(role) == value && !roles.contains(&role) {
+                        roles.push(role);
+                    }
+                }
+            }
+            roles.into_iter().map(Paint::Role).collect()
+        }
+    }
 }
 
 fn with_colour(theme: &Theme, half: Half, pick: Pick, colour: Option<scene_style::Colour>) -> Theme {
@@ -162,96 +235,61 @@ fn ink_of(colour: scene_style::Colour) -> scene_marks::Color {
     colour.into()
 }
 
-fn same(a: scene_marks::Color, b: scene_marks::Color) -> bool {
-    (a.r(), a.g(), a.b()) == (b.r(), b.g(), b.b())
-}
-
-fn shape_colours(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
-    match shape {
-        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| shape_colours(shape, out)),
-        egui::Shape::Circle(circle) => out.extend([circle.fill, circle.stroke.color]),
-        egui::Shape::Ellipse(ellipse) => out.extend([ellipse.fill, ellipse.stroke.color]),
-        egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
-        egui::Shape::Path(path) => {
-            out.push(path.fill);
-            if let egui::epaint::ColorMode::Solid(colour) = path.stroke.color {
-                out.push(colour);
-            }
-        }
-        egui::Shape::Rect(rect) => out.extend([rect.fill, rect.stroke.color]),
-        egui::Shape::Text(text) => {
-            out.push(text.fallback_color);
-            out.extend(text.override_text_color);
-            out.extend(text.galley.job.sections.iter().map(|section| section.format.color));
-        }
-        egui::Shape::Mesh(mesh) => out.extend(mesh.vertices.first().map(|vertex| vertex.color)),
-        _ => {}
-    }
-}
-
-fn painted(ctx: &egui::Context, skip: &[egui::LayerId]) -> Vec<(Rect, Vec<scene_marks::Color>)> {
-    let mut layers = vec![egui::LayerId::background()];
-    layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
-    ctx.graphics(|graphics| {
-        let mut out = Vec::new();
-        for list in layers.iter().filter(|layer| !skip.contains(layer)).filter_map(|layer| graphics.get(*layer)) {
-            for clipped in list.all_entries() {
-                let rect = clipped.shape.visual_bounding_rect().intersect(clipped.clip_rect);
-                let mut colours = Vec::new();
-                shape_colours(&clipped.shape, &mut colours);
-                let colours: Vec<scene_marks::Color> = colours.into_iter().filter(|colour| colour.a() > 0).map(|colour| scene_marks::Color::rgba(colour.r(), colour.g(), colour.b(), colour.a())).collect();
-                if rect.is_positive() && !colours.is_empty() {
-                    out.push((rect, colours));
-                }
-            }
-        }
-        out
-    })
-}
-
-pub fn uses(inks: &[(Rect, Vec<scene_marks::Color>)], colour: scene_marks::Color, skip: &[Rect]) -> Vec<Rect> {
-    let mut found: Vec<Rect> = inks.iter().filter(|(rect, colours)| !skip.iter().any(|own| own.contains_rect(*rect)) && colours.iter().any(|held| same(*held, colour))).map(|(rect, _)| *rect).collect();
-    found.sort_by(|a, b| b.area().total_cmp(&a.area()));
-    let mut outer: Vec<Rect> = Vec::with_capacity(found.len());
-    for rect in found {
-        if !outer.iter().any(|kept| kept.expand(1.0).contains_rect(rect)) {
-            outer.push(rect);
-        }
-    }
-    outer
-}
-
-pub fn role_at(kit: &Kit, inks: &[(Rect, Vec<scene_marks::Color>)], at: Pos2, skip: &[Rect]) -> Option<(ColourRole, Rect)> {
-    let roles: Vec<(ColourRole, scene_marks::Color)> = ColourRole::ALL.into_iter().map(|role| (role, ink_of(kit.tokens.colour(role)))).collect();
-    inks.iter()
-        .rev()
-        .filter(|(rect, _)| rect.contains(at) && !skip.iter().any(|own| own.contains(at)))
-        .find_map(|(rect, colours)| colours.iter().find_map(|colour| roles.iter().find(|(_, ink)| same(*ink, *colour)).map(|(role, _)| (*role, *rect))))
-}
+pub use app_state::look::{hex_of, opacity_of, typed_hex, typed_opacity};
 
 fn swatch(m: &mut Menu<'_>, id: egui::Id, size: f32, colour: Option<scene_style::Colour>, label: &str) -> egui::Response {
     let c = m.kit.c;
-    let round = f32::midpoint(size, 0.0);
+    let radius = m.kit.tokens.radius.get(c.chip_radius);
     let (response, ()) = m.hit(id, Look::Bare, Sense::click(), build::fixed(size, size), |m, response| {
         let ring = if response.hovered() || response.has_focus() { c.focus_line } else { c.control_line };
         let edge = Style { size: build::sq(size, size), padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
-        let at = m.add(edge, Mark::Plate { fill: None, line: Some((ring, 1.0)), width: c.control_stroke, radius: round });
-        if let Some(colour) = colour {
-            m.inside(at, |m| m.add(build::grow(Style::default()), Mark::Swatch { colour: ink_of(colour), radius: round }));
-        }
+        let at = m.add(edge, Mark::Plate { fill: None, line: Some((ring, 1.0)), width: c.control_stroke, radius });
+        m.inside(at, |m| {
+            if colour.is_some_and(|colour| colour.alpha < 1.0) {
+                let inset = c.control_stroke;
+                let half = f32::midpoint(size - inset - inset - c.control_stroke - c.control_stroke, 0.0);
+                for (x, y) in [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)] {
+                    let role = if (x > 0.0) == (y > 0.0) { c.button_band } else { c.divider_line };
+                    m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(inset + x), right: auto(), top: length(inset + y), bottom: auto() }, size: build::sq(half, half), ..Default::default() }, Mark::Fill { role, radius: 0.0, opacity: 1.0 });
+                }
+            }
+            if let Some(colour) = colour {
+                m.add(build::grow(Style::default()), Mark::Swatch { colour: ink_of(colour), radius });
+            }
+        });
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response
 }
 
-fn hex_field(m: &mut Menu<'_>, id: egui::Id, label: &str, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
-    let shown = colour.map(app_state::look::colour_text).unwrap_or_default();
+fn drafted_field(m: &mut Menu<'_>, id: egui::Id, label: &str, shown: &str, width: f32) -> Option<String> {
     let ctx = m.ctx();
-    let mut draft = crate::popovers::drafted(&ctx, id, shown.clone());
-    let width = m.kit.c.builder_hex_width;
-    let response = m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, ..build::row(0.0) }, |m| m.field(id, &mut draft, label, "", None));
+    let mut draft = crate::popovers::drafted(&ctx, id, shown.to_owned());
+    let response = m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.field(id, &mut draft, label, "", None));
     crate::popovers::keep(&ctx, id, &draft);
-    (response.lost_focus() && draft.trim() != shown).then(|| app_state::look::parse_colour(&draft).ok()).flatten()
+    (response.lost_focus() && draft.trim() != shown).then_some(draft)
+}
+
+fn colour_fields(m: &mut Menu<'_>, id: egui::Id, label: &str, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+    let c = m.kit.c;
+    let Some(base) = colour else {
+        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), "", c.builder_hex_width).and_then(|text| typed_hex(&text, 1.0));
+    };
+    if base.alpha >= 1.0 {
+        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), c.builder_hex_width).and_then(|text| typed_hex(&text, 1.0));
+    }
+    let gap = m.kit.space(SpaceRole::Xs);
+    let opacity_width = c.builder_alpha_hex_width - c.builder_hex_width;
+    let mut chosen = None;
+    m.row(gap, |m| {
+        if let Some(text) = drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), c.builder_hex_width - gap) {
+            chosen = typed_hex(&text, base.alpha);
+        }
+        if let Some(text) = drafted_field(m, id.with("opacity"), &format!("{label} {OPACITY}"), &opacity_of(base), opacity_width) {
+            chosen = chosen.or_else(|| typed_opacity(&text, base));
+        }
+    });
+    chosen
 }
 
 fn knob(m: &mut Menu<'_>, left: f32, top: f32) {
@@ -290,72 +328,55 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
     changed
 }
 
-fn beside(ctx: &egui::Context, kit: &Kit, panel: Rect, row: Rect) -> kit_ui::AnchorRect {
-    let c = &kit.c;
-    let width = c.builder_picker_width;
-    let gap = c.popover_gap;
-    let screen = ctx.content_rect();
-    let left = if panel.left() - gap - width >= screen.left() + c.popover_edge { panel.left() - gap - width } else { panel.right() + gap };
-    kit_ui::AnchorRect::of(Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(left + width, row.top())))
+fn picker_id(pick: Pick) -> egui::Id {
+    egui::Id::new(("theme editor picker", pick))
 }
 
-fn picker(ctx: &egui::Context, kit: &Kit, pick: Pick, anchor: kit_ui::AnchorRect, colour: Option<scene_style::Colour>) -> (Option<scene_style::Colour>, Option<Rect>) {
+fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+    let c = m.kit.c;
     let id = picker_id(pick);
-    if !kit_ui::popover_is_open(ctx, id) {
-        return (None, None);
-    }
+    let ctx = m.ctx();
     let base = colour.unwrap_or(scene_style::Colour::opaque(Srgb8::new(0, 0, 0)));
     let hsv_key = id.with("hsv");
     let mut hsv = ctx.data(|data| data.get_temp::<(Srgb8, Hsv)>(hsv_key)).filter(|(held, _)| *held == base.srgb).map_or_else(|| Hsv::of(base.srgb), |(_, hsv)| hsv);
     let mut chosen = None;
-    let label = pick.label();
-    let config = kit_ui::PopoverConfig::new(id, anchor, &label).align(kit_ui::PopoverAlign::Start).width(kit.c.builder_picker_width).opener(kit_ui::popover_opener(ctx, id));
-    let out = crate::menu::popover(ctx, kit, config, |m| {
-        let c = m.kit.c;
-        let gap = m.kit.space(SpaceRole::Sm);
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(gap) }, |m| {
-            m.row(gap, |m| {
-                m.boxed(build::grow(build::column(0.0)), |m| {
-                    m.label(&label, TypeRole::BodyStrong, c.overlay_ink, false);
-                    m.label(CHOOSE_A_COLOUR, TypeRole::Label, c.quiet_ink, false);
-                });
-                swatch(m, id.with("swatch"), c.builder_series_swatch_size, Some(base), &label);
+    let gap = c.builder_picker_gap;
+    m.boxed(Style { padding: taffy::Rect { left: length(m.kit.space(SpaceRole::Xs)), right: length(m.kit.space(SpaceRole::Xs)), top: length(gap), bottom: length(gap) }, ..build::column(gap) }, |m| {
+        let moved = plane(m, id.with("plane"), &mut hsv, false) | plane(m, id.with("hue"), &mut hsv, true);
+        if moved {
+            chosen = Some(scene_style::Colour::new(hsv.srgb(), base.alpha));
+        }
+        m.row(gap, |m| {
+            m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
+                m.text(HEX, c.group_font, c.quiet_ink);
+                let hex_id = id.with("hex");
+                let shown = hex_of(base);
+                let mut draft = crate::popovers::drafted(&ctx, hex_id, shown.clone());
+                let response = m.field(hex_id, &mut draft, HEX, "", None);
+                crate::popovers::keep(&ctx, hex_id, &draft);
+                if response.lost_focus() && draft.trim() != shown {
+                    chosen = typed_hex(&draft, base.alpha);
+                }
             });
-            let moved = plane(m, id.with("plane"), &mut hsv, false) | plane(m, id.with("hue"), &mut hsv, true);
-            if moved {
-                chosen = Some(scene_style::Colour::new(hsv.srgb(), base.alpha));
-            }
-            m.row(gap, |m| {
-                m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
-                    m.text(HEX, c.group_font, c.quiet_ink);
-                    if let Some(typed) = hex_field(m, id.with("hex"), HEX, Some(base)) {
-                        chosen = Some(typed);
+            m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
+                m.text(RGB, c.group_font, c.quiet_ink);
+                let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
+                let rgb_id = id.with("rgb");
+                let mut draft = crate::popovers::drafted(&ctx, rgb_id, shown.clone());
+                let response = m.field(rgb_id, &mut draft, RGB, "", None);
+                crate::popovers::keep(&ctx, rgb_id, &draft);
+                if response.lost_focus() && draft != shown {
+                    let parts: Vec<Option<u8>> = draft.split(',').map(|part| part.trim().parse::<u8>().ok()).collect();
+                    if let [Some(r), Some(g), Some(b)] = parts[..] {
+                        chosen = Some(scene_style::Colour::new(Srgb8::new(r, g, b), base.alpha));
                     }
-                });
-                m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
-                    m.text(RGB, c.group_font, c.quiet_ink);
-                    let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
-                    let rgb_id = id.with("rgb");
-                    let ctx = m.ctx();
-                    let mut draft = crate::popovers::drafted(&ctx, rgb_id, shown.clone());
-                    let response = m.field(rgb_id, &mut draft, RGB, "", None);
-                    crate::popovers::keep(&ctx, rgb_id, &draft);
-                    if response.lost_focus() && draft != shown {
-                        let parts: Vec<Option<u8>> = draft.split(',').map(|part| part.trim().parse::<u8>().ok()).collect();
-                        if let [Some(r), Some(g), Some(b)] = parts[..] {
-                            chosen = Some(scene_style::Colour::new(Srgb8::new(r, g, b), base.alpha));
-                        }
-                    }
-                });
+                }
             });
         });
     });
-    if out.closed {
-        kit_ui::popover_close(ctx, id, true);
-    }
     let next = chosen.map_or(base.srgb, |colour| colour.srgb);
     ctx.data_mut(|data| data.insert_temp(hsv_key, (next, hsv)));
-    (chosen, Some(out.rect))
+    chosen
 }
 
 struct Field<'a> {
@@ -365,12 +386,7 @@ struct Field<'a> {
     usage: &'a str,
 }
 
-struct Place {
-    panel: Rect,
-    picker: Option<Rect>,
-}
-
-fn colour_row(m: &mut Menu<'_>, state: &mut State, place: &mut Place, field: &Field<'_>, (theme, half): (&Theme, Half), acts: &mut Vec<Act>) {
+fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, half): (&Theme, Half), acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let values = half_of(theme, half);
     let colour = current(&m.kit, values, field.pick);
@@ -379,42 +395,67 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, place: &mut Place, field: &Fi
     let kind = if selected { Mark::Plate { fill: Some((c.row_selected_band, 1.0)), line: Some((c.focus_line, 1.0)), width: c.control_stroke, radius } } else { Mark::Box };
     let gap = m.kit.space(SpaceRole::Sm);
     let key = egui::Id::new(("theme editor row", field.pick));
-    let at = m.keyed(key, Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(m.kit.space(SpaceRole::Xs), 0.0), ..build::row(gap) }, kind);
-    let row = m.prev_rect(key).unwrap_or(Rect::NOTHING);
-    m.inside(at, |m| {
-        let label = field.pick.label();
+    let label = field.pick.label();
+    let mut select = false;
+    let mut toggle_picker = false;
+    let holder = m.add(build::column(0.0), kind);
+    let (row, ()) = m.inside(holder, |m| m.hit(key, Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(m.kit.space(SpaceRole::Xs), 0.0), ..build::row(gap) }, |m, _| {
         let (name, ()) = m.hit(key.with("name"), Look::Bare, Sense::click(), build::grow(build::row(0.0)), |m, _| {
             m.label(&label, TypeRole::Body, if selected { c.overlay_ink } else { c.quiet_ink }, false);
         });
-        name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str()));
+        name.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str());
+            info.selected = Some(selected);
+            info
+        });
         let name = if field.usage.is_empty() { name } else { kit_ui::on_hover_tooltip(name, &m.kit, field.usage, true) };
-        if name.clicked() {
-            state.selected = if selected { None } else { Some(field.pick) };
-        }
+        select |= name.clicked();
         if let Some((badge, ink)) = &field.badge {
             m.text(badge, TypeRole::Data, *ink);
         }
-        if field.resettable && input_text(values, field.pick).is_some() {
-            let reset = m.ghost(key.with("reset"), Icon::Undo, &format!("{BACK_TO_DERIVED}: {label}"), false, c.popover_action_size, c.popover_small_icon_size);
-            if reset.clicked() {
+        let edited = field.resettable && input_text(values, field.pick).is_some();
+        if edited {
+            let dot = c.calendar_dot_size;
+            m.add(build::centred(build::fixed(dot, dot)), Mark::Shape { fill: Some(c.guide_line), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+            if m.ghost(key.with("reset"), Icon::Undo, &format!("{BACK_TO_DERIVED}: {label}"), false, c.popover_action_size, c.popover_small_icon_size).clicked() {
                 edit(acts, with_colour(theme, half, field.pick, None));
             }
         }
         let opened = swatch(m, key.with("swatch"), c.builder_swatch_size, colour, &format!("{CHOOSE_A_COLOUR}: {label}"));
-        let ctx = m.ctx();
-        if opened.clicked() {
-            state.selected = Some(field.pick);
-            kit_ui::popover_toggle(&ctx, picker_id(field.pick), Some(opened.id));
-        }
-        let (chosen, shown) = picker(&ctx, &m.kit, field.pick, beside(&ctx, &m.kit, place.panel, row), colour);
-        if let Some(chosen) = chosen {
-            edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
-        }
-        place.picker = place.picker.or(shown);
-        if let Some(typed) = hex_field(m, egui::Id::new(("theme editor hex", field.pick, half)), &format!("{label} {HEX}"), colour) {
+        toggle_picker |= opened.clicked();
+        let hex_id = egui::Id::new(("theme editor hex", field.pick, half));
+        if let Some(typed) = colour_fields(m, hex_id, &label, colour) {
             edit(acts, with_colour(theme, half, field.pick, Some(typed)));
         }
-    });
+        if m.ctx().memory(|memory| memory.focused().is_some_and(|focused| focused == hex_id.with("hex") || focused == hex_id.with("opacity"))) && !selected {
+            state.selected = Some(field.pick);
+        }
+    }));
+    select |= row.clicked();
+    if toggle_picker {
+        state.selected = Some(field.pick);
+        state.picker = if state.picker == Some(field.pick) { None } else { Some(field.pick) };
+    } else if select {
+        state.selected = if selected { None } else { Some(field.pick) };
+        if !selected && state.picker.is_some_and(|open| open != field.pick) {
+            state.picker = None;
+        }
+    }
+    let ctx = m.ctx();
+    let open = state.picker == Some(field.pick);
+    let (changed, before) = since(&ctx, picker_id(field.pick).with("since"), &open);
+    let progress = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
+    let shown = if open { progress } else { 1.0 - progress };
+    if shown <= 0.0 {
+        return;
+    }
+    let clip = picker_id(field.pick).with("clip");
+    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + c.field_height + c.button_small_height, |(_, content, _)| content);
+    let mut chosen = None;
+    m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
+    if let Some(chosen) = chosen {
+        edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
+    }
 }
 
 fn hairline(m: &mut Menu<'_>) {
@@ -425,45 +466,43 @@ fn hairline(m: &mut Menu<'_>) {
 fn heading(m: &mut Menu<'_>, title: &str, detail: Option<&str>, trailing: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     m.space(c.builder_section_gap);
-    hairline(m);
-    m.space(m.kit.space(SpaceRole::Sm));
     let gap = m.kit.space(SpaceRole::Sm);
     m.row(gap, |m| {
-        m.boxed(build::grow(build::column(0.0)), |m| {
-            m.label(title, TypeRole::BodyStrong, c.overlay_ink, false);
-            if let Some(detail) = detail {
-                m.label(detail, TypeRole::Label, c.quiet_ink, false);
-            }
-        });
+        m.text(title, TypeRole::BodyStrong, c.overlay_ink);
+        if let Some(detail) = detail {
+            m.text(detail, TypeRole::Label, c.quiet_ink);
+        }
+        m.filler();
         m.row(gap, trailing);
     });
     m.space(m.kit.space(SpaceRole::Xs));
 }
 
 fn labelled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
-    lined(m, label, FlexWrap::NoWrap, add);
-}
-
-fn wrapping(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
-    lined(m, label, FlexWrap::Wrap, add);
-}
-
-fn lined(m: &mut Menu<'_>, label: &str, wrap: FlexWrap, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Sm);
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, flex_wrap: wrap, gap: taffy::Size { width: length(gap), height: length(m.kit.space(SpaceRole::Xs)) }, ..build::row(gap) };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, ..build::row(gap) };
     m.boxed(style, |m| {
-        m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
+        m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
         m.filler();
         m.row(gap, add);
     });
 }
 
+fn above(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
+    let c = m.kit.c;
+    m.column(m.kit.space(SpaceRole::Xs), |m| {
+        m.label(label, TypeRole::Body, c.quiet_ink, false);
+        add(m);
+    });
+    m.space(m.kit.space(SpaceRole::Sm));
+}
+
 fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, readout: &str) -> Option<f32> {
     let c = m.kit.c;
     let mut moved = f64::from(value);
-    let response = m.slider(id, &mut moved, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width, label);
-    m.boxed(Style { min_size: taffy::Size { width: length(c.settings_readout_width), height: auto() }, justify_content: JustifyContent::FLEX_END, ..build::row(0.0) }, |m| m.text(readout, TypeRole::Data, c.quiet_ink));
+    let response = m.slider(id, &mut moved, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width - c.builder_pad_x, label);
+    crate::settings_page::readout(m, readout);
     response.changed().then_some(moved as f32)
 }
 
@@ -493,30 +532,46 @@ fn strip(m: &mut Menu<'_>, colours: &[scene_marks::Color]) {
     m.space(m.kit.space(SpaceRole::Xs));
 }
 
-fn colours(m: &mut Menu<'_>, state: &mut State, place: &mut Place, (theme, half, refused): (&Theme, Half, Option<&str>), acts: &mut Vec<Act>) {
+fn gate(m: &mut Menu<'_>, refused: Option<&str>) {
     let c = m.kit.c;
-    let mut advanced = state.advanced;
-    heading(m, COLOURS, (!advanced).then_some(TWO_COLOURS), |m| {
-        m.switch(egui::Id::new("theme editor advanced"), &mut advanced, ADVANCED);
-        m.text(ADVANCED, TypeRole::Body, c.quiet_ink);
+    let gap = m.kit.space(SpaceRole::Xs);
+    m.space(gap);
+    m.row(gap, |m| match refused {
+        Some(why) => {
+            m.icon(Icon::Alert, c.popover_small_icon_size, c.error_ink, false);
+            m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(why, TypeRole::Label, c.error_ink));
+        }
+        None => {
+            let (safe, ()) = m.hit(egui::Id::new("theme editor gate"), Look::Bare, Sense::hover(), build::row(gap), |m, _| {
+                m.icon(Icon::Check, c.popover_small_icon_size, c.positive_ink, false);
+                m.text(COLOUR_BLIND_SAFE_LABEL, TypeRole::Label, c.positive_ink);
+            });
+            let kit = m.kit.clone();
+            kit_ui::on_hover_tooltip(safe, &kit, COLOUR_BLIND_SAFE, true);
+        }
     });
-    state.advanced = advanced;
-    if let Some(why) = refused {
-        m.notice(kit_ui::Severity::Error, &format!("{CANT_DRAW}: {why}"), None);
-        m.space(m.kit.space(SpaceRole::Xs));
+}
+
+fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme, Half, Option<&str>), acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    m.space(m.kit.space(SpaceRole::Sm));
+    let modes = [SIMPLE, ADVANCED];
+    if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &modes, &[], Some(usize::from(state.advanced)), true) {
+        state.advanced = at == 1;
     }
-    let row = |m: &mut Menu<'_>, state: &mut State, place: &mut Place, pick: Pick, acts: &mut Vec<Act>, usage: &str| {
+    m.space(m.kit.space(SpaceRole::Sm));
+    let row = |m: &mut Menu<'_>, state: &mut State, pick: Pick, acts: &mut Vec<Act>, usage: &str| {
         let badge = match pick {
             Pick::Role(role) => contrast_badge(&m.kit, role),
             _ => None,
         };
         let resettable = matches!(pick, Pick::Role(_) | Pick::Series(_));
-        colour_row(m, state, place, &Field { pick, badge, resettable, usage }, (theme, half), acts);
+        colour_row(m, state, &Field { pick, badge, resettable, usage }, (theme, half), acts);
     };
     if !state.advanced {
-        row(m, state, place, Pick::Background, acts, ColourRole::SurfaceCanvas.usage());
-        row(m, state, place, Pick::Accent, acts, ColourRole::Accent.usage());
-        row(m, state, place, Pick::Glow, acts, ColourRole::BackdropGlowB.usage());
+        row(m, state, Pick::Background, acts, ColourRole::SurfaceCanvas.usage());
+        row(m, state, Pick::Accent, acts, ColourRole::Accent.usage());
+        row(m, state, Pick::Glow, acts, ColourRole::BackdropGlowB.usage());
         labelled(m, CONTRAST, |m| {
             let values = half_of(theme, half);
             let range = f32::from(*app_state::look::CONTRAST.start())..=f32::from(*app_state::look::CONTRAST.end());
@@ -528,13 +583,15 @@ fn colours(m: &mut Menu<'_>, state: &mut State, place: &mut Place, (theme, half,
                 edit(acts, next);
             }
         });
-        m.space(m.kit.space(SpaceRole::Xs));
+        m.space(m.kit.space(SpaceRole::Sm));
         m.text(DERIVED, c.group_font, c.quiet_ink);
+        m.space(m.kit.space(SpaceRole::Xs));
         let derived = [ColourRole::GlassPanelFlat, ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::HairlineStrong, ColourRole::Positive, ColourRole::Negative, ColourRole::Warning];
         let derived = derived.map(|role| ink_of(m.kit.tokens.colour(role)));
         strip(m, &derived);
         let series: Vec<scene_marks::Color> = (0..shown_series()).filter_map(|slot| m.kit.tokens.series.slot(slot)).map(ink_of).collect();
         strip(m, &series);
+        gate(m, refused);
         return;
     }
     let filter_id = egui::Id::new("theme editor filter");
@@ -553,44 +610,50 @@ fn colours(m: &mut Menu<'_>, state: &mut State, place: &mut Place, (theme, half,
             continue;
         }
         m.space(m.kit.space(SpaceRole::Sm));
-        m.text(group, c.group_font, c.quiet_ink);
+        m.row(m.kit.space(SpaceRole::Xs), |m| {
+            m.text(group, c.group_font, c.quiet_ink);
+            m.text(&roles.len().to_string(), TypeRole::Label, c.quiet_ink);
+        });
         for role in roles {
-            row(m, state, place, Pick::Role(role), acts, role.usage());
+            row(m, state, Pick::Role(role), acts, role.usage());
         }
     }
     if query.is_empty() || CHART_COLOURS.to_lowercase().contains(&query) {
         m.space(m.kit.space(SpaceRole::Sm));
-        m.text(CHART_COLOURS, c.group_font, c.quiet_ink);
         let total = m.kit.tokens.series.len();
         let shown = if state.more_series { total } else { shown_series().min(total) };
-        for slot in 0..shown {
-            row(m, state, place, Pick::Series(slot), acts, "");
-        }
         let rest = total.saturating_sub(shown_series());
-        let more = if state.more_series { FEWER_SERIES.to_owned() } else { format!("{rest} {MORE_SERIES}") };
-        if rest > 0 && m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..build::row(0.0) }, |m| m.button_as(egui::Id::new("theme editor more series"), Kind::Secondary, Size::Small, None, &more, true).clicked()) {
-            state.more_series = !state.more_series;
-        }
-        let series_refused = refused.filter(|why| why.contains("series"));
-        let gap = m.kit.space(SpaceRole::Xs);
-        m.row(gap, |m| match series_refused {
-            Some(why) => {
-                m.icon(Icon::Alert, c.popover_small_icon_size, c.error_ink, false);
-                m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(why, TypeRole::Label, c.error_ink));
-            }
-            None => {
-                m.icon(Icon::Check, c.popover_small_icon_size, c.positive_ink, false);
-                m.label(COLOUR_BLIND_SAFE, TypeRole::Label, c.quiet_ink, false);
+        let mut flip = false;
+        m.row(m.kit.space(SpaceRole::Xs), |m| {
+            m.text(CHART_COLOURS, c.group_font, c.quiet_ink);
+            m.text(&format!("{shown} Of {total}"), TypeRole::Label, c.quiet_ink);
+            m.filler();
+            if rest > 0 {
+                flip = m.button_as(egui::Id::new("theme editor more series"), Kind::Quiet, Size::Small, None, if state.more_series { FEWER_SERIES } else { MORE_SERIES }, true).clicked();
             }
         });
+        if flip {
+            state.more_series = !state.more_series;
+        }
+        for slot in 0..shown {
+            row(m, state, Pick::Series(slot), acts, "");
+        }
+    }
+    gate(m, refused);
+}
+
+fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
+    let labels: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
+    let selected = options.iter().position(|(value, _)| *value == current);
+    if let Some(at) = m.segments(egui::Id::new(("theme editor choice", id)), &labels, &[], selected, true)
+        && let Some((value, _)) = options.get(at)
+        && *value != current
+    {
+        set(*value);
     }
 }
 
-fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: &[(T, &str)], set: impl FnMut(T)) {
-    crate::settings_page::choice(m, egui::Id::new(("theme editor choice", id)), current, options, set);
-}
-
-fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
+fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
     let s = &theme.style;
     heading(m, STYLE, None, |_| {});
     let with = |edit: &dyn Fn(&mut Theme)| {
@@ -599,33 +662,33 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
         next
     };
     #[derive(Clone, Copy, PartialEq)]
-    enum Kindof {
+    enum Ground {
         Ambient,
         Solid,
         Image,
         Clear,
     }
     let backdrop = match s.backdrop {
-        Backdrop::Ambient => Kindof::Ambient,
-        Backdrop::Solid => Kindof::Solid,
-        Backdrop::Image(_) => Kindof::Image,
-        Backdrop::Clear => Kindof::Clear,
+        Backdrop::Ambient => Ground::Ambient,
+        Backdrop::Solid => Ground::Solid,
+        Backdrop::Image(_) => Ground::Image,
+        Backdrop::Clear => Ground::Clear,
     };
-    wrapping(m, BACKDROP, |m| {
-        let kinds = [Kindof::Ambient, Kindof::Solid, Kindof::Image, Kindof::Clear];
+    above(m, BACKDROP, |m| {
+        let kinds = [Ground::Ambient, Ground::Solid, Ground::Image, Ground::Clear];
         let tips = ["", "", "", CLEAR_NOT_YET];
-        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), false, &[kinds.len() - 1]);
+        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), true, &[kinds.len() - 1]);
         match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
-            Some(Kindof::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
-            Some(Kindof::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
-            Some(Kindof::Image) => acts.push(Act::PickImage),
-            Some(Kindof::Clear) | None => {}
+            Some(Ground::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
+            Some(Ground::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
+            Some(Ground::Image) => acts.push(Act::PickImage),
+            Some(Ground::Clear) | None => {}
         }
     });
-    wrapping(m, PATTERN, |m| {
+    above(m, PATTERN, |m| {
         choice(m, PATTERN, s.pattern, &[(Pattern::None, "None"), (Pattern::Grid, "Grid"), (Pattern::Grain, "Grain"), (Pattern::Contours, "Contours"), (Pattern::Scanlines, "Scan")], |pattern| edit(acts, with(&|t| t.style.pattern = pattern)));
     });
-    wrapping(m, PANELS, |m| {
+    above(m, PANELS, |m| {
         choice(m, PANELS, s.panels, &[(Panels::Glass, "Glass"), (Panels::Flat, "Flat"), (Panels::Outlined, "Outlined")], |panels| edit(acts, with(&|t| t.style.panels = panels)));
     });
     labelled(m, GLASS, |m| {
@@ -636,17 +699,29 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
             edit(acts, with(&|t| t.style.glass = value.round() as u8));
         }
     });
+    corners(m, state, theme, acts);
+    fonts(m, theme, installed, acts);
 }
 
 fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Act>) {
     let corners = theme.style.corners;
-    let mut advanced = state.corners_advanced;
-    let quiet = m.kit.c.quiet_ink;
+    let mut flip = false;
     heading(m, CORNERS, None, |m| {
-        m.switch(egui::Id::new("theme editor corners advanced"), &mut advanced, &format!("{CORNERS} {ADVANCED}"));
-        m.text(ADVANCED, TypeRole::Body, quiet);
+        let c = m.kit.c;
+        let (response, ()) = m.hit(egui::Id::new("theme editor each corner"), Look::Button(Kind::Quiet), Sense::click(), build::centred(Style { size: taffy::Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), ..build::row(c.edit_button_gap) }), |m, _| {
+            m.text(EACH_CORNER, c.button_font, c.quiet_ink);
+            m.icon(if state.each_corner { Icon::ChevronUp } else { Icon::ChevronDown }, c.popover_small_icon_size, c.quiet_ink, false);
+        });
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, EACH_CORNER);
+            info.selected = Some(state.each_corner);
+            info
+        });
+        flip = response.clicked();
     });
-    state.corners_advanced = advanced;
+    if flip {
+        state.each_corner = !state.each_corner;
+    }
     labelled(m, CORNERS, |m| {
         let range = f32::from(*app_state::look::CORNER_SCALE.start())..=f32::from(*app_state::look::CORNER_SCALE.end());
         if let Some(value) = slider(m, egui::Id::new("theme editor corners"), CORNERS, f32::from(corners.scale), range, &format!("{}%", corners.scale))
@@ -657,7 +732,7 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
             edit(acts, next);
         }
     });
-    if !state.corners_advanced {
+    if !state.each_corner {
         return;
     }
     let round_at = app_state::look::CORNER_MAX + 1;
@@ -685,30 +760,33 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
     }
 }
 
-fn families(installed: Option<&[scene_text::InstalledFamily]>) -> Vec<(String, String)> {
+fn families(installed: Option<&[scene_text::InstalledFamily]>) -> (Vec<(String, String)>, usize) {
     let mut names: Vec<String> = vec![app_state::look::BUNDLED_FONT.to_owned()];
     for face in scene_text::theme_faces() {
         if !names.iter().any(|name| name == face.family) {
             names.push(face.family.to_owned());
         }
     }
+    let bundled = names.len();
     for family in installed.unwrap_or_default() {
         if !names.contains(&family.name) {
             names.push(family.name.clone());
         }
     }
-    names.into_iter().map(|name| (name.clone(), name)).collect()
+    (names.into_iter().map(|name| (name.clone(), name)).collect(), bundled)
 }
 
 fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
     heading(m, FONTS, None, |_| {});
-    let options = families(installed);
+    let (options, bundled) = families(installed);
+    let rules = [bundled.saturating_sub(1)];
+    let marks = build::Marks { rules: if options.len() > bundled { &rules } else { &[] }, warn: &[], find: Some(FIND_FONT) };
     let width = m.kit.c.settings_select_width;
     for role in FontRole::ALL {
         labelled(m, role.label(), |m| {
             let now = theme.style.fonts.get(role);
             let current = if now.trim().is_empty() { app_state::look::BUNDLED_FONT.to_owned() } else { now.to_owned() };
-            if let Some(family) = m.select(egui::Id::new(("theme editor font", role)), role.label(), &current, &options, width) {
+            if let Some(family) = m.select_marked(egui::Id::new(("theme editor font", role)), role.label(), &current, &options, width, &marks) {
                 let mut next = theme.clone();
                 next.style.fonts = theme.style.fonts.with(role, &family);
                 edit(acts, next);
@@ -717,171 +795,371 @@ fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::Instal
     }
 }
 
-type Inks<'a> = &'a [(Rect, Vec<scene_marks::Color>)];
+fn tabs(m: &mut Menu<'_>, state: &mut State) {
+    let c = m.kit.c;
+    let ctx = m.ctx();
+    let gap = m.kit.space(SpaceRole::Md);
+    let row_key = egui::Id::new("theme editor tabs");
+    let tab_key = |tab: Tab| row_key.with(("tab", tab == Tab::Style));
+    let held = m.keyed(row_key, Style { size: taffy::Size { width: auto(), height: length(c.builder_tab_height) }, ..build::row(gap) }, Mark::Box);
+    m.inside(held, |m| {
+        for (tab, label) in [(Tab::Colours, COLOURS), (Tab::Style, STYLE)] {
+            let current = state.tab == tab;
+            let (response, ()) = m.hit(tab_key(tab), Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_tab_height) }, ..build::centred(build::row(0.0)) }, |m, _| {
+                m.text(label, if current { TypeRole::BodyStrong } else { TypeRole::Body }, if current { c.overlay_ink } else { c.quiet_ink });
+            });
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
+                info.selected = Some(current);
+                info
+            });
+            if response.clicked() {
+                state.tab = tab;
+            }
+        }
+        let place = |tab: Tab| match (m.prev_rect(row_key), m.prev_rect(tab_key(tab))) {
+            (Some(row), Some(at)) => Some((at.left() - row.left(), at.width())),
+            _ => None,
+        };
+        let (switched, before) = since(&ctx, row_key.with("since"), &state.tab);
+        let to = place(state.tab);
+        let from = before.and_then(place).or(to);
+        if let (Some((x1, w1)), Some((x0, w0))) = (to, from) {
+            let t = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, switched) } else { 1.0 };
+            let (x, w) = (x0 + (x1 - x0) * t, w0 + (w1 - w0) * t);
+            let stroke = c.builder_tab_stroke;
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(c.builder_tab_height - stroke), bottom: auto() }, size: taffy::Size { width: length(w), height: length(stroke) }, ..Default::default() }, Mark::Fill { role: c.overlay_ink, radius: 0.0, opacity: 1.0 });
+        }
+    });
+    hairline(m);
+}
 
-pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, (refused, installed, inks): (&DraftRefused, Option<&[scene_text::InstalledFamily]>, Inks<'_>), acts: &mut Vec<Act>) {
+fn header_button(m: &mut Menu<'_>, id: egui::Id, icon: Icon, label: &str, pressed: bool) -> egui::Response {
+    let c = m.kit.c;
+    let size = c.popover_action_size;
+    let (response, ()) = m.hit(id, Look::Nav { current: pressed }, Sense::click(), build::centred(build::fixed(size, size)), |m, response| {
+        m.icon(icon, c.popover_small_icon_size, if pressed || response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink }, false);
+    });
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
+        info.selected = Some(pressed);
+        info
+    });
+    let kit = m.kit.clone();
+    kit_ui::on_hover_tooltip(response, &kit, label, false)
+}
+
+fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, skip: &[Rect]) -> (Option<InspectAsk>, Option<(Use, String)>) {
+    let screen = ctx.content_rect();
+    let shield = egui::Area::new(id().with("inspect")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| ui.allocate_response(screen.size(), Sense::click()));
+    let now = ctx.input(|input| input.time);
+    let pointer = ctx.input(|input| input.pointer.hover_pos()).filter(|at| !skip.iter().any(|own| own.contains(*at)));
+    let found = seen.inspected.filter(|inspected| pointer == Some(inspected.at)).and_then(|inspected| inspected.found);
+    let mut ask = None;
+    if let Some(at) = pointer {
+        let moved = state.still.is_none_or(|(held, _)| held != at);
+        if moved {
+            state.still = Some((at, now));
+        }
+        let showing = seen.inspected.is_some_and(|inspected| inspected.found.is_some());
+        let delay = f64::from(scene_style::Motion { duration_ms: kit.c.inspect_hover_delay_ms, easing: kit.tokens.motion.hover.easing }.seconds());
+        let since = state.still.map_or(now, |(_, at)| at);
+        if showing || now - since >= delay {
+            ask = Some(InspectAsk { at, skip: skip.to_vec() });
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((delay - (now - since)).max(0.0)));
+        }
+    } else {
+        state.still = None;
+    }
+    if shield.inner.clicked() {
+        if let Some((role, _)) = found {
+            let simple = [Pick::Background, Pick::Accent, Pick::Glow].into_iter().find(|pick| !state.advanced && mapped(*pick).contains(&role));
+            match simple {
+                Some(pick) => state.selected = Some(pick),
+                None => {
+                    state.selected = Some(Pick::Role(role));
+                    state.advanced = true;
+                    state.filter.clear();
+                }
+            }
+            state.tab = Tab::Colours;
+        }
+        state.inspecting = false;
+        state.still = None;
+    }
+    (ask, found.map(|(role, shown)| (shown, role_label(role))))
+}
+
+pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &mut Vec<Act>) {
+    let pass = ctx.cumulative_pass_nr();
     let ThemeEditor::Editing { base, draft, half } = app.theme() else {
-        ctx.data_mut(|data| data.remove::<State>(state_id()));
+        if ctx.data(|data| data.get_temp::<State>(state_id())).is_some() {
+            crate::menu::host::ghost(ctx, kit, id());
+        }
+        ctx.data_mut(|data| {
+            data.remove::<State>(state_id());
+            data.insert_temp(asks_id(), (pass, Asks::default()));
+        });
         return;
     };
     let (theme, half) = (draft, *half);
     let c = kit.c;
     let mut state = ctx.data(|data| data.get_temp::<State>(state_id())).unwrap_or_default();
+    let now = ctx.input(|input| input.time);
+    let opened = *state.opened.get_or_insert(now);
     let screen = ctx.content_rect();
+    let top = screen.top() + c.bar_row_height + c.popover_gap;
     let width = if state.minimised { c.builder_minimised_width } else { state.size.map_or(c.builder_width, |size| size.x).max(c.builder_min_width) };
-    let height = if state.minimised { c.builder_header_height } else { state.size.map_or(screen.height() - c.builder_margin - c.builder_margin, |size| size.y).max(c.builder_min_height) };
-    let at = state.at.unwrap_or_else(|| Pos2::new(screen.right() - width - c.builder_margin, screen.top() + c.builder_margin));
+    let most = (screen.bottom() - top - c.builder_margin).max(c.builder_min_height);
+    let rise = (1.0 - eased(ctx, kit, kit.tokens.motion.overlay_in, opened)) * c.popover_in_offset;
+    let fade = eased(ctx, kit, kit.tokens.motion.overlay_in, opened);
+    let at = state.at.unwrap_or_else(|| Pos2::new(screen.right() - width - c.builder_margin, top));
     let at = Pos2::new(at.x.clamp(screen.left(), (screen.right() - width).max(screen.left())), at.y.clamp(screen.top(), (screen.bottom() - c.builder_header_height).max(screen.top())));
-    let id = egui::Id::new("theme editor");
     let title = if base.is_some() { EDIT_THEME } else { CREATE_THEME };
-    let panel_rect = Rect::from_min_size(at, Vec2::new(width, height));
-    let skip = [panel_rect, state.picker.unwrap_or(Rect::NOTHING)];
     let refusal = match half {
-        Half::Dark => refused.dark.as_deref(),
-        Half::Light => refused.light.as_deref(),
+        Half::Dark => seen.refused.dark.as_deref(),
+        Half::Light => seen.refused.light.as_deref(),
     };
-    let mut drawn_here = inks.to_vec();
-    drawn_here.extend(painted(ctx, &[egui::LayerId::new(egui::Order::Foreground, id), egui::LayerId::new(egui::Order::Foreground, id.with("inspect"))]));
-    let inks = drawn_here.as_slice();
-    let mut outlines = Vec::new();
-    if state.inspecting {
-        let pointer = ctx.input(|input| input.pointer.hover_pos());
-        let hovered = pointer.and_then(|at| role_at(kit, inks, at, &skip));
-        let shield = egui::Area::new(id.with("inspect")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| ui.allocate_response(screen.size(), Sense::click()));
-        if let Some((role, rect)) = hovered {
-            outlines.push(rect);
-            if let Some(at) = pointer {
-                kit_ui::text_tooltip(ctx, kit, id.with("inspect tip"), &role_label(role), Rect::from_center_size(at, Vec2::ZERO), true);
-            }
-        }
-        if shield.inner.clicked() {
-            if let Some((role, _)) = hovered {
-                state.selected = Some(Pick::Role(role));
-                state.advanced = true;
-                state.filter.clear();
-            }
+    let laid = crate::menu::host::last_laid(ctx, id());
+    let shown_height = laid.as_ref().map_or(c.builder_header_height, |laid| laid.size.1);
+    let panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
+    let skip = vec![panel_rect.expand(c.popover_gap)];
+    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !ctx.memory(|memory| memory.focused().is_some_and(|focused| egui::text_edit::TextEditState::load(ctx, focused).is_some()));
+    let (inspect_ask, hover) = if state.inspecting {
+        if escape {
             state.inspecting = false;
+            state.selected = None;
+            state.still = None;
+            (None, None)
+        } else {
+            inspect(ctx, kit, &mut state, seen, &skip)
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            state.inspecting = false;
+    } else {
+        if escape && state.selected.is_some() {
+            state.selected = None;
+            state.picker = None;
         }
-    }
-    let mut count = None;
-    if let Some(pick) = state.selected
-        && let Some(colour) = drawn(kit, pick)
-    {
-        let rects = uses(inks, ink_of(colour), &skip);
-        count = Some(rects.len());
-        outlines.extend(rects);
-    }
-    crate::menu::host::outline(ctx, outlines);
-    let subtitle = match (state.selected, count) {
-        (Some(pick), Some(count)) => format!("{} · {count} {}", pick.label(), if count == 1 { "use" } else { "uses" }),
-        (Some(pick), None) => pick.label(),
-        _ => SELECT_A_COLOUR.to_owned(),
+        (None, None)
     };
-    let shape = crate::menu::Surface { id, label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(height), interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.modal_elevation) };
-    let scope = kit_ui::PopoverScope::opened(!state.opened, kit_ui::keyboard_led(ctx));
-    state.opened = true;
-    let mut place = Place { panel: panel_rect, picker: None };
+    let values = half_of(theme, half);
+    let usage = state.selected.map(|pick| UsageAsk { paints: paints(&kit.tokens, values, pick), skip: skip.clone() });
+    let visible = state.selected.is_some() && !state.inspecting;
+    let (changed, before) = since(ctx, id().with("spotlight"), &visible);
+    let motion = if visible { kit.tokens.motion.overlay_in } else { kit.tokens.motion.overlay_out };
+    let progress = if before.is_some() { eased(ctx, kit, motion, changed) } else { 1.0 };
+    let opacity = if visible { progress } else { 1.0 - progress };
+    if visible {
+        state.shown = seen.uses.to_vec();
+    } else if opacity <= 0.0 {
+        state.shown.clear();
+    }
+    crate::menu::host::spot(ctx, crate::spotlight::Overlay { cuts: state.shown.clone(), opacity, hover });
+    let count = state.selected.map(|pick| (pick, seen.uses.len()));
+    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.modal_elevation) };
+    let scope = kit_ui::PopoverScope::opened(opened >= now, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
-    crate::menu::surface(ctx, &floating, &shape, scope, 1.0, |_| at, |m| {
-        m.boxed(Style { size: taffy::Size { width: auto(), height: length(height) }, ..build::column(0.0) }, |m| {
+    let (min_changed, min_before) = since(ctx, id().with("minimised"), &state.minimised);
+    let folding = if min_before.is_some() { eased(ctx, kit, kit.tokens.motion.settle, min_changed) } else { 1.0 };
+    let full = state.size.map_or(state.full.max(c.builder_header_height), |size| size.y.max(c.builder_min_height)).min(most);
+    let height = match (state.minimised, folding < 1.0) {
+        (true, true) => Some(full + (c.builder_header_height - full) * folding),
+        (true, false) => Some(c.builder_header_height),
+        (false, true) => Some(c.builder_header_height + (full - c.builder_header_height) * folding),
+        (false, false) => state.size.map(|size| size.y.max(c.builder_min_height).min(most)),
+    };
+    let hosted = crate::menu::surface(ctx, &floating, &shape, scope, fade, |_| Pos2::new(at.x, at.y + rise), |m| {
+        let outer = Style { size: taffy::Size { width: auto(), height: height.map_or_else(auto, length) }, max_size: taffy::Size { width: auto(), height: length(most) }, ..build::column(0.0) };
+        m.boxed(outer, |m| {
             let gap = m.kit.space(SpaceRole::Sm);
             let head = Style { size: taffy::Size { width: auto(), height: length(c.builder_header_height) }, padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::row(gap) };
-            let (drag, ()) = m.hit(id.with("drag"), Look::Bare, Sense::drag(), head, |m, _| {
+            let mut buttons: Vec<Rect> = Vec::new();
+            let (drag, ()) = m.hit(id().with("drag"), Look::Bare, Sense::drag(), head, |m, _| {
                 m.text(title, TypeRole::BodyStrong, c.overlay_ink);
-                if state.minimised {
-                    m.filler();
+                if let (Some((pick, uses)), false) = (count, state.minimised) {
+                    m.label(&format!("{} · {}", pick.label(), uses_label(uses)), TypeRole::Label, c.quiet_ink, false);
                 } else {
-                    m.label(&subtitle, TypeRole::Label, c.quiet_ink, false);
-                    let kind = if state.inspecting { Kind::Primary } else { Kind::Quiet };
-                    if m.button_as(id.with("inspect button"), kind, Size::Small, Some(Icon::Target), INSPECT, true).clicked() {
+                    m.filler();
+                }
+                if !state.minimised {
+                    let inspect = header_button(m, id().with("inspect button"), Icon::Target, INSPECT, state.inspecting);
+                    buttons.push(inspect.rect);
+                    if inspect.clicked() {
                         state.inspecting = !state.inspecting;
+                        state.still = None;
                     }
                 }
                 let fold = if state.minimised { RESTORE } else { MINIMISE };
-                if m.ghost(id.with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, c.popover_action_size, c.popover_small_icon_size).clicked() {
+                let minimise = m.ghost(id().with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, c.popover_action_size, c.popover_small_icon_size);
+                buttons.push(minimise.rect);
+                if minimise.clicked() {
                     state.minimised = !state.minimised;
                 }
-                if m.ghost(id.with("close"), Icon::Close, CLOSE, false, c.popover_action_size, c.popover_small_icon_size).clicked() {
+                let close = m.ghost(id().with("close"), Icon::Close, CLOSE, false, c.popover_action_size, c.popover_small_icon_size);
+                buttons.push(close.rect);
+                if close.clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
                 }
             });
-            if drag.dragged() {
+            let spoken = match (count, state.minimised) {
+                (Some((pick, uses)), false) => format!("{title} · {} · {}", pick.label(), uses_label(uses)),
+                _ => title.to_owned(),
+            };
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, spoken.as_str()));
+            let on_button = drag.ctx.input(|input| input.pointer.press_origin()).is_some_and(|origin| buttons.iter().any(|rect| rect.contains(origin)));
+            if drag.dragged() && !on_button {
                 state.at = Some(at + drag.drag_delta());
             }
-            if state.minimised {
+            if state.minimised && folding >= 1.0 {
                 return;
             }
             hairline(m);
-            let body = (height - c.builder_header_height - c.builder_header_height - c.control_stroke - c.control_stroke).max(0.0);
-            m.scroll(id.with("body"), body, |m| {
-                let xs = m.kit.space(SpaceRole::Xs);
-                m.boxed(Style { padding: build::pad(c.builder_pad_x, c.builder_section_gap), ..build::column(xs) }, |m| {
-                    m.text(NAME, c.group_font, c.quiet_ink);
-                    let name_id = id.with("name");
-                    let ctx = m.ctx();
-                    let mut name = crate::popovers::drafted(&ctx, name_id, theme.name.clone());
-                    let response = m.field(name_id, &mut name, NAME, "", None);
-                    crate::popovers::keep(&ctx, name_id, &name);
-                    if response.lost_focus() && name != theme.name {
-                        let mut next = theme.clone();
-                        next.name = name;
-                        edit(acts, next);
-                    }
-                    labelled(m, APPEARANCE, |m| choice(m, APPEARANCE, half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked))))));
-                    colours(m, &mut state, &mut place, (theme, half, refusal), acts);
-                    style(m, theme, acts);
-                    corners(m, &mut state, theme, acts);
-                    fonts(m, theme, installed, acts);
+            let xs = m.kit.space(SpaceRole::Xs);
+            m.boxed(Style { padding: build::pad(c.builder_pad_x, m.kit.space(SpaceRole::Sm)), flex_shrink: 0.0, ..build::row(xs) }, |m| {
+                let name_id = id().with("name");
+                let ctx = m.ctx();
+                let mut name = crate::popovers::drafted(&ctx, name_id, theme.name.clone());
+                let response = m.field(name_id, &mut name, NAME, NAME, None);
+                crate::popovers::keep(&ctx, name_id, &name);
+                if response.lost_focus() && name != theme.name {
+                    let mut next = theme.clone();
+                    next.name = name;
+                    edit(acts, next);
+                }
+                crate::settings_page::choice(m, egui::Id::new(("theme editor choice", "half")), half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked)))));
+            });
+            m.boxed(Style { padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::column(0.0) }, |m| tabs(m, &mut state));
+            let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
+            m.scroll(id().with("body"), body_most, |m| {
+                m.boxed(Style { padding: taffy::Rect { left: length(c.builder_pad_x), right: length(c.builder_pad_x), top: length(0.0), bottom: length(c.builder_section_gap) }, ..build::column(xs) }, |m| match state.tab {
+                    Tab::Colours => colours(m, &mut state, (theme, half, refusal), acts),
+                    Tab::Style => style(m, &mut state, theme, seen.fonts, acts),
                 });
             });
             hairline(m);
             let foot = Style { size: taffy::Size { width: auto(), height: length(c.builder_header_height) }, padding: build::pad(c.builder_pad_x, 0.0), justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..build::row(c.button_gap) };
             m.boxed(foot, |m| {
-                if m.button_as(id.with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() {
+                if m.button_as(id().with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
                 }
                 let save = if base.is_some() { SAVE_CHANGES } else { CREATE_THEME };
-                if m.button_as(id.with("save"), Kind::Primary, Size::Small, None, save, true).clicked() {
+                if m.button_as(id().with("save"), Kind::Primary, Size::Small, None, save, true).clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
                 }
             });
             let grip = c.popover_action_size;
             let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: auto(), bottom: length(0.0) }, size: build::sq(grip, grip), ..Default::default() };
-            let (resize, ()) = m.hit(id.with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
+            let (resize, ()) = m.hit(id().with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
             if resize.hovered() || resize.dragged() {
                 resize.ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
             }
             if resize.dragged() {
-                state.size = Some(Vec2::new(width, height) + resize.drag_delta());
+                state.size = Some(Vec2::new(width, shown_height) + resize.drag_delta());
             }
         });
     });
-    state.picker = place.picker;
-    ctx.data_mut(|data| data.insert_temp(state_id(), state));
+    if !state.minimised && folding >= 1.0 {
+        state.full = hosted.rect.height();
+    }
+    let mut own = vec![hosted.rect];
+    own.extend(skip);
+    ctx.data_mut(|data| {
+        data.insert_temp(asks_id(), (pass, (usage, inspect_ask, own)));
+        data.insert_temp(state_id(), state);
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn tokens() -> scene_style::Tokens {
+        scene_style::Tokens::resolve(&scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::new(1.0).expect("a unit scale"))
+    }
+
     #[test]
-    fn uses_and_inspect_read_mark_drawn_surfaces_and_skip_the_builder_itself() {
-        let settings = app_state::settings::Settings::default();
-        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
-        let kit = Kit::new(&styled.tokens, &styled.styles, true);
-        let accent = ink_of(kit.tokens.colour(ColourRole::Accent));
-        let faint = accent.with_alpha(0.4);
-        let sidebar = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(200.0, 600.0));
-        let chip = Rect::from_min_max(Pos2::new(20.0, 40.0), Pos2::new(120.0, 64.0));
-        let own = Rect::from_min_max(Pos2::new(800.0, 20.0), Pos2::new(1100.0, 700.0));
-        let inside = Rect::from_min_max(Pos2::new(820.0, 60.0), Pos2::new(900.0, 80.0));
-        let inks = vec![(sidebar, vec![ink_of(kit.tokens.colour(ColourRole::GlassChromeFlat))]), (chip, vec![faint]), (inside, vec![accent])];
-        assert_eq!(uses(&inks, accent, &[own]), vec![chip], "a faded accent on the sidebar is a use; the builder's own swatch is not");
-        let (role, rect) = role_at(&kit, &inks, Pos2::new(50.0, 50.0), &[own]).expect("Inspect finds the topmost mark under the pointer");
-        assert!(same(ink_of(kit.tokens.colour(role)), accent) && rect == chip, "{role:?} {rect:?}");
-        assert_eq!(role_at(&kit, &inks, Pos2::new(850.0, 70.0), &[own]), None, "Inspect ignores the builder itself");
+    fn advanced_probes_the_selected_role_and_simple_every_role_holding_the_input_value() {
+        let theme = app_state::look::built_in_theme(app_state::look::reference());
+        let half = theme.half(Half::Dark);
+        let live = tokens();
+        assert_eq!(paints(&live, half, Pick::Role(ColourRole::AccentSoft)), vec![Paint::Role(ColourRole::AccentSoft)]);
+        assert_eq!(paints(&live, half, Pick::Series(3)), vec![Paint::Series(3)]);
+        let accent = paints(&live, half, Pick::Accent);
+        assert_eq!(accent.first(), Some(&Paint::Role(ColourRole::Accent)));
+        let shares = app_state::look::parse_colour(&half.glow).ok() == app_state::look::parse_colour(&half.accent).ok();
+        assert_eq!(accent.contains(&Paint::Role(ColourRole::BackdropGlowA)), shares, "Accent probes Glow's roles too when the two inputs hold one value");
+        let background = paints(&live, half, Pick::Background);
+        assert_eq!(background.first(), Some(&Paint::Role(ColourRole::SurfaceCanvas)));
+    }
+
+    #[test]
+    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+        let (mut app, _) = App::new(app_state::app::Start {
+            catalogue: crate::catalogue::build(),
+            pages: app_state::notice::Restored::Missing,
+            settings: app_state::notice::Restored::Read(app_state::settings::Settings::default()),
+            notes: app_state::notice::Restored::Missing,
+            updates_off: None,
+            content_ready: true,
+            launch: None,
+            session: app_state::settings::Folders::default(),
+            set_aside: app_state::settings::Folders::default(),
+            paths: app_state::settings::PathSyntax::Unix,
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+        });
+        let mut draft = app_state::look::built_in_theme(app_state::look::reference());
+        draft.id = "theme-1".to_owned();
+        assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: Half::Dark })).applied());
+        let refused = DraftRefused::default();
+        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
+            time += 0.05;
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                let seen = Seen { refused: &refused, fonts: None, uses: &[], inspected };
+                panel(ui.ctx(), &kit, &app, &seen, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().zip(node.bounds()).map(|(label, at)| (label.to_owned(), Pos2::new(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))).collect::<Vec<_>>()).unwrap_or_default()
+        };
+        frame(Vec::new(), None);
+        let nodes = frame(Vec::new(), None);
+        let button = nodes.iter().find(|(label, _)| label == INSPECT).map(|(_, at)| *at).expect("the Inspect button");
+        let click = |at: Pos2| [vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }], vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]];
+        for events in click(button) {
+            frame(events, None);
+        }
+        let over = Pos2::new(140.0, 110.0);
+        frame(vec![egui::Event::PointerMoved(over)], None);
+        assert!(asks(&ctx).1.is_none(), "nothing is asked before the hover delay");
+        frame(Vec::new(), None);
+        frame(Vec::new(), None);
+        frame(Vec::new(), None);
+        let ask = asks(&ctx).1.expect("after the delay the mark under the pointer is asked for");
+        assert_eq!(ask.at, over);
+        let found = Inspected { at: over, found: Some((ColourRole::FocusRing, mark)) };
+        frame(Vec::new(), Some(&found));
+        let overlay = crate::menu::host::spotted(&ctx);
+        assert_eq!(overlay.hover.as_ref().map(|(shown, label)| (shown.rect, label.as_str())), Some((mark.rect, "Focus Ring")), "the resolved mark is outlined and named");
+        for events in click(over) {
+            frame(events, Some(&found));
+        }
+        frame(Vec::new(), None);
+        assert_eq!(asks(&ctx).0.map(|ask| ask.paints), Some(vec![Paint::Role(ColourRole::FocusRing)]), "the click selects that role");
+        assert!(asks(&ctx).1.is_none() && crate::menu::host::spotted(&ctx).hover.is_none(), "and Inspect disarms");
+    }
+
+    #[test]
+    fn translucent_values_read_and_type_as_hex_plus_opacity() {
+        let wash = scene_style::Colour::new(Srgb8::new(0x3a, 0x55, 0xb8), 0.07);
+        assert_eq!((hex_of(wash), opacity_of(wash)), ("#3A55B8".to_owned(), "7%".to_owned()));
+        assert_eq!(typed_hex("#102030", 0.07), Some(scene_style::Colour::new(Srgb8::new(0x10, 0x20, 0x30), 0.07)), "typing a hex keeps the opacity");
+        assert_eq!(typed_opacity("40%", wash), Some(scene_style::Colour::new(wash.srgb, 0.4)));
+        assert_eq!(typed_opacity("150", wash), Some(scene_style::Colour::new(wash.srgb, 1.0)), "an opacity above 100% clamps");
+        assert_eq!((typed_opacity("most", wash), typed_hex("blue-ish", 1.0)), (None, None));
+        assert_eq!((uses_label(1), uses_label(9)), ("1 Use".to_owned(), "9 Uses".to_owned()));
     }
 }
