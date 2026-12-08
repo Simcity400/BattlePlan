@@ -31,6 +31,23 @@ impl PixelClip {
     pub fn intersect_target(self, target_size: [u32; 2]) -> Option<Self> {
         Self::full(target_size).and_then(|full| self.intersect(full))
     }
+
+    pub fn from_points(rect: scene_marks::Rect, scale: f32) -> Self {
+        let (x0, y0) = ((rect.x0 * scale).floor().max(0.0), (rect.y0 * scale).floor().max(0.0));
+        let (x1, y1) = ((rect.x1 * scale).ceil().max(x0), (rect.y1 * scale).ceil().max(y0));
+        Self { x: x0 as u32, y: y0 as u32, width: (x1 - x0) as u32, height: (y1 - y0) as u32 }
+    }
+
+    pub fn union(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+                let (x1, y1) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+                Some(Self { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
+            }
+            (one, None) | (None, one) => one,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +168,18 @@ pub trait PreparedPass {
         target_size: [u32; 2],
         clip: Option<PixelClip>,
     );
+}
+
+pub struct MapApart<'a>(pub &'a mut crate::map::MapView);
+
+impl PreparedPass for MapApart<'_> {
+    fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target_size: [u32; 2], _layout: &DrawLayout) -> Vec<wgpu::CommandBuffer> {
+        self.0.prepare_apart(encoder, target_size)
+    }
+
+    fn render(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, _target_size: [u32; 2], _clip: Option<PixelClip>) {
+        self.0.render_apart(encoder, target);
+    }
 }
 
 impl PreparedPass for crate::map::MapView {
@@ -415,7 +444,7 @@ pub fn draw_and_submit_readback(
 
 fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, colour: scene_style::Colour) {
     let channel = |value: u8| f64::from(value) / f64::from(u8::MAX);
-    let color = wgpu::Color { r: channel(colour.srgb.r), g: channel(colour.srgb.g), b: channel(colour.srgb.b), a: 1.0 };
+    let color = if colour.alpha <= 0.0 { wgpu::Color::TRANSPARENT } else { wgpu::Color { r: channel(colour.srgb.r), g: channel(colour.srgb.g), b: channel(colour.srgb.b), a: 1.0 } };
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("canvas"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
