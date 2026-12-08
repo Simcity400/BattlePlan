@@ -1498,7 +1498,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let right = body.x1 - inset;
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| (0..shown).any(|i| t.cell(i, c).int().is_some()));
     let ranked = spec.ranks && !withheld;
-    let rank_w = if ranked { st.rank_width + st.rank_cue_width + st.flag_gap } else { 0.0 };
+    let slots = &cx.styles.ranked_row;
+    let rank_w = if ranked { slots.rank_width + slots.rank_cue_width + slots.flag_gap } else { 0.0 };
     let media_w = match (media, spec.form) {
         (false, _) => 0.0,
         (true, Form::Net) => st.net_art_size,
@@ -1841,12 +1842,12 @@ fn place(
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(rank) = cell(t, i, cols.rank).int() {
                 let text = cx.shape(&rank.to_string(), st.rank_font, None);
-                r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+                r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
                 r.shows_as(Field::Rank, Shown::Exact);
             } else if spec.ranks && spec.unranked.is_some() {
                 if g.ranked {
                     let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
-                    r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+                    r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
                 }
                 r.shows_as(Field::Rank, Shown::Withheld);
             }
