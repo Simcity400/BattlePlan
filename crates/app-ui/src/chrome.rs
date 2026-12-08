@@ -701,12 +701,7 @@ impl Chrome {
                         kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
                     );
                 }
-                Some(_) => {
-                    crate::access::graft(ui, shown.access.as_ref(), &mut acts);
-                    if shown.loading {
-                        kit.busy(ui, ui.max_rect());
-                    }
-                }
+                Some(_) => crate::access::graft(ui, shown.access.as_ref(), &mut acts),
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
@@ -2666,6 +2661,18 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             }
             m.said(crate::map::POPOUT_TITLE, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Label);
             m.filler();
+            if let Some(parts) = &shown.loading {
+                let turn = if m.kit.reduced { 0.0 } else { widget_core::pose::seconds(m.kit.frame.spinner_turn_ms) };
+                let (chip, ()) = m.hit(egui::Id::new(("pop-out bar", "loading")), Look::Bare, egui::Sense::hover(), build::row(c.button_gap), |m, _| {
+                    m.add(build::fixed(c.bar_ring_size, c.bar_ring_size), crate::menu::Kind::Spinner { turn });
+                    m.text(crate::map::LOADING_MAP, c.bar_chip_font, c.quiet_ink);
+                });
+                chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, crate::map::LOADING_MAP));
+                if !parts.is_empty() {
+                    kit_ui::on_hover_tooltip(chip, &m.kit, parts, false);
+                }
+                m.space_x(c.button_gap);
+            }
             let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.ghost(egui::Id::new(("pop-out bar", key)), icon, label, false, c.button_small_height, c.menu_icon_size).clicked();
             if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));

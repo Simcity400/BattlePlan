@@ -228,7 +228,7 @@ impl MapView {
     }
 
     pub fn loading_parts(&self) -> Option<&[&'static str]> {
-        self.held.as_ref().filter(|held| held.shown.is_some()).and_then(|held| held.loading.as_deref())
+        self.held.as_ref().and_then(|held| held.loading.as_deref())
     }
 
     pub fn input(&mut self, event: egui::Event) {

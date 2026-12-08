@@ -3187,7 +3187,7 @@ impl Shell {
         let plate = crate::chrome::PopOutShown {
             app: &self.app,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
-            loading: crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut),
+            loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
             map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },
             flag,
