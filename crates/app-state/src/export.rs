@@ -73,6 +73,8 @@ pub struct Framed {
     pub viewport: Option<[u32; 2]>,
     #[serde(default)]
     pub drill: Option<Drill>,
+    #[serde(default)]
+    pub map: crate::map::ViewerOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -519,10 +519,9 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             }
             if map && video {
                 next(m);
-                let mut audio = config.audio;
-                if row(m, MAP_AUDIO, None, |m| m.switch(Id::new("export audio"), &mut audio, MAP_AUDIO)).changed() {
-                    edit(ExportConfig { audio, ..config });
-                }
+                let held = row(m, MAP_AUDIO, None, |m| m.switch_held(Id::new("export audio"), MAP_AUDIO));
+                m.ctx().accesskit_node_builder(held.id, |node| node.set_description(app_base::export_meta::NO_MAP_AUDIO));
+                crate::components::on_hover_tooltip(held, &m.kit, app_base::export_meta::NO_MAP_AUDIO, false);
             }
             if let Some(note) = pinned {
                 next(m);
