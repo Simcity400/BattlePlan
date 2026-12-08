@@ -62,6 +62,7 @@ unheld.workspace = true
 viewer = { path = "../viewer" }
 views.workspace = true
 wgpu = "30.0.1"
+widget-core.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true
 

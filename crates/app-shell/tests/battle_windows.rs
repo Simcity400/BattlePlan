@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use app_shell::details::battle::{self, Battles, Hit, SinkingResolution, Tab};
+use app_shell::details::battle::{self, Battles, Country, Hit, Section, Side, SinkingResolution};
+use app_shell::details::battle_pane;
+use app_state::settings::BattleView;
 use app_shell::details::{land_battle, naval_battle};
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Owner, Read, ReadKey, Reads, Shown};
 use app_state::layout::PlacementId;
@@ -188,7 +190,7 @@ impl Bench {
         let subject = battle::subject(&LAND_KEY.encode(), OccurrenceId { born: 100, id: 0 });
         self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, battle::LAND_TITLE, as_of)));
         let id = self.details.top().expect("opened").id;
-        let wanted = self.battles.follow(&self.details, &mut self.renderer);
+        let wanted = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
         let want = wanted.into_iter().find(|w| w.id == id).expect("link wanted");
         let mut read = |hour: i32, ask: Ask| {
             Ok(Page { hour, ask, total: 1, bounded: false, rows: vec![land_link_row()], gaps: Vec::new(), light: None, cost: Default::default() })
@@ -204,58 +206,128 @@ impl Bench {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let resolve = |slot: u32| match slot {
-            3 => Some("Northern Republic".to_owned()),
-            4 => Some("Southern Union".to_owned()),
+            3 => Some(Country { name: "Northern Republic".to_owned(), art: None }),
+            4 => Some(Country { name: "Southern Union".to_owned(), art: None }),
             _ => None,
         };
         self.battles
-            .sync_with_countries(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, self.ppp, 1, None, true, &resolve, 7)
+            .sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, true, &resolve, 7)
             .expect("sync battle windows");
+        for (id, rect) in self.battles.take_resizes() {
+            self.details.step(DetailsEvent::Resize { id, rect });
+        }
+    }
+
+    fn nodes(&self, id: DetailId) -> Vec<app_shell::access::Node> {
+        self.battles.access(&self.details, 1.0).into_iter().find(|window| window.id == id).expect("window announced").nodes
     }
 }
 
+struct NoArt;
+
+impl widget_core::art::ArtAtlas for NoArt {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        None
+    }
+}
+
+fn nothing_of_ours_over_the_game(bench: &Bench, id: DetailId) {
+    let held = bench.battles.get(id).expect("window");
+    let arranged = held.arranged.expect("laid out");
+    let game = arranged.game;
+    let window = bench.details.window(id).expect("window").rect;
+    let over = |rect: Rect| rect.x1 > game.x0 && rect.x0 < game.x1 && rect.y1 > game.y0 && rect.y0 < game.y1;
+    for node in bench.nodes(id) {
+        if node.key != battle::key(Hit::Game) {
+            assert!(!over(node.bounds), "{} sits on the game's window: {:?} over {game:?}", node.name, node.bounds);
+        }
+    }
+    let inside = [window.x + (game.x0 + game.x1) / 2.0, window.y + (game.y0 + game.y1) / 2.0];
+    assert_eq!(bench.battles.at(&bench.details, inside).map(|(_, _, hit)| hit), Some(Hit::Game), "the game's window takes its own pointer");
+}
+}
+
 #[test]
-fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_campaign() {
+fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_once_the_game_wrote_it() {
     app_shell::install();
     let mut bench = Bench::new();
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
     bench.sync();
-    assert!(bench.battles.borrow_map(), "a battle window on its Battle tab draws from the page map");
+    bench.sync();
+    assert!(!bench.battles.borrow_map(), "the Details side never borrows the campaign map");
 
-    let access = bench.battles.access(&bench.details, 1.0);
-    let nodes = &access[0].nodes;
-    assert!(nodes.iter().any(|n| n.name == "River Crossing"), "header adopts recorded place name");
+    let nodes = bench.nodes(id);
+    let title = nodes.iter().find(|n| n.name == "River Crossing").expect("header names the recorded place");
+    assert!(title.value.as_deref().is_some_and(|v| v.contains("Forest")), "land summary carries the terrain: {:?}", title.value);
     assert!(nodes.iter().any(|n| n.role == egui::accesskit::Role::Tab && n.name == battle::DETAILS_TAB));
-    let atk = nodes.iter().find(|n| n.name == land_battle::ATTACKER_ROLE).expect("attacker side card");
-    assert!(atk.value.as_deref().is_some_and(|v| v.contains("Northern Republic") && v.contains("48,000")));
+    assert!(nodes.iter().any(|n| n.role == egui::accesskit::Role::Tab && n.name == battle::MAP_TAB));
+    assert!(!nodes.iter().any(|n| n.name == battle::ATTACKER_WON || n.name == battle::DEFENDER_WON), "an ongoing hour shows no result");
+    let attacker = nodes.iter().find(|n| n.name == battle_pane::ATTACKER).expect("attacker names");
+    assert!(attacker.value.as_deref().is_some_and(|v| v.contains("Northern Republic")));
+    nothing_of_ours_over_the_game(&bench, id);
 
-    bench.battles.get_mut(id).unwrap().press(Hit::Tab(Tab::Details));
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(105.0);
     bench.sync();
-
-    let access = bench.battles.access(&bench.details, 1.0);
-    let nodes = &access[0].nodes;
-    let atk = nodes.iter().find(|n| n.name == land_battle::ATTACKER_ROLE).unwrap();
-    assert!(atk.value.as_deref().is_some_and(|v| !v.contains(LOSSES_SO_FAR) && !v.contains('≥')), "mid-battle losses are a plain number");
-    assert!(nodes.iter().any(|n| n.name == land_battle::TERRAIN_LABEL && n.value.as_deref() == Some("Forest")));
-    assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Under way at this hour")));
-    assert!(!nodes.iter().any(|n| n.role == egui::accesskit::Role::Label && n.name.contains(&widget_core::date::format_date_time(105))), "the window states its hour once, on its own transport");
-
-    bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(113.0);
-    bench.sync();
-    let access = bench.battles.access(&bench.details, 1.0);
-    let atk_gap = access[0].nodes.iter().find(|n| n.name == land_battle::ATTACKER_ROLE).unwrap();
-    assert!(atk_gap.value.as_deref().is_some_and(|v| v.contains(&format!("Casualties: {DASH}"))));
+    let nodes = bench.nodes(id);
+    let casualties = nodes.iter().find(|n| n.name == battle_pane::CASUALTIES && n.role == egui::accesskit::Role::Row).expect("hero row");
+    assert_eq!(casualties.value.as_deref(), Some("Attacker 1,200, Defender 2,400"));
+    let men = nodes.iter().find(|n| n.name == battle_pane::MEN).expect("men row");
+    assert_eq!(men.value.as_deref(), Some("Attacker 48,000, Defender 36,000"));
+    let joined = nodes.iter().find(|n| n.name == battle_pane::DIVISIONS_JOINED).expect("divisions joined row");
+    assert_eq!(joined.value.as_deref(), Some(&*format!("Attacker {DASH}, Defender {DASH}")), "before the hours are read, joined is not recorded, never zero");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(131.0);
     bench.sync();
-    let access = bench.battles.access(&bench.details, 1.0);
-    let nodes = &access[0].nodes;
-    assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Attacker won")));
-    assert!(nodes.iter().any(|n| n.name == "Rifle Mk I (2 designs)"), "same-name equipment designs merge cleanly");
-    assert!(bench.battles.lend(&bench.details).is_none(), "Details tab never borrows the map");
-    assert!(!bench.battles.borrow_map(), "so with every window on its Details tab the page map can be released");
+    let nodes = bench.nodes(id);
+    let chip = nodes.iter().find(|n| n.name == battle::ATTACKER_WON).expect("the result chip appears when the battle ends");
+    assert!(chip.value.is_some(), "the chip names the end hour");
+    assert!(nodes.iter().any(|n| n.name == battle_pane::ATTACKER && n.value.as_deref().is_some_and(|v| v.ends_with(battle_pane::WON))), "the winner's column says Won");
+
+    bench.battles.get_mut(id).unwrap().press(Hit::Side(Side::Map));
+    bench.sync();
+    assert!(bench.battles.borrow_map() && bench.battles.lend(&bench.details).is_some(), "the Map side borrows the campaign map for the pane");
+    assert_eq!(bench.battles.lend(&bench.details).unwrap().body, bench.battles.get(id).unwrap().pane().unwrap(), "the map fills the pane, never the game's window");
+
+    let wide = bench.details.window(id).unwrap().rect;
+    bench.battles.get_mut(id).unwrap().press(Hit::Panel);
+    bench.sync();
+    bench.sync();
+    let narrow = bench.details.window(id).unwrap().rect;
+    assert!(bench.battles.get(id).unwrap().pane().is_none() && narrow.w < wide.w, "the panel button hides the pane and the window narrows");
+    let game = bench.battles.get(id).unwrap().arranged.unwrap().game;
+    assert!((narrow.x + (game.x0 + game.x1) / 2.0 - (wide.x + game.width() / 2.0)).abs() < 1.0, "the window stays centred on the battle");
+    assert!(!bench.battles.borrow_map(), "a collapsed pane holds no map");
+    let saved = bench.battles.get(id).unwrap().saved(&BattleView::default());
+    assert!(saved.collapsed && saved.land == app_state::settings::BattleSide::Map, "the side and the collapse are saved");
+}
+
+#[test]
+fn sections_fold_and_toggle_and_reopen_as_they_were_left() {
+    app_shell::install();
+    let mut bench = Bench::new();
+    let id = bench.open_land(200);
+    bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
+    bench.sync();
+    let held = bench.battles.get_mut(id).unwrap();
+    assert!(held.is_open(Section::Course) && !held.is_open(Section::Equipment));
+    held.press(Hit::Fold(Section::Equipment));
+    held.press(Hit::Segment(Section::Course, 4));
+    held.clock.as_mut().unwrap().seek(131.0);
+    let saved = held.saved(&BattleView::default());
+    assert_eq!(saved.folds.get("land.Equipment"), Some(&true));
+    assert_eq!(saved.choices.get("land.Course"), Some(&4));
+    bench.sync();
+    bench.sync();
+    let nodes = bench.nodes(id);
+    assert!(nodes.iter().any(|n| n.role == egui::accesskit::Role::Tab && n.name == battle_pane::PROGRESS && n.value.as_deref() == Some("selected")));
+    assert!(nodes.iter().any(|n| n.name == "Rifle Mk I"), "an open Equipment Lost lists its designs");
+    let subject = battle::subject(&LAND_KEY.encode(), OccurrenceId { born: 100, id: 1 });
+    bench.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, battle::LAND_TITLE, 201)));
+    let again = bench.details.top().unwrap().id;
+    let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &saved);
+    let reopened = bench.battles.get(again).unwrap();
+    assert!(reopened.is_open(Section::Equipment) && reopened.chosen(Section::Course) == 4, "a new window opens with the saved folds and choices");
 }
 
 #[test]
@@ -264,14 +336,14 @@ fn land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_c
     let mut bench = Bench::new();
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Err("disk read interrupted".into()));
-    bench.battles.get_mut(id).unwrap().press(Hit::Tab(Tab::Details));
+    bench.sync();
     bench.sync();
 
     let access = bench.battles.access(&bench.details, 1.0);
     let retry = access[0]
         .nodes
         .iter()
-        .find(|n| n.role == egui::accesskit::Role::Button && n.name == land_battle::TRY_AGAIN)
+        .find(|n| n.role == egui::accesskit::Role::Button && n.name == battle_pane::TRY_AGAIN)
         .expect("retry button is announced");
     assert_eq!(bench.battles.hit_of(id, retry.key), Some(Hit::Retry));
     let win = bench.details.window(id).unwrap().rect;
@@ -402,43 +474,44 @@ fn sample_sinking(combat_ref: Option<u64>) -> SinkingSummary {
 }
 
 #[test]
-fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scrolls_long_ship_lists() {
+fn a_naval_battle_without_a_result_row_shows_no_result_and_counts_convoys_only_when_there_are_any() {
     app_shell::install();
     let mut bench = Bench::new();
     let subject = battle::subject("combat:77:100", OccurrenceId { born: 100, id: 0 });
     bench.details.step(DetailsEvent::Open(opening(battle::NAVAL, &subject, battle::NAVAL_TITLE, 200)));
     let id = bench.details.top().unwrap().id;
-    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer);
+    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
     assert!(wanted.iter().any(|w| w.id == id && w.kind == BattleKind::Naval && !w.sinking));
     bench.battles.linked(id, Ok(naval_selection(100)));
     let courses = bench.battles.follow_courses(&bench.details);
     assert!(courses.iter().any(|c| c.id == id && c.kind == BattleKind::Naval));
+    let rows = bench.battles.follow_rows();
+    assert!(rows.iter().any(|w| w.id == id && w.combat == 77 && w.hours == HourSpan { first: 100, last: 120 }), "the battle's own hours are walked once");
+    assert!(bench.battles.follow_rows().is_empty(), "and not asked for again while they load");
     bench.battles.naval_detail_loaded(id, Ok(Some(sample_naval_detail(true, NavalBattleStatus::Unknown))));
-    bench.battles.get_mut(id).unwrap().press(Hit::Tab(Tab::Details));
     bench.sync();
-
-    let access = bench.battles.access(&bench.details, 1.0);
-    let nodes = &access[0].nodes;
-    let def = nodes.iter().find(|n| n.name == naval_battle::DEFENDER_ROLE).expect("defender card");
-    let def_val = def.value.as_deref().unwrap_or_default();
-    assert!(def_val.contains("Ships: 8"), "ships remain known when convoys are missing: {def_val}");
-    assert!(def_val.contains(&format!("Convoys: {DASH}")) && !def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys are a dash: {def_val}");
-    assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
-    assert!(!nodes.iter().any(|n| n.name.starts_with("BNS Ship")), "no ship is listed before the hour it was known to be lost");
-    assert!(!nodes.iter().any(|n| n.name == "As recorded on" || n.name.starts_with("Recorded battle figures")), "no fact says when the figures were read");
+    bench.sync();
+    let nodes = bench.nodes(id);
+    let sunk = nodes.iter().find(|n| n.name == battle_pane::SHIPS_SUNK && n.role == egui::accesskit::Role::Row).expect("hero row");
+    assert_eq!(sunk.value.as_deref(), Some("Attacker 0, Defender 1"));
+    assert!(!nodes.iter().any(|n| n.name == battle_pane::CONVOYS), "no convoys at the first hour, so no convoy row");
+    nothing_of_ours_over_the_game(&bench, id);
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
     bench.sync();
-    let access = bench.battles.access(&bench.details, 1.0);
-    assert!(access[0].nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed once the clock has passed their losses");
-    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
-    assert!(
-        access[0]
-            .nodes
-            .iter()
-            .any(|n| n.name == naval_battle::RESULT_LABEL && n.value.as_deref() == Some(RESULT_UNKNOWN)),
-        "unknown naval result reads Result unknown"
-    );
+    let nodes = bench.nodes(id);
+    assert!(nodes.iter().any(|n| n.name == battle_pane::CONVOYS && n.value.as_deref() == Some("Attacker 0, Defender 4")), "convoys appear once a side has some");
+    assert!(!nodes.iter().any(|n| n.name == battle::ATTACKER_WON || n.name == battle::DEFENDER_WON), "a battle the game wrote no result for has no result anywhere");
+
+    let won = battle::subject("combat:77:100", OccurrenceId { born: 100, id: 1 });
+    bench.details.step(DetailsEvent::Open(opening(battle::NAVAL, &won, battle::NAVAL_TITLE, 200)));
+    let won_id = bench.details.top().unwrap().id;
+    let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
+    bench.battles.linked(won_id, Ok(naval_selection(120)));
+    bench.battles.naval_detail_loaded(won_id, Ok(Some(sample_naval_detail(false, NavalBattleStatus::DefenderWon))));
+    bench.sync();
+    bench.sync();
+    assert!(bench.nodes(won_id).iter().any(|n| n.name == battle::DEFENDER_WON), "a written Defender Won shows its chip");
 }
 
 #[test]
@@ -449,7 +522,7 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     let linked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 0 });
     bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &linked_subject, battle::SINKING_TITLE, 200)));
     let linked_id = bench.details.top().unwrap().id;
-    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer);
+    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
     assert!(wanted.iter().any(|w| w.id == linked_id && w.sinking));
     bench.battles.sinking_resolved(
         linked_id,
@@ -463,16 +536,13 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     let courses = bench.battles.follow_courses(&bench.details);
     assert!(courses.iter().any(|c| c.id == linked_id && c.kind == BattleKind::Naval));
     bench.battles.naval_detail_loaded(linked_id, Ok(Some(sample_naval_detail(false, NavalBattleStatus::AttackerWon))));
-    bench.battles.get_mut(linked_id).unwrap().press(Hit::Tab(Tab::Details));
     bench.sync();
-    let access = bench.battles.access(&bench.details, 1.0);
-    assert!(access[0].nodes.iter().any(|n| n.name == "BNS Valkor · North Strait"));
-    assert!(access[0].nodes.iter().any(|n| n.name == naval_battle::SINKING_HEADING));
+    assert!(bench.nodes(linked_id).iter().any(|n| n.name == "BNS Valkor · North Strait"));
 
     let unlinked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 1 });
     bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &unlinked_subject, battle::SINKING_TITLE, 200)));
     let unlinked_id = bench.details.top().unwrap().id;
-    let _ = bench.battles.follow(&bench.details, &mut bench.renderer);
+    let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
     bench.battles.sinking_resolved(
         unlinked_id,
         Ok(SinkingResolution {
@@ -482,6 +552,7 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
         }),
     );
     assert!(!bench.battles.get(unlinked_id).unwrap().wants_view(), "unlinked sinking asks for no battle viewer");
+    bench.sync();
     bench.sync();
     let access = bench.battles.access(&bench.details, 1.0);
     let win = access.iter().find(|w| w.id == unlinked_id).expect("unlinked window");

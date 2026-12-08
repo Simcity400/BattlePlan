@@ -1,5 +1,7 @@
 pub mod army;
 pub mod battle;
+pub mod battle_layout;
+pub mod battle_pane;
 pub mod battle_rows;
 pub mod drill;
 pub mod flow;
@@ -134,8 +136,13 @@ pub fn layers<'a>(
 
 pub enum Pane<'a> {
     Rows(scene_render::WidgetId, app_base::draw_pass::PixelClip),
-    Body { widget: scene_render::WidgetId, clip: app_base::draw_pass::PixelClip, body: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip, bool)> },
     Layered { widget: scene_render::WidgetId, clip: app_base::draw_pass::PixelClip, body: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>, front: Option<(scene_render::WidgetId, app_base::draw_pass::PixelClip)> },
+    Battle {
+        widget: scene_render::WidgetId,
+        clip: app_base::draw_pass::PixelClip,
+        map: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+        game: Option<(&'a mut dyn app_base::draw_pass::PreparedPass, app_base::draw_pass::PixelClip)>,
+    },
 }
 
 pub fn stacked<'a>(
@@ -156,12 +163,13 @@ pub fn stacked<'a>(
     for pane in panes {
         match pane {
             Pane::Rows(widget, clip) => layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }),
-            Pane::Body { widget, clip, body } => {
+            Pane::Battle { widget, clip, map, game } => {
                 layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
-                match body {
-                    Some((pass, clip, true)) => layers.push(Layer::Map { pass, clip: Some(clip) }),
-                    Some((pass, clip, false)) => layers.push(Layer::Sprite { pass, clip: Some(clip) }),
-                    None => {}
+                if let Some((pass, clip)) = map {
+                    layers.push(Layer::Map { pass, clip: Some(clip) });
+                }
+                if let Some((pass, clip)) = game {
+                    layers.push(Layer::Sprite { pass, clip: Some(clip) });
                 }
             }
             Pane::Layered { widget, clip, body, front } => {
