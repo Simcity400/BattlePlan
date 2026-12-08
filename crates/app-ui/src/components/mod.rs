@@ -227,7 +227,6 @@ pub struct PopoverHeadingOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Confirmation<'a> {
     pub title: &'a str,
-    pub detail: &'a str,
     pub action: &'a str,
 }
 
@@ -1612,8 +1611,7 @@ mod tests {
         let items = [
             MenuItem::new("Rename").icon(Icon::Edit),
             MenuItem::new("Delete").icon(Icon::Trash).danger(true).confirm(Confirmation {
-                title: "Delete page?",
-                detail: "Removed.",
+                title: "Delete Page?",
                 action: "Delete Page",
             }),
         ];

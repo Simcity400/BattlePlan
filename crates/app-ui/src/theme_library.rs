@@ -138,7 +138,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             MenuItem::new(EDIT_THEME).icon(Icon::Edit),
             MenuItem::new(DUPLICATE_THEME).icon(Icon::Copy),
             MenuItem::new(EXPORT_THEME).icon(Icon::Download),
-            MenuItem::new(DELETE_THEME).icon(Icon::Trash).danger(true).confirm(Confirmation { title: DELETE_THEME_TITLE, detail: "", action: DELETE_THEME }),
+            MenuItem::new(DELETE_THEME).icon(Icon::Trash).danger(true).confirm(Confirmation { title: DELETE_THEME_TITLE, action: DELETE_THEME }),
         ]
     };
     let outcome = kit_ui::context_menu(&ctx, &m.kit, id.with("menu"), kit_ui::AnchorRect::of(more.rect), THEME_ACTIONS, &items);
