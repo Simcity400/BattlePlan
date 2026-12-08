@@ -28,12 +28,16 @@ fn read(path: &Path) -> Result<parser::Document, String> {
     parser::parse(&bytes).map_err(|error| format!("{}: {error}", file_name(path)))
 }
 
-fn entries(path: &Path, document: &parser::Document, into: &mut BTreeMap<String, Keybind>) {
+fn parsed(name: &str, bytes: &[u8]) -> Result<parser::Document, String> {
+    parser::parse(bytes).map_err(|error| format!("{name}: {error}"))
+}
+
+fn entries(file: &str, document: &parser::Document, into: &mut BTreeMap<String, Keybind>) {
     for item in &document.items {
         let (Some(key), Some(fields)) = (item.key.as_deref(), item.value.items()) else { continue };
         let text = |name: &str| fields.iter().find(|field| field.key.as_deref() == Some(name.as_bytes())).and_then(|field| field.value.read_string()).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         let keys: Vec<String> = ["primary", "secondary"].into_iter().filter_map(text).filter(|text| !text.is_empty()).collect();
-        into.insert(String::from_utf8_lossy(key).into_owned(), Keybind { file: file_name(path), keys });
+        into.insert(String::from_utf8_lossy(key).into_owned(), Keybind { file: file.to_owned(), keys });
     }
 }
 
@@ -46,25 +50,56 @@ pub fn active_profile(user: &Path) -> Result<String, String> {
     Ok(document.get("keybind_profile").and_then(parser::Value::read_string).map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default())
 }
 
-pub fn read_keybinds(game: &Path, user: &Path) -> Result<Keybinds, String> {
-    let folder = game.join("keybinds");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).map_err(|error| format!("keybinds: {error}"))?.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt")).collect();
-    files.sort();
+pub type Profile = Option<Result<(String, Vec<u8>), String>>;
+
+pub fn read_from(files: Vec<(String, Result<Vec<u8>, String>)>, user: &Path, game_profile: impl Fn(&str) -> Profile) -> Result<Keybinds, String> {
     let mut out = Keybinds::default();
-    for path in &files {
-        entries(path, &read(path)?, &mut out.named);
+    for (name, bytes) in files {
+        entries(&name, &parsed(&name, &bytes?)?, &mut out.named);
     }
     let profile = active_profile(user)?;
     if profile.is_empty() {
         return Ok(out);
     }
     let file = format!("{profile}.txt");
-    let found = [user.join("keybind_profiles").join(&file), game.join("keybind_profiles").join(&file)].into_iter().find(|path| path.is_file());
+    let own = user.join("keybind_profiles").join(&file);
+    let found = if own.is_file() { Some(std::fs::read(&own).map(|bytes| (file.clone(), bytes)).map_err(|error| format!("{file}: {error}"))) } else { game_profile(&file) };
     match found {
-        Some(path) => entries(&path, &read(&path)?, &mut out.named),
+        Some(read) => {
+            let (name, bytes) = read?;
+            entries(&name, &parsed(&name, &bytes)?, &mut out.named);
+        }
         None => out.notices.push(profile_not_found(&profile)),
     }
     Ok(out)
+}
+
+pub fn read_keybinds(game: &Path, user: &Path) -> Result<Keybinds, String> {
+    let folder = game.join("keybinds");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&folder).map_err(|error| format!("keybinds: {error}"))?.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt")).collect();
+    paths.sort();
+    let files = paths.iter().map(|path| (file_name(path), std::fs::read(path).map_err(|error| format!("{}: {error}", file_name(path))))).collect();
+    read_from(files, user, |file| {
+        let path = game.join("keybind_profiles").join(file);
+        path.is_file().then(|| std::fs::read(&path).map(|bytes| (file.to_owned(), bytes)).map_err(|error| format!("{file}: {error}")))
+    })
+}
+
+pub fn read_layered(layers: &content_reader_layers::ResolvedLayers, user: &Path) -> Result<Keybinds, String> {
+    let paths = layers.directory_files("keybinds", ".txt").map_err(|error| format!("keybinds: {error}"))?;
+    let files = paths
+        .iter()
+        .map(|path| {
+            let name = path.text().rsplit('/').next().unwrap_or_default().to_owned();
+            let bytes = path.read_uncovered(layers).map(|bytes| bytes.to_vec()).map_err(|error| format!("{name}: {error}"));
+            (name, bytes)
+        })
+        .collect();
+    read_from(files, user, |file| match layers.read_uncovered(&format!("keybind_profiles/{file}")) {
+        Ok(bytes) => Some(Ok((file.to_owned(), bytes.to_vec()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(Err(format!("{file}: {error}"))),
+    })
 }
 
 #[cfg(test)]
@@ -135,5 +170,26 @@ mod tests {
         std::fs::remove_file(folders.game().join("keybinds/00_keybinds.txt")).unwrap();
         std::fs::create_dir(folders.game().join("keybinds/00_keybinds.txt")).unwrap();
         assert!(read_keybinds(&folders.game(), &folders.user()).unwrap_err().starts_with("00_keybinds.txt: "), "a file that can't be read is named");
+    }
+
+    #[test]
+    fn the_campaign_s_mod_stack_replaces_the_game_s_keybinds_and_its_profiles() {
+        let folders = Folders::new("layered");
+        let game = folders.game();
+        let modded = folders.root.join("mod");
+        std::fs::create_dir_all(modded.join("keybinds")).unwrap();
+        std::fs::create_dir_all(modded.join("keybind_profiles")).unwrap();
+        std::fs::write(modded.join("keybinds/00_keybinds.txt"), "camera_pan_up = { primary = \"i\" }
+").unwrap();
+        std::fs::write(modded.join("keybind_profiles/arrows.txt"), "camera_pan_left = { primary = \"j\" }
+").unwrap();
+        let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&game, &[][..]), (&modded, &[][..])]).unwrap();
+        folders.profile("");
+        let read = read_layered(&layers, &folders.user()).unwrap();
+        assert_eq!(read.named["camera_pan_up"].keys, ["i"], "the mod's keybinds file replaces the game's");
+        folders.profile("arrows");
+        let read = read_layered(&layers, &folders.user()).unwrap();
+        assert_eq!(read.named["camera_pan_left"], Keybind { file: "arrows.txt".into(), keys: vec!["j".into()] }, "a profile the mod ships is found through the stack");
+        assert!(read.notices.is_empty());
     }
 }

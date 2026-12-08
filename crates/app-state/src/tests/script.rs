@@ -211,6 +211,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::MovePage(page.clone(), Shift::To(0)),
             PagesEvent::DeletePage(page),
             PagesEvent::ResetPages,
+            PagesEvent::ResetOverrides(crate::widget_defaults::Key::Top),
             PagesEvent::Edit,
             PagesEvent::Done,
             PagesEvent::Discard,
@@ -539,7 +540,7 @@ fn the_snapshot_names_are_a_contract() {
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
     assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
-    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
+    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets", "expanded"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
     assert_eq!(value["settings"]["appearance"]["theme"], serde_json::json!(crate::settings::DEFAULT_THEME));

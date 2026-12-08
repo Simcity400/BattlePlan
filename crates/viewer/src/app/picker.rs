@@ -720,16 +720,17 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn authored_buttons(&mut self, document: &Document, extent: [f32; 2]) -> Option<Vec<(String, String)>> {
+    pub(crate) fn authored_buttons(&mut self, document: &Document, extent: [f32; 2]) -> Result<Vec<(String, String)>, String> {
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
-        let mut out: Vec<(String, String)> = picker::shortcuts(&document.combat, extent, four, DEFAULT_SLOTS.len()).ok()?.iter().filter_map(|(control, text)| Some((control_id(control)?, text.clone()))).collect();
+        let read = picker::shortcuts(&document.combat, extent, four, DEFAULT_SLOTS.len()).map_err(|error| error.to_string())?;
+        let mut out: Vec<(String, String)> = read.iter().filter_map(|(control, text)| Some((control_id(control)?, text.clone()))).collect();
         if out.is_empty() {
-            return None;
+            return Err(format!("{} names no button shortcuts", picker::PICKER_WINDOW));
         }
         if let Ok(Some(text)) = viewer_combat::minimap::handle_shortcut(&document.combat, extent) {
             out.push((crate::keys::MINIMAP.to_owned(), text));
         }
-        Some(out)
+        Ok(out)
     }
 
     pub(crate) fn picker_keys(

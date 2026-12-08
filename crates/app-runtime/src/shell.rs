@@ -526,6 +526,8 @@ pub struct Shell {
     diagnostics_visit: u64,
     run_diagnostics: bool,
     keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
+    game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
+    campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -895,6 +897,8 @@ impl Shell {
             diagnostics_visit: 0,
             run_diagnostics: overrides.diagnostics,
             keybinds: None,
+            game_buttons: crate::input::CampaignRead::default(),
+            campaign_keybinds: crate::input::CampaignRead::default(),
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -2070,6 +2074,11 @@ impl Shell {
             },
             "failures": failures,
             "detailWindows": { "windows": census.windows, "retainedTargets": census.targets, "gpuBytes": census.gpu_bytes, "cpuBytes": census.cpu_bytes },
+            "gameKeys": match self.campaign_keybinds.held().or(self.keybinds.as_ref().map(|(_, read)| read)) {
+                Some(Ok(read)) => serde_json::json!({ "notices": read.notices }),
+                Some(Err(why)) => serde_json::json!({ "notRead": why }),
+                None => serde_json::Value::Null,
+            },
         });
         serde_json::to_string_pretty(&report).unwrap_or_default()
     }
@@ -2485,9 +2494,13 @@ impl Shell {
             let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
             self.keybinds = Some((wanted, read));
         }
-        let Some((_, keybinds)) = &self.keybinds else { return };
-        let buttons = self.map.game_buttons();
-        let game = crate::input::game_defaults(buttons.as_deref(), keybinds);
+        let Some((_, installed)) = &self.keybinds else { return };
+        let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.clone());
+        let read = self.map.game_buttons();
+        let buttons = self.game_buttons.follow(campaign.as_deref(), read);
+        let layered = self.map.game_keybinds();
+        let keybinds = self.campaign_keybinds.follow(campaign.as_deref(), layered).unwrap_or(installed);
+        let game = crate::input::game_defaults(buttons, keybinds);
         if game != *self.app.game_keys() {
             self.drain([AppEvent::GameKeys(game)].into());
         }
