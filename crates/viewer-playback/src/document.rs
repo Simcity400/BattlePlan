@@ -3031,6 +3031,11 @@ impl Document {
                 lazy: Arc::clone(&icons.lazy),
                 trigger_content: Arc::new(icons.raids.trigger_content.clone()),
                 occupation: Arc::new(combat::Occupation::load(&content.layers)),
+                naval_battle_names: Arc::new({
+                    let geometry = Arc::clone(&icons.raids.geometry);
+                    let candidates = dashboard_text::naval_battle_name::battle_name_candidates(&regions, states.definitions(), &|province| geometry.centroids.contains_key(&province));
+                    combat::NavalBattleNames::new(candidates, geometry, &defines)
+                }),
             });
             let resource_icons = viewer_map_icons::resource_icons::ResourceIconContent::load(
                 &content.layers,

@@ -179,21 +179,45 @@ impl<K: Ord + Copy, V> Default for Mirror<K, V> {
 
 impl<K: Ord + Copy, V> Mirror<K, V> {
     pub fn update(&mut self, input: &In<'_>, stale: bool, key: impl Fn(u128) -> K, read: impl Fn(&In<'_>, u32) -> Option<V>) -> bool {
+        self.update_filtered(input, stale, key, |_| true, read)
+    }
+
+    pub fn update_filtered(
+        &mut self,
+        input: &In<'_>,
+        stale: bool,
+        key: impl Fn(u128) -> K,
+        keep: impl Fn(&K) -> bool,
+        read: impl Fn(&In<'_>, u32) -> Option<V>,
+    ) -> bool {
         if input.whole || stale {
-            self.rows = input.rows().into_iter().filter_map(|(row, k)| Some((key(k), read(input, row)?))).collect();
+            self.rows = input
+                .rows()
+                .into_iter()
+                .filter_map(|(row, k)| {
+                    let k = key(k);
+                    keep(&k).then(|| Some((k, read(input, row)?))).flatten()
+                })
+                .collect();
             return true;
         }
         let mut dirty = false;
         for &(_, k) in input.deleted() {
-            self.rows.remove(&key(k));
-            dirty = true;
+            let k = key(k);
+            if keep(&k) {
+                self.rows.remove(&k);
+                dirty = true;
+            }
         }
         for (row, k) in input.touched() {
-            match read(input, row) {
-                Some(value) => self.rows.insert(key(k), value),
-                None => self.rows.remove(&key(k)),
-            };
-            dirty = true;
+            let k = key(k);
+            if keep(&k) {
+                match read(input, row) {
+                    Some(value) => self.rows.insert(k, value),
+                    None => self.rows.remove(&k),
+                };
+                dirty = true;
+            }
         }
         dirty
     }
@@ -210,8 +234,21 @@ pub struct Armies {
     links: Mirror<u32, u32>,
     orders: Mirror<u64, Order>,
     groups: Mirror<(u32, u64), ()>,
+    placed: Kept<u64, u64>,
+    group_names: Kept<u64, Option<Arc<str>>>,
     link_col: usize,
     order_cols: [usize; 3],
+}
+
+const PLACED: u8 = handover::OWN + 3;
+const GROUP_NAMES: u8 = handover::OWN + 4;
+
+fn put_name(name: &Option<Arc<str>>, w: &mut Writer) {
+    w.opt(name, |w, name| w.str(name));
+}
+
+fn name_of(r: &mut Reader<'_>) -> Result<Option<Arc<str>>, CodecError> {
+    r.opt(|r| r.str())
 }
 
 impl Default for Armies {
@@ -226,6 +263,8 @@ impl Armies {
             links: Mirror::default(),
             orders: Mirror::default(),
             groups: Mirror::default(),
+            placed: Kept::new(),
+            group_names: Kept::new(),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             order_cols: ["is_army_group", "parent", "name"].map(|c| fold::column(TableId::OrdersGroups, c)),
         }
@@ -249,7 +288,53 @@ impl Armies {
             })
         });
         let c = self.groups.update(groups, stale, |k| ((k >> 64) as u32, k as u64), |_, _| Some(()));
+        if b || c {
+            self.remember();
+        }
         a || b || c
+    }
+
+    fn remember(&mut self) {
+        for (&handle, order) in self.orders.rows.iter().filter(|(_, order)| order.group) {
+            self.group_names.insert(handle, order.name.clone());
+        }
+        let placed: Vec<(u64, u64)> = self.orders.rows.iter().filter(|(_, order)| !order.group).map(|(&handle, order)| (handle, self.resolve(order.parent))).filter(|&(_, group)| group != UNRESOLVED).collect();
+        for (handle, group) in placed {
+            self.placed.insert(handle, group);
+        }
+        let logged: BTreeSet<u64> = self.groups.rows.keys().map(|&(_, handle)| handle).collect();
+        let orders = &self.orders.rows;
+        self.placed.retain(|handle, _| orders.contains_key(handle) || logged.contains(handle));
+        let placed: BTreeSet<u64> = self.placed.iter().map(|(_, &group)| group).collect();
+        self.group_names.retain(|group, _| orders.contains_key(group) || placed.contains(group));
+    }
+
+    fn resolve(&self, parent: u64) -> u64 {
+        match parent {
+            0 => INDEPENDENT,
+            parent if self.orders.rows.contains_key(&parent) || self.group_names.contains_key(&parent) => parent,
+            _ => UNRESOLVED,
+        }
+    }
+
+    pub fn settle(&mut self) {
+        self.placed.settle();
+        self.group_names.settle();
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.placed.export_by_key(PLACED, out, |group, w| w.u64(*group)) && self.group_names.export_by_key(GROUP_NAMES, out, put_name)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.placed.import_by_key(PLACED, records, |r| r.u64())?;
+        self.group_names.import_by_key(GROUP_NAMES, records, name_of)
+    }
+
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let placed = self.placed.changed_by_key(PLACED, out, |group, w| w.u64(*group));
+        let names = self.group_names.changed_by_key(GROUP_NAMES, out, put_name);
+        placed && names
     }
 
     pub fn active(&self, held: &Holding) -> HashMap<(u32, u32), (u32, u64)> {
@@ -266,10 +351,9 @@ impl Armies {
     }
 
     pub fn group_of(&self, handle: u64) -> u64 {
-        match self.orders.rows.get(&handle).map(|order| order.parent) {
-            Some(0) => INDEPENDENT,
-            Some(parent) if self.orders.rows.contains_key(&parent) => parent,
-            _ => UNRESOLVED,
+        match self.orders.rows.get(&handle) {
+            Some(order) => self.resolve(order.parent),
+            None => self.placed.get(&handle).copied().unwrap_or(UNRESOLVED),
         }
     }
 
@@ -285,7 +369,7 @@ impl Armies {
         match part {
             INDEPENDENT => NameKey::Code(INDEPENDENT_NAME),
             UNRESOLVED => NameKey::Code(GROUP_NOT_READ_NAME),
-            handle => match self.orders.rows.get(&handle).and_then(|order| order.name.as_ref()) {
+            handle => match self.orders.rows.get(&handle).map(|order| &order.name).or_else(|| self.group_names.get(&handle)).and_then(Option::as_ref) {
                 Some(name) => NameKey::Spelling(Arc::clone(name)),
                 None => NameKey::Code(GROUP_UNNAMED_NAME),
             },
@@ -341,6 +425,10 @@ impl Carried {
         }
     }
 
+    pub fn is_frozen(&self, group: Group) -> bool {
+        self.frozen.contains_key(&group)
+    }
+
     pub fn refuse(&mut self, why: Option<&str>) {
         self.refused = why.is_some();
         self.shown.refuse(why.map(Arc::from));
@@ -386,16 +474,23 @@ impl Carried {
                 continue;
             }
             let id = (slot, month, part);
-            self.apply_row(id, &part_text, key.clone(), amount.clone());
             let entry = (part_text, key, amount);
             if month < current {
                 self.open_rows.remove(&id);
-                if self.kept_rows.get(&id) != Some(&entry) {
-                    self.kept_rows.insert(id, entry);
+                let unchanged = self.set.contains_key(&id) && self.kept_rows.get(&id) == Some(&entry);
+                if !unchanged {
+                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    if self.kept_rows.get(&id) != Some(&entry) {
+                        self.kept_rows.insert(id, entry);
+                    }
                 }
             } else {
                 self.kept_rows.remove(&id);
-                self.open_rows.insert(id, entry);
+                let unchanged = self.set.contains_key(&id) && self.open_rows.get(&id) == Some(&entry);
+                if !unchanged {
+                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    self.open_rows.insert(id, entry);
+                }
             }
         }
         if month_last_hour(current) == hour {
@@ -469,7 +564,7 @@ impl Carried {
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES])?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.keyed.import(records)?;
@@ -495,7 +590,7 @@ impl Carried {
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS])?;
+        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES])?;
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
         self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
         let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
@@ -598,24 +693,32 @@ impl MonthTotals {
         for (&(country, group, _), row) in &self.manpower.rows {
             let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
             let month = match row.date {
-                Some(date) => month_index(date),
+                Some(date) => {
+                    let m = month_index(date);
+                    if self.carried.is_frozen((slot, m)) {
+                        continue;
+                    }
+                    m
+                }
                 None => {
                     undated.insert(slot);
                     current
                 }
             };
-            let parts: Vec<(u64, Result<i32, &'static str>)> = if self.by_group {
-                let total = row.losses.iter().zip(SOURCE_NOT_RECORDED).try_fold(0i32, |sum, (value, why)| value.map(|v| sum.wrapping_add(v)).ok_or(why));
-                vec![(self.armies.group_of(handle), total)]
-            } else {
-                row.losses.iter().zip(SOURCE_NOT_RECORDED).enumerate().map(|(part, (value, why))| (part as u64, value.ok_or(why))).collect()
-            };
-            for (part, value) in parts {
+            let mut add = |part: u64, value: Result<i32, &'static str>| {
                 let acc = sums.entry((slot, month, part)).or_insert(Ok(0));
                 *acc = match (*acc, value) {
                     (Ok(sum), Ok(v)) => Ok(sum.wrapping_add(v)),
                     (Err(why), _) | (Ok(_), Err(why)) => Err(why),
                 };
+            };
+            if self.by_group {
+                let total = row.losses.iter().zip(SOURCE_NOT_RECORDED).try_fold(0i32, |sum, (value, why)| value.map(|v| sum.wrapping_add(v)).ok_or(why));
+                add(self.armies.group_of(handle), total);
+            } else {
+                for (part, (value, why)) in row.losses.iter().zip(SOURCE_NOT_RECORDED).enumerate() {
+                    add(part as u64, value.ok_or(why));
+                }
             }
         }
         let rows = sums
@@ -681,10 +784,12 @@ impl Fold for MonthTotals {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.armies.settle();
         self.carried.take(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.armies.settle();
         self.carried.settle()
     }
 
@@ -701,18 +806,21 @@ impl Fold for MonthTotals {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export(out)
+        self.carried.export(out) && self.armies.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
+        self.armies.import(records)?;
         self.refused = self.carried.shown().missing.is_some();
         self.stale = true;
         Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed(out)
+        let carried = self.carried.changed(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn reach(&self) -> Option<u32> {
@@ -720,18 +828,21 @@ impl Fold for MonthTotals {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export_kept(out)
+        self.carried.export_kept(out) && self.armies.export(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import_kept(records)?;
+        self.armies.import(records)?;
         self.refused = false;
         self.stale = true;
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed_kept(out)
+        let carried = self.carried.changed_kept(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn keys(&self) -> Option<&Keyed> {

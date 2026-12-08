@@ -109,6 +109,7 @@ struct State {
     still: Option<(Pos2, f64)>,
     shown: Vec<Use>,
     full: f32,
+    drawn: bool,
 }
 
 pub struct Seen<'a> {
@@ -558,7 +559,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
-    if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &modes, &[], Some(usize::from(state.advanced)), true) {
+    if let Some(at) = m.segments_sliding(egui::Id::new("theme editor mode"), &modes, usize::from(state.advanced), true) {
         state.advanced = at == 1;
     }
     m.space(m.kit.space(SpaceRole::Sm));
@@ -893,28 +894,36 @@ fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, s
     (ask, found.map(|(role, shown)| (shown, role_label(role))))
 }
 
+pub fn closing(ctx: &egui::Context, kit: &Kit, app: &App) {
+    if matches!(app.theme(), ThemeEditor::Editing { .. }) {
+        return;
+    }
+    if ctx.data(|data| data.get_temp::<State>(state_id())).is_some() {
+        crate::menu::host::ghost(ctx, kit, id());
+    }
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        data.remove::<State>(state_id());
+        data.insert_temp(asks_id(), (pass, Asks::default()));
+    });
+}
+
 pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &mut Vec<Act>) {
     let pass = ctx.cumulative_pass_nr();
     let ThemeEditor::Editing { base, draft, half } = app.theme() else {
-        if ctx.data(|data| data.get_temp::<State>(state_id())).is_some() {
-            crate::menu::host::ghost(ctx, kit, id());
-        }
-        ctx.data_mut(|data| {
-            data.remove::<State>(state_id());
-            data.insert_temp(asks_id(), (pass, Asks::default()));
-        });
+        closing(ctx, kit, app);
         return;
     };
     let (theme, half) = (draft, *half);
     let c = kit.c;
     let mut state = ctx.data(|data| data.get_temp::<State>(state_id())).unwrap_or_default();
     let now = ctx.input(|input| input.time);
-    let opened = *state.opened.get_or_insert(now);
+    let opened = *state.opened.get_or_insert_with(|| now + crate::menu::host::ghost_left(ctx, Some(crate::settings_page::modal_id())).unwrap_or(0.0));
     let screen = ctx.content_rect();
     let top = screen.top() + c.bar_row_height + c.popover_gap;
     let width = if state.minimised { c.builder_minimised_width } else { state.size.map_or(c.builder_width, |size| size.x).max(c.builder_min_width) };
     let most = (screen.bottom() - top - c.builder_margin).max(c.builder_min_height);
-    let rise = (1.0 - eased(ctx, kit, kit.tokens.motion.overlay_in, opened)) * c.popover_in_offset;
+    let rise = (1.0 - eased(ctx, kit, kit.tokens.motion.overlay_in, opened)) * c.modal_in_offset;
     let fade = eased(ctx, kit, kit.tokens.motion.overlay_in, opened);
     let at = state.at.unwrap_or_else(|| Pos2::new(screen.right() - width - c.builder_margin, top));
     let at = Pos2::new(at.x.clamp(screen.left(), (screen.right() - width).max(screen.left())), at.y.clamp(screen.top(), (screen.bottom() - c.builder_header_height).max(screen.top())));
@@ -959,7 +968,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     crate::menu::host::spot(ctx, crate::spotlight::Overlay { cuts: state.shown.clone(), opacity, hover });
     let count = state.selected.map(|pick| (pick, seen.uses.len()));
     let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.modal_elevation) };
-    let scope = kit_ui::PopoverScope::opened(opened >= now, kit_ui::keyboard_led(ctx));
+    let scope = kit_ui::PopoverScope::opened(!state.drawn, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
     let (min_changed, min_before) = since(ctx, id().with("minimised"), &state.minimised);
     let folding = if min_before.is_some() { eased(ctx, kit, kit.tokens.motion.settle, min_changed) } else { 1.0 };
@@ -970,6 +979,14 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
         (false, true) => Some(c.builder_header_height + (full - c.builder_header_height) * folding),
         (false, false) => state.size.map(|size| size.y.max(c.builder_min_height).min(most)),
     };
+    if now < opened {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(opened - now));
+        ctx.data_mut(|data| {
+            data.insert_temp(asks_id(), (pass, (usage, inspect_ask, vec![panel_rect])));
+            data.insert_temp(state_id(), state);
+        });
+        return;
+    }
     let hosted = crate::menu::surface(ctx, &floating, &shape, scope, fade, |_| Pos2::new(at.x, at.y + rise), |m| {
         let outer = Style { size: taffy::Size { width: auto(), height: height.map_or_else(auto, length) }, max_size: taffy::Size { width: auto(), height: length(most) }, ..build::column(0.0) };
         m.boxed(outer, |m| {
@@ -979,10 +996,10 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             let (drag, ()) = m.hit(id().with("drag"), Look::Bare, Sense::drag(), head, |m, _| {
                 m.text(title, TypeRole::BodyStrong, c.overlay_ink);
                 if let (Some((pick, uses)), false) = (count, state.minimised) {
-                    m.label(&format!("{} · {}", pick.label(), uses_label(uses)), TypeRole::Label, c.quiet_ink, false);
-                } else {
-                    m.filler();
+                    m.text(&format!("{} · ", pick.label()), TypeRole::Label, c.quiet_ink);
+                    m.crossfade(id().with("count"), &uses_label(uses), TypeRole::Label, c.quiet_ink);
                 }
+                m.filler();
                 if !state.minimised {
                     let inspect = header_button(m, id().with("inspect button"), Icon::Target, INSPECT, state.inspecting);
                     buttons.push(inspect.rect);
@@ -1060,6 +1077,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             }
         });
     });
+    state.drawn = true;
     if !state.minimised && folding >= 1.0 {
         state.full = hosted.rect.height();
     }

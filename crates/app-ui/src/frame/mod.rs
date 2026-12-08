@@ -218,6 +218,7 @@ pub struct Bar {
     pub tools: Option<Tools>,
     pub notices: Option<(crate::components::Severity, usize)>,
     pub actions_shown: f32,
+    pub actions_was: Option<PageActions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,7 +310,6 @@ pub struct Model {
     pub narrow: bool,
     pub bar: Bar,
     pub timeline: Option<Timeline>,
-    pub page_veil: f32,
     pub maximised: bool,
     pub brand: Option<scene_marks::ArtId>,
 }

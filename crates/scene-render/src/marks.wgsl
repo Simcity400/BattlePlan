@@ -295,6 +295,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             o.g0 = rr;
             o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction) + s.shade, r.b.w);
             o.g1 = r.f;
+            if (kind == 0u && (flags & 2u) != 0u) {
+                o.g2 = r.b;
+            }
             if (kind == 6u) {
                 o.g2 = vec4f(r.b.x, r.b.y, r.b.z, 0.0);
                 o.g1 = vec4f(org, 0.0, 0.0);
@@ -354,6 +357,17 @@ fn rect_sd(px: vec2f, rr: vec4f, radius: f32, flags: u32) -> f32 {
     let c = (rr.xy + rr.zw) * 0.5;
     let h = (rr.zw - rr.xy) * 0.5;
     return sd_rbox(px - c, h, corner_radii(radius, flags, h));
+}
+
+fn radial_stop(u: f32, middle: vec2f) -> f32 {
+    let t = clamp(u, 0.0, 1.0);
+    return select(mix(middle.y, 1.0, (t - middle.x) / (1.0 - middle.x)), middle.y * t / middle.x, t < middle.x);
+}
+
+fn radial_along(u: f32, middle: vec2f, blur: f32) -> f32 {
+    let near = 0.60653066 * (radial_stop(u - blur, middle) + radial_stop(u + blur, middle));
+    let far = 0.13533528 * (radial_stop(u - 2.0 * blur, middle) + radial_stop(u + 2.0 * blur, middle));
+    return (radial_stop(u, middle) + near + far) / 2.48373188;
 }
 
 fn premul(c: vec4f) -> vec4f {
@@ -574,7 +588,10 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 fill = vec4f(rp.rgb, i.c0.a * rp.a);
             }
             if ((flags & 2u) != 0u) {
-                let along = select((i.px.y - i.g0.y) / max(i.g0.w - i.g0.y, 1e-3), (i.px.x - i.g0.x) / max(i.g0.z - i.g0.x, 1e-3), (flags & 4u) != 0u);
+                var along = select((i.px.y - i.g0.y) / max(i.g0.w - i.g0.y, 1e-3), (i.px.x - i.g0.x) / max(i.g0.z - i.g0.x, 1e-3), (flags & 4u) != 0u);
+                if (i.g2.w > 0.0) {
+                    along = radial_along(distance(i.px, mix(i.g0.xy, i.g0.zw, i.g2.yz)) / i.g2.w, i.g1.xy, i.g1.z);
+                }
                 return mix(premul(i.c0), premul(i.c1), clamp(along, 0.0, 1.0)) * cov;
             }
             var col = premul(fill);

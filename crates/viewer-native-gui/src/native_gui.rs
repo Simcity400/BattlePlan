@@ -4458,6 +4458,50 @@ pub fn finalize_grid(
     finalize_grid_positions(element, parent, viewport, positions, set)
 }
 
+pub fn overlap_trait_row(
+    element: &Element,
+    parent: [i32; 2],
+    layout: &mut GridLayout,
+    shown: i32,
+) -> Result<(), String> {
+    let grid = element
+        .grid()
+        .ok_or_else(|| format!("{} is not a gridBoxType", element.path))?;
+    let count = layout.items.len();
+    if grid.max_slots[0] >= 0 || i32::try_from(count).is_ok_and(|count| count <= shown) {
+        return Ok(());
+    }
+    let (_, size, cell) = grid_geometry(element, grid, parent)?;
+    let width = cell[0] as f32;
+    let step = (shown as f32 * width - width) / count as f32;
+    let mirrored = matches!(
+        GridFormat::from_value(grid.format),
+        GridFormat::Right | GridFormat::UpperRight
+    );
+    let shifted = layout.relaid[0].wrapping_sub(layout.origin[0]);
+    let extent = layout.extent[0] as f32;
+    let mut last = None;
+    for (index, item) in layout.items.iter_mut().enumerate() {
+        let Some(slot) = next_slot(grid, last) else {
+            break;
+        };
+        last = Some(slot);
+        let mut offset = item[0].wrapping_sub(slot_place(grid, size, cell, slot)[0]);
+        let mut x = index as f32 * step;
+        if mirrored {
+            x = extent - (x - width + step) - width;
+            offset = offset.wrapping_add(shifted);
+        }
+        let rounded = if x.fract() == 0.0 {
+            x
+        } else {
+            x.trunc() + x.signum()
+        };
+        item[0] = offset.wrapping_add(rounded as i32);
+    }
+    Ok(())
+}
+
 pub fn finalize_grid_positions<'a>(
     element: &Element,
     parent: [i32; 2],

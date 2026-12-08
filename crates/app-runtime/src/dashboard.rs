@@ -255,6 +255,60 @@ pub struct Dashboard {
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
+    turn: Turn,
+}
+
+#[derive(Default)]
+struct Turn {
+    leaving: Vec<(WidgetId, f32)>,
+    entering: Vec<(WidgetId, f32)>,
+}
+
+impl Turn {
+    fn is_empty(&self) -> bool {
+        self.leaving.is_empty() && self.entering.is_empty()
+    }
+
+    fn retire(&mut self, id: WidgetId, renderer: &mut Renderer) {
+        let shown = self.entering.iter().position(|(entering, _)| *entering == id).map_or(1.0, |at| self.entering.swap_remove(at).1);
+        if shown > 0.0 {
+            self.leaving.push((id, shown));
+        } else {
+            let _ = renderer.remove_widget(id);
+        }
+    }
+
+    fn enter(&mut self, id: WidgetId, renderer: &mut Renderer) {
+        let _ = renderer.set_fade(id, 0.0);
+        self.entering.push((id, 0.0));
+    }
+
+    fn step(&mut self, by: f32, renderer: &mut Renderer) {
+        self.leaving.retain_mut(|(id, shown)| {
+            *shown = (*shown - by).max(0.0);
+            if *shown > 0.0 {
+                let _ = renderer.set_fade(*id, *shown);
+                true
+            } else {
+                let _ = renderer.remove_widget(*id);
+                false
+            }
+        });
+        self.entering.retain_mut(|(id, shown)| {
+            *shown = (*shown + by).min(1.0);
+            let _ = renderer.set_fade(*id, *shown);
+            *shown < 1.0
+        });
+    }
+
+    fn clear(&mut self, renderer: &mut Renderer) {
+        for (id, _) in self.leaving.drain(..) {
+            let _ = renderer.remove_widget(id);
+        }
+        for (id, _) in self.entering.drain(..) {
+            let _ = renderer.set_fade(id, 1.0);
+        }
+    }
 }
 
 fn undrawn(title: &str, error: &scene_render::RenderError) -> String {
@@ -441,6 +495,7 @@ impl Dashboard {
     }
 
     pub fn clear(&mut self, renderer: &mut Renderer) {
+        self.turn.clear(renderer);
         for widget in self.widgets.drain(..) {
             let _ = renderer.remove_widget(widget.id);
         }
@@ -452,6 +507,7 @@ impl Dashboard {
     }
 
     pub fn forget(&mut self) {
+        self.turn = Turn::default();
         self.widgets.clear();
         self.page = None;
         self.parts.clear();
@@ -501,13 +557,15 @@ impl Dashboard {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
     }
 
-    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, turning: bool, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
+        let mut gone: Vec<(PlacementId, WidgetId)> = Vec::new();
+        let unchanged: std::collections::BTreeSet<PlacementId> = self.content.iter().filter(|_| turning).flat_map(|held| &held.placements).filter(|old| content.placements.iter().any(|new| new.id == old.id && new.view == old.view && new.options == old.options)).map(|old| old.id).collect();
         for widget in self.widgets.drain(..) {
             if !matches!(widget.drawn, Drawn::Alone(_)) {
                 kept.insert(widget.placement, widget.id);
             } else {
-                let _ = renderer.remove_widget(widget.id);
+                gone.push((widget.placement, widget.id));
             }
         }
         let (mut engine, mut presentations, mut times) = (Vec::new(), Vec::new(), Vec::new());
@@ -532,20 +590,30 @@ impl Dashboard {
                 }
                 (title, Resolved::Alone(panel)) => (title, Drawn::Alone(panel)),
             };
-            let reuse = (!matches!(drawn, Drawn::Alone(_))).then(|| kept.remove(&placement.id)).flatten();
+            let reuse = (!matches!(drawn, Drawn::Alone(_)) && (!turning || unchanged.contains(&placement.id))).then(|| kept.remove(&placement.id)).flatten();
             let id = match reuse {
                 Some(id) => {
                     let _ = renderer.set_placement(id, self.laid(placement.id, rect));
                     id
                 }
-                None => renderer.add_widget(self.laid(placement.id, rect)).map_err(|error| error.to_string())?,
+                None => {
+                    let id = renderer.add_widget(self.laid(placement.id, rect)).map_err(|error| error.to_string())?;
+                    if turning && !is_preview(placement.id) {
+                        self.turn.enter(id, renderer);
+                    }
+                    id
+                }
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
             self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, map });
         }
-        for id in kept.into_values() {
-            let _ = renderer.remove_widget(id);
+        for (placement, id) in gone.into_iter().chain(kept) {
+            if turning && !is_preview(placement) {
+                self.turn.retire(id, renderer);
+            } else {
+                let _ = renderer.remove_widget(id);
+            }
         }
         Ok(((engine, presentations, times), parts))
     }
@@ -618,11 +686,12 @@ impl Dashboard {
             return Ok(());
         }
         let fresh = !self.same_base(&content);
+        let turning = !fresh && self.content.as_ref().is_some_and(|held| held.page != content.page);
         if fresh {
             self.clear(renderer);
             self.generation += 1;
         }
-        let ((placements, presentations, times), lists) = self.build(&content, rects, renderer)?;
+        let ((placements, presentations, times), lists) = self.build(&content, rects, turning, renderer)?;
         match self.page.as_mut() {
             Some(page) if !fresh => {
                 if let Some(span) = timeline::Span::new(content.extent.first, content.extent.last) {
@@ -820,8 +889,19 @@ impl Dashboard {
         page.lookahead(index)
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn turning(&self) -> bool {
+        !self.turn.is_empty()
+    }
+
+    pub fn turn_counts(&self) -> (usize, usize) {
+        (self.turn.leaving.len(), self.turn.entering.len())
+    }
+
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, turn: f32, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
+        if !self.turn.is_empty() {
+            self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
+        }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
         let mut failed = None;
@@ -979,47 +1059,27 @@ impl Dashboard {
         }
     }
 
-    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Vec<(WidgetId, scene_marks::Key)> {
+    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<(WidgetId, scene_marks::Key)> {
         let mut out = Vec::new();
         for at in 0..self.widgets.len() {
             if self.widgets[at].hidden {
                 continue;
             }
-            let Some(before) = self.scene(at).map(scene_marks::Scene::painted) else { continue };
             let id = self.widgets[at].id;
-            let repainted = match &mut self.widgets[at].drawn {
-                Drawn::Alone(panel) => {
-                    panel.rebuild(probe, Fades::NONE);
-                    let painted = panel.scene().painted();
-                    panel.rebuild(live, Fades::NONE);
-                    Some((painted, panel.patch()))
-                }
-                drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live)),
-            };
-            let Some((after, patch)) = repainted else { continue };
-            if !patch.is_empty() {
-                let _ = renderer.apply(id, &patch);
+            if let Some((before, after)) = self.probe_one(id, probe, live) {
+                out.extend(app_base::usage::used(&before, &after).into_iter().map(|key| (id, key)));
             }
-            out.extend(app_base::usage::used(&before, &after).into_iter().map(|key| (id, key)));
         }
         out
     }
 
-    pub fn probe_one(&mut self, id: WidgetId, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Option<(Vec<scene_marks::Painted>, Vec<scene_marks::Painted>)> {
+    pub fn probe_one(&mut self, id: WidgetId, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<(Vec<scene_marks::Painted>, Vec<scene_marks::Painted>)> {
         let at = self.widgets.iter().position(|widget| widget.id == id)?;
         let before = self.scene(at)?.painted();
-        let (after, patch) = match &mut self.widgets[at].drawn {
-            Drawn::Alone(panel) => {
-                panel.rebuild(probe, Fades::NONE);
-                let painted = panel.scene().painted();
-                panel.rebuild(live, Fades::NONE);
-                (painted, panel.patch())
-            }
-            drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live))?,
+        let after = match &mut self.widgets[at].drawn {
+            Drawn::Alone(panel) => panel.probe(probe, live),
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.probe(index, probe, live))?,
         };
-        if !patch.is_empty() {
-            let _ = renderer.apply(id, &patch);
-        }
         Some((before, after))
     }
 

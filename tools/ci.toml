@@ -164,6 +164,15 @@ inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-conten
 command = ["{python}", "tools/check-content-dependencies.py"]
 
 [[job]]
+name = "recording-schema"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/schema-v19.json", "tools/check-recording-schema.py"]
+command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
+
+[[job]]
 name = "feature-unification"
 group = "windows"
 tier = "check"
