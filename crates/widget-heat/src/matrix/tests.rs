@@ -279,7 +279,14 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
 }
 
 fn big(n: usize) -> Valid<MatrixModel> {
+    big_following(n, None)
+}
+
+fn big_following(n: usize, followed: Option<&str>) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    if let Some(key) = followed {
+        b.follow(key);
+    }
     for i in 0..n {
         b.column(&format!("C{i:04}"), Head::named(&format!("Country {i}")));
     }
@@ -304,6 +311,29 @@ fn fifteen_hundred_countries_place_only_the_cells_the_viewport_shows() {
     assert!(d.layout.visible.first().is_some_and(|r| r.index >= 690), "the window is where the scroll is");
     let cells = d.scene.semantics().into_iter().filter(|n| n.role == Role::Cell).count();
     assert_eq!(cells, placed, "each placed cell is one node");
+
+    for (followed, scroll) in [("C0005", 26.0 * 700.0), ("C1499", 0.0)] {
+        let m = big_following(1500, Some(followed));
+        let mut state = MatrixState::default();
+        state.list.scroll = widget_core::Scroll::new(scroll);
+        state.scroll_x = scroll;
+        let l = draw::<HeatMatrix>(&kit, &m, None, &state, body(640.0, 560.0)).layout;
+        let g = &l.geo;
+        let row = l.placed(&RowKey::from(followed)).unwrap_or_else(|| panic!("the Always Show row {followed} is placed at scroll {scroll}"));
+        assert!(row.y >= l.scroll_y && row.y + g.ch <= l.scroll_y + l.whole + 0.01, "{followed}: its row is wholly in sight");
+        assert_eq!(l.visible.iter().filter(|r| r.key == row.key).count(), 1, "{followed}: its row is drawn once");
+        let column = l.columns.iter().find(|c| &*c.key == followed).unwrap_or_else(|| panic!("the Always Show column {followed} is placed at scroll {scroll}"));
+        assert!(column.x >= l.scroll_x && column.x + g.cw <= l.scroll_x + g.grid.width() + 0.01, "{followed}: its column is wholly in sight");
+        assert!(l.visible.iter().all(|r| r.cells.iter().any(|c| &*c.column == followed && (c.rect.x0 - column.x).abs() < g.cw)), "{followed}: every row draws its cell under the kept column");
+        let cell = l.cell_rect(&m, &l.visible[0].key, followed).unwrap();
+        assert!(cell.x0 >= g.grid.x0 - 0.01 && cell.x1 <= g.grid.x1 + 0.01, "{followed}: the hover card anchors where the kept column is drawn");
+        let plain = draw::<HeatMatrix>(&kit, &big(1500), None, &state, body(640.0, 560.0)).layout;
+        let covered = plain.visible.iter().map(|r| r.key.clone()).find(|k| l.placed(k).is_none()).expect("the kept row covers one row");
+        state.list.keyboard = true;
+        state.list.focus = Some(MatrixTarget::Row(covered.clone()));
+        let focused = draw::<HeatMatrix>(&kit, &m, None, &state, body(640.0, 560.0)).layout;
+        assert!(focused.placed(&covered).is_some(), "{followed}: the row the kept country covers shows while it has keyboard focus");
+    }
 }
 
 #[test]

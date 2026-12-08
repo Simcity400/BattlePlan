@@ -337,7 +337,7 @@ fn report(rows: &[ShipRow], replay: &Recording) -> Report {
         executable: PathBuf::from("synthetic/hoi4.exe"),
         identity,
         recorder_version: "synthetic".into(),
-        recorder_executable: PathBuf::from("synthetic/battleplan-recorder-cli.exe"),
+        recorder_executable: PathBuf::from("synthetic/battleplan-cli.exe"),
         recorder_hash: [3; 32],
         recorder_size: 1,
         expected_mounts: vec!["C:/synthetic/game".into()],

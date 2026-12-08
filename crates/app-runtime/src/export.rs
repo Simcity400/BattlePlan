@@ -1069,7 +1069,9 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let config = folders.config().map_err(|error| error.to_string())?;
     let cache = folders.cache().map_err(|error| error.to_string())?;
     let documents = crate::io::Documents::under(&config);
-    let settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+    let mut settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+    settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
+    settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
     let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let mut job = job_of(args, &recording)?;

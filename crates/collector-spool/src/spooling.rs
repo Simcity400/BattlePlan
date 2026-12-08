@@ -1753,7 +1753,6 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             self.commit_baseline(prepared)?;
             self.columnar.complete(branch, hour);
             self.tracker.record_hour(branch, hour)?;
-            #[cfg(feature = "alloc-fault-injection")]
             collector_memory::terminal::committed_hour();
         }
         let _span = span.switch(collector_workers::spool_phases::Phase::Commit);
@@ -3348,7 +3347,6 @@ impl<S: Schedule> Processor<S> {
         campaign.construction_ic.written(construction_ic_receipt);
         campaign.tracker.record_hour(branch, clock.hour)?;
         campaign.columnar.complete(branch, clock.hour);
-        #[cfg(feature = "alloc-fault-injection")]
         collector_memory::terminal::committed_hour();
         let stats = &mut self.stats;
         stats.hours += 1;

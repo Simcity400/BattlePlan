@@ -190,6 +190,7 @@ pub struct MatrixSpec {
     pub drill: Option<Drill>,
     pub figure: Option<Arc<str>>,
     pub hidden: Vec<Arc<str>>,
+    pub followed: Option<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -484,7 +485,7 @@ impl MatrixBuilder {
         let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
         Self {
             hour,
-            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new() },
+            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
@@ -515,6 +516,11 @@ impl MatrixBuilder {
 
     pub fn hidden(&mut self, ids: &[Arc<str>]) -> &mut Self {
         self.spec.hidden = ids.to_vec();
+        self
+    }
+
+    pub fn follow(&mut self, key: &str) -> &mut Self {
+        self.spec.followed = Some(RowKey::from(key));
         self
     }
 
@@ -726,6 +732,7 @@ impl Codec for MatrixSpec {
         });
         w.opt(&self.figure, |w, s| w.str(s));
         w.list(&self.hidden, |w, id| w.str(id));
+        w.opt(&self.followed, |w, k| k.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -738,6 +745,7 @@ impl Codec for MatrixSpec {
             drill: r.opt(|r| Ok(Drill { title: r.str()?, noun: r.str()?, unit: r.str()? }))?,
             figure: r.opt(Reader::str)?,
             hidden: r.list(Reader::str)?,
+            followed: r.opt(RowKey::decode)?,
         })
     }
 }

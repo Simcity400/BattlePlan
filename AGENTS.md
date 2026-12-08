@@ -16,13 +16,13 @@ Use these words for these things.
 
 - **you** is the agent reading this file. **we** and **maintainers** are the people building BattlePlan. **user** is the person recording and watching campaigns.
 - **game** is the supported strategy game. **mod stack** is the mods and DLC a recording was made with.
-- **collector** is `collector.dll`, loaded into the game; it only reads game memory. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is the command-line recorder (`battleplan-recorder-cli.exe`); agents record with the recorder CLI, never the tray app.
+- **collector** is `collector.dll`, loaded into the game; it only reads game memory. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is `battleplan-cli dev record --out DIR`; agents record with it, never the tray app.
 - **spool** is the recoverable file written while recording. **recording** (or **replay**) is the published, indexed `.battleplan` file. **branch** is a continuous stretch of history; a load, a new session or a jump in time starts a new one.
 - **viewer** is the map. **dashboard** is the chart, table and timeline overview; `dashboard-core` is its contract and names no product. **desktop app** is the native program around both (`battleplan.exe`, package `app-shell`).
 
 ## Ways to hurt yourself
 
-1. **Commands.** Never run what `tools/agent_guard.py` refuses: killing by name, the shared stash, another Cargo target dir or job count, `cargo check`, test suites, writing to the user's data, a recorder CLI run without `--out`, a game launch outside the lock. Claude Code runs it as a hook; elsewhere, run `python tools/agent_guard.py -- <command>` first.
+1. **Commands.** Never run what `tools/agent_guard.py` refuses: killing by name, the shared stash, another Cargo target dir or job count, `cargo check`, test suites, writing to the user's data, a `dev record` without `--out`, a game launch outside the lock. Claude Code runs it as a hook; elsewhere, run `python tools/agent_guard.py -- <command>` first.
 2. **The user's things.** The game install and the Paradox user folder are the user's: read or copy, never write. Test against a copy in your own capture folder.
 3. **The machine.** Take folders from arguments, settings or the environment (`BATTLEPLAN_CAPTURES` for capture folders), never from this machine.
 4. **Leaving a mess.** Make worktrees with T3 Code, or `git worktree add` beside the existing ones. When done, delete the worktree, branch, build folder and captures.
@@ -42,8 +42,8 @@ Use these words for these things.
 
 The most common defect here is a change that works on the tested path and is missing elsewhere. Before calling work done, walk this list and say which entries applied:
 
-- **Format ends.** A recording-format change touches the collector, the recorder, the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Older recording formats are refused by name. There is no upgrader.
-- **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and the command-line recorder. Fixing one is not fixing the feature.
+- **Format ends.** A recording-format change touches the collector, the recorder (the `recorder` crate the tray app and the CLI share), the replay reader and writer, the query layer, the viewer, the dashboard and the UI together, in one PR. Older recording formats are refused by name. There is no upgrader.
+- **Entry points.** A stat reachable from one dashboard widget is usually also wanted in the map viewer, other widgets, the tray app and `battleplan-cli`. Fixing one is not fixing the feature.
 - **Missing data.** Every reading has a "not recorded" state, never as zero, blank or a guess. Only a map visual may stand in, noted in debug output.
 - **Mods and versions.** Check vanilla against a mod stack and different DLC sets. Every new read has a named refusal for the unsupported content it cannot handle.
 

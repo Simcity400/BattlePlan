@@ -375,7 +375,6 @@ fn memoized_selection_matches_seeded_and_reads_group_inputs_once_a_pass() {
     assert!(unkept.count(GROUP + group::LEADER) == seeds.len());
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 fn refused_memo_growth_is_named_as_the_allocation_failure() {
     let mut fixture = Fixture::new();

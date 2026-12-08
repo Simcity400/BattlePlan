@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod commands;
 mod fault;
 mod flags;
@@ -639,6 +640,7 @@ fn main() {
         tell("Recording Couldn’t Start", None, &error);
         std::process::exit(2);
     }
+    agent::serve(host.clone());
     let mut app = App {
         host: host.clone(),
         proxy,

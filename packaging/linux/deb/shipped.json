@@ -37,7 +37,8 @@
      "size": 258492, "sha256": "951699bea84897eba4b1f47df6495044a5fc4c03b3450c5b3c471fc6a15b1243"},
     {"id": "L7", "path": "usr/share/doc/battleplan/copyright", "type": "file", "mode": "0644", "from": "copyright"},
     {"id": "L8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"},
-    {"id": "L9", "path": "usr/share/doc/battleplan/changelog.gz", "type": "file", "mode": "0644", "from": "changelog"}
+    {"id": "L9", "path": "usr/share/doc/battleplan/changelog.gz", "type": "file", "mode": "0644", "from": "changelog"},
+    {"id": "L10", "path": "usr/bin/battleplan-cli", "type": "symlink", "target": "../lib/battleplan/battleplan"}
   ],
   "control": ["control", "md5sums"]
 }

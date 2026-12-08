@@ -190,6 +190,16 @@ impl MapView {
         }
     }
 
+    pub fn focus(&mut self, province: u32) -> bool {
+        match self.held.as_mut() {
+            Some(held) => {
+                held.map.focus_province(Some(province));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         if let Some(held) = self.held.as_mut() {
             held.map.interface_scale(scale);
@@ -359,6 +369,10 @@ impl MapView {
 
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
+    }
+
+    pub fn camera(&self) -> Option<Place> {
+        self.held.as_ref().and_then(|held| held.moving.or(held.placed))
     }
 
     pub fn is_open(&self) -> bool {

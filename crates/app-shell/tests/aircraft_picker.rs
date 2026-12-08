@@ -147,6 +147,7 @@ fn run_chrome(
         brand: None,
         maximised: false,
         full_screen: false,
+        agent: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
