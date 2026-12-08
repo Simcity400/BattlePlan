@@ -235,7 +235,7 @@ def visual_boundaries(normal, visual, profile):
     for leaf in sorted(visual):
         if profile.get(leaf, {}).get("opt-level") != 0:
             failures.append(f"{leaf}: set [profile.dev-app.package.{leaf}] opt-level = 0 in Cargo.toml")
-        if leaf not in dev:
+        if leaf not in normal[binary]:
             failures.append(f"{leaf}: link the registered visual crate directly from {binary}")
         if leaf in grouped:
             paths = [path for group in groups if (path := path_to(normal, group, {leaf}))]
@@ -296,7 +296,8 @@ def main():
     normal, all_targets = workspace_graph(ROOT)
     failures = check(normal, all_targets)
     profile = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8")).get("profile", {}).get("dev-app", {}).get("package", {})
-    failures += visual_boundaries(normal, visual_crates(ROOT), profile)
+    visual = visual_crates(ROOT)
+    failures += visual_boundaries(normal, visual, profile)
     failures += dylib_links(ROOT, normal)
     ratcheted, notes = ratchets(normal, all_targets, ROOT)
     failures += ratcheted
@@ -311,6 +312,9 @@ def main():
         impacted = affected(normal, args.impact)
         print(f"{len(impacted)} possible rebuilds, including {args.impact}:")
         print("\n".join(impacted))
+        if args.impact in visual:
+            dev = sorted(set(impacted) & dependencies(normal, ["app-dev"]))
+            print(f"dev-app rebuilds {len(dev)} crates: {', '.join(dev)}")
 
 
 if __name__ == "__main__":
