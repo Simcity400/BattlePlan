@@ -29,18 +29,9 @@ use crate::io::{self, Documents, Reader};
 use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
+pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
-pub const DEVICE: &str = "graphics device";
-pub const DASHBOARD: &str = "dashboard";
-pub const WATCHER: &str = "recordings folder watcher";
-pub const REFUSED: &str = "refused";
-pub const FRAME: &str = "frame";
-pub const DETAIL: &str = "detail window";
-pub const FLAGS: &str = "flags";
-pub const DETECT: &str = "folder detection";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
-pub const BACKDROP_IMAGE: &str = "backdrop image";
-pub const BACKDROP_CLEAR: &str = "clear backdrop";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
@@ -49,7 +40,6 @@ pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it clos
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
-pub const UNCONFIRMED: &str = "Saved, but not confirmed on disk";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
 pub type Pixels = [u32; 2];
@@ -77,7 +67,6 @@ pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
     eprintln!("battleplan: drawing couldn’t be set up: {error:?}");
     format!("Drawing couldn’t be set up: {error}.")
 }
-pub const THEME: &str = "theme";
 const CHROME_ART_FRAMES: u64 = 60;
 
 struct ChromeArt {
@@ -245,7 +234,6 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const EXPORT: &str = "Video Export";
 pub const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
@@ -706,7 +694,7 @@ impl Shell {
         chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
-        map.restyle(&styled.logical, &styled.logical_styles);
+        map.restyle(&styled.logical, &styled.logical_styles, reduced);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
@@ -1376,7 +1364,7 @@ impl Shell {
         self.styles = styled.styles;
         self.revision = self.revision.wrapping_add(1);
         self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
-        self.map.restyle(&styled.logical, &styled.logical_styles);
+        self.map.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.dress();
         self.redraw = true;
     }
@@ -1725,6 +1713,10 @@ impl Shell {
                     self.copied = Some(text);
                 }
                 Act::RefreshVisualMods => self.follow_visual_mods(true),
+                Act::ShowDetail(detail) => {
+                    self.detail_modal = Some(detail);
+                    self.redraw = true;
+                }
                 Act::CloseDetail => {
                     self.detail_modal = None;
                     self.redraw = true;

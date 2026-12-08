@@ -232,6 +232,7 @@ pub struct MenuItem<'a> {
     pub icon: Option<Icon>,
     pub hint: Option<&'a str>,
     pub checked: bool,
+    pub checkable: bool,
     pub danger: bool,
     pub disabled: bool,
     pub reserve_icon_slot: bool,
@@ -246,6 +247,7 @@ impl<'a> MenuItem<'a> {
             icon: None,
             hint: None,
             checked: false,
+            checkable: false,
             danger: false,
             disabled: false,
             reserve_icon_slot: true,
@@ -271,6 +273,7 @@ impl<'a> MenuItem<'a> {
 
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self.checkable = true;
         self
     }
 
@@ -818,6 +821,23 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
     ContextMenuOutcome { chosen, closed: out.closed }
 }
 
+fn tip_left(c: &ChromeStyle, x: f32, width: f32, viewport: egui::Rect) -> f32 {
+    let edge = c.text_tooltip_edge;
+    x.clamp(viewport.left() + edge, (viewport.right() - width - edge).max(viewport.left() + edge))
+}
+
+fn tip_top(c: &ChromeStyle, anchor: egui::Rect, height: f32, viewport: egui::Rect, floor: f32, below_first: bool) -> f32 {
+    let edge = c.text_tooltip_edge;
+    let above = anchor.top() - c.popover_gap - height;
+    let below = anchor.bottom() + c.popover_gap;
+    match below_first {
+        true if below + height <= viewport.bottom() - edge => below,
+        true => above.max(floor),
+        false if above >= floor => above,
+        false => below.min(viewport.bottom() - edge - height).max(viewport.top() + edge),
+    }
+}
+
 pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     let edge = c.text_tooltip_edge;
     if let Some(surface) = surface {
@@ -831,15 +851,8 @@ pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui:
             return egui::pos2(left, top);
         }
     }
-    let below = anchor.bottom() + c.popover_gap;
-    let top = if below + size.y <= viewport.bottom() - edge {
-        below
-    } else {
-        (anchor.top() - size.y - c.popover_gap).max(viewport.top() + edge)
-    };
-    let ideal_left = anchor.center().x - f32::midpoint(size.x, 0.0);
-    let left = ideal_left.clamp(viewport.left() + edge, (viewport.right() - size.x - edge).max(viewport.left() + edge));
-    egui::pos2(left, top)
+    let left = tip_left(c, anchor.center().x - f32::midpoint(size.x, 0.0), size.x, viewport);
+    egui::pos2(left, tip_top(c, anchor, size.y, viewport, viewport.top() + edge, true))
 }
 
 pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anchor: egui::Rect, compact: bool) {
@@ -901,6 +914,31 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
         text_tooltip_in(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, surface, compact);
     }
     response
+}
+
+pub use chrome_controls::status::{Disclosure, Layout as StatusLayout, Press, Status, Tone as StatusTone};
+
+pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
+    if response.has_focus() && keyboard_led(&response.ctx) {
+        let surface = popover_surface(&response.ctx, response.layer_id);
+        text_tooltip_in(&response.ctx, kit, response.id.with("reason tip"), text, response.rect, surface, false);
+    }
+    on_hover_tooltip(response, kit, text, false)
+}
+
+pub fn status(ui: &mut Ui, kit: &Kit, id: egui::Id, shown: &Status<'_>, layout: StatusLayout, disclosure: Disclosure) -> Option<Press> {
+    let tip = |response: Response, text: &str| reason_tip(response, kit, text);
+    let alert = |painter: &egui::Painter, rect: egui::Rect, ink: Color32| icons::paint(painter, rect, Icon::Alert, ink);
+    let hooks = chrome_controls::status::Hooks { tip: &tip, disclosure, reduced: kit.reduced, alert: Some(&alert) };
+    chrome_controls::status::status(ui, chrome_controls::status::Theme { chrome: &kit.c, frame: &kit.frame, tokens: &kit.tokens }, id, shown, layout, &hooks)
+}
+
+pub fn status_act(press: Option<Press>, shown: &Status<'_>, action: impl FnOnce() -> Option<crate::chrome::Act>) -> Option<crate::chrome::Act> {
+    match press? {
+        Press::Action => action(),
+        Press::Details => shown.details.map(|detail| crate::chrome::Act::ShowDetail(crate::chrome::FailureDetail { title: shown.title.to_owned(), detail: detail.to_owned() })),
+        Press::Copy => shown.details.map(|detail| crate::chrome::Act::CopyText(detail.to_owned())),
+    }
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Response {
@@ -1274,23 +1312,13 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
 }
 
 pub fn tooltip_origin_above(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
-    let edge = c.text_tooltip_edge;
+    use scene_style::ChromeTooltipAlign;
     let x = match c.tooltip_align {
-        scene_style::ChromeTooltipAlign::Cursor => pointer.filter(|p| anchor.contains(*p)).map_or(anchor.right(), |p| p.x) + c.tooltip_offset,
-        scene_style::ChromeTooltipAlign::Above | scene_style::ChromeTooltipAlign::Below => anchor.center().x - f32::midpoint(size.x, 0.0),
+        ChromeTooltipAlign::Cursor => pointer.filter(|p| anchor.contains(*p)).map_or(anchor.right(), |p| p.x) + c.tooltip_offset,
+        ChromeTooltipAlign::Above | ChromeTooltipAlign::Below => anchor.center().x - f32::midpoint(size.x, 0.0),
     };
-    let left = x.min(viewport.right() - edge - size.x).max(viewport.left() + edge);
-    let floor = within.top().max(viewport.top() + edge);
-    let above = anchor.top() - c.popover_gap - size.y;
-    let below = anchor.bottom() + c.popover_gap;
-    let top = match c.tooltip_align {
-        scene_style::ChromeTooltipAlign::Below if below + size.y <= viewport.bottom() - edge => below,
-        scene_style::ChromeTooltipAlign::Below => above.max(floor),
-        scene_style::ChromeTooltipAlign::Cursor | scene_style::ChromeTooltipAlign::Above => {
-            if above >= floor { above } else { below.min(viewport.bottom() - edge - size.y).max(viewport.top() + edge) }
-        }
-    };
-    egui::pos2(left, top)
+    let floor = within.top().max(viewport.top() + c.text_tooltip_edge);
+    egui::pos2(tip_left(c, x, size.x, viewport), tip_top(c, anchor, size.y, viewport, floor, c.tooltip_align == ChromeTooltipAlign::Below))
 }
 
 pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect, pointer: Option<egui::Pos2>) {
@@ -1502,6 +1530,21 @@ mod tests {
         let left = tip(tooltip_origin(c, tab_at_edge, Some(edge), size, viewport));
         assert_eq!(left.right(), edge.left() - c.popover_gap, "with no room on the right it takes the left");
         assert!(!left.intersects(edge));
+    }
+
+    #[test]
+    fn control_hints_and_data_cards_keep_the_same_distance_from_every_viewport_edge() {
+        let styles = FamilyStyles::at(Scale::ONE);
+        let c = &styles.chrome;
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let size = egui::vec2(210.0, 26.0);
+        let edge = c.text_tooltip_edge;
+        for anchor in [egui::Rect::from_min_size(egui::pos2(2.0, 2.0), egui::vec2(20.0, 20.0)), egui::Rect::from_min_size(egui::pos2(1590.0, 980.0), egui::vec2(8.0, 18.0))] {
+            for origin in [tooltip_origin(c, anchor, None, size, viewport), tooltip_origin_above(c, None, anchor, viewport, size, viewport)] {
+                let shown = egui::Rect::from_min_size(origin, size);
+                assert!(shown.left() >= edge && shown.right() <= viewport.right() - edge && shown.top() >= edge && shown.bottom() <= viewport.bottom() - edge, "{anchor:?} puts {shown:?} inside the shared edge");
+            }
+        }
     }
 
     #[test]

@@ -89,6 +89,7 @@ pub enum Enter {
     More,
     EditsRetry,
     EditsDismiss,
+    Detail(Box<crate::chrome::FailureDetail>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

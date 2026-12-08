@@ -383,6 +383,7 @@ impl Builder<'_> {
                     Enter::EditsDismiss => Icon::Close,
                     Enter::More => Icon::ChevronDown,
                     Enter::Show(_) | Enter::Open(_) => Icon::File,
+                    Enter::Detail(_) => Icon::Info,
                 };
                 let kids = vec![el(centred(c.side_flag_width, c.side_flag_height), Kind::Box, vec![self.icon(icon, c.nav_child_icon_size, Ink::Quiet)]), self.fill_text(label, c.nav_child_font, Ink::Quiet)];
                 el(Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(c.lib_row_gap) }, Kind::Control(Ctl::Line(at), Skin::plain(Hover::Glow, c.lib_row_radius)), kids)

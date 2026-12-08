@@ -308,6 +308,7 @@ pub enum Act {
     CopyDiagnostics,
     CopyText(String),
     RefreshVisualMods,
+    ShowDetail(FailureDetail),
     CloseDetail,
     CloseIconMenu,
     ActivateWidget { placement: PlacementId, key: scene_marks::Key, stamp: u64 },

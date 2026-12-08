@@ -122,7 +122,7 @@ fn a_failed_rename_is_shown_and_retried_with_the_same_name() {
     let why = "BattlePlan Recorder is recording into this file. Rename it once the session is saved.";
     assert!(edits.step(EditsEvent::Done { token: *token, result: Err(why.into()) }).applied());
     assert_eq!(edits.task(), &Task::Failed { job: rename.clone(), why: why.into() }, "the failure is kept with the change that failed");
-    assert_eq!(rename.failed(), "Couldn’t rename the recording.");
+    assert_eq!(rename.failed(), "Recording Not Renamed");
     let [EditsEffect::Run { token: again, job: retried }] = &edits.step(EditsEvent::Retry).effects()[..] else { panic!("Try again runs the change again") };
     assert_eq!(*retried, rename, "Try again repeats the same rename");
     assert_ne!(again, token);
