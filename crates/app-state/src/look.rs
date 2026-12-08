@@ -35,6 +35,24 @@ pub fn half(mode: Mode) -> Half {
     }
 }
 
+pub fn hex_of(colour: Colour) -> String {
+    format!("#{:02X}{:02X}{:02X}", colour.srgb.r, colour.srgb.g, colour.srgb.b)
+}
+
+pub fn opacity_of(colour: Colour) -> String {
+    format!("{}%", (colour.alpha * 100.0).round())
+}
+
+pub fn typed_hex(text: &str, alpha: f32) -> Option<Colour> {
+    let parsed = parse_colour(text.trim()).ok()?;
+    Some(if parsed.alpha < 1.0 { parsed } else { Colour::new(parsed.srgb, alpha) })
+}
+
+pub fn typed_opacity(text: &str, base: Colour) -> Option<Colour> {
+    let value: f32 = text.trim().trim_end_matches('%').trim().parse().ok().filter(|value: &f32| value.is_finite())?;
+    Some(Colour::new(base.srgb, (value / 100.0).clamp(0.0, 1.0)))
+}
+
 pub fn colour_text(colour: Colour) -> String {
     let Srgb8 { r, g, b } = colour.srgb;
     if colour.alpha >= 1.0 {

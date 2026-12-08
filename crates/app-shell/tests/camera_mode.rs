@@ -125,7 +125,8 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         map_access: None,
         icon_menu: None,
         fonts: None,
-        inks: &[],
+        uses: &[],
+        inspected: None,
         pointer: None,
         details: &[],
         aircraft: None,
@@ -568,7 +569,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
     use app_state::document::SaveEvent;
     use app_state::map_settings::{MapChange, MapScope, Switch};
     let (mut app, _, _) = ready_map_app();
-    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map)));
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))));
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
     let shadows = click_label(&chrome, "Shadows");
