@@ -69,7 +69,7 @@ pub struct Texts {
 
 impl Texts {
     pub fn spec(forms: &mut FormRegistry<'_>) -> TableSpec {
-        let form = forms.form(FormDecl { name: TEXTS.to_owned(), kind: FormKind::Points, carry: Carry::None, seed: Seed::Run, carry_table: true });
+        let form = forms.form(FormDecl::fact(TEXTS.to_owned(), FormKind::Points, Carry::None, Seed::Run, true));
         TableSpec::state(TableId::Carry(form), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Rare)])
     }
 

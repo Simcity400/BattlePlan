@@ -10,7 +10,7 @@ pub enum AppEvent {
     Toggle(Option<Area>, u32),
     Menu(tray::Item),
     Update(Box<app_update::UpdateState>),
-    Reply(String, Reply),
+    Reply(String, Box<Reply>),
     Access(egui_winit::accesskit_winit::Event),
     Exit,
 }

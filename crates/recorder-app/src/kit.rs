@@ -3,7 +3,7 @@ use app_state::{
     settings::{Motion, Scheme, Settings},
 };
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2};
-use scene_style::{ChromeStyle, ColourRole, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FrameStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
 use std::sync::Arc;
 
 pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
@@ -64,37 +64,27 @@ pub fn reduced(settings: &Settings) -> bool {
 #[derive(Clone, Debug)]
 pub struct Kit {
     pub c: ChromeStyle,
+    pub frame: FrameStyle,
     pub tokens: Tokens,
     pub reduced: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Primary,
-    Secondary,
-    Quiet,
-    Danger,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Severity {
-    Warning,
-    Error,
-}
+pub use chrome_controls::Kind;
 
 impl Kit {
     pub fn new(theme: &Theme, reduced: bool) -> Self {
         let unit = Scale::new(1.0).expect("one is a usable scale");
         let tokens = Tokens::resolve(theme, unit);
-        Self { c: tokens.styles().chrome.floating(), tokens, reduced }
+        let styles = tokens.styles();
+        Self { c: styles.chrome.floating(), frame: styles.frame, tokens, reduced }
+    }
+
+    pub fn status_theme(&self) -> chrome_controls::status::Theme<'_> {
+        chrome_controls::status::Theme { chrome: &self.c, frame: &self.frame, tokens: &self.tokens }
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
         colour(&self.tokens, role)
-    }
-
-    pub fn faded(&self, role: ColourRole, opacity: f32) -> Color32 {
-        self.ink(role).gamma_multiply(opacity)
     }
 
     pub fn radius(&self, role: RadiusRole) -> CornerRadius {
@@ -203,20 +193,7 @@ impl Kit {
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) -> Response {
-    let c = &kit.c;
-    let (band, ink) = match kind {
-        Kind::Primary => (kit.ink(c.primary_band), kit.ink(c.primary_ink)),
-        Kind::Secondary => (kit.ink(c.button_band), kit.ink(c.button_ink)),
-        Kind::Quiet => (Color32::TRANSPARENT, kit.ink(c.quiet_ink)),
-        Kind::Danger => (kit.faded(c.danger_band, c.danger_opacity), kit.ink(c.danger_ink)),
-    };
-    let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, kit.ink(c.control_line)) } else { Stroke::NONE };
-    let height = c.button_small_height;
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(c.button_small_pad_x, 0.0);
-        ui.add_enabled(enabled, egui::Button::new(RichText::new(label).font(kit.font(c.button_font)).color(ink)).fill(band).stroke(line).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(height, height)))
-    })
-    .inner
+    ui.add_enabled_ui(enabled, |ui| chrome_controls::button(ui, &kit.c, &kit.tokens, kind, chrome_controls::Size::Small, label)).inner
 }
 
 pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: widget_core::icons::Icon, name: &str) -> Response {
@@ -264,26 +241,6 @@ pub fn quiet(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
 
 pub fn body(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.overlay_ink)).wrap())
-}
-
-pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, add: impl FnOnce(&mut Ui)) {
-    let c = &kit.c;
-    let band = match tone {
-        Severity::Warning => kit.faded(c.notice_band, c.notice_opacity),
-        Severity::Error => kit.faded(c.error_band, c.notice_opacity),
-    };
-    egui::Frame::new().fill(band).corner_radius(kit.radius(c.control_radius)).inner_margin(margin(c.notice_pad_x, c.notice_pad_y)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.x = c.notice_gap;
-        ui.vertical(add);
-    });
-}
-
-pub fn notice_ink(kit: &Kit, tone: Severity) -> ColourRole {
-    match tone {
-        Severity::Warning => kit.c.notice_ink,
-        Severity::Error => kit.c.error_ink,
-    }
 }
 
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, kit: &Kit, name: &str, current: T, options: &[(T, &str)], enabled: bool) -> Option<T> {
