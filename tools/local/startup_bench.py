@@ -1,0 +1,278 @@
+"""Release startup-timing benchmark for `battleplan.exe` (ADR 1430).
+
+Runs a pre-built release binary headless against isolated scratch folders so no local
+Cargo build runs and nothing touches %LOCALAPPDATA%\\BattlePlan or the user's recordings.
+Measures both truly cold launches (with app startup caches cleared before each run) and
+normal relaunches across an empty library and, when a scratch recording is given, a library
+holding that recording and a normal relaunch back into its Analytics page.
+"""
+
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+
+CACHE_FILES = (
+    "gpu-startup.json",
+    "scene-pipeline-cache.bin",
+    "library-index.json",
+)
+
+
+def load_budget(adr_path: Path) -> dict:
+    text = adr_path.read_text(encoding="utf-8")
+    match = re.search(r"^```toml\n(\[cold-start-benchmark\]\n.*?)^```", text, re.M | re.S)
+    if not match:
+        raise ValueError(f"{adr_path} is missing its [cold-start-benchmark] budget table")
+    return tomllib.loads(match[1])["cold-start-benchmark"]
+
+
+def clear_startup_caches(data_dir: Path) -> list[Path]:
+    removed = []
+    cache_names = set(CACHE_FILES)
+    if not data_dir.exists():
+        return removed
+    for target in data_dir.rglob("*"):
+        if target.is_file() and target.name in cache_names:
+            target.unlink()
+            removed.append(target)
+    return removed
+
+
+def parse_report(stdout: str) -> dict:
+    parsed = None
+    for line in stdout.splitlines():
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            candidate = json.loads(line)
+            if isinstance(candidate, dict) and "timeline" in candidate:
+                parsed = candidate
+    if parsed is None:
+        raise RuntimeError("battleplan produced no startup-report JSON on stdout")
+    return parsed
+
+
+def run_once(exe: Path, data_dir: Path, lib_dir: Path, script: Path, cwd: Path,
+             extra_args=(), shot: Path | None = None, env: dict | None = None) -> tuple[float, dict]:
+    run_env = dict(os.environ if env is None else env)
+    run_env.pop("WGPU_BACKEND", None)
+    command = [
+        str(exe),
+        "--headless",
+        "--data", str(data_dir),
+        "--library", str(lib_dir),
+        "--script", str(script),
+        *extra_args,
+    ]
+    if shot is not None:
+        command += ["--shot", str(shot)]
+    started = time.perf_counter()
+    completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True, env=run_env)
+    wall_ms = (time.perf_counter() - started) * 1000.0
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()[-1000:]
+        raise RuntimeError(f"battleplan exited {completed.returncode}: {detail}")
+    return wall_ms, parse_report(completed.stdout)
+
+
+def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
+    if not runs:
+        raise ValueError("cannot summarize zero runs")
+    walls = [wall for wall, _ in runs]
+    adapter = None
+    for step in runs[0][1].get("steps", {}).values():
+        if isinstance(step, dict) and "adapter" in step:
+            adapter = step["adapter"]
+            break
+    mains = [
+        report["timeline"]["mainMsFromProcessStart"]
+        for _, report in runs
+        if report["timeline"].get("mainMsFromProcessStart") is not None
+    ]
+    order: list[str] = []
+    for _, report in runs:
+        for stamp in report["timeline"].get("stamps", ()):
+            name = stamp["name"]
+            if name not in order:
+                order.append(name)
+    phases = []
+    if mains:
+        phases.append({
+            "name": "process + DLL load -> main",
+            "atMedianMs": round(statistics.median(mains), 2),
+            "atWorstMs": round(max(mains), 2),
+            "tookMedianMs": None,
+            "tookWorstMs": None,
+        })
+    for name in order:
+        ats, tooks = [], []
+        for _, report in runs:
+            matches = [s for s in report["timeline"].get("stamps", ()) if s["name"] == name]
+            if matches:
+                first = matches[0]
+                if first.get("msFromProcessStart") is not None:
+                    ats.append(first["msFromProcessStart"])
+                if first.get("tookMs") is not None:
+                    tooks.append(first["tookMs"])
+        phases.append({
+            "name": name,
+            "atMedianMs": round(statistics.median(ats), 2) if ats else None,
+            "atWorstMs": round(max(ats), 2) if ats else None,
+            "tookMedianMs": round(statistics.median(tooks), 2) if tooks else None,
+            "tookWorstMs": round(max(tooks), 2) if tooks else None,
+        })
+    first_frame = next((p for p in phases if p["name"] == "first frame drawn"), None)
+    widgets_ready = next((p for p in phases if p["name"] == "every visible widget at the hour"), None)
+    return {
+        "count": len(runs),
+        "adapter": adapter,
+        "wallMedianMs": round(statistics.median(walls), 2),
+        "wallWorstMs": round(max(walls), 2),
+        "firstFrameMedianMs": first_frame["atMedianMs"] if first_frame else None,
+        "firstFrameWorstMs": first_frame["atWorstMs"] if first_frame else None,
+        "widgetsReadyMedianMs": widgets_ready["atMedianMs"] if widgets_ready else None,
+        "widgetsReadyWorstMs": widgets_ready["atWorstMs"] if widgets_ready else None,
+        "phases": phases,
+    }
+
+
+def format_table(title: str, summary: dict) -> str:
+    lines = [
+        f"\n=== {title} ({summary['count']} runs) ===",
+        f"Wall: med {summary['wallMedianMs']:.1f} ms  worst {summary['wallWorstMs']:.1f} ms"
+        + (f"  | First frame: med {summary['firstFrameMedianMs']:.1f} ms  worst {summary['firstFrameWorstMs']:.1f} ms"
+           if summary["firstFrameMedianMs"] is not None else "")
+        + (f"  | Widgets ready: med {summary['widgetsReadyMedianMs']:.1f} ms  worst {summary['widgetsReadyWorstMs']:.1f} ms"
+           if summary["widgetsReadyMedianMs"] is not None else ""),
+    ]
+    if summary.get("adapter"):
+        a = summary["adapter"]
+        lines.append(f"Adapter: {a.get('name')} ({a.get('backend')}, {a.get('deviceType')}, {a.get('driver')} {a.get('driverInfo')})")
+    lines.append(f"{'Phase':38s} | {'At med':>8s} | {'At max':>8s} | {'Took med':>8s} | {'Took max':>8s}")
+    lines.append("-" * 82)
+    for phase in summary["phases"]:
+        at_m = f"{phase['atMedianMs']:8.2f}" if phase["atMedianMs"] is not None else "       -"
+        at_w = f"{phase['atWorstMs']:8.2f}" if phase["atWorstMs"] is not None else "       -"
+        tk_m = f"{phase['tookMedianMs']:8.2f}" if phase["tookMedianMs"] is not None else "       -"
+        tk_w = f"{phase['tookWorstMs']:8.2f}" if phase["tookWorstMs"] is not None else "       -"
+        lines.append(f"{phase['name']:38s} | {at_m} | {at_w} | {tk_m} | {tk_w}")
+    return "\n".join(lines)
+
+
+def link_or_copy(source: Path, destination: Path) -> None:
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copy2(source, destination)
+
+
+def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
+                  cold_runs: int, relaunch_runs: int, budget_ms: float,
+                  shots_dir: Path | None = None) -> tuple[bool, dict]:
+    if not exe.is_file():
+        raise FileNotFoundError(f"battleplan binary not found: {exe}")
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
+    if shots_dir is not None:
+        shots_dir.mkdir(parents=True, exist_ok=True)
+
+    empty_lib = work_dir / "empty_lib"
+    empty_lib.mkdir()
+    empty_data = work_dir / "empty_data"
+    empty_data.mkdir()
+
+    s_lib_time = work_dir / "script_lib_time.json"
+    s_lib_time.write_text(json.dumps([
+        {"frames": {"count": 1, "dt": 0.0}},
+        "settle",
+        {"startup-report": {"name": "library"}},
+    ]), encoding="utf-8")
+
+    scenarios: list[tuple[str, Path, Path, Path, bool]] = [
+        ("empty_library", empty_data, empty_lib, s_lib_time, False),
+    ]
+
+    if recording_path is not None:
+        rec_lib = work_dir / "recording_lib"
+        rec_lib.mkdir()
+        copied = rec_lib / recording_path.name
+        link_or_copy(recording_path, copied)
+
+        lib_data = work_dir / "recording_lib_data"
+        lib_data.mkdir()
+        scenarios.append(("library_with_recording", lib_data, rec_lib, s_lib_time, False))
+
+        relaunch_data = work_dir / "relaunch_data"
+        relaunch_data.mkdir()
+        seed_script = work_dir / "seed.json"
+        seed_script.write_text(json.dumps([
+            {"app": {"Go": "Analytics"}},
+            {"until-pictured": {"name": "seed", "seconds": 30}},
+            {"app": {"Leave": "Close"}},
+        ]), encoding="utf-8")
+        run_once(exe, relaunch_data, rec_lib, seed_script, work_dir, extra_args=("--recording", str(copied)))
+
+        s_relaunch_time = work_dir / "script_relaunch_time.json"
+        s_relaunch_time.write_text(json.dumps([
+            {"frames": {"count": 1, "dt": 0.0}},
+            {"until-pictured": {"name": "relaunch", "seconds": 30}},
+            {"startup-report": {"name": "relaunch"}},
+        ]), encoding="utf-8")
+        scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True))
+
+    results = {}
+    passed = True
+    for name, data_dir, lib_dir, script, is_analytics in scenarios:
+        cold_samples = []
+        for _ in range(cold_runs):
+            clear_startup_caches(data_dir)
+            cold_samples.append(run_once(exe, data_dir, lib_dir, script, work_dir))
+        if cold_runs == 0:
+            run_once(exe, data_dir, lib_dir, script, work_dir)
+        relaunch_samples = [run_once(exe, data_dir, lib_dir, script, work_dir) for _ in range(relaunch_runs)]
+
+        cold_summary = summarize_runs(cold_samples) if cold_samples else None
+        relaunch_summary = summarize_runs(relaunch_samples)
+        if cold_summary is not None:
+            print(format_table(f"{name} [truly cold]", cold_summary), flush=True)
+        print(format_table(f"{name} [normal relaunch]", relaunch_summary), flush=True)
+
+        first_med = relaunch_summary["firstFrameMedianMs"]
+        ok = first_med is not None and first_med <= budget_ms
+        print(
+            f"{'PASS' if ok else 'FAIL'} {name} normal relaunch: "
+            f"first frame med {first_med:.1f} ms (worst {relaunch_summary['firstFrameWorstMs']:.1f} ms), "
+            f"budget <= {budget_ms:g} ms",
+            flush=True,
+        )
+        passed &= ok
+        results[name] = {
+            "cold": cold_summary,
+            "relaunch": relaunch_summary,
+            "pass": ok,
+        }
+
+        if shots_dir is not None:
+            shot_script = work_dir / f"shot_{name}.json"
+            f1_path = shots_dir / f"{name}_f1.png"
+            settled_path = shots_dir / f"{name}_settled.png"
+            steps = [
+                {"scratch": str(shots_dir)},
+                {"frames": {"count": 1, "dt": 0.0}},
+                {"shot": str(f1_path)},
+            ]
+            if is_analytics:
+                steps.append({"until-pictured": {"name": f"{name}-shot", "seconds": 30}})
+            else:
+                steps.append("settle")
+            steps.append({"startup-report": {"name": f"{name}-shot"}})
+            shot_script.write_text(json.dumps(steps), encoding="utf-8")
+            run_once(exe, data_dir, lib_dir, shot_script, shots_dir, shot=settled_path)
+
+    return passed, {"budgetMs": budget_ms, "scenarios": results}

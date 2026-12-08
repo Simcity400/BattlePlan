@@ -884,6 +884,20 @@ impl Session {
         Ok(())
     }
 
+    pub fn startup_report(&mut self, shell: &Shell, name: String) -> Result<(), String> {
+        presented(shell)?;
+        dashboard_base::stamps::first("first frame presented");
+        let start = self.begun(shell, &name);
+        let adapter = shell.gpu().map.adapter.get_info();
+        let entry = json!({
+            "page": page(shell),
+            "frames": shell.frames_drawn(),
+            "adapter": { "name": adapter.name, "backend": format!("{:?}", adapter.backend), "deviceType": format!("{:?}", adapter.device_type) },
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
     pub fn print(&self) -> Result<(), String> {
         if self.report.is_empty() {
             return Ok(());
