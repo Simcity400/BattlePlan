@@ -60,7 +60,7 @@ pub enum Codec {
 
 pub const CHOSEN: Codec = Codec::Zstd;
 
-pub const ZSTD_LEVEL: i32 = 1;
+pub const ZSTD_LEVEL: i32 = 3;
 
 impl Codec {
     pub fn tag(self) -> u8 {
