@@ -348,7 +348,7 @@ impl Painter<'_> {
             }
             Kind::Art { art } => {
                 let r = pose.rect(self.r(placed.rect));
-                widget_core::art::art(out, key, r, art, self.c.side_flag_radius * self.s, self.cx);
+                widget_core::art::flag(out, key, r, art, self.cx);
             }
             Kind::Rule => {
                 if self.c.show_side_rule {
@@ -366,7 +366,21 @@ impl Painter<'_> {
         let rect = self.r(placed.rect);
         let radius = skin.radius * self.s;
         let enabled = self.enabled(ctl);
-        if let Some(face) = skin.glass {
+        if let Some(icon) = skin.step {
+            let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
+            let kit = self.kit();
+            let side = rect.height().min(rect.width());
+            chrome_controls::scene::icon_face(&mut out.b, &kit, key, rect, half(side), false, live);
+            let glyph = side.min(chrome_controls::metrics::zoom(self.c).glyph * self.s);
+            let ink = kit.ink(chrome_controls::scene::icon_ink(self.c, false, live));
+            widget_core::icons::draw(out, key.child("glyph"), rect.centred(glyph, glyph), icon, if live.held { faded(ink, self.c.disabled_opacity) } else { ink });
+            return;
+        }
+        if skin.chip {
+            let lifted = self.look.hovered == Some(ctl) && enabled;
+            let face = scene_controls::chip::Face { lifted, lift: pose.lift, through: self.through(at), source: scene_marks::GlassSource::Live };
+            scene_controls::chip::face(&mut out.b, self.cx.tokens, self.cx.styles, key, pose.rect(rect), radius * pose.scale, &face);
+        } else if let Some(face) = skin.glass {
             let hover_shadow = matches!(skin.hover, Hover::Lift { shadow: true, .. }) && self.look.hovered == Some(ctl);
             let face = if ctl == Ctl::Play && !enabled { Face::Plain } else { face };
             self.lens(&mut out.b, key, pose.rect(rect), radius * pose.scale, face, pose.lift, self.face_shadow(face, hover_shadow), self.through(at));

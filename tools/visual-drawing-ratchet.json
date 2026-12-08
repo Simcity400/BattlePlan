@@ -35,20 +35,19 @@
     "tokens.motion": 2
   },
   "crates/app-details/src/details/army.rs": {
-    "&mutSceneBuilder": 2,
-    "RectStyle::fill": 8,
-    "SceneBuilder.art(": 1,
-    "SceneBuilder.rect(": 8,
-    "SceneBuilder.text(": 20,
+    "&mutSceneBuilder": 1,
+    "RectStyle::fill": 7,
+    "SceneBuilder.rect(": 7,
+    "SceneBuilder.text(": 19,
     "SceneBuilder::new": 1,
-    "styles.chrome": 17,
-    "tokens.colour": 4,
-    "tokens.radius": 6,
-    "tokens.space": 4,
-    "tokens.type_scale": 6
+    "styles.chrome": 16,
+    "tokens.colour": 1,
+    "tokens.radius": 5,
+    "tokens.space": 3,
+    "tokens.type_scale": 5
   },
   "crates/app-details/src/details/controls.rs": {
-    "&mutSceneBuilder": 4,
+    "&mutSceneBuilder": 6,
     "SceneBuilder.text(": 1,
     "styles.chrome": 5,
     "tokens.radius": 1,
@@ -67,16 +66,15 @@
     "tokens.type_scale": 10
   },
   "crates/app-details/src/details/leaders.rs": {
-    "&mutSceneBuilder": 2,
-    "RectStyle::fill": 10,
-    "SceneBuilder.art(": 1,
-    "SceneBuilder.rect(": 10,
-    "SceneBuilder.text(": 37,
+    "&mutSceneBuilder": 1,
+    "RectStyle::fill": 9,
+    "SceneBuilder.rect(": 9,
+    "SceneBuilder.text(": 36,
     "SceneBuilder::new": 1,
     "styles.chrome": 1,
-    "tokens.colour": 5,
-    "tokens.space": 7,
-    "tokens.type_scale": 10
+    "tokens.colour": 2,
+    "tokens.space": 5,
+    "tokens.type_scale": 9
   },
   "crates/app-details/src/details/mod.rs": {
     "&mutscene_marks::SceneBuilder": 1,
@@ -246,8 +244,9 @@
     "tokens.space": 2
   },
   "crates/chrome-controls/src/button.rs": {
-    ".painter(": 2,
-    ".rect_filled(": 3,
+    ".circle_filled(": 2,
+    ".painter(": 4,
+    ".rect_filled(": 4,
     ".rect_stroke(": 1,
     "ui.allocate_exact_size(": 2
   },
@@ -261,19 +260,18 @@
     ".rect_stroke(": 1,
     "FamilyStyles::at": 1
   },
+  "crates/chrome-controls/src/menu.rs": {
+    ".painter(": 1,
+    ".rect_filled(": 1,
+    "egui::Area": 1,
+    "egui::Frame": 1,
+    "tokens.colour": 2,
+    "ui.allocate_exact_size(": 1
+  },
   "crates/chrome-controls/src/radio.rs": {
     ".circle_filled(": 1,
     ".painter(": 1,
     "ui.allocate_exact_size(": 1
-  },
-  "crates/chrome-controls/src/scene.rs": {
-    "&mutSceneBuilder": 14,
-    "RectStyle::fill": 26,
-    "SceneBuilder.hatch(": 1,
-    "SceneBuilder.rect(": 24,
-    "SceneBuilder.shadow(": 1,
-    "tokens.colour": 1,
-    "tokens.radius": 2
   },
   "crates/chrome-controls/src/segmented.rs": {
     ".painter(": 4,
@@ -309,47 +307,23 @@
     "tokens.radius": 1,
     "tokens.type_scale": 2
   },
-  "crates/recorder-app/src/kit.rs": {
-    ".painter(": 1,
-    ".rect_filled(": 1,
-    "RichText::": 2,
-    "egui::Frame": 2,
-    "egui::Label": 2,
-    "egui::Painter": 1,
-    "styles.chrome": 1,
-    "styles.frame": 1,
-    "tokens.colour": 3,
-    "tokens.motion": 1,
+  "crates/scene-controls/src/chip.rs": {
+    "&mutSceneBuilder": 2,
+    "SceneBuilder.glass(": 1,
+    "SceneBuilder.shadow(": 1,
+    "styles.frame": 2,
+    "tokens.colour": 6,
     "tokens.radius": 1,
-    "tokens.space": 5,
-    "tokens.type_scale": 2,
-    "ui.add(": 2,
-    "ui.allocate_exact_size(": 1,
-    "ui.label(": 2
+    "tokens.stroke": 1
   },
-  "crates/recorder-app/src/shots.rs": {
-    "egui::CentralPanel::": 2,
-    "egui::Frame": 1,
-    "ui.label(": 1
-  },
-  "crates/recorder-app/src/view.rs": {
-    ".circle_filled(": 1,
-    ".painter(": 2,
-    ".rect_stroke(": 1,
-    "egui::Button": 1,
-    "egui::Frame": 2,
-    "egui::Label": 2,
-    "egui::Layout": 8,
-    "egui::ScrollArea::": 1,
-    "ui.add(": 6,
-    "ui.allocate_exact_size(": 2,
-    "ui.horizontal(": 13,
-    "ui.label(": 10,
-    "ui.vertical(": 3
-  },
-  "crates/recorder-app/src/window.rs": {
-    "egui::CentralPanel::": 1,
-    "ui.vertical(": 1
+  "crates/scene-controls/src/paint.rs": {
+    "&mutSceneBuilder": 15,
+    "RectStyle::fill": 26,
+    "SceneBuilder.hatch(": 1,
+    "SceneBuilder.rect(": 24,
+    "SceneBuilder.shadow(": 1,
+    "tokens.colour": 1,
+    "tokens.radius": 2
   },
   "crates/scene-marks/src/scene.rs": {
     "&mutSceneBuilder": 1
@@ -417,13 +391,21 @@
     "egui::Ui": 1
   },
   "crates/widget-core/src/art.rs": {
+    "styles.chrome": 1
+  },
+  "crates/widget-core/src/flag.rs": {
+    "&mutSceneBuilder": 4,
     "RectStyle::fill": 2,
-    "out.b.art(": 2,
-    "out.b.art_lifted(": 1,
-    "out.b.hatch(": 1,
-    "out.b.rect(": 3,
+    "SceneBuilder.art(": 2,
+    "SceneBuilder.art_lifted(": 1,
+    "SceneBuilder.hatch(": 1,
+    "SceneBuilder.rect(": 3,
+    "styles.chrome": 1,
     "styles.frame": 2,
-    "tokens.colour": 2
+    "styles.missing": 1,
+    "tokens.colour": 6,
+    "tokens.radius": 1,
+    "tokens.stroke": 3
   },
   "crates/widget-core/src/frame.rs": {
     "RectStyle::fill": 1,

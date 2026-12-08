@@ -402,7 +402,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
     let picture = |pen: &mut Pen<'_, '_>, x: f32| {
         if let Some(a) = l.art {
-            pen.marks.push(Mark::Art { rect: Rect::from_size(x, flag_y, st.flag_w, st.flag_h), art: a.clone(), radius: st.flag_radius });
+            pen.marks.push(Mark::Art { rect: Rect::from_size(x, flag_y, st.flag_w, st.flag_h), art: a.clone(), radius: widget_core::art::flag_radius(pen.cx) });
             if let Some(n) = unshown(a, cx) {
                 pen.unshown.push(n);
                 pen.shows("art", Shown::Missing);

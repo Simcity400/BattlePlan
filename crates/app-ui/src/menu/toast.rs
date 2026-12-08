@@ -53,7 +53,7 @@ pub fn body(m: &mut Menu<'_>, toast: &Toast<'_>) -> Outcome {
     let c = m.kit.c;
     let mut outcome = Outcome::Shown;
     m.boxed(build::row(c.notice_gap), |m| {
-        m.icon(toast.icon, c.menu_icon_size, toast.tone, false);
+        m.icon(toast.icon, m.kit.menu.icon, toast.tone, false);
         m.said(toast.text, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Status);
         if let Some(action) = toast.action {
             let response = m.button_as(toast.id.with("action"), ButtonKind::Quiet, ButtonSize::Small, None, action, true);
@@ -96,7 +96,7 @@ pub fn toast(ctx: &egui::Context, kit: &Kit, toast: &Toast<'_>) -> Outcome {
         (eased, c.popover_in_offset * (1.0 - eased))
     };
     let viewport = ctx.content_rect();
-    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, c.popover_compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: None };
+    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, kit.menu.compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: None };
     let place = |size: Vec2| egui::pos2(viewport.center().x - size.x / 2.0, viewport.bottom() - c.toast_edge - size.y + rise);
     let Hosted { inner, rect, .. } = surface(ctx, &kit, &shape, PopoverScope::opened(just_shown, false), opacity, place, |m| body(m, toast));
     if ctx.input(|input| input.pointer.hover_pos().is_some_and(|at| rect.contains(at))) {

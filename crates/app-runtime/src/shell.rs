@@ -4001,6 +4001,10 @@ impl Shell {
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
+        if self.battles.animating() {
+            self.due_for("battle motion", 1.0 / 60.0);
+            self.redraw = true;
+        }
         for (id, rect) in self.leaders.take_resizes() {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
             self.redraw = true;

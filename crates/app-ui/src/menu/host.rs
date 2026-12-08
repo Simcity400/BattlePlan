@@ -297,7 +297,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         id: config.id,
         label: config.label,
         order: config.order,
-        padding: config.padding.unwrap_or(Vec2::splat(c.popover_pad)),
+        padding: config.padding.unwrap_or(Vec2::splat(kit.menu.popover_pad)),
         width: config.width,
         min_width: config.min_width.unwrap_or(c.widget_menu_min_width),
         max_height: config.max_height,

@@ -188,3 +188,13 @@ pub fn play_face(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, pl
     let kind = if playable { chrome_controls::Kind::Primary } else { chrome_controls::Kind::Secondary };
     scene::button(b, &look.paint(), key.child("face"), rect, kind, live);
 }
+
+pub fn flag(b: &mut SceneBuilder, look: &widget_core::flag::Look<'_>, key: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str) -> widget_core::flag::Wanted {
+    let missing = widget_core::flag::missing(fallback);
+    widget_core::flag::flag(b, look, key, rect, art.unwrap_or(&missing))
+}
+
+pub fn picture(b: &mut SceneBuilder, look: &widget_core::flag::Look<'_>, key: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str, radius: f32) -> widget_core::flag::Wanted {
+    let missing = widget_data::art::Art::missing(fallback, widget_data::art::ART_UNSHOWN);
+    widget_core::flag::art_in(b, look, key, rect, art.unwrap_or(&missing), radius)
+}

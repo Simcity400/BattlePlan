@@ -189,7 +189,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
     {
         acts.push(Act::Aircraft(Action::Origin(None)));
     }
-    let c = kit.compact().c;
+    let c = kit.c;
     let config = kit_ui::PopoverConfig::new(popover_id(), kit_ui::AnchorRect::of(anchor), AIRCRAFT_LIST).align(kit_ui::PopoverAlign::End).width(c.aircraft_popover_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(ctx.data(|data| data.get_temp::<Id>(opener_id())).unwrap_or_else(trigger_id)));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;
@@ -215,7 +215,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
             free_camera_row(m, camera, acts);
             catalogue_list(m, camera, view, index, page, countries, acts);
         } else {
-            m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.note(READING_AIRCRAFT));
+            m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(0.0) }, |m| m.note(READING_AIRCRAFT));
         }
     });
     ctx.data_mut(|data| data.insert_temp(was_open_id(), true));
@@ -229,7 +229,7 @@ pub const COULD_NOT_LOAD: &str = "Couldn’t load aircraft.";
 
 fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
     let c = m.kit.c;
-    m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.popover_heading_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m| {
+    m.boxed(Style { size: taffy::Size { width: auto(), height: length(m.kit.menu.heading_height) }, padding: build::pad(m.kit.menu.pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m| {
         m.label(AIRCRAFT, c.heading_font, c.overlay_ink, false);
         if camera.aircraft.is_some() && m.icon_button(eject_id(), Icon::Eject, EJECT_LABEL, false, crate::components::Availability::Open).clicked() {
             acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
@@ -241,7 +241,6 @@ fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
 }
 
 fn origin_tabs(m: &mut Menu<'_>, page: &CataloguePage, selected: Option<&OriginFilter>, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
     let mut filters: Vec<Option<OriginFilter>> = vec![None];
     let mut labels: Vec<String> = vec![format!("{ALL_ORIGINS} ({})", page.found)];
     for entry in &page.origins {
@@ -250,7 +249,7 @@ fn origin_tabs(m: &mut Menu<'_>, page: &CataloguePage, selected: Option<&OriginF
     }
     let at = filters.iter().position(|filter| filter.as_ref() == selected);
     let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let picked = m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.segments(origins_id(), &crate::menu::build::Segments::new(ORIGINS_LABEL, &shown, at).wrap()));
+    let picked = m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(0.0) }, |m| m.segments(origins_id(), &crate::menu::build::Segments::new(ORIGINS_LABEL, &shown, at).wrap()));
     if let Some(index) = picked {
         acts.push(Act::Aircraft(Action::Origin(filters[index].clone())));
     }
@@ -263,15 +262,15 @@ fn status_strip(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>) {
         failure_banner(m, &line.text, None, false, &mut Vec::new());
     } else {
         let c = m.kit.c;
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| m.said(&line.text, TypeRole::Label, c.overlay_quiet_ink, egui::accesskit::Role::Status));
+        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(0.0) }, |m| m.said(&line.text, TypeRole::Label, c.overlay_quiet_ink, egui::accesskit::Role::Status));
     }
 }
 
 fn failure_banner(m: &mut Menu<'_>, message: &str, detail: Option<&str>, retry: bool, acts: &mut Vec<Act>) {
     let c = m.kit.c;
-    let band = m.add(Style { padding: build::pad(c.notice_pad_x, c.notice_pad_y), margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(c.popover_compact_pad) }, ..build::row(c.notice_gap) }, crate::menu::Kind::Fill { role: c.error_band, radius: m.kit.tokens.radius.get(c.control_radius), opacity: c.notice_opacity });
+    let band = m.add(Style { padding: build::pad(c.notice_pad_x, c.notice_pad_y), margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(m.kit.menu.compact_pad), bottom: length(m.kit.menu.compact_pad) }, ..build::row(c.notice_gap) }, crate::menu::Kind::Fill { role: c.error_band, radius: m.kit.tokens.radius.get(c.control_radius), opacity: c.notice_opacity });
     m.inside(band, |m| {
-        m.icon(Icon::Alert, c.menu_icon_size, c.negative_ink, false);
+        m.icon(Icon::Alert, m.kit.menu.icon, c.negative_ink, false);
         m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
             m.said(message, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
             if let Some(detail) = detail.filter(|text| !text.is_empty()) {
@@ -303,7 +302,7 @@ fn catalogue_list(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, index: &Ca
         } else {
             NO_AIRCRAFT
         };
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.note(empty));
+        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(0.0) }, |m| m.note(empty));
         return;
     }
     let has_refused = flyable < matching;
@@ -377,9 +376,9 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
                     Some(handle) => crate::components::picker::flag_art(handle, tag),
                     None => widget_core::art::Art::missing(tag, view.flags.get(tag).and_then(|held| held.as_ref().err()).map_or(crate::header::NO_FLAG, String::as_str)),
                 };
-                m.art(art, c.aircraft_flag_width, c.aircraft_flag_height, c.flag_radius);
+                m.flag(art, c.aircraft_flag_width, c.aircraft_flag_height);
             }
-            None => m.icon(Icon::Plane, c.menu_icon_size, c.overlay_quiet_ink, !flyable),
+            None => m.icon(Icon::Plane, m.kit.menu.icon, c.overlay_quiet_ink, !flyable),
         });
         m.boxed(build::grow(build::column(0.0)), |m| {
             m.label(&title, c.button_font, if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);

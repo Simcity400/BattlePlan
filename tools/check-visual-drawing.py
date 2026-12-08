@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from check_support import blank_keep_newlines, mask_rust
-from dev_visual import production_source, visual_crates
+from dev_visual import production_source, separate_crates, visual_crates
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,15 +98,16 @@ def candidates(root):
             and compact.search("".join((root / path).read_text(encoding="utf-8").split()))]
 
 
-def check(root, paths, visual, baseline):
+def check(root, paths, visual, baseline, separate=frozenset()):
     problems = []
     for path in sorted(paths):
         if len(path.parts) < 3 or path.parts[0] != "crates" or not production_source(path):
             continue
         name = path.as_posix()
-        if path.parts[1] in visual:
+        if path.parts[1] in visual or path.parts[1] in separate:
             if name in baseline:
-                problems.append(f"{name}: registered visual crate; remove the obsolete entry from {BASELINE}")
+                kind = "registered visual crate" if path.parts[1] in visual else "separate binary"
+                problems.append(f"{name}: {kind}; remove the obsolete entry from {BASELINE}")
             continue
         text = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
         found = sites(text) if SITE.search(text) else []
@@ -129,7 +130,8 @@ def main():
     visual = visual_crates(ROOT)
     baseline = json.loads((ROOT / BASELINE).read_text(encoding="utf-8"))
     paths = set(args.files) if args.files else set(candidates(ROOT)) | {Path(name) for name in baseline}
-    errors = check(ROOT, paths, visual, baseline)
+    separate = separate_crates(ROOT)
+    errors = check(ROOT, paths, visual, baseline, separate)
     if errors:
         sys.exit("\n".join(errors))
     print(f"PASS: desktop drawing stays within the {len(visual)} registered visual crates and the recorded sites.")

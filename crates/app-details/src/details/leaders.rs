@@ -24,7 +24,7 @@ use widget_data::ctx::baseline;
 use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
 use crate::missing::{BUSY, DASH, NOT_RECORDED};
-use widget_data::{Art, Fixed, Format, TextValue, Value};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
 use super::plate;
@@ -985,53 +985,6 @@ fn text_shown(data: &str, tv: &TextValue) -> (String, bool) {
     }
 }
 
-fn half(v: f32) -> f32 {
-    f32::midpoint(v, 0.0)
-}
-
-#[expect(clippy::too_many_arguments, reason = "draws a framed art sprite or named placeholder in one helper")]
-fn draw_art(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    art: Option<&Art>,
-    fallback: &str,
-    radius: f32,
-    atlas: &dyn ArtAtlas,
-    tokens: &Tokens,
-    text: &dyn TextMeasure,
-) -> Option<(Arc<str>, scene_marks::ArtSize)> {
-    let size = widget_data::art::pixels(rect);
-    let rect = widget_data::art::snapped(rect);
-    let wanted = art.filter(|a| a.why_missing().is_none());
-    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
-        Some(id) => {
-            b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-            None
-        }
-        None => {
-            let stroke = tokens.space.get(SpaceRole::Hair);
-            b.rect(
-                k,
-                rect,
-                &RectStyle::fill(tokens.colour(ColourRole::FillControl).into())
-                    .radius(radius)
-                    .stroke(stroke, tokens.colour(ColourRole::Hairline).into()),
-            );
-            let label_text = art.map_or(fallback, |a| &*a.short);
-            let style = tokens.type_scale.get(TypeRole::Micro);
-            let shaped = text.shape(label_text, &style, Some(rect.width()));
-            let x = (rect.x0 + half(rect.width() - shaped.width)).max(rect.x0);
-            b.text(
-                k.child("short"),
-                Point::new(x, baseline(rect.y0, rect.height(), &shaped)),
-                &shaped,
-                tokens.colour(ColourRole::TextSecondary).into(),
-            );
-            wanted.map(|a| (Arc::clone(&a.handle), size))
-        }
-    }
-}
 
 fn assignment_dates(entry: &AssignmentEntry) -> String {
     let start = format_day(entry.start);
@@ -1129,9 +1082,10 @@ impl Pen<'_> {
         self.b.rect(k, Rect::new(x0, y, x1, y + hair), &RectStyle::fill(colour));
     }
 
-    fn picture(&mut self, k: Key, rect: Rect, art: Option<&Art>, fallback: &str) {
+    fn picture(&mut self, k: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str) {
         let radius = self.tokens.space.get(SpaceRole::Hair);
-        self.wants.extend(draw_art(&mut self.b, k, rect, art, fallback, radius, self.art, self.tokens, self.text));
+        let look = widget_core::flag::Look { tokens: self.tokens, styles: self.kit.styles, atlas: self.art };
+        self.wants.extend(super::controls::picture(&mut self.b, &look, k, rect, art, fallback, radius));
     }
 
     fn bar(&mut self, k: Key, rect: Rect, share: Option<f64>) {
@@ -1192,7 +1146,6 @@ struct Header {
     height: f32,
 }
 
-#[expect(clippy::too_many_arguments, reason = "draws the dossier header from the held window, its read and the pin state")]
 fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, read: Option<&Read<CommanderDossier>>, pin_refused: Option<&str>, w: f32) -> Header {
     let f = &styles.frame;
     let c = &styles.chrome;
@@ -1513,13 +1466,13 @@ fn service(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held,
     col.y += c.dossier_fold_pad;
 }
 
-#[expect(clippy::too_many_arguments, reason = "lays the dossier hero from the dossier, the country's shown name and its column")]
 fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, country_name: Option<&str>, x0: f32, x1: f32, top: f32) -> f32 {
     let c = &styles.chrome;
     let f = &styles.frame;
     let portrait = Rect::new(x0, top, x0 + c.dossier_portrait_width, top + c.dossier_portrait_height);
     let radius = pen.tokens.radius.get(c.control_radius);
-    pen.wants.extend(draw_art(&mut pen.b, Key::of("leader dossier portrait"), portrait, dossier.portrait.as_ref(), "", radius, pen.art, pen.tokens, pen.text));
+    let look = widget_core::flag::Look { tokens: pen.tokens, styles: pen.kit.styles, atlas: pen.art };
+    pen.wants.extend(super::controls::picture(&mut pen.b, &look, Key::of("leader dossier portrait"), portrait, dossier.portrait.as_ref(), "", radius));
     let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
     pen.node(Key::of("leader dossier portrait"), egui::accesskit::Role::Image, false, PORTRAIT, portrait_value, portrait);
 
