@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+app-agent.workspace = true
 app-base.workspace = true
 app-capture.workspace = true
 app-details.workspace = true

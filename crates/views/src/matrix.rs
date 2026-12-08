@@ -208,6 +208,11 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
     arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name))
 }
 
+pub fn followed<'a>(mut matching: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let one = matching.next()?;
+    matching.next().is_none().then_some(one)
+}
+
 pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>> {
     let mut group = 0u32;
     let mut last: Option<f64> = None;
@@ -282,6 +287,16 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
     };
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.legend(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
+    if let Some(tag) = options.country(FOLLOW.name) {
+        let slots = labels.slots(tag);
+        if let Some(key) = followed(ends.iter().filter(|e| match &e.axis {
+            Axis::Held(slot) => slots.contains(slot),
+            Axis::Unheld(unheld) => &**unheld == tag,
+        }).map(|e| e.key.as_str()))
+        {
+            b.follow(key);
+        }
+    }
     if let Some(f) = look.figure {
         b.figure(f);
     }

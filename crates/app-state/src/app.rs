@@ -127,6 +127,8 @@ pub enum AppEvent {
     Go(Location),
     Load(PathBuf),
     Open(PathBuf),
+    #[serde(skip)]
+    Launch(Box<Launch>),
     Show(Role),
     Campaign(Role, CampaignEvent),
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
@@ -214,7 +216,7 @@ impl AppEvent {
     pub fn area(&self) -> &'static str {
         match self {
             AppEvent::Go(_) => "navigation",
-            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
+            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
@@ -927,6 +929,22 @@ impl App {
                 match (loaded, shown) {
                     (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => Outcome::Refused(refusal),
                     (Outcome::Ignored(ignored), Outcome::Ignored(_)) => Outcome::Ignored(ignored),
+                    (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
+                }
+            }
+            AppEvent::Launch(launch) => {
+                let (role, loaded) = self.campaigns.load(launch.recording.clone());
+                let shown = self.campaigns.show(role);
+                self.launch = Some((role, *launch));
+                match (loaded, shown) {
+                    (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => {
+                        self.launch = None;
+                        Outcome::Refused(refusal)
+                    }
+                    (Outcome::Ignored(_), _) => {
+                        self.launched(role);
+                        Outcome::none()
+                    }
                     (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
                 }
             }

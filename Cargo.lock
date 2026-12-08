@@ -213,6 +213,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-agent"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "platform",
+ "serde",
+ "serde_json",
+ "test-unify",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "app-base"
 version = "0.1.0"
 dependencies = [
@@ -588,6 +601,7 @@ dependencies = [
 name = "app-runtime"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-base",
  "app-capture",
  "app-details",
@@ -678,6 +692,7 @@ dependencies = [
 name = "app-shell"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-base",
  "app-capture",
  "app-details",
@@ -739,9 +754,11 @@ dependencies = [
  "playback-clock",
  "png",
  "pollster 1.0.1",
+ "recorder",
  "recorder-derive",
  "recorder-derive-framework",
  "recorder-forms",
+ "recorder-oracle-support",
  "recording",
  "recording-facts",
  "recording-format",
@@ -5634,6 +5651,7 @@ dependencies = [
  "game-base",
  "game-model",
  "proptest",
+ "rayon",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -9641,6 +9659,7 @@ dependencies = [
 name = "recorder-app"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-state",
  "app-update",
  "chrome-controls",
@@ -9675,6 +9694,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "game-base",
+ "game-model",
  "getrandom 0.4.3",
  "mio",
  "naga",

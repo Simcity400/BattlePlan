@@ -7,7 +7,7 @@ and a new Out directory. An explicit Checkpoint runs the workspace checks
 before building the three release artifacts.
 It preserves the input save and restores the isolated user
 profile selection/settings after normal exit. Explicit actions remain available. Baseline reads only the game's clock,
-through battleplan-recorder-cli.exe's clock command on any game build; it sends no input and does not inject.
+through battleplan-cli.exe's dev clock command on any game build; it sends no input and does not inject.
 Launch does not modify settings or certify that a save finished loading.
 Reload requires a held GameLock and its exact LockOwner token, an explicit GameId,
 and UiConfig naming expected_save, expected_hour, expected_seed, menu, load_game,
@@ -71,13 +71,13 @@ refresh) and steps one hour at speed 1 to the saved hour, whose full sample is t
 next hourly update is entered, and compares that sample with the save.
 .PARAMETER BuildReceipt
 JSON with the current source_commit and exactly three binaries entries
-(name, sha256, bytes) for battleplan-recorder-cli.exe, collector.dll and viewer.exe. A checkpoint
+(name, sha256, bytes) for battleplan-cli.exe, collector.dll and viewer.exe. A checkpoint
 writes build-receipt.json in Out; existing smoke-result.json has the same fields.
 .PARAMETER BinaryDirectory
 Directory of those binaries; defaults to this checkout's target/release.
 All source and copied hashes and the clean current HEAD are verified before launch.
-The other actions read the game clock with the battleplan-recorder-cli.exe in this directory (same default):
-battleplan-recorder-cli.exe clock locates the game's sites on any build and names each field it withholds.
+The other actions read the game clock with the battleplan-cli.exe in this directory (same default):
+battleplan-cli.exe dev clock locates the game's sites on any build and names each field it withholds.
 Smoke reads it with its own receipt-verified copy.
 The viewer's pinned shader compiler, dxcompiler.dll and dxil.dll, is copied from beside
 them and checked before launch.
@@ -923,7 +923,7 @@ function Invoke-FullSmoke {
     $selection = if (Test-Path -LiteralPath $selectionPath) { ,[IO.File]::ReadAllBytes($selectionPath) } else { $null }
     if (-not (Test-Path -LiteralPath $sourceSave -PathType Leaf)) { throw 'Expected save is missing.' }
     $gameProcessName = [IO.Path]::GetFileNameWithoutExtension($gamePath)
-    if (@(Get-Process -Name @($gameProcessName, 'battleplan-recorder-cli', 'recorder') -ErrorAction SilentlyContinue).Count) { throw 'Smoke will not take over another running game or recorder.' }
+    if (@(Get-Process -Name @($gameProcessName, 'battleplan-cli') -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -ne 'battleplan-cli' -or (Get-CimInstance Win32_Process -Filter "ProcessId = $($_.Id)" -ErrorAction SilentlyContinue).CommandLine -match '\sdev\s+record(\s|$)' }).Count) { throw 'Smoke will not take over another running game or recorder.' }
     $gameBuild = Write-GameBuildWarning $gamePath
     $ui = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $UiConfig)) | ConvertFrom-Json
     foreach ($name in @('menu','speed_up','speed_down','pause','save_menu','save_name','save_confirm','save_back','menu_close','exit_game','exit_confirm','map_center','capture_cursor')) {
@@ -1002,7 +1002,7 @@ public static class SmokeAtomicLock {
     }
     function Read-Binaries([string]$directory,[object[]]$expected=@()) {
         $binaries=@()
-        foreach ($name in @('battleplan-recorder-cli.exe','collector.dll','viewer.exe')) {
+        foreach ($name in @('battleplan-cli.exe','collector.dll','viewer.exe')) {
             $path=Join-Path $directory $name
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing smoke binary: $name" }
             $item=Get-Item -LiteralPath $path
@@ -1216,12 +1216,12 @@ public static class SmokeAtomicLock {
         [IO.File]::WriteAllText((Join-Path $output 'build-receipt.json'),
             (@{source_commit=$report.source_commit;binaries=$report.binaries} | ConvertTo-Json -Depth 8),$utf8)
         $report.map_mode='controller'; $report.perspective=$Perspective
-        $recorder=Join-Path $bin 'battleplan-recorder-cli.exe'; $viewer=Join-Path $bin 'viewer.exe'
+        $recorder=Join-Path $bin 'battleplan-cli.exe'; $viewer=Join-Path $bin 'viewer.exe'
         Write-LaunchSelection $userPath $ExpectedSave
         $selectionWritten = $true
         Stage 'launch-and-attach'
         $script:smokeStatusPath=$null
-        $recorderRun=Launch-Tool $recorder @('record','--once','--out',$recordRoot,'--user-dir',$userPath) 'record'
+        $recorderRun=Launch-Tool $recorder @('dev','record','--once','--out',$recordRoot,'--user-dir',$userPath,'--confirm') 'record'
         $launch=& $driver -CaptureRoot $CaptureRoot -InputShimDir $InputShimDir -BinaryDirectory $bin -Action Launch -Out $output -GameExe $gamePath -UserDirectory $userPath -ContinueLastSave -ExpectedSave $ExpectedSave -Foreground:$Foreground
         $game=Get-Process -Id $launch.GameId
         $null=$game.Handle
@@ -1283,7 +1283,7 @@ public static class SmokeAtomicLock {
         $heldBefore=[long]$status.capture.held; $besideBefore=[long]$status.capture.beside
         if (-not $AllowHeldCaptures -and ($status.capture.placement -ne 'beside the game' -or -not ([string]$status.capture.batch_publication).StartsWith('proven'))) { throw ("Captures are held instead of beside the game: placement '{0}', batch_publication '{1}'. Pass -AllowHeldCaptures if that is expected." -f $status.capture.placement, $status.capture.batch_publication) }
         Speed-Game 1
-        $null=Run-Tool $recorder @('refresh','--out',$recordRoot) 'refresh' 60
+        $null=Run-Tool $recorder @('dev','refresh','--out',$recordRoot) 'refresh' 60
         Pause-Game $false
         $limit=[DateTime]::UtcNow.AddSeconds(30)
         while ((Clock).hour -le $paused) { if ([DateTime]::UtcNow -gt $limit) { throw 'The step to the saved hour did not advance.' }; Start-Sleep -Milliseconds 5 }
@@ -1384,7 +1384,7 @@ public static class SmokeAtomicLock {
         [IO.File]::WriteAllText((Join-Path $output 'boundary-status.json'),($status | ConvertTo-Json -Depth 30),$utf8)
         Stage 'detach-drain-finalize'
         $finalize=[Diagnostics.Stopwatch]::StartNew()
-        $null=Run-Tool $recorder @('detach','--out',$recordRoot) 'detach' 120
+        $null=Run-Tool $recorder @('dev','detach','--out',$recordRoot) 'detach' 120
         $null=Finish-Tool $recorderRun 180
         $finalize.Stop(); $report.finalize_seconds=$finalize.Elapsed.TotalSeconds
         $game.Refresh()
@@ -1410,9 +1410,9 @@ public static class SmokeAtomicLock {
             $stream=[IO.File]::OpenRead($replay)
             try { $header=New-Object byte[] 6; $n=$stream.Read($header,0,6); if ($n -ne 6 -or [Text.Encoding]::ASCII.GetString($header,0,4) -cne 'H4RP' -or [BitConverter]::ToUInt16($header,4) -ne $format) { throw "Smoke did not produce the expected format-$format replay." } } finally { $stream.Dispose() }
             Stage 'fresh-save-oracle'
-            $inspection=Run-Tool $recorder @('inspect',$replay) 'inspect' 180
+            $inspection=Run-Tool $recorder @('dev','inspect',$replay) 'inspect' 180
             if ($inspection -notmatch 'content_verified=true sessions=1 branches=1 blocks=\d+') { throw 'Replay identity/session/branch inspection failed.' }
-            $oracle=Run-Tool $recorder @('oracle',$replay,$save,'--hour',[string]$target,'--branch','1','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath) 'oracle' 240
+            $oracle=Run-Tool $recorder @('dev','oracle',$replay,$save,'--hour',[string]$target,'--branch','1','--game-dir',(Split-Path -Parent $gamePath),'--user-dir',$userPath) 'oracle' 240
             if ($oracle -notmatch '(?m)^Differences: 0\s*$' -or $oracle -notmatch 'coverage: complete; 0 table availability issues; 0 failed or skipped comparison groups') { throw 'Fresh-save oracle did not establish complete matching coverage.' }
             $report.oracle_comparisons=[int]([regex]::Match($oracle,'(\d+) exact field comparisons').Groups[1].Value)
             $report.oracle_differences=0; $report.recorded_format=$format
@@ -1457,7 +1457,7 @@ public static class SmokeAtomicLock {
             -SendEscape { $null = Drive 'Key' @{Key='Escape'} } `
             -PauseGame { Pause-Game $true }
         Invoke-FailureRecorderCleanup -RecorderRun $recorderRun -ToolTracker $toolTracker -Report $report `
-            -RunDetach { $null = Run-Tool $recorder @('detach','--out',$recordRoot) 'failure-detach' 120 } `
+            -RunDetach { $null = Run-Tool $recorder @('dev','detach','--out',$recordRoot) 'failure-detach' 120 } `
             -WaitRecorder { $null = Finish-Tool $recorderRun 180 }
     } finally {
         if ($reader) { $reader.Dispose() }

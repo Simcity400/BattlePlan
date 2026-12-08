@@ -17,14 +17,15 @@ class CaptureGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             inside = str(Path(work) / "captures")
             dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
-            dev.capture_guard(["battleplan-recorder-cli.exe", "record", "--out", inside], Path(work))
+            dev.capture_guard(["battleplan-cli.exe", "dev", "record", "--out", inside, "--confirm"], Path(work))
+            dev.capture_guard(["battleplan-cli.exe", "data", "datasets"], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-GameExe", sys.executable, "-CaptureRoot", inside], Path(work))
-            for command in (["battleplan-recorder-cli.exe", "record"], ["battleplan-recorder-cli.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
-                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/battleplan-recorder-cli", "record"],
-                            ["battleplan-recorder-cli", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
-                            ["powershell", "-Command", "target/release/battleplan-recorder-cli.exe record"],
-                            ["battleplan-recorder-cli.exe", "finalize", str(Path(work).parent), "--out", inside],
+            for command in (["battleplan-cli.exe", "dev", "record"], ["battleplan-cli.exe", "dev", "record", "--out", str(Path(work).parent / "elsewhere")],
+                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/battleplan-cli", "dev", "record"], ["battleplan-recorder-cli.exe", "inspect", inside],
+                            ["battleplan-cli", "dev", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
+                            ["powershell", "-Command", "target/release/battleplan-recorder-cli.exe record"], ["powershell", "-Command", "target/release/battleplan-cli.exe dev record"],
+                            ["battleplan-cli.exe", "dev", "finalize", str(Path(work).parent), "--out", inside],
                             ["recorder.exe", "record"], ["target/release/recorder", "record"]):
                 with self.assertRaises((RuntimeError, ValueError)):
                     dev.capture_guard(command, Path(work))

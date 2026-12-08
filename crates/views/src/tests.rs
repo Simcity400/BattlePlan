@@ -290,6 +290,11 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     let model = program(&only, &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.rows().key(0).as_str(), "CCC#2", "a chosen country keeps its holder rows");
     assert_eq!(model.len(), 1);
+    let following = |tag: &str| view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let model = program(&following("CCC"), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    assert_eq!(model.spec().followed, Some(RowKey::from("CCC#2")), "Always Show follows the row that holds the country, so a Top N keeps it");
+    let model = program(&following("ZZZ"), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    assert_eq!(model.spec().followed, Some(RowKey::from("ZZZ")), "a country with no row follows its not-recorded row");
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
     assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no line battalion counts"));
