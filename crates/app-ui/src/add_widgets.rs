@@ -21,6 +21,7 @@ pub const TITLE: &str = "Add Widgets";
 pub const SEARCH: &str = "Search";
 pub const ALL_WIDGETS: &str = "All Widgets";
 pub const ON_THIS_PAGE: &str = "On This Page";
+pub const UNAVAILABLE: &str = "Unavailable";
 pub const NOT_IN_RECORDING: &str = "Not In This Recording";
 pub const ADDED: &str = "Added";
 pub const BACK: &str = "Back";
@@ -952,7 +953,12 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
     m.filler();
     m.row(m.kit.menu.gap, |m| {
         match (why, held.placed) {
-            (Some(why), _) => m.label(why, TypeRole::Label, c.warning_ink, false),
+            (Some(why), _) => {
+                let (held, ()) = m.hit(egui::Id::new(("widget unavailable", why)), Look::Bare, egui::Sense::hover() | egui::Sense::focusable_noninteractive(), grow(row(0.0)), |m, _| m.label(UNAVAILABLE, TypeRole::Label, c.warning_ink, false));
+                held.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, UNAVAILABLE));
+                m.ctx().accesskit_node_builder(held.id, |node| node.set_description(why.as_str()));
+                crate::components::reason_tip(held, &m.kit, why);
+            }
             (None, 0) => m.label("", TypeRole::Label, c.overlay_quiet_ink, false),
             (None, 1) => m.label(ON_THIS_PAGE, TypeRole::Label, c.overlay_quiet_ink, false),
             (None, n) => m.label(&format!("{ON_THIS_PAGE} ×{n}"), TypeRole::Label, c.overlay_quiet_ink, false),

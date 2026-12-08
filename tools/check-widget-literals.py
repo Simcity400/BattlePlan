@@ -2,19 +2,10 @@
 
 usage: python tools/check-widget-literals.py [--write | --colour-roles] [--root DIR]
 
-Widget code takes every colour, size and duration from scene-style's Tokens and FamilyStyle or
-from the data, so a restyle edits design/*.json and nothing else. The rule covers the code that
-produces layout and marks: every crates/widget-* crate, which in widget-core means the frame, the
-body-state drawing, pose, paint and the rest. It does not cover the few widget-core modules that
-hold no geometry at all, only value semantics, number formatting, calendar arithmetic and the
-body-state decision table: NON_VISUAL names each with its reason. Such a module may not name a
-drawing type (Out, SceneBuilder, Ctx, Rect, RectStyle); once it does, it is checked again, and a
-listed path that no longer exists fails until it is removed from the list.
-
-The rule also covers the native app shell's chrome: the crates/app-shell modules CHROME names,
-which draw the title bar, sidebar, transport, notices, menus, popovers, modals and tooltips with
-egui and take every size, colour, radius and font from scene-style (the `chrome` family). The
-shell's other modules draw nothing: they run the frame loop, files, the pool and the engine.
+The dev-app visual packages in Cargo.toml, every widget-* crate and the three legacy app-base
+chrome modules take their visual values from scene-style or the data. NON_VISUAL names the
+widget-data modules concerned with value semantics, formatting and arithmetic. They re-enter
+the check when they use a drawing type.
 
 In the checked Rust sources, outside tests, a numeric literal other than 0 or 1 and a colour written
 in a string (`#rrggbb`, `rgb(`, `rgba(`, `hsl(`, `oklch(`...) are counted per file. Test code is
@@ -52,6 +43,9 @@ import re
 import sys
 from pathlib import Path
 
+from check_support import mask_rust
+from dev_visual import visual_crates
+
 ROOT = Path(__file__).resolve().parents[1]
 RATCHET = Path("tools") / "widget-literals-ratchet.json"
 HELP = "take the value from scene_style::Tokens, the family's FamilyStyle or the data; a new value goes in design/*.json"
@@ -65,36 +59,15 @@ CHAR = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
 RAW = re.compile(r'b?r(#*)"')
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
-CHROME = (
+LEGACY_CHROME = (
     "crates/app-base/src/details_layout.rs",
     "crates/app-base/src/shield_flag.rs",
     "crates/app-base/src/style.rs",
-    "crates/app-ui/src/aircraft.rs",
-    "crates/app-ui/src/arrange.rs",
-    "crates/app-ui/src/chrome.rs",
-    "crates/app-ui/src/components/calendar.rs",
-    "crates/app-ui/src/components/mod.rs",
-    "crates/app-ui/src/components/picker.rs",
-    "crates/app-ui/src/frame/input.rs",
-    "crates/app-ui/src/frame/layout.rs",
-    "crates/app-ui/src/frame/mod.rs",
-    "crates/app-ui/src/frame/paint.rs",
-    "crates/app-ui/src/icons.rs",
-    "crates/app-ui/src/map_controls.rs",
-    "crates/app-ui/src/menu/build.rs",
-    "crates/app-ui/src/menu/controls.rs",
-    "crates/app-ui/src/menu/host.rs",
-    "crates/app-ui/src/menu/layout.rs",
-    "crates/app-ui/src/menu/mod.rs",
-    "crates/app-ui/src/menu/paint.rs",
-    "crates/app-ui/src/popovers.rs",
-    "crates/app-ui/src/settings_page.rs",
-    "crates/app-ui/src/theme_editor.rs",
-    "crates/app-ui/src/theme_library.rs",
 )
 NON_VISUAL = {
     "crates/widget-data/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",
     "crates/widget-data/src/date.rs": "calendar arithmetic and date text",
+    "crates/widget-core/src/date_axis.rs": "the date tick ladder: which calendar steps label and mark a span, and their text",
     "crates/widget-data/src/fixed.rs": "fixed-point decimal arithmetic",
     "crates/widget-data/src/model/series/mod.rs": "the series reading: its value range, scale and wire encoding",
     "crates/widget-data/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
@@ -118,61 +91,10 @@ CONTROL_SIZE = re.compile(
 )
 
 
-def code_only(text):
-    """The text with comments and string and char literals blanked, keeping every offset."""
-    out = list(text)
-    i, n = 0, len(text)
-
-    def blank(a, b):
-        for k in range(a, min(b, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
-    while i < n:
-        ch = text[i]
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            end = n if end < 0 else end
-            blank(i, end)
-            i = end
-        elif text.startswith("/*", i):
-            start, depth, i = i, 1, i + 2
-            while i < n and depth:
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                else:
-                    i += 1
-            blank(start, i)
-        elif (m := RAW.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            close = '"' + m[1]
-            end = text.find(close, m.end())
-            end = n if end < 0 else end + len(close)
-            blank(i, end)
-            i = end
-        elif ch == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            blank(i, j + 1)
-            i = j + 1
-        elif ch == "'":
-            m = CHAR.match(text, i)
-            if m:
-                blank(i, m.end())
-                i = m.end()
-            else:
-                i += 1
-        else:
-            i += 1
-    return "".join(out)
-
-
 def control_findings(text):
     """(line, what) for each control drawn outside the kit, outside test items."""
-    skip = test_spans(text)
-    code = code_only(text)
+    code = mask_rust(text)
+    skip = test_spans(code)
     found = []
     for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size")):
         for m in pattern.finditer(code):
@@ -202,7 +124,8 @@ def control_scan(root, problems=None):
     crates = root / "crates"
     if not crates.is_dir():
         return counts, lines
-    for path in sorted(crates.glob("*/src/**/*.rs")):
+    directories = set(crates.glob("widget-*")) | {crates / name for name in CONTROL_CRATES}
+    for path in sorted(path for directory in directories for path in (directory / "src").rglob("*.rs")):
         relative = path.relative_to(root)
         if not control_checked(relative):
             continue
@@ -328,11 +251,11 @@ def findings(text):
     return out
 
 
-def checked(relative):
-    if relative.as_posix() in CHROME:
+def checked(relative, visual):
+    if relative.as_posix() in LEGACY_CHROME:
         return True
     parts = relative.parts
-    if len(parts) < 3 or parts[0] != "crates" or not parts[1].startswith("widget-") or relative.suffix != ".rs":
+    if len(parts) < 3 or parts[0] != "crates" or not (parts[1].startswith("widget-") or parts[1] in visual) or relative.suffix != ".rs":
         return False
     if "tests" in parts[2:-1] or "benches" in parts[2:-1] or parts[2] in ("tests", "benches"):
         return False
@@ -351,23 +274,28 @@ def exempt(name, text, problems):
     return True
 
 
+def sources(root):
+    visual = visual_crates(root)
+    crates = root / "crates"
+    directories = {path for path in crates.glob("widget-*")} | {crates / name for name in visual}
+    paths = [path.relative_to(root) for directory in directories for path in directory.rglob("*.rs")]
+    paths.extend(Path(name) for name in LEGACY_CHROME if (root / name).is_file())
+    return sorted(path for path in paths if checked(path, visual))
+
+
 def scan(root, problems=None):
     problems = [] if problems is None else problems
     counts, lines = {}, []
-    crates = root / "crates"
     for name in sorted(NON_VISUAL):
         crate = root / Path(name).parents[1]
         if crate.is_dir() and not (root / name).is_file():
             problems.append(f"{name}: listed in NON_VISUAL but missing; remove it from the list")
-    for name in CHROME:
+    for name in LEGACY_CHROME:
         crate = root / Path(*Path(name).parts[:2])
         if crate.is_dir() and not (root / name).is_file():
-            problems.append(f"{name}: listed in CHROME but missing; remove it from the list")
-    paths = sorted(crates.glob("widget-*/**/*.rs")) + [root / name for name in CHROME if (root / name).is_file()] if crates.is_dir() else []
-    for path in paths:
-        relative = path.relative_to(root)
-        if not checked(relative):
-            continue
+            problems.append(f"{name}: listed in LEGACY_CHROME but missing; remove it from the list")
+    for relative in sources(root):
+        path = root / relative
         text = path.read_text(encoding="utf-8")
         problems += foot_painters(relative.as_posix(), text)
         if exempt(relative.as_posix(), text, problems):
@@ -399,11 +327,8 @@ ROLE_PATH = re.compile(r"\bColourRole::[A-Za-z_]+")
 
 def colour_roles(root):
     hits = []
-    for path in sorted((root / "crates").glob("widget-*/**/*.rs")):
-        relative = path.relative_to(root)
-        if not checked(relative):
-            continue
-        text = path.read_text(encoding="utf-8")
+    for relative in sources(root):
+        text = (root / relative).read_text(encoding="utf-8")
         skip = test_spans(text)
         for m in ROLE_PATH.finditer(text):
             if not any(a <= m.start() < b for a, b in skip):

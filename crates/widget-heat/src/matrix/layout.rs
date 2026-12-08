@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
 use scene_style::{RampKind, TypeRole};
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownLayout, BreakdownModel, BreakdownState, Form, Piece, Size, Step, Who};
+use crate::breakdown::{Breakdown, BreakdownBuilder, BreakdownLayout, BreakdownModel, BreakdownState, Form, Piece, Size, Step, Who};
 use widget_core::art::unshown;
 use widget_core::ctx::readable_on;
 use widget_core::legend_at::{self, LegendAt};
@@ -804,7 +804,7 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
 fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
     let mut previous = previous;
-    let was_drilled = previous.as_ref().and_then(|p| p.layout.drilled.as_ref().and_then(|d| widget_breakdown::bar_rect(&d.layout)).zip(p.state.drill.clone()));
+    let was_drilled = previous.as_ref().and_then(|p| p.layout.drilled.as_ref().and_then(|d| crate::breakdown::bar_rect(&d.layout)).zip(p.state.drill.clone()));
     let was_cell = previous.as_ref().and_then(|p| match &p.layout.drilled {
         None => state.drill.as_ref().and_then(|(r, c)| p.layout.cell_rect(p.model, r, c)),
         Some(_) => p.layout.grow,

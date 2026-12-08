@@ -49,11 +49,17 @@ fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
     if model.spec().media { st.media_art_w } else { st.flag_w }
 }
 
-pub fn rank_width(model: &TableModel, choices: &Choices, st: &TableStyle) -> (f32, bool) {
+pub fn rank_right(cx: &Ctx<'_>) -> f32 {
+    cx.space(scene_style::SpaceRole::Xs) + cx.styles.ranked_row.rank_width
+}
+
+pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, bool) {
+    let (st, slots) = (&cx.styles.table, &cx.styles.ranked_row);
+    let width = rank_right(cx) + slots.rank_cue_width + slots.flag_gap - st.row_margin_x - st.cell_pad_x;
     match choices.ranks(model) {
         Ranks::Off => (0.0, false),
-        Ranks::On => (st.rank_width, false),
-        Ranks::Markers => (st.rank_width + st.marker_width, true),
+        Ranks::On => (width, false),
+        Ranks::Markers => (width, true),
     }
 }
 
@@ -303,7 +309,7 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
 
 pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
-    let (rank_w, markers) = rank_width(model, choices, st);
+    let (rank_w, markers) = rank_width(model, choices, cx);
     let candidates = choices.visible(model);
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, st);

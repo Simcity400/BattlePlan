@@ -4,6 +4,7 @@
 
 Tasks:
   app         build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
+  bench       time a warm headless shot and a one-line visual edit against ADR 1416
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
@@ -43,10 +44,15 @@ import argparse
 import contextlib
 import json
 import os
+import platform
+import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -260,7 +266,7 @@ def shot_once(staged_from, sysroot, folder, out, arguments):
         job.close()
 
 
-def shot_task(args):
+def shot_task(args, build=None):
     work = scratch.root(args.scratch)
     plan, data = shot_plan(args, work)
     recording = recordings.get(work, args.recording)["path"] if args.recording else None
@@ -269,7 +275,7 @@ def shot_task(args):
     scripts = [shot_script(steps, out, scheme) for _, scheme, out, _ in plan]
     scratch.require_free(work)
     started = time.monotonic()
-    built, seconds = app_loop.build(app_loop.load_cargo_scheduler())
+    built, seconds = build() if build else app_loop.build(app_loop.load_cargo_scheduler())
     if not built:
         print(f"dev.py shot: the build failed after {seconds:.1f} s", file=sys.stderr)
         return 2
@@ -298,6 +304,72 @@ def shot_task(args):
         worst = worst or 1
     print(f"built in {seconds:.1f} s; {time.monotonic() - started:.1f} s in all")
     return worst
+
+
+@contextlib.contextmanager
+def bench_edit(source):
+    before = source.read_bytes()
+    original = br"{READING} \u{b7} "
+    marker = b"{READING} " + secrets.token_hex(8).encode() + b" "
+    if before.count(original) != 1:
+        raise ValueError(f"{source}: update the benchmark's Reading label edit")
+
+    def replace(expected, updated):
+        with tempfile.NamedTemporaryFile(dir=source.parent, suffix=".tmp", delete=False) as staged:
+            temp = Path(staged.name)
+        try:
+            temp.write_bytes(updated)
+            shutil.copymode(source, temp)
+            if source.read_bytes() != expected:
+                raise RuntimeError(f"{source} changed while preparing the benchmark edit")
+            temp.replace(source)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    try:
+        replace(before, before.replace(original, marker))
+        yield
+    finally:
+        current = source.read_bytes()
+        if marker in current:
+            replace(current, current.replace(marker, original, 1))
+        elif current != before:
+            raise RuntimeError(f"{source} changed during the benchmark; inspect the Reading label before committing")
+
+
+def bench_task(args):
+    adr = (ROOT / "docs/adr/1416-live-design-styles.md").read_text(encoding="utf-8")
+    table = re.search(r"^```toml\n(\[shot-benchmark\]\n.*?)^```", adr, re.M | re.S)
+    if not table:
+        raise ValueError("ADR 1416 is missing its shot-benchmark budget")
+    budget = tomllib.loads(table[1])["shot-benchmark"]
+    scratch_dir = scratch.root(args.scratch) if args.scratch or os.environ.get(scratch.SCRATCH_ENV) else None
+    cargo, slots = app_loop.load_cargo_scheduler()
+    print(f"Local warm dev-app benchmark on {platform.system()} {platform.machine()}, {os.cpu_count()} logical CPUs", flush=True)
+    with tempfile.TemporaryDirectory(prefix="battleplan-bench-", dir=scratch_dir) as folder, contextlib.chdir(ROOT), cargo.admission(slots, lambda: False) as slot:
+        def build():
+            start = time.monotonic()
+            code = cargo.run_local(app_loop.cargo_args(), slot)
+            return code == 0, time.monotonic() - start
+
+        if not build()[0]:
+            print("FAIL: the warmup build failed")
+            return 2
+        passed = True
+        for case in ("no-op", "leaf-edit"):
+            edit = bench_edit(ROOT / "crates/widget-frame/src/lib.rs") if case == "leaf-edit" else contextlib.nullcontext()
+            out = Path(folder) / case
+            with edit:
+                shot = parse(["shot", "--scratch", folder, "--out", str(out)])
+                start = time.monotonic()
+                code = shot_task(shot, build)
+                elapsed = time.monotonic() - start
+            limit = budget[case] * (1 + budget["tolerance"])
+            ok = not code and (out / "end.png").is_file() and elapsed <= limit
+            print(f"{'PASS' if ok else 'FAIL'} {case}: {elapsed:.2f} s, budget {budget[case]:g} s + "
+                  f"{budget['tolerance']:.0%} = {limit:g} s", flush=True)
+            passed &= ok
+        return 0 if passed else 1
 
 
 def runs_task(args):
@@ -333,6 +405,8 @@ def folder_arguments(parser):
 def parse(argv):
     parser = argparse.ArgumentParser(prog="python tools/dev.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     tasks = parser.add_subparsers(dest="task", required=True, metavar="task")
+    one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
+    one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
     one = tasks.add_parser("app", help="run the desktop app with live styles, rebuilding and relaunching it on a source change")
     one.add_argument("--recording", help="open this recording on the first launch (later launches reopen where the app was)")
     one.add_argument("--data", help="the app's settings and pages folder (default the user's own, as an installed BattlePlan)")
@@ -376,7 +450,7 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"app": app_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
+TASKS = {"app": app_task, "bench": bench_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
 
 
 def main(argv):

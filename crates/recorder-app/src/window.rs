@@ -30,13 +30,13 @@ impl Gpu {
         let ask = |fallback: bool| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(&surface), apply_limit_buckets: false }))
         };
-        let adapter = ask(false).or_else(|_| ask(true)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
+        let adapter = ask(true).or_else(|_| ask(false)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
         let descriptor = wgpu::DeviceDescriptor { label: Some("recorder panel"), required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
         let format = egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&adapter).formats).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;
         let size = window.inner_size();
         let config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).ok_or("The graphics adapter can’t draw in this window.")?;
-        let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoVsync, view_formats: Vec::new(), ..config };
+        let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoNoVsync, desired_maximum_frame_latency: 1, view_formats: Vec::new(), ..config };
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
         Ok(Self { surface, device, queue, config, renderer })
@@ -206,8 +206,9 @@ impl PanelWindow {
             let frame = kit.panel();
             let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                out = view::draw(ui, kit, model, now, pictures);
-                ui.min_rect().height()
+                let content = ui.vertical(|ui| view::draw(ui, kit, model, now, pictures));
+                out = content.inner;
+                content.response.rect.height()
             });
             kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect);
             let margins = frame.total_margin().sum().y;
@@ -240,9 +241,45 @@ impl PanelWindow {
         f64::from(self.height)
     }
 
-    pub fn show(&self) {
-        self.window.set_visible(true);
-        self.window.focus_window();
+    pub fn show(&self, activate: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNOACTIVATE};
+        if activate {
+            self.show_window(SW_SHOW);
+            self.focus();
+        } else {
+            self.show_window(SW_SHOWNOACTIVATE);
+        }
         self.window.request_redraw();
+    }
+
+    pub fn hide(&self) {
+        self.show_window(windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE);
+    }
+
+    pub fn focus(&self) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd) };
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        // SAFETY: the handle names this live window, owned by this thread.
+        self.hwnd().is_some_and(|hwnd| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) } != 0)
+    }
+
+    fn show_window(&self, how: windows_sys::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, how) };
+        }
+    }
+
+    fn hwnd(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match self.window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
+            _ => None,
+        }
     }
 }

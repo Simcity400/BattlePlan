@@ -70,10 +70,6 @@
   "heatMatrix.cellRadius": "radius",
   "heatMatrix.figureDigits": "count",
   "timeline.barRadius": "radius",
-  "timeline.monthSteps": {
-   "list": "step",
-   "length": 7
-  },
   "timeline.zoomMinHours": "count",
   "timeline.zoomStep": "ratio",
   "timeChart.seriesStroke": "stroke",
@@ -99,13 +95,21 @@
   "table.mediaRowHeight": "density",
   "bars.rowHeight": "density",
   "bars.barHeight": "density",
-  "timeChart.dayStepRatios": {
+  "dateAxis.yearStepRatios": {
    "list": "step",
    "length": 6
   },
-  "timeChart.yearStepRatios": {
+  "dateAxis.monthStepRatios": {
+   "list": "step",
+   "length": 3
+  },
+  "dateAxis.dayStepRatios": {
    "list": "step",
    "length": 6
+  },
+  "dateAxis.hourStepRatios": {
+   "list": "step",
+   "length": 2
   },
   "timeChart.logStepRatios": {
    "list": "step",
@@ -343,6 +347,19 @@
    "showLivePulse",
    "controlsOrder"
   ],
+  "dateAxis": [
+   "yearStepRatios",
+   "monthStepRatios",
+   "dayStepRatios",
+   "hourStepRatios",
+   "tickGap",
+   "minMarkSpacing"
+  ],
+  "rankedRow": [
+   "rankWidth",
+   "rankCueWidth",
+   "flagGap"
+  ],
   "legend": [
    "rowHeight",
    "entryGap",
@@ -376,7 +393,6 @@
    "rowHeight",
    "columnHeadHeight",
    "cellPadX",
-   "rankWidth",
    "flagW",
    "flagH",
    "flagGap",
@@ -443,7 +459,6 @@
    "iconSize",
    "iconGap",
    "flagsGap",
-   "markerWidth",
    "overscanRowsCount",
    "paneGutter",
    "paneTitleHeight",
@@ -526,14 +541,6 @@
    "padBelowRatio",
    "minGapWidth",
    "gapLabelGap",
-   "dayLabelSpacing",
-   "yearLabelSpacing",
-   "minMarkSpacing",
-   "dayAxisCount",
-   "monthAxisCount",
-   "quarterCount",
-   "dayStepRatios",
-   "yearStepRatios",
    "logStepRatios",
    "historyChunkCount",
    "sparsePointCount",
@@ -636,8 +643,6 @@
    "rowHeight",
    "barHeight",
    "barRadius",
-   "rankWidth",
-   "rankCueWidth",
    "rankCueSize",
    "flagW",
    "flagH",
@@ -960,10 +965,6 @@
    "addHeight",
    "leadFloorOpacity",
    "statusWarnRatio",
-   "quarterMonthsCount",
-   "weekDaysCount",
-   "yearlyAboveYearsCount",
-   "quarterlyAboveDaysCount",
    "rowHeight",
    "rowGap",
    "tileRadius",
@@ -980,7 +981,6 @@
    "flagH",
    "flagGap",
    "sectionHeight",
-   "tickGap",
    "playheadWidth",
    "hoverStroke",
    "legendStepWidth",
@@ -1122,10 +1122,6 @@
    "minorGridOpacity",
    "subIconSize",
    "markStroke",
-   "quartersBelowYearsCount",
-   "quarterMonthsCount",
-   "tickGap",
-   "monthSteps",
    "playheadWidth",
    "dateChipHeight",
    "dateChipPad",
@@ -2033,6 +2029,7 @@
    "captionHeight",
    "captionGlyphSize",
    "captionResizeEdge",
+   "trayHeaderHeight",
    "lineHeight",
    "lineBaseY",
    "lineLabelY",
@@ -2055,8 +2052,6 @@
    "lineMajorTick",
    "lineTickWidth",
    "lineMajorTickWidth",
-   "lineLabelGap",
-   "lineMinorGap",
    "lineLabelSpacing",
    "lineClearY",
    "lineStripHeight",

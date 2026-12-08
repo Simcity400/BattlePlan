@@ -133,7 +133,7 @@ impl Map {
         }));
         let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
         let styles = tokens.styles();
-        map.restyle(&tokens, &styles);
+        map.restyle(&tokens, &styles, true);
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();

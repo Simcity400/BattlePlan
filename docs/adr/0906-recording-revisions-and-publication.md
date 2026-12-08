@@ -26,7 +26,7 @@ Names follow Windows component rules. Stem length is limited in UTF-16 units to 
 
 ### Save and preference barriers
 
-The recorder and desktop app apply preferences as read, modify and write under a short OS lock since both processes can change independent fields. A campaign can opt in or out of the global auto-record default. It can continue its recording or start a new one while preserving the previous file. Choosing a different capture mode also requires a new recording. When Auto Save is off, unsaved hours wait for Save or Discard.
+The recorder and desktop app apply preferences as read, modify and write under a short OS lock since both processes can change independent fields. A campaign can opt in or out of the global auto-record default. It can continue its recording or start a new one while preserving the previous file. The recorder always records in Full mode; a campaign last recorded in Map mode by an earlier recorder continues in a new recording. When Auto Save is off, unsaved hours wait for Save or Discard.
 
 The recorded country tag supplies an optional campaign flag. A campaign's selected folder is relative to the save folder. Previously selected roots remain in the session list until their pending hours are handled, and a session that records in another root can register it again. The apps compare Windows paths across separator, case and verbatim-prefix spelling when recognizing a selected root or user-selected name. An update uses a newly created staging file. If an existing file prevents creation, cleanup may not remove it as though this write owned it.
 

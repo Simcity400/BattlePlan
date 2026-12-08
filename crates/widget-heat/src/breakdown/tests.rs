@@ -5,9 +5,9 @@ use widget_core::testing::MonoMeasure;
 use widget_core::value::{Bound, Reason};
 use widget_core::{Clock, Ctx, Fixed, Format, FrameContent, Mods, Nav, Panel, TextValue, Value};
 
-use crate::layout::{BreakdownState, Size};
-use crate::level::{self, Colour, Memory, Piece, Room, Rules, Step, Tree};
-use crate::{Breakdown, BreakdownBuilder, BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, Pair, Who, child_key};
+use crate::breakdown::layout::{BreakdownState, Size};
+use crate::breakdown::level::{self, Colour, Memory, Piece, Room, Rules, Step, Tree};
+use crate::breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, Pair, Who, child_key};
 
 struct Kit {
     tokens: Tokens,
@@ -354,7 +354,7 @@ fn the_list_drops_figures_before_names_as_the_widget_narrows() {
         let l = p.layout().unwrap();
         let size = l.size;
         let row = &l.list.as_ref().unwrap().rows[0];
-        let has = |k: &'static str| row.marks.iter().any(|m| matches!(m, crate::Mark::Text { key, .. } if *key == crate::layout::key(k, &row.piece)));
+        let has = |k: &'static str| row.marks.iter().any(|m| matches!(m, crate::breakdown::Mark::Text { key, .. } if *key == crate::breakdown::layout::key(k, &row.piece)));
         (size, has("name"), has("amount"), has("share"))
     };
     assert_eq!(texts(600.0), (Size::Wide, true, true, true));
@@ -401,11 +401,11 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     b.part("v4", plain("v4 Ausf. D"), known(289_332)).count(known(14_616));
     b.part("old", plain("Pre-War Stock"), Value::NotRecorded(reason("No production of this design is recorded, so it has no production cost."))).count(known(40));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
-    let tip = crate::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("v4")).unwrap();
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("v4")).unwrap();
     let rows: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
     assert!(rows.contains(&("Units Lost".to_owned(), widget_core::TipValue::Figure("14,616".into()))), "{rows:?}");
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.80 IC".into()))), "{rows:?}");
-    let tip = crate::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
     assert!(tip.note.unwrap().contains("no production cost"));
 }
@@ -420,7 +420,7 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
         let l = p.layout().unwrap();
         assert!(l.anchors.contains_key(&row("land")) && l.anchors.contains_key(&row("air")), "{form:?} draws every part");
         if form == Form::Ring {
-            let names: Vec<String> = l.list.as_ref().unwrap().rows.iter().filter_map(|r| r.marks.iter().find_map(|m| match m { crate::Mark::Said { name, .. } => Some(name.clone()), _ => None })).collect();
+            let names: Vec<String> = l.list.as_ref().unwrap().rows.iter().filter_map(|r| r.marks.iter().find_map(|m| match m { crate::breakdown::Mark::Said { name, .. } => Some(name.clone()), _ => None })).collect();
             assert_eq!(names, ["Land", "Heavy Tank", "Medium Tank", "Air", "Fighter", "Bomber"], "the ring's list names its parts, and a small level lists their parts too");
             assert!(l.dial.is_some());
         }
@@ -455,7 +455,7 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
         b.build().unwrap()
     };
     let foot = |p: &Panel<Breakdown>| p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect::<Vec<_>>();
-    let toggles = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::Mark::Toggle { name, hidden, .. } => Some((name.clone(), *hidden)), _ => None }).collect::<Vec<_>>();
+    let toggles = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::breakdown::Mark::Toggle { name, hidden, .. } => Some((name.clone(), *hidden)), _ => None }).collect::<Vec<_>>();
     let all = panel(&kit, model(&[]), (640.0, 320.0));
     assert_eq!(foot(&all), ["Total 2,100 IC"]);
     let other: i64 = all.layout().unwrap().level.parts.iter().filter(|s| matches!(s.piece, Piece::Other { .. })).filter_map(|s| s.value.measured()).map(|f| i64::try_from(f.approx_f64() as i128).unwrap()).sum();
@@ -472,8 +472,8 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
     let mut p = panel(&kit, model(&[]), (360.0, 320.0));
     let shut = toggles(&p);
     let (more, _) = shut.last().cloned().unwrap();
-    assert!(more.starts_with('+') && more.ends_with(crate::facts::MORE), "a full legend folds behind +N More: {more}");
-    let more_at = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::Mark::Area { piece: Piece::Legend(k), rect } if k.as_str() == MORE_ID => Some(rect.centre()), _ => None }).expect("More is a target");
+    assert!(more.starts_with('+') && more.ends_with(crate::breakdown::facts::MORE), "a full legend folds behind +N More: {more}");
+    let more_at = |p: &Panel<Breakdown>| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::breakdown::Mark::Area { piece: Piece::Legend(k), rect } if k.as_str() == MORE_ID => Some(rect.centre()), _ => None }).expect("More is a target");
     let press = |p: &mut Panel<Breakdown>| {
         let (cx, at) = (kit.cx(), more_at(p));
         let _ = p.press(&cx, at, widget_core::Button::Primary);
@@ -483,7 +483,7 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
     press(&mut p);
     assert!(p.state().legend_open, "More opens the legend");
     let open = toggles(&p);
-    assert!(open.len() > shut.len() && open.last().is_some_and(|(n, _)| n == crate::facts::FEWER), "every entry is listed, each a toggle, and Fewer folds it: {open:?}");
+    assert!(open.len() > shut.len() && open.last().is_some_and(|(n, _)| n == crate::breakdown::facts::FEWER), "every entry is listed, each a toggle, and Fewer folds it: {open:?}");
     press(&mut p);
     assert!(!p.state().legend_open, "Fewer folds it back");
 }
@@ -502,7 +502,7 @@ fn a_part_with_a_detail_drills_into_its_table_or_its_two_way_row() {
     let mut p = panel(&kit, m, (640.0, 320.0));
     click(&mut p, &kit, &row("sov"));
     assert_eq!(p.drill().unwrap().title("x"), "Soviet Union Casualties");
-    assert!(p.layout().unwrap().picture.iter().any(|m| matches!(m, crate::Mark::Text { key, .. } if *key == scene_marks::Key::of(("breakdown", "pair", "ratio")))));
+    assert!(p.layout().unwrap().picture.iter().any(|m| matches!(m, crate::breakdown::Mark::Text { key, .. } if *key == scene_marks::Key::of(("breakdown", "pair", "ratio")))));
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_delta_round_trips_and_rebuilds_the_next_reading() {
     let a = spending(10, 500, 300, 500);
     let b = spending(11, 520, 320, 510);
     let d = a.diff(&b);
-    let back = crate::BreakdownDelta::from_bytes(&d.to_bytes()).unwrap();
+    let back = crate::breakdown::BreakdownDelta::from_bytes(&d.to_bytes()).unwrap();
     let mut c = (*a).clone();
     c.change(&back).unwrap();
     assert_eq!(c, *b);
@@ -703,10 +703,10 @@ fn a_part_whose_name_is_not_recorded_says_so_and_why_never_a_dash() {
     let names: Vec<String> = p.semantics().into_iter().map(|n| n.name).collect();
     assert!(names.iter().any(|n| n == "Not Recorded") && !names.iter().any(|n| n.contains('\u{2014}')), "{names:?}");
     let l = p.layout().unwrap();
-    let tip = crate::tooltip(p.model().unwrap(), l, &row("w2")).expect("a hover");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w2")).expect("a hover");
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Not Recorded", Some(why)), "the hover gives the reason");
     let tertiary = kit.cx().ink(kit.styles.breakdown.tertiary_ink);
     let drawn = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w2")).unwrap();
-    let name = crate::layout::key("name", &row("w2"));
-    assert!(drawn.marks.iter().any(|m| matches!(m, crate::Mark::Text { key, ink, .. } if *key == name && *ink == tertiary)), "drawn in the Not Recorded ink");
+    let name = crate::breakdown::layout::key("name", &row("w2"));
+    assert!(drawn.marks.iter().any(|m| matches!(m, crate::breakdown::Mark::Text { key, ink, .. } if *key == name && *ink == tertiary)), "drawn in the Not Recorded ink");
 }

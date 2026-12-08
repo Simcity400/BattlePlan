@@ -5,7 +5,7 @@ use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::value::Reason;
 use widget_core::{Fixed, TextValue, Value};
 
-use crate::model::{BreakdownModel, Kind, col};
+use crate::breakdown::model::{BreakdownModel, Kind, col};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rules {
@@ -583,7 +583,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
 }
 
 fn qualifiers(t: &Table, i: usize) -> Vec<String> {
-    text_of(t, i, col::QUALIFY).map(|q| q.split(crate::model::PATH).map(str::to_owned).collect()).unwrap_or_default()
+    text_of(t, i, col::QUALIFY).map(|q| q.split(crate::breakdown::model::PATH).map(str::to_owned).collect()).unwrap_or_default()
 }
 
 pub fn distinguish(t: &Table, parts: &mut [Shown]) {
@@ -649,5 +649,5 @@ pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Op
 }
 
 pub fn plain_name(t: &Table, i: usize) -> String {
-    name_of(t, i).map(|n| crate::facts::name_of(n).drawn).unwrap_or_default()
+    name_of(t, i).map(|n| crate::breakdown::facts::name_of(n).drawn).unwrap_or_default()
 }

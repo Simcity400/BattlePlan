@@ -78,6 +78,17 @@ pub const EXPORTING: &str = "Exporting";
 pub const SAVING: &str = "Saving The Finished Part";
 pub const MISSING: &str = "—";
 pub const SMALL_SCALE: f32 = 0.55;
+pub const PREVIEW_UNAVAILABLE: &str = "Preview Unavailable";
+pub const EXPORT_FAILED: &str = "Export Failed";
+pub const EXPORT_CANCELLED: &str = "Export Cancelled";
+pub const PINNED_TIME: &str = "Pinned Time";
+pub const SMALL_TEXT: &str = "Small Text";
+pub const SMALL_TEXT_REASON: &str = "The whole page is scaled down to fit this size.";
+pub const USE_VIEWPORT: &str = "Use Viewport";
+pub const EXPORTED_WITH_WARNINGS: &str = "Exported With Warnings";
+pub const MAP_AUDIO_UNAVAILABLE: &str = "Map Audio Unavailable";
+pub const NO_AUDIO_SOURCE: &str = "No Audio Source";
+pub const CROP_MAP_ONLY: &str = "Crop Is Map Only";
 const SECONDS_A_MINUTE: f64 = 60.0;
 
 pub use app_base::ui_types::ExportShown as Shown;
@@ -114,12 +125,16 @@ pub fn read_clock(text: &str) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
-pub fn short_reason(why: &str) -> (&str, bool) {
-    let first = why.lines().next().unwrap_or(why);
-    match first.split_once(": ") {
-        Some((head, _)) if head.contains(' ') => (head, true),
-        _ => (first, first.len() != why.len()),
+pub fn refused_title(why: &str) -> &'static str {
+    match why {
+        app_base::export_meta::NO_MAP_AUDIO => MAP_AUDIO_UNAVAILABLE,
+        app_base::export_meta::NO_AUDIO_SOURCE => NO_AUDIO_SOURCE,
+        _ => CROP_MAP_ONLY,
     }
+}
+
+pub fn small_text_percent(scale: f32) -> String {
+    format!("{}%", (scale * 100.0).round())
 }
 
 pub fn speed_for(seconds: f64, config: &ExportConfig, summary: &ScheduleSummary) -> Option<f64> {
@@ -217,7 +232,9 @@ fn covered_id() -> Id {
 fn number(m: &mut Menu<'_>, id: Id, name: &str, shown: String, width: f32) -> Option<String> {
     if m.ctx().data(|data| data.get_temp::<bool>(covered_id())).unwrap_or(false) {
         let (c, field) = (m.kit.c, m.kit.field());
-        m.boxed(Style { size: Size { width: length(width), height: length(field.height) }, padding: build::pad(field.pad_x, 0.0), ..build::row(0.0) }, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
+        let style = Style { size: Size { width: length(width), height: length(field.height) }, padding: build::pad(field.pad_x, 0.0), align_items: AlignItems::CENTER, ..build::row(0.0) };
+        let held = m.field_face(id.with("field"), false, style, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
+        held.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, false, name));
         return None;
     }
     let held = m.ctx().data(|data| data.get_temp::<(String, String)>(id)).filter(|(at, _)| *at == shown);
@@ -320,7 +337,11 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                 }),
                 _ => {
                     if let Some(scale) = small {
-                        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(0.0) }, |m| m.note(&format!("Text is small at {}%. Try {VIEWPORT} or a larger size.", (scale * 100.0).round())));
+                        let percent = small_text_percent(scale);
+                        let shown = crate::components::Status::new(crate::components::StatusTone::Warning, SMALL_TEXT).quantity(&percent).action(USE_VIEWPORT).reason(SMALL_TEXT_REASON);
+                        if m.status(Id::new("export small text"), &shown) == Some(crate::components::Press::Action) {
+                            edit(ExportConfig { framing: Framing::Viewport, ..config });
+                        }
                     }
                 }
             });
@@ -498,23 +519,25 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             }
             if let Some(note) = pinned {
                 next(m);
-                if let Some(follow) = row(m, FOLLOW_PINNED, Some(note), |m| m.switch(Id::new("export follow"), config.follow_pinned, FOLLOW_PINNED, Availability::Open)).to {
+                let flip = row(m, FOLLOW_PINNED, Some(PINNED_TIME), |m| m.switch(Id::new("export follow"), config.follow_pinned, FOLLOW_PINNED, Availability::Open));
+                m.ctx().accesskit_node_builder(flip.response.id, |node| node.set_description(note));
+                let _ = crate::components::reason_tip(flip.response, &m.kit, note);
+                if let Some(follow) = flip.to {
                     edit(ExportConfig { follow_pinned: follow, ..config });
                 }
             }
         });
         if let Some(why) = app_base::export_meta::refused(job) {
-            m.wrapped(why, TypeRole::Label, c.negative_ink);
+            m.status(Id::new("export refused"), &crate::components::Status::failed(refused_title(why)).reason(why));
         }
-        if let Exporting::Done { warnings, .. } = f.app.export().state() {
-            for warning in warnings {
-                m.wrapped(warning, TypeRole::Label, c.warning_ink);
-            }
-        }
-        if let Exporting::Failed { why, .. } = f.app.export().state()
-            && m.ctx().data(|data| data.get_temp::<bool>(Id::new("export details"))).unwrap_or(false)
+        if let Exporting::Done { warnings, .. } = f.app.export().state()
+            && !warnings.is_empty()
         {
-            m.wrapped(why, TypeRole::Label, c.overlay_quiet_ink);
+            let count = warnings.len().to_string();
+            let technical = warnings.join("\n");
+            let shown = crate::components::Status::new(crate::components::StatusTone::Warning, EXPORTED_WITH_WARNINGS).quantity(&count).details(&technical);
+            let press = m.status(Id::new("export warnings"), &shown);
+            acts.extend(crate::components::status_act(press, &shown, || None));
         }
     });
     acts.extend(edits.into_iter().map(|next| export(ExportEvent::Edit(next))));
@@ -623,13 +646,17 @@ fn preview_pane(m: &mut Menu<'_>, job: &Job, preview: Option<&Preview>, shown: &
             (Target::Page(_), _) => format!(" · {VIEWPORT}"),
             _ => String::new(),
         };
+        if let Some(Preview::Failed(why)) = preview {
+            let shown = chrome_controls::status::failure(PREVIEW_UNAVAILABLE, RETRY, why);
+            let press = m.status(Id::new("export preview failed"), &shown);
+            acts.extend(crate::components::status_act(press, &shown, || Some(export(ExportEvent::Preview))));
+            return;
+        }
         let caption = match preview {
-            Some(Preview::Failed(why)) => why.clone(),
             Some(Preview::Rendering(_) | Preview::RenderingWhole(_)) if shown.preview.is_none() => format!("{PREVIEW} · Rendering…"),
             _ => format!("{PREVIEW} · {} × {}{framing}", job.config.width, job.config.height),
         };
-        let ink = if matches!(preview, Some(Preview::Failed(_))) { c.negative_ink } else { c.overlay_quiet_ink };
-        m.text(&caption, TypeRole::Label, ink);
+        m.text(&caption, TypeRole::Label, c.overlay_quiet_ink);
     });
 }
 
@@ -712,13 +739,16 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         }
         Exporting::Failed { why, partial, .. } => {
-            let (reason, technical) = short_reason(why);
+            let shown = chrome_controls::status::failure(EXPORT_FAILED, RETRY, why);
             m.icon(Icon::Alert, m.kit.menu.icon, c.negative_ink, false);
-            m.label(reason, TypeRole::BodyStrong, c.overlay_ink, false);
-            let details = Id::new("export details");
-            if technical && m.button_as(Id::new("export details button"), ButtonKind::Quiet, ButtonSize::Regular, None, DETAILS, true).clicked() {
-                let open = ctx.data(|data| data.get_temp::<bool>(details)).unwrap_or(false);
-                ctx.data_mut(|data| data.insert_temp(details, !open));
+            let (title, ()) = m.hit(Id::new("export failed title"), Look::Bare, Sense::hover() | Sense::focusable_noninteractive(), build::grow(build::row(0.0)), |m, _| m.label(EXPORT_FAILED, TypeRole::BodyStrong, c.overlay_ink, false));
+            title.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, EXPORT_FAILED));
+            if let Some(reason) = shown.reason {
+                m.ctx().accesskit_node_builder(title.id, |node| node.set_description(reason));
+                crate::components::reason_tip(title, &m.kit, reason);
+            }
+            if shown.details.is_some() && m.button_as(Id::new("export details button"), ButtonKind::Quiet, ButtonSize::Regular, None, DETAILS, true).clicked() {
+                acts.extend(crate::components::status_act(Some(crate::components::Press::Details), &shown, || None));
             }
             if let Some(through) = partial
                 && m.button_as(Id::new("export partial"), ButtonKind::Secondary, ButtonSize::Regular, None, &format!("{SAVE_PARTIAL} ({})", widget_core::date::format_date_time(*through)), true).clicked()
@@ -733,7 +763,7 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         }
         Exporting::Cancelled { .. } => {
-            m.label(app_base::export_meta::CANCELLED, TypeRole::BodyStrong, c.overlay_ink, false);
+            m.label(EXPORT_CANCELLED, TypeRole::BodyStrong, c.overlay_ink, false);
             if m.button_as(Id::new("export cancelled close"), ButtonKind::Secondary, ButtonSize::Regular, None, CLOSE, true).clicked() {
                 acts.push(export(ExportEvent::Dismiss));
             }
@@ -856,12 +886,6 @@ mod tests {
         assert_eq!(match_view(Some(&widget), &[], view), view, "a widget not drawn falls back to the view");
     }
 
-    #[test]
-    fn a_failure_shows_its_short_reason_and_keeps_technical_text_for_details() {
-        assert_eq!(short_reason("The encoder stopped."), ("The encoder stopped.", false));
-        assert_eq!(short_reason("The encoder stopped: ffmpeg exited with code 1"), ("The encoder stopped", true));
-        assert_eq!(short_reason("Disk full\nos error 112"), ("Disk full", true));
-    }
 
     #[test]
     fn the_header_and_file_name_use_the_pages_label_never_its_id() {

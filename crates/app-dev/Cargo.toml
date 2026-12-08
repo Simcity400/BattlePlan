@@ -17,10 +17,23 @@ link = ["dev-dylib-runtime/link"]
 app-details-ui.workspace = true
 app-runtime.workspace = true
 app-ui.workspace = true
-viewer-tooltip.workspace = true
-widget-frame.workspace = true
+dashboard-engine.workspace = true
 dashboard-host.workspace = true
+dataset.workspace = true
 dev-dylib-runtime = { path = "../dev-dylib-runtime", optional = true }
+scene-marks.workspace = true
+viewer-tooltip.workspace = true
+views.workspace = true
+widget-bars.workspace = true
+widget-card.workspace = true
+widget-core.workspace = true
+widget-flow.workspace = true
+widget-frame.workspace = true
+widget-heat.workspace = true
+widget-models.workspace = true
+widget-table.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
 
 [lints]
 workspace = true

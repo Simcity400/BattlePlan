@@ -331,7 +331,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     hidden.sort_unstable();
     assert_eq!(*hidden.last().unwrap(), 7, "the lowest priority hides first");
     let cx = kit.cx();
-    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx.styles.table).0;
+    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx).0;
     let room = natural + natural;
     let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());

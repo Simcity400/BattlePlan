@@ -10,14 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
-scene-marks.workspace = true
-scene-style.workspace = true
-widget-core.workspace = true
-widget-models.workspace = true
-
-[dev-dependencies]
-widget-frame.workspace = true
-proptest.workspace = true
+widget-card.workspace = true
 
 [lints]
 workspace = true

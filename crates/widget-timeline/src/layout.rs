@@ -260,7 +260,7 @@ pub struct TimelineLayout {
     pub placed: Vec<Placed>,
     pub index: Index,
     pub axis: Decor,
-    pub axis_step: Option<(i32, i32)>,
+    pub axis_step: Option<(i32, widget_core::date_axis::Step)>,
     pub gaps: Decor,
     pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
     pub playhead: Decor,
@@ -667,7 +667,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, geo.compact, cx))));
     let axis = match axis_b {
         Some(a) if same_view => a,
-        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
+        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), chip_rect), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, whole, scroll, &placed), gaps_b);
     let playhead = Decor::keep(playhead_marks(&ctx, chip), playhead_b);
@@ -1491,7 +1491,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
     out
 }
 
-fn axis_marks(c: &Context<'_, '_>, step: i32, chip: Option<Rect>) -> Vec<Mark> {
+fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Option<Rect>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     if c.scale.is_none() {

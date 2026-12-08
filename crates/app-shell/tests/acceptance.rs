@@ -504,7 +504,7 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
 #[test]
 fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
     app_shell::install();
-    use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, POPOUT_STOPPED, SHOW_HERE};
+    use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, SHOW_HERE};
     let run = Run::new("popout");
     let recording = run.recording("campaign");
     let tile = || vec![app(json!({ "Pages": "Edit" })), app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })), app(json!({ "Pages": "Back" })), app(json!({ "Pages": "Done" })), app(json!({ "Pages": { "Save": "Update" } })), frames(3)];
@@ -535,7 +535,7 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
     let lost = run.snapshot("lost.json");
     assert_eq!(lost["app"]["popout"]["state"].as_str(), Some("failed"));
     assert!(lost["map"]["place"].as_str().is_some_and(|place| place.starts_with("Widget")), "a lost pop-out gives the map back: {:#}", lost["map"]);
-    assert!(labels(&lost).iter().any(|label| label.starts_with(POPOUT_STOPPED)), "the lost window is named with a retry");
+    assert!(labels(&lost).iter().any(|label| label == app_shell::chrome::POPOUT_STOPPED), "the lost window is named with a retry");
     assert_eq!(end["map"]["opened"], popped["map"]["opened"], "no move after the map reached the Map page opened another map: {:#}", end["map"]);
     assert_eq!((end["resources"]["readers"].as_u64(), end["resources"]["readersOpened"].as_u64()), (Some(1), Some(1)), "and the one reader: {:#}", end["resources"]);
 }
@@ -1012,8 +1012,9 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
     let end = play_failing_save(&run, steps, &[]);
     let failed = run.snapshot("failed.json");
     assert_eq!(failed["app"]["writes"]["layouts"]["state"], "failed", "{:#}", failed["app"]["writes"]);
-    let text = format!("CouldnÃ¢â‚¬â„¢t save your pages and layouts: {}", failed["app"]["writes"]["layouts"]["why"].as_str().unwrap());
-    assert!(find(&failed, &text).is_some(), "the failure is drawn by name");
+    assert!(find(&failed, app_shell::chrome::PAGES_NOT_SAVED).is_some(), "the failure is drawn by what wasn't saved");
+    let why = failed["app"]["writes"]["layouts"]["why"].as_str().unwrap();
+    assert!(labels(&failed).iter().all(|label| !label.contains(why)), "and its cause stays behind Details");
     let started = |snapshot: &Value| snapshot["files"]["started"].as_array().unwrap().len();
     assert!(started(&end) > started(&failed), "Try again writes the document again: {:#}", end["files"]);
     assert_eq!(end["app"]["writes"]["layouts"]["state"], "failed", "the folder is still in the way, and it says so");
@@ -4080,8 +4081,8 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| [n["label"].as_str(), n["value"].as_str()].into_iter().flatten().any(|text| text.contains("Narnia") && text.contains("isnÃ¢â‚¬â„¢t in this recording"))),
-        "searching an unknown country names it explicitly"
+            .any(|n| [n["label"].as_str(), n["value"].as_str()].into_iter().flatten().any(|text| text == app_shell::components::picker::NO_MATCHING_COUNTRIES)),
+        "searching an unknown country says no country matches, without repeating the search"
     );
 
     assert!(end["popover"].is_null(), "picking a country closes the popover");
@@ -4448,12 +4449,13 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
     let listed = run.snapshot("listed.json");
     let readable: Vec<&str> = listed["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
     assert_eq!(readable, ["north", "north"], "both healthy recordings are listed beside the bad file: {:#}", listed["app"]["library"]);
-    assert!(labels(&listed).iter().any(|label| label.starts_with(&app_shell::chrome::unreadable("truncated.battleplan", ""))), "the bad file is named: {:?}", labels(&listed));
+    assert!(labels(&listed).iter().any(|label| *label == app_shell::chrome::unreadable_count(1)), "the bad file is counted: {:?}", labels(&listed));
+    assert!(labels(&listed).iter().all(|label| !label.contains("truncated.battleplan")), "and named only behind Details: {:?}", labels(&listed));
     assert!(find(&listed, app_shell::chrome::READ_AGAIN).is_some(), "and the folder can be read again");
     let names: Vec<String> = labels(&listed).into_iter().filter(|label| label.starts_with("north")).collect();
     assert!(names.contains(&twin) && names.len() >= 2 && names.iter().collect::<std::collections::BTreeSet<_>>().len() == names.len(), "two recordings of one name are told apart: {names:?}");
     assert!(run.snapshot("opened.json")["app"]["shown"]["path"].as_str().is_some_and(|path| path.replace('\\', "/").ends_with("older/north.battleplan")), "the one chosen opens");
-    assert!(find(&run.snapshot("nomatch.json"), &app_shell::chrome::no_match("zz-none")).is_some(), "a search with no matches says so");
+    assert!(find(&run.snapshot("nomatch.json"), app_shell::chrome::NO_MATCH).is_some(), "a search with no matches says so");
 
     let empty = run.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
@@ -4723,7 +4725,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 #[test]
 fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
     app_shell::install();
-    use app_shell::chrome::{GAME_FOLDER_NOTICE, NOTICES, OPEN_FOLDER_SETTINGS};
+    use app_shell::chrome::{GAME_FOLDER_UNSET, NOTICES, OPEN_FOLDER_SETTINGS};
     use app_shell::settings_page::DETECT_FOLDERS;
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
@@ -4741,7 +4743,7 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
     assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
     let notices = run.snapshot("notices.json");
-    assert_eq!(labels(&notices).iter().filter(|l| *l == GAME_FOLDER_NOTICE).count(), 1, "the notices popover shows one clear game folder notice: {:?}", labels(&notices));
+    assert_eq!(labels(&notices).iter().filter(|l| *l == GAME_FOLDER_UNSET).count(), 1, "the notices popover shows one clear game folder notice: {:?}", labels(&notices));
     assert!(find(&notices, OPEN_FOLDER_SETTINGS).is_some(), "the notice offers a button to open folder settings");
     assert_eq!(end["app"]["location"], json!({ "Settings": "Folders" }), "clicking Open folder settings opens Folders settings");
 
