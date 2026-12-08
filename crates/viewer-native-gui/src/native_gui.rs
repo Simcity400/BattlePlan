@@ -4458,8 +4458,6 @@ pub fn finalize_grid(
     finalize_grid_positions(element, parent, viewport, positions, set)
 }
 
-/// The game's unit-leader trait row: past `shown` entries in a grid without a
-/// horizontal maximum, entries overlap so the row spans `shown - 1` slots.
 pub fn overlap_trait_row(
     element: &Element,
     parent: [i32; 2],
