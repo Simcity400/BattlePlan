@@ -2528,7 +2528,7 @@ mod tests {
             app_state::app::AppEffect::Settings(app_state::document::SaveEffect::Write { token, .. }) => Some(*token),
             _ => None,
         });
-        let why = "Couldn’t write C:\\Users\\someone\\settings.json: Access is denied. (os error 5)";
+        let why = "Couldn’t write D:\\BattlePlan\\settings.json: Access is denied. (os error 5)";
         app.step(AppEvent::SettingsWrite(app_state::document::SaveEvent::NotWritten(token.expect("the change is written"), why.into())));
         let lines = notice_lines(&app);
         let failed = lines.iter().find(|line| line.title == SETTINGS_NOT_SAVED).expect("the failed save is named by what wasn't saved");
