@@ -37,7 +37,13 @@ import tomllib
 from functools import cache
 from pathlib import Path, PurePosixPath
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIGEST = check_support.script_digest(__file__)
 RULES = ("test-clock", "box-leak", "debug-hash", "test-support-branch", "local-contrast-ink", "local-tick-engine", "family-locale-string", "family-measure-text-loop", "family-hand-percent", "family-at-least-wording", "family-private-art-cache", "widget-stored-option")
 RULE_HINTS = {
     "local-contrast-ink": "use contrastInkForFill from ui/src/draw/kit.ts",
@@ -99,16 +105,29 @@ RUST_LEAK = re.compile(r"\bBox\s*(?:::\s*<[^;{}]*?>\s*)?::\s*leak\b")
 FORMAT_MACRO = re.compile(r"\b(?:format|format_args|write|writeln)!\s*[(\[{]")
 DEBUG_PLACEHOLDER = re.compile(r"(?<!\{)\{[^{}:]*:[^{}]*\?\}")
 HASHER = r"\w*(?:hash|digest|sha\d*|blake\d*|xxh\w*|fnv|crc\d*)\w*"
-HASH_CALL = re.compile(rf"(?<![\w.])(?:fn\s+)?(?:hash|digest)\w*\s*\(|\.\s*(?:hash|digest)\w*\s*\(|\b{HASHER}\s*\.\s*(?:update|write\w*|chain\w*)\s*\(|\b{HASHER}\s*::\s*new\s*\(", re.IGNORECASE)
+HASHER_WORD = re.compile(r"(?:hash|digest|sha\d*|blake\d*|xxh\w*|fnv|crc\d*)\w*", re.IGNORECASE)
+HASHER_CALL_TAIL = re.compile(r"\s*(?:\.\s*(?:update|write\w*|chain\w*)|::\s*new)\s*\(", re.IGNORECASE)
+OPEN_PAREN_TAIL = re.compile(r"\s*\(")
+FN_PREFIX = re.compile(r"(?<![\w.])fn\s+$", re.IGNORECASE)
+DOT_PREFIX = re.compile(r"\.\s*$")
 HASHER_ARGUMENT = re.compile(rf"&\s*mut\s+(?:self\s*\.\s*)?{HASHER}\b", re.IGNORECASE)
 WRITE_TO_HASHER = re.compile(rf"\b(?:write|writeln)!\s*\(\s*(?:&\s*mut\s+)?(?:self\s*\.\s*)?{HASHER}\s*,", re.IGNORECASE)
 HASHER_METHOD = re.compile(r"update|write\w*|chain\w*")
 DIAGNOSTIC_CALLS = {"map_err", "ok_or_else", "with_context", "context", "expect"}
 CHAIN_LINK = re.compile(r"\s*(?:\?|\.\s*(\w+)\s*(?:::\s*<[^()]*?>\s*)?\()")
-TOKEN = re.compile(r"""//|/\*|(?<![\w'])(?:b|c)?r(#*)"|(?<![\w'])[bc]?"|'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'""")
-BLOCK = re.compile(r"/\*|\*/")
-STRING_END = re.compile(r'(?:[^"\\]|\\.)*"', re.DOTALL)
+TOKEN = check_support.RUST_TOKEN
+BLOCK = check_support.RUST_BLOCK
+STRING_END = check_support.RUST_STRING_END
 ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[")
+INNER_ATTR_HINT = re.compile(r"#\s*!\s*\[")
+MOD_WORD = re.compile(r"\bmod\b")
+MOD_SEMI_HINT = re.compile(r"\bmod\s+(?:r#)?\w+\s*(?:;|//|/\*)")
+ITEM_END_PLAIN = re.compile(r"[()\[\]{};]")
+ITEM_END_GENERIC = re.compile(r"[()\[\]{};<>]")
+CFG_ATTR_FULL = re.compile(r"cfg\s*\((.*)\)", re.DOTALL)
+TEST_ATTR_FULL = re.compile(r"(?:\w+\s*::\s*)*test")
+CFG_FEATURE_PRED = re.compile(r'feature\s*=\s*"([^"]+)"')
+CFG_CALL_PRED = re.compile(r"(all|any|not)\s*\((.*)\)", re.DOTALL)
 CFG_GATE = re.compile(r"\bcfg\s*!\s*([([{])|#\s*!?\s*\[\s*cfg\s*\(")
 CFG_NOT = re.compile(r"\bnot\s*\(")
 CFG_FEATURE = re.compile(r'\bfeature\s*=\s*(?:r#*)?"(\s*)"#*')
@@ -125,52 +144,29 @@ PATH_START = re.compile(r'#\s*\[\s*path\s*=\s*"')
 def mask(text):
     """The Rust text with comments and the insides of string and char literals blanked, newlines
     and length kept, so what is left is code."""
-    out, at, length = [], 0, len(text)
-    blank = lambda start, end: re.sub(r"[^\n]", " ", text[start:end])
-    while (found := TOKEN.search(text, at)) is not None:
-        start, token = found.start(), found.group()
-        out.append(text[at:start])
-        if token == "//":
-            end = text.find("\n", start)
-            end = length if end < 0 else end
-            out.append(blank(start, end))
-        elif token == "/*":
-            depth, end = 0, length
-            for edge in BLOCK.finditer(text, start):
-                depth += 1 if edge.group() == "/*" else -1
-                if not depth:
-                    end = edge.end()
-                    break
-            out.append(blank(start, end))
-        elif token.endswith('"'):
-            hashes = found.group(1)
-            if hashes is not None:
-                close = text.find('"' + hashes, found.end())
-                inner = length if close < 0 else close
-            else:
-                rest = STRING_END.match(text, found.end())
-                inner = rest.end() - 1 if rest else length
-            end = min(length, inner + 1 + len(hashes or ""))
-            out += [token, blank(found.end(), inner), text[inner:end]]
-        else:
-            end = found.end()
-            out.append("'" + " " * (end - start - 2) + "'")
-        at = end
-    out.append(text[at:])
-    return "".join(out)
+    return check_support.mask_rust(text)
 
 
 def closing(code, start, opening="(", close=")"):
     """The index after the bracket that closes the one at `start`."""
     depth = 0
-    for index in range(start, len(code)):
-        if code[index] == opening:
+    find = code.find
+    pos = start
+    length = len(code)
+    while pos < length:
+        nxt_close = find(close, pos)
+        if nxt_close < 0:
+            return length
+        nxt_open = find(opening, pos, nxt_close)
+        if nxt_open >= 0:
             depth += 1
-        elif code[index] == close:
+            pos = nxt_open + 1
+        else:
             depth -= 1
             if not depth:
-                return index + 1
-    return len(code)
+                return nxt_close + 1
+            pos = nxt_close + 1
+    return length
 
 
 def delimiter_end(code, start):
@@ -180,13 +176,17 @@ def delimiter_end(code, start):
 
 def mask_stringify(code):
     """Blank the token trees that stringify turns into text, preserving offsets and lines."""
+    if "stringify" not in code:
+        return code
     chunks, at = [], 0
     for macro in STRINGIFY.finditer(code):
         if macro.start() < at:
             continue
         end = delimiter_end(code, macro.end() - 1)
-        chunks += [code[at:macro.end()], re.sub(r"[^\n]", " ", code[macro.end():end - 1])]
+        chunks += [code[at:macro.end()], check_support.blank_keep_newlines(code[macro.end():end - 1])]
         at = end - 1
+    if not chunks:
+        return code
     chunks.append(code[at:])
     return "".join(chunks)
 
@@ -197,10 +197,10 @@ def cfg_value(predicate, test_features=("test-support",)):
     predicate = predicate.strip()
     if predicate == "test":
         return False
-    feature = re.fullmatch(r'feature\s*=\s*"([^"]+)"', predicate)
+    feature = CFG_FEATURE_PRED.fullmatch(predicate)
     if feature and feature.group(1) in test_features:
         return False
-    call = re.fullmatch(r"(all|any|not)\s*\((.*)\)", predicate, re.DOTALL)
+    call = CFG_CALL_PRED.fullmatch(predicate)
     if not call:
         return None
     parts, depth, begun = [], 0, 0
@@ -224,9 +224,12 @@ def item_end(code, at, *, skip_generics=False):
     """The end of the item starting at `at`, after its attributes: its `;` or closing brace. A
     field, an argument or a field of a literal ends where the block or list around it closes."""
     depth, angles = 0, 0
-    index = at
-    while index < len(code):
-        char = code[index]
+    search = ITEM_END_GENERIC.search if skip_generics else ITEM_END_PLAIN.search
+    pos = at
+    length = len(code)
+    while (found := search(code, pos)) is not None:
+        index = found.start()
+        char = found.group()
         if char in "([":
             depth += 1
         elif not depth and char in ")]}":
@@ -243,10 +246,10 @@ def item_end(code, at, *, skip_generics=False):
             end = closing(code, index, "{", "}")
             if not angles:
                 return end
-            index = end
+            pos = end
             continue
-        index += 1
-    return len(code)
+        pos = index + 1
+    return length
 
 
 def test_support_features(text, code, start, end, test_features=("test-support",)):
@@ -267,6 +270,8 @@ def cfg_attribute_text(text, code, start, end, test_features=("test-support",)):
 def test_spans(text, code, *, branch_rule=False, test_features=("test-support",)):
     """Test-only spans and whether the whole file is test code. The branch rule groups outer
     attributes and extends spans past them only when it recognizes the item boundary."""
+    if "#" not in code or ("cfg" not in code and "test" not in code):
+        return [], False
     spans, whole = [], False
     group_start, previous_end, previous_inner = 0, 0, None
     for found in ATTRIBUTE.finditer(code):
@@ -282,8 +287,8 @@ def test_spans(text, code, *, branch_rule=False, test_features=("test-support",)
         else:
             group_start = found.start()
             inside = text[found.end():end - 1].strip()
-        cfg = re.fullmatch(r"cfg\s*\((.*)\)", inside, re.DOTALL)
-        test_only = (cfg and cfg_value(cfg.group(1), test_features) is False) or re.fullmatch(r"(?:\w+\s*::\s*)*test", inside)
+        cfg = CFG_ATTR_FULL.fullmatch(inside)
+        test_only = (cfg and cfg_value(cfg.group(1), test_features) is False) or TEST_ATTR_FULL.fullmatch(inside)
         if not test_only:
             continue
         if found.group(1):
@@ -346,15 +351,44 @@ class Revision:
 
     TEST_FEATURES = ("test-support",)
 
-    def __init__(self, rev):
+    def __init__(self, rev, *, shared=None, fallback=None, unchanged=None, disk_cache=None):
         self.rev = rev
         self.batch = None
+        self._preloaded = {}
+        self._crate_files = None
+        self._shared = shared if shared is not None else {}
+        self._fallback = fallback
+        self._unchanged = unchanged
+        self._disk_cache = disk_cache
+        self._mod_cache = {}
+        self._mod_dirty = {}
+
+    def prefetch(self, names):
+        """Fetch many files at once for a Git revision so subsequent `text()` calls hit memory."""
+        if self.rev is None:
+            return
+        unchanged = self._unchanged
+        missing = [
+            name for name in dict.fromkeys(names)
+            if name not in self._preloaded and (unchanged is None or name not in unchanged)
+        ]
+        if not missing:
+            return
+        specs = [f"{self.rev}:{name}" for name in missing]
+        blobs = check_support.git_cat_batch(ROOT, specs)
+        for name, spec in zip(missing, specs):
+            raw = blobs.get(spec)
+            self._preloaded[name] = None if raw is None else raw.decode("utf-8", errors="replace")
 
     @cache
     def text(self, name):
         if self.rev is None:
             path = ROOT / name
             return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+        if self._fallback is not None and self._unchanged is not None and name in self._unchanged:
+            return self._fallback.text(name)
+        if name in self._preloaded:
+            return self._preloaded[name]
         if self.batch is None:
             self.batch = subprocess.Popen(["git", "cat-file", "--batch"], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.batch.stdin.write(f"{self.rev}:{name}\n".encode())
@@ -372,19 +406,198 @@ class Revision:
             code = self.code(name, False)
             return None if code is None else mask_stringify(code)
         text = self.text(name)
-        return None if text is None else mask(text)
+        if text is None:
+            return None
+        key = ("code", hash(text), len(text))
+        cached = self._shared.get(key)
+        if cached is not None and cached[0] == text:
+            return cached[1]
+        masked = mask(text)
+        self._shared[key] = (text, masked)
+        return masked
 
     @cache
     def spans(self, name, branch_rule=False):
         code = self.code(name, branch_rule)
-        return ([], False) if code is None else test_spans(self.text(name), code, branch_rule=branch_rule, test_features=self.TEST_FEATURES)
+        if code is None:
+            return ([], False)
+        text = self.text(name)
+        key = ("spans", branch_rule, self.TEST_FEATURES, hash(text), len(text))
+        cached = self._shared.get(key)
+        if cached is not None and cached[0] == text:
+            return cached[1]
+        result = test_spans(text, code, branch_rule=branch_rule, test_features=self.TEST_FEATURES)
+        self._shared[key] = (text, result)
+        return result
+
+    def prime_mod_cache(self, names):
+        """Batch-load cached mod topology entries for `names` from `self._disk_cache`."""
+        if self._disk_cache is None or not names:
+            return
+        ns = f"patterns_mod:{SCRIPT_DIGEST}:{','.join(self.TEST_FEATURES)}"
+        digests = []
+        for name in names:
+            text = self.text(name)
+            if not text:
+                continue
+            if ("mod " not in text and "mod\n" not in text and "mod\t" not in text and "mod\r" not in text) and ("cfg" not in text or INNER_ATTR_HINT.search(text) is None):
+                continue
+            digest = check_support.content_digest(text)
+            if digest not in self._mod_cache:
+                digests.append(digest)
+        if digests:
+            self._mod_cache.update(self._disk_cache.get_many(ns, digests))
+
+    def flush_mod_cache(self):
+        if self._disk_cache is not None and self._mod_dirty:
+            ns = f"patterns_mod:{SCRIPT_DIGEST}:{','.join(self.TEST_FEATURES)}"
+            self._disk_cache.put_many(ns, self._mod_dirty)
+            self._mod_dirty.clear()
+
+    def _file_mod_info(self, name):
+        """Return `(whole_f, whole_t, decls_f, decls_t)` for `name`, using disk/shared cache."""
+        text = self.text(name)
+        if not text:
+            return (False, False, (), ())
+        has_mod = "mod " in text or "mod\n" in text or "mod\t" in text or "mod\r" in text
+        has_inner = "cfg" in text and INNER_ATTR_HINT.search(text) is not None
+        if not has_mod and not has_inner:
+            return (False, False, (), ())
+        skey = ("mod_info", self.TEST_FEATURES, hash(text), len(text))
+        cached_mem = self._shared.get(skey)
+        if cached_mem is not None and cached_mem[0] == text:
+            return cached_mem[1]
+        digest = None
+        if self._disk_cache is not None:
+            digest = check_support.content_digest(text)
+            hit = self._mod_cache.get(digest)
+            if hit is not None:
+                res = (
+                    bool(hit[0]),
+                    bool(hit[1]),
+                    tuple((m, bool(t), g, tuple(n)) for m, t, g, n in hit[2]),
+                    tuple((m, bool(t), g, tuple(n)) for m, t, g, n in hit[3]),
+                )
+                self._shared[skey] = (text, res)
+                return res
+        whole_f = self.spans(name, False)[1] if has_inner else False
+        whole_t = self.spans(name, True)[1] if has_inner else False
+        decls_f = self._compute_raw_mod_decls(name, text, False) if has_mod else ()
+        if not decls_f:
+            decls_t = ()
+        elif "stringify" not in text and "cfg" not in text and "test" not in text:
+            decls_t = decls_f
+        else:
+            decls_t = self._compute_raw_mod_decls(name, text, True)
+        res = (whole_f, whole_t, decls_f, decls_t)
+        self._shared[skey] = (text, res)
+        if digest is not None:
+            encoded = [
+                whole_f,
+                whole_t,
+                [[m, t, g, list(n)] for m, t, g, n in decls_f],
+                [[m, t, g, list(n)] for m, t, g, n in decls_t],
+            ]
+            self._mod_cache[digest] = encoded
+            self._mod_dirty[digest] = encoded
+        return res
+
+    def _compute_raw_mod_decls(self, name, text, branch_rule):
+        if MOD_SEMI_HINT.search(text) is None:
+            return ()
+        code = self.code(name, branch_rule)
+        if code is None or "mod" not in code:
+            return ()
+        decls = list(MOD_DECLARATION.finditer(code))
+        if not any(found.group(2) == ";" for found in decls):
+            return ()
+        spans = self.spans(name, branch_rule)[0]
+        inline = [(found.group(1), found.start(), closing(code, found.end() - 1, "{", "}")) for found in decls if found.group(2) == "{"]
+        entries = []
+        for found in decls:
+            if found.group(2) != ";":
+                continue
+            nesting = tuple(module for module, start, end in inline if start < found.start() < end)
+            given = path_attribute(text, code, attribute_start(code, found.start()), found.start())
+            test = within(spans, found.start())
+            entries.append((found.group(1), test, given, nesting))
+        return tuple(entries)
+
+    @cache
+    def whole_test_file(self, name, branch_rule=False):
+        """Whether the file itself carries a top-level test-only `#![cfg(...)]`."""
+        info = self._file_mod_info(name)
+        return info[1] if branch_rule else info[0]
+
+    @cache
+    def _raw_mod_decls(self, name, branch_rule=False):
+        """Cached `[(mod_name, is_test, path_attr_or_none, nesting_tuple), ...]` for external `mod` declarations."""
+        info = self._file_mod_info(name)
+        return info[3] if branch_rule else info[2]
+
+    def _load_crate_files(self):
+        if self._crate_files is not None:
+            return self._crate_files
+        buckets = {}
+        if self.rev is None:
+            snapshot = check_support.load_ci_snapshot(ROOT)
+            if snapshot and "tree" in snapshot:
+                listed = snapshot["tree"]
+            else:
+                listed = subprocess.run(
+                    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates"],
+                    cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                ).stdout.split("\0")
+                deleted = set(subprocess.run(
+                    ["git", "ls-files", "-z", "--deleted", "--", "crates"],
+                    cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                ).stdout.split("\0"))
+                listed = [n for n in listed if n and n not in deleted]
+        else:
+            listed = subprocess.run(
+                ["git", "ls-tree", "-r", "-z", "--name-only", self.rev, "--", "crates"],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+            ).stdout.split("\0")
+        for name in listed:
+            if not name or not name.startswith("crates/"):
+                continue
+            parts = name.split("/", 2)
+            if len(parts) >= 3:
+                crate = f"crates/{parts[1]}"
+                buckets.setdefault(crate, set()).add(name)
+        self._crate_files = {crate: frozenset(names) for crate, names in buckets.items()}
+        return self._crate_files
 
     @cache
     def files(self, crate):
         """The crate's files at the revision, as repository paths."""
+        if crate.startswith("crates/") and crate.count("/") == 1:
+            return self._load_crate_files().get(crate, frozenset())
         command = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", crate] if self.rev is None else ["git", "ls-tree", "-r", "-z", "--name-only", self.rev, "--", crate]
         listed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout.split("\0")
         return frozenset(name for name in listed if name and (self.rev is not None or (ROOT / name).is_file()))
+
+    @cache
+    def _manifest_roots(self, crate):
+        manifest_path = f"{crate}/Cargo.toml"
+        files = self.files(crate)
+        if manifest_path not in files:
+            return ()
+        manifest_text = self.text(manifest_path)
+        if not manifest_text or "path" not in manifest_text or not any(
+            marker in manifest_text for marker in ("[lib", "[bin", "[test", "[bench", "[example")
+        ):
+            return ()
+        try:
+            manifest = tomllib.loads(manifest_text)
+        except tomllib.TOMLDecodeError:
+            return ()
+        out = []
+        for kind in ("lib", "bin", "test", "bench", "example"):
+            for target in (lambda value: value if isinstance(value, list) else [value])(manifest.get(kind, [])):
+                if isinstance(target, dict) and isinstance(target.get("path"), str):
+                    out.append((str(PurePosixPath(*_normal(PurePosixPath(crate, target["path"]).parts))), kind == "test"))
+        return tuple(out)
 
     @cache
     def tests_only(self, crate, branch_rule=False):
@@ -396,14 +609,8 @@ class Revision:
         def root(name, test):
             roots[name] = test and roots.get(name, True)
 
-        try:
-            manifest = tomllib.loads(self.text(f"{crate}/Cargo.toml") or "")
-        except tomllib.TOMLDecodeError:
-            manifest = {}
-        for kind in ("lib", "bin", "test", "bench", "example"):
-            for target in (lambda value: value if isinstance(value, list) else [value])(manifest.get(kind, [])):
-                if isinstance(target, dict) and isinstance(target.get("path"), str):
-                    root(str(PurePosixPath(*_normal(PurePosixPath(crate, target["path"]).parts))), kind == "test")
+        for target_path, is_test in self._manifest_roots(crate):
+            root(target_path, is_test)
         for name in files:
             inner = name[len(crate) + 1:].split("/")
             if not name.endswith(".rs"):
@@ -417,10 +624,14 @@ class Revision:
         pending = list(state)
         while pending:
             parent = pending.pop()
-            for child, declared_test, by_path in self.children(parent, owner[parent], branch_rule):
+            parent_children = self.children(parent, owner[parent], branch_rule)
+            if not parent_children:
+                continue
+            parent_whole = state[parent] or self.whole_test_file(parent, branch_rule)
+            for child, declared_test, by_path in parent_children:
                 if child not in files:
                     continue
-                test = state[parent] or self.spans(parent, branch_rule)[1] or declared_test
+                test = parent_whole or declared_test
                 owner[child] = owner.get(child, False) or by_path or child.endswith("/mod.rs")
                 if child not in state or (state[child] and not test):
                     state[child] = test
@@ -431,26 +642,19 @@ class Revision:
         """[(child file, whether its declaration is test-only, whether `#[path]` names it)] for
         each `mod x;` in the file. A crate root, a `mod.rs` and a file `#[path]` loads own their
         directory; another file's children live in the folder of its name."""
-        text, code = self.text(name), self.code(name, branch_rule)
-        if code is None:
+        entries = self._raw_mod_decls(name, branch_rule)
+        if not entries:
             return []
         path = PurePosixPath(name)
         here = path.parent if owns_directory else path.parent / path.stem
-        spans = self.spans(name, branch_rule)[0]
-        inline = [(found.group(1), found.start(), closing(code, found.end() - 1, "{", "}")) for found in MOD_DECLARATION.finditer(code) if found.group(2) == "{"]
         out = []
-        for found in MOD_DECLARATION.finditer(code):
-            if found.group(2) != ";":
-                continue
-            nesting = [module for module, start, end in inline if start < found.start() < end]
-            given = path_attribute(text, code, attribute_start(code, found.start()), found.start())
-            test = within(spans, found.start())
+        for mod_name, test, given, nesting in entries:
             if given is not None:
                 folder = path.parent if not nesting else here.joinpath(*nesting)
                 out.append((str(PurePosixPath(*_normal((folder / given).parts))), test, True))
             else:
                 folder = here.joinpath(*nesting)
-                out += [(f"{folder}/{found.group(1)}.rs", test, False), (f"{folder}/{found.group(1)}/mod.rs", test, False)]
+                out += [(f"{folder}/{mod_name}.rs", test, False), (f"{folder}/{mod_name}/mod.rs", test, False)]
         return out
 
     @cache
@@ -463,7 +667,7 @@ class Revision:
             return False
         if parts[2] == "tests":
             return True
-        return self.tests_only("/".join(parts[:2]), branch_rule).get(name, False) or self.spans(name, branch_rule)[1]
+        return self.tests_only("/".join(parts[:2]), branch_rule).get(name, False) or self.whole_test_file(name, branch_rule)
 
     def close(self):
         if self.batch is not None:
@@ -526,18 +730,40 @@ def hashed_regions(code):
     """The (start, end) spans whose contents reach a hash: the arguments of a hashing call, and
     of any call handed `&mut` a hasher."""
     regions = []
-    for call in HASH_CALL.finditer(code):
-        if call.group().lower().startswith("fn"):
-            continue
-        end = closing(code, call.end() - 1)
-        regions.append((call.end() - 1, end))
-        while (link := CHAIN_LINK.match(code, end)) is not None and link.group(1) is not None and HASHER_METHOD.fullmatch(link.group(1)):
-            end = closing(code, link.end() - 1)
-            regions.append((link.end() - 1, end))
-    for argument in HASHER_ARGUMENT.finditer(code):
-        opening = enclosing_parenthesis(code, argument.start())
-        if opening is not None:
-            regions.append((opening, closing(code, opening)))
+    pos = 0
+    while (word := HASHER_WORD.search(code, pos)) is not None:
+        start, end_word = word.start(), word.end()
+        lower = word.group().lower()
+        open_paren = None
+        if lower.startswith(("hash", "digest")):
+            if start == 0 or not (code[start - 1].isalnum() or code[start - 1] in ("_", ".")):
+                paren = OPEN_PAREN_TAIL.match(code, end_word)
+                if paren is not None:
+                    before = code[max(0, start - 16):start]
+                    if not FN_PREFIX.search(before):
+                        open_paren = paren.end() - 1
+            if open_paren is None and DOT_PREFIX.search(code[max(0, start - 16):start]):
+                paren = OPEN_PAREN_TAIL.match(code, end_word)
+                if paren is not None:
+                    open_paren = paren.end() - 1
+        if open_paren is None:
+            tail = HASHER_CALL_TAIL.match(code, end_word)
+            if tail is not None:
+                open_paren = tail.end() - 1
+        if open_paren is not None:
+            end = closing(code, open_paren)
+            regions.append((open_paren, end))
+            while (link := CHAIN_LINK.match(code, end)) is not None and link.group(1) is not None and HASHER_METHOD.fullmatch(link.group(1)):
+                end = closing(code, link.end() - 1)
+                regions.append((link.end() - 1, end))
+            pos = end
+        else:
+            pos = end_word
+    if "&" in code and "mut" in code:
+        for argument in HASHER_ARGUMENT.finditer(code):
+            opening = enclosing_parenthesis(code, argument.start())
+            if opening is not None:
+                regions.append((opening, closing(code, opening)))
     return regions
 
 
@@ -603,25 +829,76 @@ def test_support_branches(text, code, spans):
                 break
 
 
-def rust_matches(name, revision):
-    """{rule: [line, ...]} for a Rust file at a revision."""
-    text, code = revision.text(name), revision.code(name, False)
-    spans, _ = revision.spans(name, False)
-    test = revision.test_file(name, False)
-    found = {rule: [] for rule in RULES}
-    for match in RUST_CLOCK.finditer(code):
-        if test or within(spans, match.start()):
-            found["test-clock"].append(line_of(text, match.start()))
-    if not test:
-        for match in RUST_LEAK.finditer(code):
-            if not within(spans, match.start()):
-                found["box-leak"].append(line_of(text, match.start()))
-        found["debug-hash"] = [line_of(text, offset) for offset in debug_hashes(text, code, spans)]
-    if name.startswith("crates/") and "test-support" in text and not revision.test_file(name, True):
+def _rust_file_facts(text, revision, name):
+    """Per-file Rust rule line numbers split by whether the file is test-only, pure in file content."""
+    may_clock = "sleep" in text or "Instant" in text or "SystemTime" in text
+    may_leak = "Box" in text and "leak" in text
+    may_debug_hash = "?" in text and ("format" in text or "write" in text)
+    may_ts_branch = "test-support" in text
+    if not (may_clock or may_leak or may_debug_hash or may_ts_branch):
+        return None
+    clock_all = []
+    clock_spans = []
+    leak_prod = []
+    debug_prod = []
+    ts_branch_prod = []
+    if may_clock or may_leak or may_debug_hash:
+        code = revision.code(name, False)
+        clock_hits = list(RUST_CLOCK.finditer(code)) if may_clock else []
+        leak_hits = list(RUST_LEAK.finditer(code)) if may_leak else []
+        has_fmt = may_debug_hash and FORMAT_MACRO.search(code) is not None
+        if clock_hits or leak_hits or has_fmt:
+            spans, _ = revision.spans(name, False)
+            if clock_hits:
+                for match in clock_hits:
+                    ln = line_of(text, match.start())
+                    clock_all.append(ln)
+                    if within(spans, match.start()):
+                        clock_spans.append(ln)
+            if leak_hits:
+                for match in leak_hits:
+                    if not within(spans, match.start()):
+                        leak_prod.append(line_of(text, match.start()))
+            if has_fmt:
+                debug_prod = [line_of(text, offset) for offset in debug_hashes(text, code, spans)]
+    if may_ts_branch:
         branch_code = revision.code(name, True)
         branch_spans, _ = revision.spans(name, True)
-        found["test-support-branch"] = [line_of(text, offset) for offset in test_support_branches(text, branch_code, branch_spans)]
+        ts_branch_prod = [line_of(text, offset) for offset in test_support_branches(text, branch_code, branch_spans)]
+    if not (clock_all or clock_spans or leak_prod or debug_prod or ts_branch_prod):
+        return None
+    return [clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod]
+
+
+def _facts_to_matches(name, revision, facts):
+    found = {rule: [] for rule in RULES}
+    if not facts:
+        return found
+    clock_all, clock_spans, leak_prod, debug_prod, ts_branch_prod = facts
+    if clock_all or leak_prod or debug_prod:
+        test = revision.test_file(name, False)
+        if test:
+            if clock_all:
+                found["test-clock"] = list(clock_all)
+        else:
+            if clock_spans:
+                found["test-clock"] = list(clock_spans)
+            if leak_prod:
+                found["box-leak"] = list(leak_prod)
+            if debug_prod:
+                found["debug-hash"] = list(debug_prod)
+    if ts_branch_prod and name.startswith("crates/") and not revision.test_file(name, True):
+        found["test-support-branch"] = list(ts_branch_prod)
     return found
+
+
+def rust_matches(name, revision):
+    """{rule: [line, ...]} for a Rust file at a revision."""
+    text = revision.text(name)
+    if not text:
+        return {rule: [] for rule in RULES}
+    facts = _rust_file_facts(text, revision, name)
+    return _facts_to_matches(name, revision, facts)
 
 
 def is_family_or_widget(name):
@@ -631,7 +908,7 @@ def is_family_or_widget(name):
 
 
 def _blank_slice(text, start, end):
-    return re.sub(r"[^\n]", " ", text[start:end])
+    return check_support.blank_keep_newlines(text[start:end])
 
 
 def _skip_ws_and_comments(text, at, end):
@@ -1499,7 +1776,47 @@ def ts_loop_spans(code):
 
 def family_ts_matches(name, text):
     is_tsx = name.endswith(".tsx")
-    code_with_strings = mask_ts_comments(text, blank_strings=False, is_tsx=is_tsx)
+    at_least_lines = []
+    tpl_interps = []
+    jsx_percent_lines = []
+    check_percent = name != "ui/src/families/valueFormat.ts"
+
+    def on_plain(offset, chunk):
+        for hit in AT_LEAST_JSX.finditer(chunk):
+            at_least_lines.append(line_of(text, offset + hit.start()))
+
+    def on_string(offset, body):
+        for hit in AT_LEAST_STRING.finditer(body):
+            at_least_lines.append(line_of(text, offset + hit.start()))
+
+    def on_template_chunk(offset, body, after_interp):
+        for hit in AT_LEAST_STRING.finditer(body):
+            at_least_lines.append(line_of(text, offset + hit.start()))
+        if after_interp and body.startswith("+") and (len(body) == 1 or not re.match(r"[0-9A-Za-z_+=]", body[1])):
+            at_least_lines.append(line_of(text, offset))
+
+    def on_template_interp(tpl_start, _prev_chunk, interp_start, _chunk_start, body):
+        if check_percent and TEMPLATE_PERCENT_SUFFIX.match(body):
+            tpl_interps.append((tpl_start, interp_start))
+
+    def on_jsx_text(offset, body, after_expr, expr_start):
+        if after_expr and body.startswith("+") and (len(body) == 1 or not re.match(r"[0-9A-Za-z_+=]", body[1])):
+            at_least_lines.append(line_of(text, offset))
+        if check_percent and after_expr and TEMPLATE_PERCENT_SUFFIX.match(body):
+            jsx_percent_lines.append(line_of(text, expr_start))
+
+    code_with_strings, _ = _scan_ts_range(
+        text,
+        0,
+        len(text),
+        blank_strings=False,
+        is_tsx=is_tsx,
+        on_plain=on_plain,
+        on_string=on_string,
+        on_template_chunk=on_template_chunk,
+        on_template_interp=on_template_interp,
+        on_jsx_text=on_jsx_text,
+    )
     code = mask_ts_comments(text, blank_strings=True, is_tsx=is_tsx)
     found = {}
     contrast_lines = [line_of(text, m.start()) for m in LOCAL_CONTRAST_INK.finditer(code)]
@@ -1508,14 +1825,26 @@ def family_ts_matches(name, text):
     tick_lines = [line_of(text, m.start()) for m in LOCAL_TICK_ENGINE.finditer(code)]
     if tick_lines:
         found["local-tick-engine"] = tick_lines
-    if name != "ui/src/families/valueFormat.ts":
+    if check_percent:
         locale_offsets = [m.start() for m in FAMILY_LOCALE_CODE.finditer(code)] + [m.start() for m in FAMILY_LOCALE_IMPORT.finditer(code_with_strings)]
         locale_lines = [line_of(text, offset) for offset in sorted(locale_offsets)]
         if locale_lines:
             found["family-locale-string"] = locale_lines
-        percent_lines = hand_percent_lines(text, code_with_strings, code, is_tsx=is_tsx)
+        percent_lines = list(jsx_percent_lines)
+        for tpl_start, interp_start in tpl_interps:
+            if _is_css_percent_context(code, tpl_start):
+                continue
+            if _inside_open_css_fn(code_with_strings[tpl_start + 1:interp_start]):
+                continue
+            percent_lines.append(line_of(text, interp_start))
+        for hit in HAND_PERCENT_CONCAT.finditer(code):
+            if hit.end() >= len(text) or text[hit.end()] != "%":
+                continue
+            if _is_css_percent_context(code, hit.start()):
+                continue
+            percent_lines.append(line_of(text, hit.start()))
         if percent_lines:
-            found["family-hand-percent"] = percent_lines
+            found["family-hand-percent"] = sorted(percent_lines)
     if ".measureText" in code:
         loops = ts_loop_spans(code)
         measure_lines = [
@@ -1525,9 +1854,8 @@ def family_ts_matches(name, text):
         ]
         if measure_lines:
             found["family-measure-text-loop"] = measure_lines
-    at_least_lines = at_least_wording_lines(text, is_tsx=name.endswith(".tsx"))
     if at_least_lines:
-        found["family-at-least-wording"] = at_least_lines
+        found["family-at-least-wording"] = sorted(at_least_lines)
     if not name.startswith("ui/src/families/art/"):
         art_lines = [line_of(text, m.start()) for m in FAMILY_PRIVATE_ART_CACHE.finditer(code)]
         if art_lines:
@@ -1570,6 +1898,16 @@ def read(name):
 
 def changes(base, head):
     """[(old name or None, new name)] for files `head` changes or adds against `base`."""
+    if head is None:
+        snapshot = check_support.load_ci_snapshot(ROOT)
+        if snapshot and snapshot.get("ratchet_base") == base and "name_status_M" in snapshot:
+            changed = [
+                (old if not status.startswith("A") else None, new)
+                for status, old, new in snapshot["name_status_M"]
+                if not status.startswith("D")
+            ]
+            changed += [(None, name) for name in snapshot.get("untracked", ()) if name]
+            return [(old, new) for old, new in changed if read(new)]
     fields = git("diff", "--name-status", "-M", "-z", base, *([head] if head else []), "--").split("\0")
     changed, index = [], 0
     while index < len(fields) - 1:
@@ -1598,15 +1936,25 @@ def added_lines(before, after):
 
 
 def against(ref, head):
-    found = subprocess.run(["git", "merge-base", head or "HEAD", ref], cwd=ROOT, capture_output=True, text=True)
-    if found.returncode:
-        sys.exit(f"No merge base with {ref}: fetch it, or pass another --against.")
-    base, now = Revision(found.stdout.strip()), Revision(head)
-    try:
-        failures = compare(base, now)
-    finally:
-        base.close()
-        now.close()
+    merge_base = None
+    if head is None:
+        snapshot = check_support.load_ci_snapshot(ROOT)
+        if snapshot and snapshot.get("ratchet_base") == ref:
+            merge_base = ref
+    if merge_base is None:
+        found = subprocess.run(["git", "merge-base", head or "HEAD", ref], cwd=ROOT, capture_output=True, text=True)
+        if found.returncode:
+            sys.exit(f"No merge base with {ref}: fetch it, or pass another --against.")
+        merge_base = found.stdout.strip()
+    shared = {}
+    with check_support.CheckCache(ROOT) as disk_cache:
+        now = Revision(head, shared=shared, disk_cache=disk_cache)
+        base = Revision(merge_base, shared=shared, fallback=now, disk_cache=disk_cache)
+        try:
+            failures = compare(base, now)
+        finally:
+            base.close()
+            now.close()
     for failure in failures:
         print(failure)
     if failures:
@@ -1616,13 +1964,76 @@ def against(ref, head):
     return 0
 
 
+def _batch_rust_matches(names, revision):
+    """Compute `{name: matches}` for Rust files, using `revision._disk_cache` when available."""
+    cache_store = revision._disk_cache
+    ns = f"patterns_rust:{SCRIPT_DIGEST}"
+    texts = {}
+    digests = {}
+    need_lookup = []
+    for name in names:
+        text = revision.text(name)
+        if not text:
+            continue
+        texts[name] = text
+        if cache_store is not None and (
+            "sleep" in text or "Instant" in text or "SystemTime" in text
+            or ("Box" in text and "leak" in text)
+            or ("?" in text and ("format" in text or "write" in text))
+            or "test-support" in text
+        ):
+            digest = check_support.content_digest(text)
+            digests[name] = digest
+            need_lookup.append(digest)
+    cached = cache_store.get_many(ns, need_lookup) if cache_store is not None and need_lookup else {}
+    new_entries = {}
+    out = {}
+    for name in names:
+        text = texts.get(name)
+        if not text:
+            out[name] = {}
+            continue
+        digest = digests.get(name)
+        if digest is not None and digest in cached:
+            facts = cached[digest]
+        elif digest is not None and digest in new_entries:
+            facts = new_entries[digest]
+        else:
+            facts = _rust_file_facts(text, revision, name)
+            if digest is not None:
+                new_entries[digest] = facts
+        out[name] = _facts_to_matches(name, revision, facts)
+    if cache_store is not None and new_entries:
+        cache_store.put_many(ns, new_entries)
+    return out
+
+
 def compare(base, now):
     """A line for each file `now` gives more instances of a rule than `base`."""
     failures = []
     changed = changes(base.rev, now.rev)
-    for old, new in changed + reclassified(base, now, changed):
-        after = matches(new, now)
-        before = matches(old, base) if old and read(old) else {}
+    all_pairs = changed + reclassified(base, now, changed)
+    if now.rev is not None:
+        now.prefetch([new for _, new in all_pairs])
+    rs_new = [new for _, new in all_pairs if new.endswith(".rs")]
+    rs_after = _batch_rust_matches(rs_new, now)
+    after_by_pair = []
+    need_base = []
+    for old, new in all_pairs:
+        after = rs_after[new] if new.endswith(".rs") else matches(new, now)
+        if any(after.values()):
+            after_by_pair.append((old, new, after))
+            if old and read(old):
+                need_base.append(old)
+    if need_base:
+        base.prefetch(need_base)
+    rs_old = [old for old, _, _ in after_by_pair if old and old.endswith(".rs") and read(old)]
+    rs_before = _batch_rust_matches(rs_old, base) if rs_old else {}
+    for old, new, after in after_by_pair:
+        if old and read(old):
+            before = rs_before[old] if old.endswith(".rs") else matches(old, base)
+        else:
+            before = {}
         for rule, lines in after.items():
             if len(lines) > len(before.get(rule, ())):
                 fresh = sorted(set(lines) & added_lines(base.text(old) if old else "", now.text(new))) or lines
@@ -1631,20 +2042,104 @@ def compare(base, now):
     return failures
 
 
+def _diff_paths(base_rev, head_rev):
+    if head_rev is None:
+        snapshot = check_support.load_ci_snapshot(ROOT)
+        if snapshot and snapshot.get("ratchet_base") == base_rev and "name_status_M" in snapshot:
+            out = set()
+            for _, old, new in snapshot["name_status_M"]:
+                out.add(old)
+                out.add(new)
+            out.update(snapshot.get("untracked", ()))
+            return out
+    names = set(n for n in git("diff", "--name-only", "--no-renames", "-z", base_rev, *([head_rev] if head_rev else []), "--").split("\0") if n)
+    if head_rev is None:
+        names.update(n for n in git("ls-files", "-z", "--others", "--exclude-standard").split("\0") if n)
+    return names
+
+
 def reclassified(base, now, changed):
     """[(name, name)] for Rust files outside `changed` that the change moves into or out of test
     code, as when a parent's `#[cfg(test)]` on its `mod` declaration goes."""
     names = {new for _, new in changed}
-    manifests = git("diff", "--name-only", "-z", base.rev, *([now.rev] if now.rev else []), "--", "crates/*/Cargo.toml").split("\0")
-    crates = {"/".join(name.split("/")[:2]) for name in [*names, *manifests] if name.startswith("crates/") and name.endswith((".rs", "/Cargo.toml"))}
+    diff_all = _diff_paths(base.rev, now.rev)
+    manifests = [path for path in diff_all if path.startswith("crates/") and path.endswith("/Cargo.toml") and path.count("/") == 2]
+    crates = sorted({"/".join(name.split("/")[:2]) for name in [*names, *manifests] if name.startswith("crates/") and name.endswith((".rs", "/Cargo.toml"))})
+    if not crates:
+        return []
+    diff_by_crate = {}
+    for path in diff_all:
+        if path.startswith("crates/"):
+            parts = path.split("/", 2)
+            if len(parts) >= 3:
+                diff_by_crate.setdefault(f"crates/{parts[1]}", []).append(path)
+    unchanged = set()
+    base_changed_prefetch = []
+    now_changed_prefetch = []
+    for crate in crates:
+        base_files = base.files(crate)
+        now_files = now.files(crate)
+        for path in base_files:
+            if not path.endswith((".rs", "/Cargo.toml")):
+                continue
+            if path not in diff_all and path in now_files:
+                unchanged.add(path)
+            else:
+                base_changed_prefetch.append(path)
+        if now.rev is not None:
+            for path in now_files:
+                if path.endswith((".rs", "/Cargo.toml")):
+                    now_changed_prefetch.append(path)
+    if base._fallback is now:
+        base._unchanged = unchanged
+    base.prefetch(base_changed_prefetch)
+    if now_changed_prefetch:
+        now.prefetch(now_changed_prefetch)
+    walk_crates = []
+    for crate in crates:
+        base_rs = {p for p in base.files(crate) if p.endswith(".rs")}
+        now_rs = {p for p in now.files(crate) if p.endswith(".rs")}
+        crate_diffs = diff_by_crate.get(crate, ())
+        manifest_changed = f"{crate}/Cargo.toml" in diff_all
+        if not manifest_changed and base_rs == now_rs:
+            topology_same = True
+            for path in crate_diffs:
+                if not path.endswith(".rs"):
+                    continue
+                if base._file_mod_info(path) != now._file_mod_info(path):
+                    topology_same = False
+                    break
+            if topology_same:
+                continue
+        walk_crates.append(crate)
+    if walk_crates:
+        prime_now = [p for crate in walk_crates for p in now.files(crate) if p.endswith(".rs")]
+        prime_base = [p for crate in walk_crates for p in base.files(crate) if p.endswith(".rs") and p not in unchanged]
+        now.prime_mod_cache(prime_now)
+        base.prime_mod_cache(prime_base)
     moved = []
-    for crate in sorted(crates):
-        reached = {name for revision in (base, now) for branch_rule in (False, True)
-                   for name in revision.tests_only(crate, branch_rule)}
-        for name in sorted(reached - names):
-            if base.text(name) is not None and any(base.test_file(name, branch_rule) != now.test_file(name, branch_rule)
-                                                   for branch_rule in (False, True)):
+    for crate in walk_crates:
+        base_files = base.files(crate)
+        now_files = now.files(crate)
+        base_to_f = base.tests_only(crate, False)
+        now_to_f = now.tests_only(crate, False)
+        base_to_t = base.tests_only(crate, True)
+        now_to_t = now.tests_only(crate, True)
+        reached = (base_to_f.keys() | now_to_f.keys() | base_to_t.keys() | now_to_t.keys()) - names
+        for name in sorted(reached):
+            if name not in base_files or name not in now_files:
+                continue
+            parts = PurePosixPath(name).parts
+            if len(parts) >= 3 and parts[2] == "tests":
+                continue
+            diff_f = base_to_f.get(name, False) != now_to_f.get(name, False)
+            diff_t = base_to_t.get(name, False) != now_to_t.get(name, False)
+            if not (diff_f or diff_t):
+                continue
+            if (diff_f and not now.whole_test_file(name, False)) or (diff_t and not now.whole_test_file(name, True)):
                 moved.append((name, name))
+    now.flush_mod_cache()
+    base.flush_mod_cache()
     return moved
 
 

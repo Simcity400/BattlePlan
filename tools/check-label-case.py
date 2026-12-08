@@ -51,7 +51,13 @@ import re
 import sys
 from pathlib import Path
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIGEST = check_support.script_digest(__file__)
 UNITS = frozenset("eapm pp".split())
 FIELDS = {
     "OptionSpec": ("label",),
@@ -105,61 +111,80 @@ CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")
 OPEN = {"(": ")", "[": "]", "{": "}"}
 CLOSE = frozenset(OPEN.values())
+LEX_RE = re.compile(
+    r'//[^\n]*|/\*|b?r(#*)"|b?"|\'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\\'\n])\'|\'\w*|[^\W\d]\w*|::|[^\s]'
+)
+LEX_BLOCK = re.compile(r"/\*|\*/")
+LEX_STRING_END = check_support.RUST_STRING_END
+CONST_STR_HINT = re.compile(
+    r'\b(?:const|static)\s+[^\W\d]\w*[^;={}]*=\s*(?://[^\n]*\s*|/\*.*?\*/\s*)*(?:b?r#*)?"',
+    re.DOTALL,
+)
+NON_PRODUCT_SITE_HINT = re.compile(
+    r"\b(?:OptionSpec|View|StaticPreset|Choices|EmptyState|PickerConfig|TableLook|Choice|between|ColumnSpec|commit_label|label|title)\b"
+)
 
 
 def lex(text):
     """(kind, value, offset) for each identifier, string literal and punctuation; comments are skipped."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        ch = text[i]
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            i = n if end < 0 else end
-        elif text.startswith("/*", i):
-            depth, i = 1, i + 2
-            while i < n and depth:
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                else:
-                    i += 1
-        elif (m := re.compile(r'b?r(#*)"').match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            close = '"' + m[1]
-            end = text.find(close, m.end())
-            end = n if end < 0 else end
-            out.append(("string", text[m.end():end], i))
-            i = end + len(close)
-        elif ch == '"' or (text.startswith('b"', i) and (i == 0 or not text[i - 1].isalnum())):
-            start = i + (2 if ch == "b" else 1)
-            j = start
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(("string", text[start:j], i))
-            i = j + 1
-        elif ch == "'":
-            m = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'").match(text, i)
-            if m:
-                i = m.end()
+    out = []
+    pos = 0
+    length = len(text)
+    search_token = LEX_RE.search
+    find = text.find
+    string_end = LEX_STRING_END.match
+    block_iter = LEX_BLOCK.finditer
+    while (m := search_token(text, pos)) is not None:
+        start = m.start()
+        tok = m.group()
+        end = m.end()
+        first = tok[0]
+        if first == "'" or tok.startswith("//"):
+            pos = end
+        elif tok == "/*":
+            depth = 0
+            close_pos = length
+            for edge in block_iter(text, start):
+                depth += 1 if edge.group() == "/*" else -1
+                if not depth:
+                    close_pos = edge.end()
+                    break
+            pos = close_pos
+        elif m.group(1) is not None:
+            if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+                prefix_end = end - 1 - len(m.group(1))
+                out.append(("ident", text[start:prefix_end], start))
+                pos = prefix_end
+                continue
+            close = '"' + m.group(1)
+            body_end = find(close, end)
+            if body_end < 0:
+                out.append(("string", text[end:length], start))
+                pos = length
             else:
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] == "_"):
-                    j += 1
-                i = j
-        elif ch.isalpha() or ch == "_":
-            j = i
-            while j < n and (text[j].isalnum() or text[j] == "_"):
-                j += 1
-            out.append(("ident", text[i:j], i))
-            i = j
-        elif ch.isspace():
-            i += 1
-        elif text.startswith("::", i):
-            out.append(("punct", "::", i))
-            i += 2
+                out.append(("string", text[end:body_end], start))
+                pos = body_end + len(close)
+        elif tok == '"' or tok == 'b"':
+            if tok == 'b"' and start > 0 and text[start - 1].isalnum():
+                out.append(("ident", "b", start))
+                pos = start + 1
+                continue
+            rest = string_end(text, end)
+            if rest is None:
+                out.append(("string", text[end:length], start))
+                pos = length
+            else:
+                out.append(("string", text[end:rest.end() - 1], start))
+                pos = rest.end()
+        elif tok == "::":
+            out.append(("punct", "::", start))
+            pos = end
+        elif first.isalpha() or first == "_":
+            out.append(("ident", tok, start))
+            pos = end
         else:
-            out.append(("punct", ch, i))
-            i += 1
+            out.append(("punct", tok, start))
+            pos = end
     return out
 
 
@@ -263,6 +288,16 @@ def module_of(relative):
     return parts[1], tuple(inner)
 
 
+def _string_constants_from_tokens(tokens):
+    return {name: tokens[a][1] for name, (a, b) in constants(tokens).items() if b - a == 1 and tokens[a][0] == "string"}
+
+
+def _file_string_constants(text):
+    if ('"' not in text) or ("const" not in text and "static" not in text):
+        return {}
+    return _string_constants_from_tokens(lex(text))
+
+
 def module_constants(paths, root):
     """The string constants of each checked file, by (crate, module path)."""
     out = {}
@@ -270,8 +305,7 @@ def module_constants(paths, root):
         at = module_of(path.relative_to(root))
         if at is None:
             continue
-        tokens = lex(path.read_text(encoding="utf-8"))
-        found = {name: tokens[a][1] for name, (a, b) in constants(tokens).items() if b - a == 1 and tokens[a][0] == "string"}
+        found = _file_string_constants(path.read_text(encoding="utf-8"))
         if found:
             out[at] = found
     return out
@@ -281,11 +315,12 @@ def shared_constants(texts):
     """The string constants defined by name in exactly one of the texts."""
     found = {}
     for text in texts:
-        tokens = lex(text)
-        for name, (a, b) in constants(tokens).items():
-            if b - a == 1 and tokens[a][0] == "string":
-                found.setdefault(name, []).append(tokens[a][1])
+        for name, value in _file_string_constants(text).items():
+            found.setdefault(name, []).append(value)
     return {name: values[0] for name, values in found.items() if len(values) == 1}
+
+
+_COLLECT_EXT = None
 
 
 def strings(tokens, span, consts, seen=()):
@@ -299,6 +334,8 @@ def strings(tokens, span, consts, seen=()):
         name = path[-1][1]
         if len(path) == 1 and name in consts and name not in seen:
             return strings(tokens, consts[name], consts, (*seen, name))
+        if _COLLECT_EXT is not None:
+            return [("ext", tuple(t[1] for t in path[::2]), path[-1][2], name in consts)]
         if len(path) > 1 and path[0][1] == "crate" and CRATE[0] is not None:
             module = tuple(t[1] for t in path[2:-1:2])
             found = MODULES.get((CRATE[0], module), {}).get(name)
@@ -542,29 +579,149 @@ def refusals(text, calls=True, tables_too=False):
     return sorted(out)
 
 
+def _analyze_file(text, calls, tables_too, crate_key):
+    """Pure per-file extraction suitable for content-hash caching: string constants plus local
+    refusal entries and unresolved external constant site references."""
+    has_consts = '"' in text and ("const" in text or "static" in text) and CONST_STR_HINT.search(text) is not None
+    if calls or tables_too:
+        has_site = SITE.search(text) is not None
+    else:
+        has_site = NON_PRODUCT_SITE_HINT.search(text) is not None and SITE.search(text) is not None
+    if not has_consts and not has_site:
+        return [{}, []]
+    tokens = lex(text)
+    file_consts = _string_constants_from_tokens(tokens) if has_consts else {}
+    if not has_site:
+        return [file_consts, []]
+    skip = test_spans(text)
+    global _COLLECT_EXT
+    held_crate = CRATE[0]
+    CRATE[0] = crate_key or None
+    _COLLECT_EXT = True
+    try:
+        raw_sites = sites(tokens, calls, tables_too)
+    finally:
+        _COLLECT_EXT = None
+        CRATE[0] = held_crate
+    entries = []
+    local_done = set()
+    for item, site in raw_sites:
+        kind = item[0]
+        if kind == "string":
+            _, label, offset = item
+            if offset in local_done or any(a <= offset < b for a, b in skip):
+                continue
+            local_done.add(offset)
+            word = lowercase_word(label)
+            if word:
+                entries.append(["lit", offset, text.count("\n", 0, offset) + 1, site, label, word])
+        else:
+            _, path_parts, offset, in_local = item
+            if offset in local_done or any(a <= offset < b for a, b in skip):
+                continue
+            entries.append(["ext", offset, text.count("\n", 0, offset) + 1, site, list(path_parts), in_local])
+    return [file_consts, entries]
+
+
+def _checked_paths(root):
+    if root.resolve() == ROOT.resolve():
+        snapshot = check_support.load_ci_snapshot(ROOT)
+        if snapshot and "tree" in snapshot:
+            out = []
+            for name in snapshot["tree"]:
+                if name.startswith("crates/") and name.endswith(".rs"):
+                    rel = Path(name)
+                    if checked(rel):
+                        out.append(root / rel)
+            return sorted(out)
+    return [path for path in sorted((root / "crates").glob("**/*.rs")) if checked(path.relative_to(root))]
+
+
 def scan(root):
     lines = []
-    paths = [path for path in sorted((root / "crates").glob("**/*.rs")) if checked(path.relative_to(root))]
-    SHARED.clear()
-    SHARED.update(shared_constants(path.read_text(encoding="utf-8") for path in paths))
+    paths = _checked_paths(root)
+    items = []
+    by_ns = {}
+    for path in paths:
+        relative = path.relative_to(root)
+        rel_posix = relative.as_posix()
+        crate = relative.parts[1]
+        calls = product(relative)
+        tables_too = crate in TABLES
+        crate_key = crate if crate in CRATE_CALLS else ""
+        text = path.read_text(encoding="utf-8")
+        digest = check_support.content_digest(text)
+        ns = f"label_case:{SCRIPT_DIGEST}:{int(calls)}:{int(tables_too)}:{crate_key}"
+        items.append((path, relative, rel_posix, crate, calls, tables_too, crate_key, text, digest, ns))
+        by_ns.setdefault(ns, []).append((digest, text, calls, tables_too, crate_key))
+    analyzed = {}
+    with check_support.CheckCache(root) as cache_store:
+        for ns, group in by_ns.items():
+            cached = cache_store.get_many(ns, [entry[0] for entry in group])
+            new_entries = {}
+            for digest, text, calls, tables_too, crate_key in group:
+                if digest in cached:
+                    analyzed[(ns, digest)] = cached[digest]
+                elif digest in new_entries:
+                    analyzed[(ns, digest)] = new_entries[digest]
+                else:
+                    result = _analyze_file(text, calls, tables_too, crate_key)
+                    new_entries[digest] = result
+                    analyzed[(ns, digest)] = result
+            if new_entries:
+                cache_store.put_many(ns, new_entries)
+    shared_all = {}
     MODULES.clear()
-    MODULES.update(module_constants(paths, root))
+    for _, relative, _, _, _, _, _, _, digest, ns in items:
+        file_consts, _ = analyzed[(ns, digest)]
+        if file_consts:
+            for name, value in file_consts.items():
+                shared_all.setdefault(name, []).append(value)
+            at = module_of(relative)
+            if at is not None:
+                MODULES[at] = file_consts
+    SHARED.clear()
+    SHARED.update({name: values[0] for name, values in shared_all.items() if len(values) == 1})
     for name in sorted(PENDING):
         path = root / name
         if not path.is_file():
             lines.append(f"{name}: listed in PENDING but missing; remove it from the list")
         elif not refusals(path.read_text(encoding="utf-8")):
             lines.append(f"{name}: listed in PENDING but every label is in Title Case; remove it from the list")
-    for path in paths:
-        relative = path.relative_to(root)
-        if relative.as_posix() in PENDING:
+    for _, _, rel_posix, crate, _, _, _, _, digest, ns in items:
+        if rel_posix in PENDING:
             continue
-        text = path.read_text(encoding="utf-8")
-        if not SITE.search(text):
+        _, entries = analyzed[(ns, digest)]
+        if not entries:
             continue
-        CRATE[0] = relative.parts[1]
-        for line, site, label, word in refusals(text, product(relative), relative.parts[1] in TABLES):
-            lines.append(f"{relative.as_posix()}:{line}: {site} {label!r}: {word!r} starts in lowercase; write it in Title Case")
+        out = []
+        done = set()
+        for entry in entries:
+            if entry[0] == "lit":
+                _, offset, line, site, label, word = entry
+                if offset in done:
+                    continue
+                done.add(offset)
+                out.append((line, site, label, word))
+            else:
+                _, offset, line, site, path_parts, in_local = entry
+                if offset in done:
+                    continue
+                name = path_parts[-1]
+                found_label = None
+                if len(path_parts) > 1 and path_parts[0] == "crate":
+                    module = tuple(path_parts[1:-1])
+                    found_label = MODULES.get((crate, module), {}).get(name)
+                if found_label is None and name in SHARED and (len(path_parts) > 1 or not in_local):
+                    found_label = SHARED[name]
+                if found_label is None:
+                    continue
+                done.add(offset)
+                word = lowercase_word(found_label)
+                if word:
+                    out.append((line, site, found_label, word))
+        for line, site, label, word in sorted(out):
+            lines.append(f"{rel_posix}:{line}: {site} {label!r}: {word!r} starts in lowercase; write it in Title Case")
     return lines
 
 
