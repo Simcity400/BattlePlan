@@ -102,6 +102,10 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
 }
 
 fn run_chrome_full(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool) -> Vec<Act> {
+    run_chrome_with(chrome, app, detail, events, full_screen, None).acts
+}
+
+fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool, map_loading: Option<String>) -> app_shell::chrome::Out {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
@@ -112,7 +116,7 @@ fn run_chrome_full(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         app,
         map: map.as_ref(),
         map_refused: None,
-        map_loading: None,
+        map_loading,
         map_tile: None,
         grid_height: 0.0,
         semantics: &[],
@@ -144,7 +148,7 @@ fn run_chrome_full(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         maximised: false,
         full_screen,
     };
-    chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
+    chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }
 
 fn button_id(chrome: &Chrome, label: &str) -> Option<NodeId> {
@@ -818,8 +822,51 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "F11 leaves: {acts:?}");
 }
 
+fn loading_node(tree: &[app_shell::chrome::A11y]) -> Option<egui::Rect> {
+    tree.iter().find(|node| node.role == "ProgressIndicator" && node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|node| node.bounds)
+}
+
+fn names_parts(tree: &[app_shell::chrome::A11y]) -> bool {
+    tree.iter().any(|node| node.label.as_deref().is_some_and(|text| text.contains("Rivers")) || node.value.as_deref().is_some_and(|text| text.contains("Rivers")))
+}
+
 #[test]
-fn a_loading_pop_out_shows_the_loading_map_chip_in_its_own_bar_and_draws_nothing_over_the_map() {
+fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_on_hover_and_nothing_in_the_top_bar() {
+    app_shell::install();
+    let (app, _, _) = ready_map_app();
+    let mut chrome = offscreen_chrome();
+    let parts = || Some("Rivers, Trees".to_owned());
+    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts());
+    for _ in 0..40 {
+        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts());
+    }
+    let tree = chrome.tree();
+    let plate = loading_node(&tree).unwrap_or_else(|| panic!("the loading state is shown: {tree:?}"));
+    let map = out.central;
+    assert!((plate.center().x - map.center().x).abs() <= 1.0 && (plate.center().y - map.center().y).abs() <= 1.0, "the loading state sits at the centre of the map area: {plate:?} in {map:?}");
+    assert!(tree.iter().filter(|node| node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).all(|node| node.bounds.is_none_or(|bounds| bounds.top() >= map.top())), "nothing of the loading state is in the top bar: {tree:?}");
+    assert!(!names_parts(&tree), "the parts still loading are not shown until the pointer is on the plate");
+    let on = plate.center();
+    run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on)], false, parts());
+    for _ in 0..3 {
+        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on + egui::vec2(1.0, 0.0))], false, parts());
+    }
+    assert!(names_parts(&chrome.tree()), "on hover the plate names the parts still loading");
+    for _ in 0..40 {
+        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(egui::pos2(map.left() + 4.0, map.bottom() - 4.0))], false, None);
+    }
+    assert!(loading_node(&chrome.tree()).is_none(), "once loaded the loading state fades out and is gone");
+    let mut chrome = offscreen_chrome();
+    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts());
+    for _ in 0..40 {
+        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts());
+    }
+    let plate = loading_node(&chrome.tree()).expect("full screen shows the loading state too");
+    assert!((plate.center() - out.central.center()).length() <= 1.0 && out.central.top() <= 0.0, "in full screen it sits at the centre of the screen: {plate:?} in {:?}", out.central);
+}
+
+#[test]
+fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing_in_its_bar() {
     app_shell::install();
     use app_shell::menu::Kind;
     let (app, _, _) = ready_map_app();
@@ -837,16 +884,18 @@ fn a_loading_pop_out_shows_the_loading_map_chip_in_its_own_bar_and_draws_nothing
         maximised: false,
     };
     let mut chrome = offscreen_chrome();
-    let chip = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
-    chrome.run_popout(&shown(None), Vec::new(), [1280, 800], 1.0, true);
-    assert!(!chip(&chrome), "a drawn pop-out map shows no chip");
-    let out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
-    assert!(chip(&chrome), "while loading, the pop-out bar holds the Loading Map chip");
-    assert!(chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(placed.kind, Kind::Spinner { .. })), "led by its turning arc");
-    assert!(chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).all(|placed| !matches!(&placed.kind, Kind::Text { text, .. } if text.contains("Rivers"))), "the parts live only in the chip's tooltip");
-    let over_map = chrome.painted().iter().filter_map(|primitive| match &primitive.primitive {
-        egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
-        egui::epaint::Primitive::Callback(_) => None,
-    }).flat_map(|mesh| mesh.vertices.iter()).filter(|vertex| out.central.contains(vertex.pos) && vertex.pos.y > out.central.top() + 1.0).count();
-    assert_eq!(over_map, 0, "nothing of ours is painted over the loading map: the canvas and the map are all that show there");
+    let in_bar = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
+    let mut out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
+    let mut plate = None;
+    for _ in 0..40 {
+        out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
+        if let Some(update) = out.platform.accesskit_update.as_ref() {
+            plate = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::ProgressIndicator && node.label().as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|(_, node)| node.bounds()).or(plate);
+        }
+    }
+    assert!(!in_bar(&chrome), "the pop-out bar holds no loading chip");
+    let plate = plate.expect("the loading state is shown in the pop-out");
+    let centre = egui::pos2(f64::midpoint(plate.x0, plate.x1) as f32, f64::midpoint(plate.y0, plate.y1) as f32);
+    assert!((centre - out.central.center()).length() <= 1.0, "the loading state sits at the centre of the pop-out's map area: {plate:?} in {:?}", out.central);
+    assert!(plate.y0 as f32 >= out.central.top(), "and never in its bar");
 }

@@ -103,7 +103,6 @@ pub enum Kind {
     Slot(Slot),
     Hidden(Ctl),
     Span,
-    Spinner,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -562,12 +561,6 @@ impl Builder<'_> {
             kids.push(self.transport(transport));
         }
         let mut right = Vec::new();
-        if bar.map_loading.is_some() {
-            let spinner = el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Spinner, vec![]);
-            let mut chip = self.chip(Ctl::MapLoading, vec![spinner, self.fill_text(crate::map::LOADING_MAP, c.bar_chip_font, Ink::Text)]);
-            chip.style.flex_shrink = 0.0;
-            right.push(chip);
-        }
         let list = bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
         let keep = list.len() - fold.tools.min(list.len());
         for (at, &tool) in list[..keep].iter().enumerate() {
@@ -1005,7 +998,6 @@ mod tests {
                 exporting: None,
                 notices: None,
                 actions_shown: 1.0,
-                map_loading: None,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
@@ -1378,33 +1370,6 @@ mod tests {
         }
         let narrow = laid(&m, (760.0, 900.0), &Scroll::default());
         assert!(narrow.aircraft_folded && narrow.find(Ctl::More).is_some(), "out of room, the chip lives in More");
-    }
-
-    #[test]
-    fn a_loading_map_shows_its_chip_leading_the_map_tools_and_nothing_sits_over_the_map() {
-        let mut m = model(Location::Map, 3, 3, false);
-        assert_eq!(laid(&m, (1600.0, 900.0), &Scroll::default()).rect_of(Ctl::MapLoading), None, "a drawn map shows no chip");
-        assert!(laid(&m, (1600.0, 900.0), &Scroll::default()).items.iter().all(|p| !matches!(&p.kind, Kind::Text { text, .. } if text == crate::map::LOADING_MAP)), "and no bare label");
-        for width in [2400.0, 1600.0, 1100.0, 800.0] {
-            m.bar.map_loading = None;
-            let still = laid(&m, (width, 900.0), &Scroll::default()).rect_of(Ctl::Play).expect("play");
-            m.bar.map_loading = Some("Rivers, Trees".into());
-            let l = laid(&m, (width, 900.0), &Scroll::default());
-            if width >= 2400.0 {
-                assert_eq!(l.rect_of(Ctl::Play).expect("play"), still, "{width}: with room, play and speed never move when the chip comes and goes");
-            }
-            let chip = l.rect_of(Ctl::MapLoading).expect("the chip is in the bar");
-            if let Some(speed) = l.rect_of(Ctl::Speed) {
-                assert!(chip.x0 >= speed.x1, "{width}: the chip never slides under play and speed");
-            }
-            assert!(chip.y1 <= l.main.y0, "{width}: the chip sits in the bar, above the map");
-            let first = l.rect_of(Ctl::Tool(Tool::Settings)).expect("Map Settings");
-            assert!(chip.x1 <= first.x0, "{width}: the chip leads the map tools");
-            assert!(l.items.iter().any(|p| p.kind == Kind::Spinner && p.rect.x0 >= chip.x0 && p.rect.x1 <= chip.x1), "{width}: a turning arc leads the chip");
-            let texts: Vec<_> = l.items.iter().filter_map(|p| match &p.kind { Kind::Text { text, .. } => Some((text.as_str(), p.rect)), _ => None }).collect();
-            assert!(texts.iter().all(|(_, rect)| rect.y0 >= l.main.y1 || rect.y1 <= l.main.y0 || rect.x1 <= l.main.x0 || rect.x0 >= l.main.x1), "{width}: loading draws no text into the map area: {texts:?}");
-            assert!(texts.iter().all(|(text, _)| !text.contains("Rivers")), "{width}: the parts still loading live only in the chip's tooltip, never as text in the bar: {texts:?}");
-        }
     }
 
     #[test]

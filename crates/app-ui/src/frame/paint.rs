@@ -263,16 +263,6 @@ impl Painter<'_> {
                 }
             }
             Kind::Control(Ctl::Scrim, _) => {}
-            Kind::Spinner => {
-                let r = self.r(placed.rect);
-                let stroke = self.c.bar_ring_stroke * self.s;
-                let outer = half(r.width().min(r.height()));
-                let centre = Point::new(mid(r.x0, r.x1), mid(r.y0, r.y1));
-                let radii = ((outer - stroke).max(0.0), outer);
-                out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, self.colour(self.c.shell_track));
-                let turn = if self.reduced { 0.0 } else { widget_core::pose::seconds(self.cx.styles.frame.spinner_turn_ms) };
-                out.b.turning_arc(key, centre, radii, std::f32::consts::FRAC_PI_2, turn, self.colour(self.c.shell_accent_tint));
-            }
             Kind::Joined | Kind::Split => {
                 let r = self.r(placed.rect);
                 let (face, radius) = if placed.kind == Kind::Split { (Face::Tint, self.c.bar_chip_radius) } else { (Face::Plain, self.cx.tokens.radius.get(RadiusRole::Round) + self.c.bar_joined_pad) };
