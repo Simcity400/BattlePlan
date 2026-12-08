@@ -175,10 +175,6 @@ pub static RETIRED_FIELDS: [RetiredField; 51] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordKind {
-    ReplayHeader,
-    ReplayBlock,
-    ReplayTrailer,
-    ReplayFooter,
     SpoolEnvelope,
     Frame,
     Identity,
@@ -199,11 +195,7 @@ pub enum RecordKind {
 }
 
 impl RecordKind {
-    pub const ALL: [Self; 21] = [
-        Self::ReplayHeader,
-        Self::ReplayBlock,
-        Self::ReplayTrailer,
-        Self::ReplayFooter,
+    pub const ALL: [Self; 17] = [
         Self::SpoolEnvelope,
         Self::Frame,
         Self::Identity,
@@ -636,7 +628,6 @@ pub static HISTORY: [LastChange; TableId::ALL.len() + RecordKind::ALL.len()] = {
             RecordKind::SessionStart => (24, "9ae9a5498c"),
             RecordKind::SpoolEnvelope => (33, "1b7474a555"),
             RecordKind::Frame => (91, "0e632a9b16"),
-            RecordKind::ReplayBlock => (CHUNKED_FORMAT, "chunked-grouped-blocks"),
             RecordKind::GapSummary => (1, "7185d6e386"),
             RecordKind::Partial => (92, "11b905d2b2"),
             RecordKind::NavalCommanderInputs => (RECORDER_INPUTS_FORMAT, "d53fa4e05c"),
@@ -653,7 +644,7 @@ pub static HISTORY: [LastChange; TableId::ALL.len() + RecordKind::ALL.len()] = {
             retired: None,
             format,
             commit,
-            kind: if matches!(kind, RecordKind::Partial | RecordKind::ReplayBlock) {
+            kind: if matches!(kind, RecordKind::Partial) {
                 ChangeKind::Layout
             } else {
                 ChangeKind::Unchanged

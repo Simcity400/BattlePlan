@@ -58,9 +58,6 @@ impl FormatVersion {
         }
         let format = Self(version);
         for kind in [
-            RecordKind::ReplayHeader,
-            RecordKind::ReplayTrailer,
-            RecordKind::ReplayFooter,
             RecordKind::Frame,
             RecordKind::Identity,
             RecordKind::SessionStart,
@@ -145,23 +142,6 @@ mod tests {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
             }
         }
-    }
-
-    #[test]
-    fn chunked_block_contract_does_not_retire_row_or_spool_contracts() {
-        let previous = FormatVersion::read(crate::rows::compatibility::CHECKPOINT_FORMAT).unwrap();
-        previous.require(RecordKind::Frame).unwrap();
-        previous.require(RecordKind::SpoolEnvelope).unwrap();
-        let error = previous.require(RecordKind::ReplayBlock).unwrap_err();
-        assert!(is_layout_refusal(&error));
-        assert!(
-            error
-                .to_string()
-                .contains("ReplayBlock layout changed at format 124")
-        );
-        FormatVersion::CURRENT
-            .require(RecordKind::ReplayBlock)
-            .unwrap();
     }
 
     #[test]
