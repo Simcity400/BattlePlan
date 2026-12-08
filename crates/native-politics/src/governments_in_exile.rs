@@ -13,7 +13,7 @@ const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }];
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
 const MISSING: &str = "The dataset holds no exile readings";
-const EMPTY: &str = "No governments in exile at this date.";
+const EMPTY: &str = "No Governments In Exile";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {

@@ -53,8 +53,12 @@ impl Family for TableFamily {
         state.list.hover.clone()
     }
 
-    fn total(model: &TableModel, _: &TableState) -> Option<widget_core::frame::Total> {
-        model.spec().total.clone()
+    fn foot(model: &TableModel, state: &TableState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        layout::foot(model, state)
+    }
+
+    fn empty(_: &TableModel, layout: &TableLayout) -> bool {
+        layout.nav.is_empty() && layout.notice.is_none()
     }
 
     fn drillable(model: &TableModel) -> Option<&widget_core::Drillable> {

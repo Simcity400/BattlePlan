@@ -605,7 +605,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
         let _ = b.lane(TRAINING_LANE, known_text("Training")).sub(training);
     }
     if entries.is_empty() {
-        b.empty(Text::new("No recorded commands or traits for this commander yet.").expect("fixed text"));
+        b.empty(Text::new("No Commands Or Traits Yet").expect("fixed text"));
     }
 
     let mut seen_ids = std::collections::HashSet::with_capacity(entries.len());

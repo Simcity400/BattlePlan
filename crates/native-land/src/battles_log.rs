@@ -48,7 +48,7 @@ const RESULT_NOT_RECORDED: &str = "Battle result not recorded";
 const ENDED_WITHOUT_RESULT: &str = "Battle ended without a recorded result";
 const SIDES_NOT_RECORDED: &str = "Participants on this side were not recorded";
 const SIDES_PARTIAL: &str = "Some participants on this side were not recorded";
-const NOT_NUMBERED: &str = "The battle's place had no name when it was read, so the battle is not numbered";
+pub const NOT_NUMBERED: &str = "The battle's place had no name when it was read, so the battle is not numbered";
 const STATE_NOT_RECORDED: &str = "Province state not recorded";
 const NO_PLACE: &str = "Battle province not recorded";
 

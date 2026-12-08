@@ -10,6 +10,8 @@ license.workspace = true
 playback-clock.workspace = true
 recording.workspace = true
 serde = { workspace = true, features = ["derive"] }
+gif.workspace = true
+color_quant.workspace = true
 
 [dev-dependencies]
 recording-format.workspace = true

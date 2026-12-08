@@ -62,14 +62,30 @@ pub enum Ctl {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tool {
     Settings,
-    PopOut,
-    NextMonitor,
-    ClosePopOut,
     Restart,
+    PopOut,
+    FullScreen,
     Camera(usize),
     Overlays,
     Export,
     Mute,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolGroup {
+    Window,
+    Camera,
+    Output,
+}
+
+impl Tool {
+    pub fn group(self) -> ToolGroup {
+        match self {
+            Tool::Settings | Tool::Restart | Tool::PopOut | Tool::FullScreen => ToolGroup::Window,
+            Tool::Camera(_) | Tool::Overlays => ToolGroup::Camera,
+            Tool::Export | Tool::Mute => ToolGroup::Output,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,7 +229,6 @@ pub struct Bar {
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
     pub exporting: Option<ExportChip>,
-    pub map_loading: bool,
     pub tools: Option<Tools>,
     pub notices: Option<(crate::components::Severity, usize)>,
     pub actions_shown: f32,
@@ -252,7 +267,9 @@ pub struct Timeline {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tools {
-    pub popout: Vec<Tool>,
+    pub restart: bool,
+    pub popout: Option<bool>,
+    pub full_screen: bool,
     pub camera: Option<(usize, bool)>,
     pub overlays: bool,
     pub export: bool,
@@ -262,7 +279,15 @@ pub struct Tools {
 impl Tools {
     pub fn list(&self) -> Vec<Tool> {
         let mut list = vec![Tool::Settings];
-        list.extend(self.popout.iter().copied());
+        if self.restart {
+            list.push(Tool::Restart);
+        }
+        if self.popout.is_some() {
+            list.push(Tool::PopOut);
+        }
+        if self.full_screen {
+            list.push(Tool::FullScreen);
+        }
         if let Some((_, overlays)) = self.camera {
             list.extend((0..crate::map_controls::MODES.len()).map(Tool::Camera));
             if overlays {
@@ -280,6 +305,7 @@ impl Tools {
 
     pub fn selected(&self, tool: Tool) -> bool {
         match tool {
+            Tool::PopOut => self.popout == Some(true),
             Tool::Camera(at) => self.camera.is_some_and(|(mode, _)| mode == at),
             Tool::Overlays => self.overlays,
             Tool::Mute => self.muted == Some(true),
@@ -292,8 +318,7 @@ pub fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Settings => Icon::Settings,
         Tool::PopOut => Icon::External,
-        Tool::NextMonitor => Icon::Monitor,
-        Tool::ClosePopOut => Icon::Close,
+        Tool::FullScreen => Icon::Expand,
         Tool::Restart => Icon::Refresh,
         Tool::Camera(at) => crate::map_controls::MODES.get(at).map_or(Icon::Eye, |mode| mode.icon),
         Tool::Overlays => Icon::Eye,
@@ -310,6 +335,7 @@ pub struct Model {
     pub bar: Bar,
     pub timeline: Option<Timeline>,
     pub maximised: bool,
+    pub full_screen: bool,
     pub brand: Option<scene_marks::ArtId>,
 }
 

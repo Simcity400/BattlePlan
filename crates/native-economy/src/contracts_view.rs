@@ -24,7 +24,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no market contract for this row at this hour.",
     missing: "The dataset holds no market contracts",
-    empty: "No active market contracts at this date.",
+    empty: "No Active Market Contracts",
+    noun: Some(("Contract", "Contracts")),
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::CONTRACT_SUBJECT))) };

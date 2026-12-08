@@ -198,7 +198,7 @@ impl RowFacts<'_> {
     pub fn speech(&self) -> String {
         let mut said = Vec::new();
         if let Some(m) = &self.margin {
-            let of = self.cap.as_ref().map(|c| format!(" of {}", c.text().spoken)).unwrap_or_default();
+            let of = self.cap.as_ref().map(|c| c.text()).filter(|c| !c.look.is_missing()).map(|c| format!(" of {}", c.spoken)).unwrap_or_default();
             said.push(format!("{} {}{of}", m.label, m.text().spoken));
         }
         said.extend(self.trailing.as_ref().map(|t| t.spoken.clone()));

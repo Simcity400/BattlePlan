@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::PlacementId;
 use crate::machine::Refusal;
-use crate::session::RecordingId;
 
 macro_rules! switches {
     ($($name:ident),* $(,)?) => {
@@ -57,13 +55,6 @@ pub enum Texture {
 pub const SAMPLE_COUNTS: [u8; 4] = [1, 2, 4, 8];
 pub const LOUDEST: u8 = 100;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Counters {
-    All,
-    Players,
-    Countries(Vec<String>),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VisualMod {
     pub id: String,
@@ -77,7 +68,6 @@ pub struct MapChoices {
     pub samples: Option<u8>,
     pub texture: Option<Texture>,
     pub volumes: BTreeMap<Sound, u8>,
-    pub counters: Option<Counters>,
     pub visual_mods: Option<Vec<VisualMod>>,
 }
 
@@ -87,7 +77,6 @@ pub enum Choice {
     Samples,
     Texture,
     Volume(Sound),
-    Counters,
     VisualMods,
 }
 
@@ -97,23 +86,13 @@ pub enum MapChange {
     Samples(Option<u8>),
     Texture(Option<Texture>),
     Volume(Sound, Option<u8>),
-    Counters(Option<Counters>),
     VisualMods(Option<Vec<VisualMod>>),
-    Fog(Option<bool>),
+    Fog(bool),
     Inherit,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum MapScope {
-    Global,
-    Campaign(RecordingId),
-    Tile(PlacementId),
 }
 
 pub const BAD_SAMPLES: &str = "Anti-aliasing is off, 2×, 4× or 8×.";
 pub const BAD_VOLUME: &str = "A volume runs from 0 to 100.";
-pub const BAD_COUNTRY: &str = "A chosen country is named by its tag.";
-pub const TWICE_CHOSEN: &str = "A country is chosen twice for counters.";
 pub const BAD_VISUAL_MODS: &str = "A visual mod is chosen twice or has no id.";
 
 impl MapChoices {
@@ -134,7 +113,6 @@ impl MapChoices {
             MapChange::Volume(sound, value) => {
                 set(&mut next.volumes, *sound, *value);
             }
-            MapChange::Counters(counters) => next.counters = counters.clone(),
             MapChange::VisualMods(mods) => next.visual_mods = mods.clone(),
             MapChange::Fog(_) => {}
             MapChange::Inherit => {
@@ -145,7 +123,7 @@ impl MapChoices {
     }
 
     pub fn overrides(&self) -> bool {
-        !self.switches.is_empty() || self.samples.is_some() || self.texture.is_some() || !self.volumes.is_empty() || self.counters.is_some()
+        !self.switches.is_empty() || self.samples.is_some() || self.texture.is_some() || !self.volumes.is_empty()
     }
 
     pub fn holds(&self, choice: Choice) -> bool {
@@ -154,7 +132,6 @@ impl MapChoices {
             Choice::Samples => self.samples.is_some(),
             Choice::Texture => self.texture.is_some(),
             Choice::Volume(sound) => self.volumes.contains_key(&sound),
-            Choice::Counters => self.counters.is_some(),
             Choice::VisualMods => self.visual_mods.is_some(),
         }
     }
@@ -165,7 +142,6 @@ impl MapChoices {
         let single = [
             (self.samples != other.samples, Choice::Samples),
             (self.texture != other.texture, Choice::Texture),
-            (self.counters != other.counters, Choice::Counters),
             (self.visual_mods != other.visual_mods, Choice::VisualMods),
         ];
         let mut out: Vec<Choice> = switches.chain(volumes).collect();
@@ -180,27 +156,11 @@ impl MapChoices {
         if self.volumes.values().any(|volume| *volume > LOUDEST) {
             return Err(Refusal::new(BAD_VOLUME));
         }
-        if let Some(Counters::Countries(tags)) = &self.counters {
-            if tags.iter().any(|tag| tag.is_empty() || tag.len() > 8 || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
-                return Err(Refusal::new(BAD_COUNTRY));
-            }
-            if tags.iter().collect::<BTreeSet<_>>().len() != tags.len() {
-                return Err(Refusal::new(TWICE_CHOSEN));
-            }
-        }
         if let Some(mods) = &self.visual_mods
             && (mods.iter().any(|choice| choice.id.is_empty()) || mods.iter().map(|choice| &choice.id).collect::<BTreeSet<_>>().len() != mods.len())
         {
             return Err(Refusal::new(BAD_VISUAL_MODS));
         }
         Ok(())
-    }
-}
-
-pub fn counter_scope(scope: &MapScope) -> Option<String> {
-    match scope {
-        MapScope::Global => None,
-        MapScope::Campaign(_) => Some("campaign".to_owned()),
-        MapScope::Tile(id) => Some(format!("widget:{}", id.0)),
     }
 }

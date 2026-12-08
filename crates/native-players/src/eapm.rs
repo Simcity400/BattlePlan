@@ -46,7 +46,8 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: "No player of this country was observed since the stretch's first hour.",
     missing: "The dataset holds no eAPM",
-    empty: "No player commands recorded at this date.",
+    empty: "No Player Commands",
+    noun: None,
 };
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

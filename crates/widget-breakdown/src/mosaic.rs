@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use scene_marks::{Corners, Key, Rect};
+use scene_marks::{Corners, Key, Point, Rect};
 use widget_core::ctx::Ctx;
 use widget_core::model::RowKey;
 use widget_core::legend_at::LegendAt;
@@ -215,18 +215,20 @@ fn legend(c: &Cx<'_, '_>, area: Rect, at: LegendAt, marks: &mut Vec<Mark>) -> f3
 fn flow(c: &Cx<'_, '_>, area: Rect, at: LegendAt, open: bool, marks: &mut Vec<Mark>) -> (f32, bool) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
+    let l = &cx.styles.legend;
+    let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     let ink = Ink::of(cx);
     let hidden_ink = cx.ink(cx.styles.legend.hidden_ink);
     let parts = &c.level.parts;
-    let row_h = st.legend_row_height;
+    let row_h = l.row_height;
     let lines = if open { usize::MAX } else if at == LegendAt::Side { ((area.height() / row_h).floor() as usize).max(1) } else { 1 + 1 };
     let mut x = area.x0;
     let mut line = 0;
     let mut shown = 0;
-    let gap = st.legend_gap;
-    let more_w = |n: usize| cx.text.width(&format!("+{n} {}", facts::MORE), &cx.ty(st.legend_font));
+    let gap = l.entry_gap;
+    let more_w = |n: usize| cx.text.width(&format!("+{n} {}", facts::MORE), &cx.ty(l.font));
     for (i, s) in parts.iter().enumerate() {
-        let w = st.swatch + st.swatch_gap + cx.text.width(&s.name, &cx.ty(st.legend_font));
+        let w = l.swatch + l.swatch_gap + cx.text.width(&s.name, &cx.ty(l.font));
         let left = parts.len() - i - 1;
         let last = line + 1 == lines;
         let reserve = if last && left > 0 && at != LegendAt::Side { more_w(left) + gap } else { 0.0 };
@@ -241,37 +243,41 @@ fn flow(c: &Cx<'_, '_>, area: Rect, at: LegendAt, open: bool, marks: &mut Vec<Ma
             break;
         }
         let y = area.y0 + row_h * line as f32;
-        let sw = Rect::from_size(x.round(), (y + f32::midpoint(row_h, 0.0) - f32::midpoint(st.swatch, 0.0)).round(), st.swatch, st.swatch);
+        let sw = Rect::from_size(x.round(), (y + f32::midpoint(row_h, 0.0) - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch);
         let off = hidden(c.model, s);
         if off {
-            marks.push(Mark::Outline { key: key("legend swatch", &s.piece), rect: sw, colour: hidden_ink, radius: st.swatch_radius });
+            marks.push(Mark::Outline { key: key("legend swatch", &s.piece), rect: sw, colour: hidden_ink, radius });
         } else if s.colour == Colour::Hatch {
-            marks.push(Mark::Hatch { key: key("legend swatch", &s.piece), rect: sw, radius: st.swatch_radius });
+            marks.push(Mark::Hatch { key: key("legend swatch", &s.piece), rect: sw, radius });
         } else {
-            marks.push(Mark::Fill { key: key("legend swatch", &s.piece), rect: sw, colour: colour_of(s, cx), radius: st.swatch_radius, corners: Corners::ROUND });
+            marks.push(Mark::Fill { key: key("legend swatch", &s.piece), rect: sw, colour: colour_of(s, cx), radius, corners: Corners::ROUND });
         }
-        let t = cx.fit_whole(&s.name, st.legend_font, (area.x1 - sw.x1 - st.swatch_gap).max(0.0));
+        let t = cx.fit_whole(&s.name, l.font, (area.x1 - sw.x1 - l.swatch_gap).max(0.0));
         let tw = t.width;
-        marks.push(text_mark(key("legend name", &s.piece), sw.x1 + st.swatch_gap, y, row_h, t, if off { hidden_ink } else { ink.secondary }));
+        marks.push(text_mark(key("legend name", &s.piece), sw.x1 + l.swatch_gap, y, row_h, t, if off { hidden_ink } else { ink.secondary }));
+        if off {
+            let (x0, mid) = ((sw.x1 + l.swatch_gap).round(), (y + f32::midpoint(row_h, 0.0)).round());
+            marks.push(Mark::Line { key: key("legend strike", &s.piece), from: Point::new(x0, mid), to: Point::new((x0 + tw).round(), mid), width: cx.hairline(), colour: hidden_ink });
+        }
         if let Some(id) = toggle_id(&s.piece) {
-            let hit = Rect::new(sw.x0, y, sw.x1 + st.swatch_gap + tw, y + row_h);
+            let hit = Rect::new(sw.x0, y, sw.x1 + l.swatch_gap + tw, y + row_h);
             marks.push(Mark::Area { piece: Piece::Legend(RowKey(id)), rect: hit });
             marks.push(Mark::Toggle { key: key("legend toggle", &s.piece), rect: hit, name: s.name.clone(), hidden: off });
         }
-        x = sw.x1 + st.swatch_gap + tw + gap;
+        x = sw.x1 + l.swatch_gap + tw + gap;
         shown += 1;
     }
     let folded = shown < parts.len();
     if folded || open {
         let said = if open { facts::FEWER.to_owned() } else { format!("+{} {}", parts.len() - shown, facts::MORE) };
-        let t = cx.shape(&said, st.legend_font, None);
+        let t = cx.shape(&said, l.font, None);
         if at == LegendAt::Side || open && x + t.width > area.x1 {
             line += 1;
             x = area.x0;
         }
         let y = area.y0 + row_h * line as f32;
         let hit = Rect::new(x, y, x + t.width, y + row_h);
-        marks.push(text_mark(Key::of(("breakdown", "legend more")), x, y, row_h, t, ink.tertiary));
+        marks.push(text_mark(Key::of(("breakdown", "legend more")), x, y, row_h, t, hidden_ink));
         marks.push(Mark::Area { piece: Piece::Legend(RowKey(std::sync::Arc::from(widget_core::legend_toggle::MORE_ID))), rect: hit });
         marks.push(Mark::Toggle { key: Key::of(("breakdown", "legend more toggle")), rect: hit, name: said, hidden: !open });
     }
@@ -289,7 +295,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         return l;
     }
     let mut marks = Vec::new();
-    let content = layout::split_foot(c, body, &mut marks);
+    let content = layout::split_outside(c, body, &mut marks);
     let whole_missing = c.level.depth == 0 && c.model.spec.0.whole.measured().is_none() && c.level.parts.is_empty();
     if whole_missing {
         layout::missing_whole(c, content, &mut marks);

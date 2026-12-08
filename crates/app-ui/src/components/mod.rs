@@ -1097,7 +1097,8 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         ui.multiply_opacity(opacity);
         ui.add_space(top_pad + offset_y);
-        egui::Frame::new().inner_margin(Kit::insets(left_pad, left_pad, 0.0, c.empty_page_pad_y)).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.add_space(left_pad);
             let mut plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
             if state.dashed {
                 plate = plate.stroke(Stroke::NONE);
@@ -1136,12 +1137,89 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
                 dashed_rect_border(ui.painter(), card.response.rect, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), c.dash_length, c.dash_gap);
             }
         });
+        ui.add_space(c.empty_page_pad_y);
     });
     if prev_h.is_none_or(|was| (was - measured).abs() > 1.0) && measured > 0.0 {
         ctx.data_mut(|data| data.insert_temp(height_key, measured));
         ctx.request_repaint();
     }
     pressed
+}
+
+pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
+    let c = &kit.c;
+    let parts_key = id.with("loading parts");
+    if let Some(parts) = loading {
+        ctx.data_mut(|data| data.insert_temp(parts_key, parts.to_owned()));
+    }
+    let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
+    let leave = kit.tokens.motion.overlay_out;
+    let time = match (kit.reduced, loading.is_some()) {
+        (true, _) => 0.0,
+        (false, true) => enter.seconds(),
+        (false, false) => leave.seconds(),
+    };
+    let shown = ctx.animate_bool_with_time(id.with("loading shown"), loading.is_some(), time);
+    if shown <= 0.0 {
+        ctx.data_mut(|data| data.remove::<String>(parts_key));
+        return None;
+    }
+    let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
+    let (opacity, offset_y) = if loading.is_some() && time > 0.0 {
+        let eased = enter.progress(shown * time);
+        (eased, c.empty_rise_offset * (1.0 - eased))
+    } else {
+        (shown, 0.0)
+    };
+    if !kit.reduced {
+        ctx.request_repaint();
+    }
+    let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
+    let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
+    let shown_area = egui::Area::new(id)
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(area.center() + Vec2::new(0.0, offset_y))
+        .constrain(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(area);
+            ui.multiply_opacity(opacity);
+            let card = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
+                    ui.painter().rect(tile, kit.radius(c.control_radius), kit.ink(c.button_hover_band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
+                    turning_arc(ui, kit, egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)));
+                    ui.add_space(c.settings_row_pad_y);
+                    ui.add(egui::Label::new(kit.text(title, c.empty_title_font, c.overlay_ink)).wrap().selectable(false));
+                });
+            });
+            let response = ui.interact(card.response.rect, id.with("plate"), Sense::HOVER | Sense::FOCUSABLE);
+            response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, title));
+            response
+        });
+    let response = shown_area.inner;
+    if response.hovered() {
+        return Some(on_hover_tooltip(response, kit, &parts, false));
+    }
+    if response.has_focus() {
+        text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+    }
+    Some(response)
+}
+
+fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
+    let c = &kit.c;
+    let stroke = c.bar_ring_stroke;
+    let centre = rect.center();
+    let ring = f32::midpoint(rect.width().min(rect.height()), 0.0) - f32::midpoint(stroke, 0.0);
+    ui.painter().circle_stroke(centre, ring, Stroke::new(stroke, kit.ink(c.shell_track)));
+    let turn = if kit.reduced { 0.0 } else { (ui.input(|input| input.time) as f32 / widget_core::pose::seconds(kit.frame.spinner_turn_ms)).fract() * std::f32::consts::TAU };
+    let steps = ring.ceil().max(1.0) as usize;
+    let points: Vec<egui::Pos2> = (0..=steps).map(|at| centre + Vec2::angled(turn - FRAC_PI_2 + FRAC_PI_2 * at as f32 / steps as f32) * ring).collect();
+    ui.painter().add(egui::Shape::line(points, Stroke::new(stroke, kit.ink(c.shell_accent_tint))));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1698,6 +1776,36 @@ mod tests {
                 narrow.galley.size().x,
                 wide.galley.size().x
             );
+        }
+    }
+
+    #[test]
+    fn an_empty_state_plate_sits_at_the_centre_of_a_wide_area() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, true);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, true));
+        ctx.enable_accesskit();
+        for width in [700.0_f32, 1400.0, 2400.0] {
+            let area = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(width, 900.0));
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(area.right(), 900.0))), ..Default::default() };
+            let mut output = None;
+            for _ in 0..3 {
+                let mut ran = ctx.run_ui(raw.clone(), |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                        empty_state(ui, &kit, egui::Id::new("centred"), EmptyState { icon: Icon::Map, title: "Somewhere Else", detail: "", action: Some((None, "Bring It Back")), error: false, dashed: false });
+                    });
+                });
+                ran.textures_delta.clear();
+                output = Some(ran);
+            }
+            let update = output.expect("ran").platform_output.accesskit_update.take().expect("an accessibility tree");
+            let bounds = update.nodes.iter().find(|(_, node)| node.label().as_deref() == Some("Bring It Back")).and_then(|(_, node)| node.bounds()).expect("the plate's button");
+            let centre = f64::midpoint(bounds.x0, bounds.x1) as f32;
+            assert!((centre - area.center().x).abs() < 2.0, "{width}: the plate centres in its area, whatever the width: {centre} against {}", area.center().x);
         }
     }
 
