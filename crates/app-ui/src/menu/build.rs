@@ -6,28 +6,18 @@ use taffy::prelude::*;
 use widget_core::art::Art;
 
 use super::{Kind, Laid, Lines, Live, Look, Node};
-use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind as ButtonKind, Kit, MenuItem, PopoverHeadingActions, PopoverHeadingOutcome, PopoverScope, Size as ButtonSize};
+use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind as ButtonKind, Kit, PopoverScope, Size as ButtonSize};
 use crate::icons::Icon;
 
-pub const CLEAR_SEARCH: &str = "Clear Search";
+pub use super::controls::{CLEAR_SEARCH, FieldExtras, Flip, Height, RowState, Search, Segments, Steps};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Marks<'a> {
     pub rules: &'a [usize],
     pub warn: &'a [(usize, &'a str)],
+    pub held: &'a [(usize, &'a str)],
     pub find: Option<&'a str>,
-}
-
-pub struct Search {
-    pub field: Response,
-    pub cleared: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FieldExtras<'a> {
-    pub icon: Option<Icon>,
-    pub unit: Option<&'a str>,
-    pub refused: bool,
+    pub shown: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,7 +159,7 @@ impl<'u> Menu<'u> {
         }
     }
 
-    fn put_clipped(&mut self, slot: Id, widget: impl egui::Widget) -> Response {
+    pub(super) fn put_clipped(&mut self, slot: Id, widget: impl egui::Widget) -> Response {
         let shown = self.shown_rect(slot);
         let full = self.prev_rect(slot).unwrap_or(shown);
         let surface = self.surface();
@@ -224,48 +214,24 @@ impl<'u> Menu<'u> {
         self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(top), bottom: auto() }, size: Size { width: auto(), height: length(height) }, ..Default::default() }, Kind::Fill { role, radius: 0.0, opacity: 1.0 });
     }
 
-    pub fn slider(&mut self, id: Id, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, width: f32, label: &str) -> Response {
-        let c = self.kit.c;
-        let (lo, hi) = (*range.start(), *range.end());
-        let span = (hi - lo).max(f64::EPSILON);
-        let thumb = c.slider_thumb_size;
-        let before = *value;
-        let (mut response, ()) = self.hit(id, Look::Slider, Sense::click_and_drag(), fixed(width, c.switch_height), |m, response| {
-            let snap = |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
-            if (response.dragged() || response.clicked())
-                && let Some(at) = response.interact_pointer_pos()
-            {
-                let rect = response.rect;
-                let fraction = f64::from(((at.x - rect.left() - f32::midpoint(thumb, 0.0)) / (rect.width() - thumb).max(1.0)).clamp(0.0, 1.0));
-                *value = snap(lo + fraction * span);
-                response.request_focus();
-            }
-            if response.has_focus() {
-                response.ctx.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-                let keys = response.ctx.input(|input| (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowDown), input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::Home), input.key_pressed(egui::Key::End)));
-                match keys {
-                    (true, ..) => *value = snap(*value - step),
-                    (_, true, ..) => *value = snap(*value + step),
-                    (.., true, _) => *value = lo,
-                    (.., true) => *value = hi,
-                    _ => {}
-                }
-            }
-            if let Some(stepped) = crate::access::stepped(m.surface(), response.id) {
-                *value = snap(*value + f64::from(stepped) * step);
-            }
-            let at = ((*value - lo) / span) as f32;
-            m.add(fixed(width, c.switch_height), Kind::Thumb { at });
-        });
-        if (*value - before).abs() > f64::EPSILON {
-            response.mark_changed();
-        }
-        let shown = *value;
-        response.widget_info(|| WidgetInfo::slider(true, shown, label));
-        response
+    pub(super) fn is_quiet(&self) -> bool {
+        self.quiet > 0
     }
 
-    fn reveal(&mut self, response: &Response) {
+    pub(super) fn set_live(&mut self, at: usize, live: Live) {
+        if let Kind::Hit { live: held, .. } = &mut self.nodes[at].kind {
+            *held = live;
+        }
+    }
+
+    pub(super) fn hold_speech<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.in_hit += 1;
+        let inner = f(self);
+        self.in_hit -= 1;
+        inner
+    }
+
+    pub(super) fn reveal(&mut self, response: &Response) {
         if !response.gained_focus() || !kit_ui::keyboard_led(&response.ctx) {
             return;
         }
@@ -298,7 +264,7 @@ impl<'u> Menu<'u> {
         let live = Live {
             hovered: response.hovered(),
             pressed: response.is_pointer_button_down_on(),
-            focused: response.has_focus() && kit_ui::keyboard_led(&response.ctx),
+            focused: chrome_controls::focus::ring(&response),
             lit: false,
             dim: !sense.senses_click() && !sense.senses_drag(),
         };
@@ -398,10 +364,6 @@ impl<'u> Menu<'u> {
         self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
     }
 
-    pub fn swatch(&mut self, colour: scene_marks::Color, size: f32, radius: f32) {
-        self.add(fixed(size, size), Kind::Swatch { colour, radius });
-    }
-
     pub fn rule(&mut self) {
         let c = &self.kit.c;
         let (stroke, pad, inset) = (self.kit.hairline(), c.menu_separator_pad_y, c.menu_separator_inset_x);
@@ -479,338 +441,6 @@ impl<'u> Menu<'u> {
         self.scrolls.pop();
     }
 
-    pub fn item(&mut self, item: &MenuItem<'_>) -> Response {
-        let id = self.next_key();
-        self.item_as(id, item)
-    }
-
-    pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
-        let c = self.kit.c;
-        let sense = if item.disabled { Sense::hover() } else { Sense::click() };
-        let (shown, held) = match item.hint.filter(|hint| !hint.is_empty()) {
-            Some(why) if item.disabled => (None, Some(why)),
-            hint => (hint, None),
-        };
-        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
-        let (response, ()) = self.hit(id, Look::Row { checked: item.checked, danger: item.danger }, sense, style, |m, _| {
-            let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
-            match item.icon {
-                Some(icon) => m.icon(icon, c.menu_icon_size, ink, item.disabled),
-                None if item.reserve_icon_slot => {
-                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
-                }
-                None => {}
-            }
-            let title = if item.danger { c.negative_ink } else { c.row_ink };
-            m.label(item.label, TypeRole::Body, title, item.disabled);
-            if let Some(hint) = shown {
-                m.text(hint, TypeRole::Label, c.overlay_quiet_ink);
-            }
-            if item.checked {
-                m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
-            }
-        });
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::Button, !item.disabled, item.label);
-            info.selected = item.checked.then_some(true);
-            info
-        });
-        if let Some(hint) = shown {
-            self.ctx().accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(hint));
-        }
-        match held {
-            Some(why) => {
-                self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-                kit_ui::on_hover_tooltip(response, &self.kit, why, false)
-            }
-            None => response,
-        }
-    }
-
-    pub fn choice(&mut self, id: Id, label: &str, checked: bool) -> Response {
-        self.item_as(id, &MenuItem::new(label).checked(checked).reserve_icon_slot(false))
-    }
-
-    pub fn button(&mut self, kind: ButtonKind, size: ButtonSize, label: &str) -> Response {
-        self.button_with(kind, size, None, label)
-    }
-
-    pub fn button_with(&mut self, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str) -> Response {
-        let id = self.next_key();
-        self.button_as(id, kind, size, icon, label, true)
-    }
-
-    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
-        let c = self.kit.c;
-        let (height, pad_x, glyph) = match size {
-            ButtonSize::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
-            ButtonSize::Small => (c.button_small_height, c.button_small_pad_x, c.popover_small_icon_size),
-        };
-        let ink = match kind {
-            ButtonKind::Primary => c.primary_ink,
-            ButtonKind::Secondary => c.button_ink,
-            ButtonKind::Quiet => c.quiet_ink,
-            ButtonKind::Danger => c.danger_ink,
-        };
-        let style = centred(Style { size: Size { width: auto(), height: length(height) }, min_size: Size { width: length(height), height: auto() }, padding: pad(pad_x, 0.0), ..row(c.edit_button_gap) });
-        let sense = if enabled { Sense::click() } else { Sense::hover() };
-        let (response, ()) = self.hit(id, Look::Button(kind), sense, style, |m, _| {
-            if let Some(icon) = icon {
-                m.icon(icon, glyph, ink, !enabled);
-            }
-            m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: label.to_owned(), role: c.button_font, ink, lines: Lines::One, dim: !enabled });
-        });
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-        response
-    }
-
-    pub fn ghost(&mut self, id: Id, icon: Icon, label: &str, danger: bool, size: f32, glyph: f32) -> Response {
-        let c = self.kit.c;
-        let (response, ()) = self.hit(id, Look::Ghost { danger }, Sense::click(), centred(fixed(size, size)), |m, response| {
-            let active = response.hovered() || response.has_focus();
-            let ink = match (danger, active) {
-                (true, true) => c.negative_ink,
-                (false, true) => c.overlay_ink,
-                _ => c.overlay_quiet_ink,
-            };
-            m.icon(icon, glyph, ink, false);
-        });
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-        kit_ui::on_hover_tooltip(response, &self.kit, label, false)
-    }
-
-    pub fn heading(&mut self, title: &str, actions: PopoverHeadingActions<'_>) -> PopoverHeadingOutcome {
-        let c = self.kit.c;
-        let mut out = PopoverHeadingOutcome::default();
-        let base = self.next_key();
-        self.boxed(Style { size: Size { width: auto(), height: length(c.popover_heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
-            m.label(title, c.heading_font, c.overlay_ink, false);
-            if let Some(reset) = actions.reset {
-                let style = centred(Style { size: Size { width: auto(), height: length(c.popover_reset_height) }, padding: pad(c.popover_reset_pad_x, 0.0), ..row(c.popover_reset_gap) });
-                let (response, ()) = m.hit(base.with("reset"), Look::Ghost { danger: false }, Sense::click(), style, |m, response| {
-                    let ink = if response.hovered() || response.has_focus() { c.overlay_ink } else { c.overlay_quiet_ink };
-                    m.icon(Icon::Refresh, c.popover_small_icon_size, ink, false);
-                    m.text(crate::arrange::RESET, TypeRole::Ui, ink);
-                });
-                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, reset));
-                out.reset = kit_ui::on_hover_tooltip(response, &m.kit, reset, false).clicked();
-            }
-            if let Some(delete) = actions.delete {
-                let response = m.ghost(base.with("delete"), Icon::Trash, delete, true, c.popover_action_size, c.menu_icon_size);
-                let wanted = Id::new(kit_ui::FOCUS_DELETE);
-                if response.ctx.data(|data| data.get_temp::<bool>(wanted)).unwrap_or(false) {
-                    if response.has_focus() {
-                        response.ctx.data_mut(|data| data.remove::<bool>(wanted));
-                    } else {
-                        response.request_focus();
-                    }
-                }
-                out.delete = response.clicked();
-            }
-            out.close = m.ghost(base.with("close"), Icon::Close, actions.close, false, c.popover_action_size, c.menu_icon_size).clicked();
-        });
-        out
-    }
-
-    pub fn switch(&mut self, id: Id, on: &mut bool, label: &str) -> Response {
-        let c = self.kit.c;
-        let was = *on;
-        let (mut response, ()) = self.hit(id, Look::Bare, Sense::click(), fixed(c.switch_width, c.switch_height), |m, response| {
-            let live = Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: response.has_focus() && kit_ui::keyboard_led(&response.ctx), lit: false, dim: false };
-            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on: was ^ response.clicked(), live });
-        });
-        if response.clicked() {
-            *on = !*on;
-            response.mark_changed();
-        }
-        let now = *on;
-        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, now, label));
-        response
-    }
-
-    pub fn switch_held(&mut self, id: Id, label: &str) -> Response {
-        let c = self.kit.c;
-        let (response, ()) = self.hit(id, Look::Bare, Sense::hover(), fixed(c.switch_width, c.switch_height), |m, _| {
-            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on: false, live: Live { dim: true, ..Live::default() } });
-        });
-        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, false, false, label));
-        response
-    }
-
-    pub fn switch_row(&mut self, id: Id, on: &mut bool, label: &str) -> Response {
-        let c = self.kit.c;
-        let style = Style { min_size: Size { width: auto(), height: length(c.row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
-        self.boxed(style, |m| {
-            m.label(label, TypeRole::Body, c.row_ink, false);
-            m.switch(id, on, label)
-        })
-    }
-
-    pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
-        self.field_with(id, text, name, placeholder, FieldExtras { icon, unit: None, refused: false })
-    }
-
-    pub fn field_with(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, extras: FieldExtras<'_>) -> Response {
-        let FieldExtras { icon, unit, refused } = extras;
-        let c = self.kit.c;
-        let hit = id.with("field");
-        let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
-        let at = self.put(hit, style, Kind::Hit { id: hit, look: if refused { Look::Refused } else { Look::Field }, live: Live::default() });
-        let font = self.kit.font(c.field_font);
-        let ink = self.kit.ink(c.overlay_ink);
-        let slot = id.with("slot");
-        let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
-        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0)).interactive(self.quiet == 0);
-        let response = self.put_clipped(slot, edit);
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
-        self.reveal(&response);
-        if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
-            *live = Live { hovered: response.hovered(), pressed: false, focused: response.has_focus(), lit: false, dim: false };
-        }
-        let empty = text.is_empty();
-        self.inside(at, |m| {
-            if let Some(icon) = icon {
-                m.icon(icon, c.picker_icon_size, c.overlay_quiet_ink, false);
-            }
-            let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.field_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
-            m.inside(leaf, |_| {});
-            if refused {
-                m.icon(Icon::Alert, c.picker_icon_size, c.negative_ink, false);
-            }
-            if let Some(unit) = unit {
-                m.text(unit, c.speed_unit_font, c.overlay_quiet_ink);
-            }
-        });
-        response
-    }
-
-    pub fn search(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: &str) -> Search {
-        let c = self.kit.c;
-        let hit = id.with("search");
-        let holding = !text.is_empty();
-        let style = Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.catalogue_search_pad_x, 0.0), flex_shrink: 0.0, ..row(c.catalogue_search_gap) };
-        let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
-        let band = self.interact(hit, Sense::click());
-        let slot = id.with("slot");
-        let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
-        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0));
-        let field = self.put_clipped(slot, edit);
-        field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
-        if band.clicked() {
-            field.request_focus();
-        }
-        let keyboard = kit_ui::keyboard_led(&field.ctx);
-        if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
-            *live = Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused: field.has_focus() && keyboard, lit: false, dim: false };
-        }
-        let empty = text.is_empty();
-        let mut cleared = false;
-        self.in_hit += 1;
-        self.inside(at, |m| {
-            m.icon(Icon::Search, c.catalogue_search_icon_size, c.overlay_quiet_ink, false);
-            let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
-            m.inside(leaf, |_| {});
-            if holding {
-                let size = c.catalogue_clear_size;
-                let (clear, ()) = m.hit(id.with("clear"), Look::Bare, Sense::click(), centred(fixed(size, size)), |m, response| {
-                    let ink = if response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink };
-                    let at = m.add(Style { size: sq(size, size), ..centred(row(0.0)) }, Kind::Shape { fill: Some(c.row_selected_band), line: None, radius: f32::midpoint(size, 0.0), corners: scene_marks::Corners::ROUND });
-                    m.inside(at, |m| m.icon(Icon::Close, c.catalogue_clear_glyph_size, ink, false));
-                });
-                clear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, CLEAR_SEARCH));
-                cleared = clear.clicked();
-            } else if !hint.is_empty() {
-                let at = m.add(Style { size: Size { width: auto(), height: length(c.catalogue_kbd_height) }, padding: pad(c.catalogue_kbd_pad_x, 0.0), ..centred(row(0.0)) }, Kind::Shape { fill: None, line: Some(c.control_line), radius: m.kit.tokens.radius.get(scene_style::RadiusRole::Mark), corners: scene_marks::Corners::ROUND });
-                m.inside(at, |m| m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: hint.to_owned(), role: TypeRole::Micro, ink: c.overlay_quiet_ink, lines: Lines::One, dim: false }));
-            }
-        });
-        self.in_hit -= 1;
-        self.reveal(&field);
-        if cleared {
-            text.clear();
-            field.request_focus();
-        }
-        Search { field, cleared }
-    }
-
-    pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
-        self.segment_track(id, labels, tips, (selected, full, false), &[])
-    }
-
-    pub fn segments_held(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool, held: &[usize]) -> Option<usize> {
-        self.segment_track(id, labels, tips, (selected, full, false), held)
-    }
-
-    pub fn segments_sliding(&mut self, id: Id, labels: &[&str], selected: usize, full: bool) -> Option<usize> {
-        self.segment_track(id, labels, &[], (Some(selected), full, true), &[])
-    }
-
-    fn slider_place(&self, track: Id, segment: Id) -> Option<(f32, f32, f32, f32)> {
-        let (track, at) = (self.prev_rect(track)?, self.prev_rect(segment)?);
-        Some((at.left() - track.left(), at.top() - track.top(), at.width(), at.height()))
-    }
-
-    fn segment_track(&mut self, id: Id, labels: &[&str], tips: &[&str], (selected, full, slide): (Option<usize>, bool, bool), held: &[usize]) -> Option<usize> {
-        let c = self.kit.c;
-        let mut chosen = None;
-        let track = Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) };
-        let track = if full { Style { align_self: Some(AlignSelf::STRETCH), ..track } } else { Style { align_self: Some(AlignSelf::FLEX_START), ..track } };
-        let track_key = id.with("track");
-        let radius = self.kit.tokens.radius.get(c.chip_radius);
-        let at = self.keyed(track_key, track, Kind::Fill { role: c.tab_track_band, radius, opacity: 1.0 });
-        let slid = slide.then(|| selected.and_then(|to| {
-            let ctx = self.ctx();
-            let (changed, before) = super::since(&ctx, id.with("slide"), &to);
-            let target = self.slider_place(track_key, id.with(to))?;
-            let from = before.and_then(|was| self.slider_place(track_key, id.with(was))).unwrap_or(target);
-            let t = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.settle, changed) } else { 1.0 };
-            let mix = |a: f32, b: f32| a + (b - a) * t;
-            Some((mix(from.0, target.0), mix(from.1, target.1), mix(from.2, target.2), mix(from.3, target.3)))
-        })).flatten();
-        self.inside(at, |m| {
-            if let Some((x, y, w, h)) = slid {
-                m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(y), bottom: auto() }, size: Size { width: length(w), height: length(h) }, ..Default::default() }, Kind::Fill { role: c.tab_selected_band, radius, opacity: 1.0 });
-            }
-            for (index, label) in labels.iter().enumerate() {
-                let on = selected == Some(index);
-                let open = !held.contains(&index);
-                let base = centred(Style { size: Size { width: auto(), height: length(c.tab_height) }, padding: pad(c.tab_pad_x, 0.0), ..row(0.0) });
-                let style = if full { grow(base) } else { base };
-                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on && slid.is_none() }, Sense::click(), style, |m, _| {
-                    let ink = if on { c.tab_selected_ink } else { c.tab_ink };
-                    m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: (*label).to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !open });
-                });
-                response.widget_info(|| {
-                    let mut info = WidgetInfo::labeled(WidgetType::Button, open, *label);
-                    info.selected = on.then_some(true);
-                    info
-                });
-                let response = match tips.get(index).filter(|tip| !tip.is_empty()) {
-                    Some(tip) => kit_ui::on_hover_tooltip(response, &m.kit, tip, false),
-                    None => response,
-                };
-                if response.clicked() && open {
-                    chosen = Some(index);
-                }
-            }
-        });
-        chosen
-    }
-
-    pub fn row_choice(&mut self, id: Id, selected: bool, label: &str) -> Response {
-        let c = self.kit.c;
-        let style = Style { min_size: Size { width: auto(), height: length(c.row_height) }, padding: pad(c.row_pad_x, 0.0), ..row(c.menu_row_gap) };
-        let (response, ()) = self.hit(id, Look::Row { checked: selected, danger: false }, Sense::click(), style, |m, _| {
-            m.label(label, c.button_font, c.row_ink, false);
-        });
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
-            info.selected = Some(selected);
-            info
-        });
-        response
-    }
-
     pub fn notice(&mut self, tone: kit_ui::Severity, text: &str, action: Option<&str>) -> bool {
         let c = self.kit.c;
         let (band, ink) = match tone {
@@ -847,7 +477,7 @@ impl<'u> Menu<'u> {
                     });
                 }
             });
-            if dismissible && m.ghost(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, c.popover_action_size, c.menu_icon_size).clicked() {
+            if dismissible && m.icon_button(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, chrome_controls::Availability::Open).clicked() {
                 pressed = Some(NoticePress::Dismiss);
             }
         });
@@ -872,102 +502,6 @@ impl<'u> Menu<'u> {
         set_offset(&self.ctx(), scroll, centred.clamp(0.0, (view.content - view.view.height()).max(0.0)));
         self.ctx().request_repaint();
         true
-    }
-
-    pub fn select<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32) -> Option<T> {
-        self.select_marked(id, label, current, options, width, &Marks::default())
-    }
-
-    pub fn select_marked<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32, marks: &Marks<'_>) -> Option<T> {
-        let c = self.kit.c;
-        let shown = options.iter().find(|(value, _)| value == current).map_or("", |(_, name)| name.as_str());
-        let trigger_id = id.with("trigger");
-        let style = Style { size: Size { width: length(width), height: length(c.button_small_height) }, padding: pad(c.button_small_pad_x, 0.0), ..row(c.edit_button_gap) };
-        let (trigger, ()) = self.hit(trigger_id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
-            m.label(shown, c.button_font, c.button_ink, false);
-            m.icon(Icon::ChevronDown, c.popover_small_icon_size, c.button_ink, false);
-        });
-        trigger.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::ComboBox, true, label);
-            info.current_text_value = Some(shown.to_owned());
-            info
-        });
-        let ctx = self.ctx();
-        if trigger.clicked() {
-            kit_ui::popover_toggle(&ctx, id, Some(trigger.id));
-        }
-        if !kit_ui::popover_is_open(&ctx, id) {
-            return None;
-        }
-        let mut chosen = None;
-        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width().max(c.widget_menu_min_width)).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
-        let out = super::popover(&ctx, &self.kit, config, |m| {
-            let query_id = id.with("find");
-            let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
-            if let Some(name) = marks.find {
-                let field = m.field(query_id.with("field"), &mut query, name, name, Some(Icon::Search));
-                m.scope.autofocus(&field);
-                ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
-                m.space(c.menu_item_gap);
-            }
-            let wanted = query.trim().to_lowercase();
-            let mut ids = Vec::new();
-            for (at, (value, name)) in options.iter().enumerate() {
-                if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
-                    continue;
-                }
-                let warn = marks.warn.iter().find(|(held, _)| *held == at).map(|(_, why)| *why);
-                let response = m.option_row(id.with(("option", at)), name, value == current, warn);
-                if value == current {
-                    m.scope.autofocus(&response);
-                }
-                ids.push(response.id);
-                if response.clicked() {
-                    if value != current {
-                        chosen = Some(value.clone());
-                    }
-                    m.scope.close();
-                }
-                if wanted.is_empty() && marks.rules.contains(&at) {
-                    m.rule();
-                }
-            }
-            kit_ui::menu_keys(&m.ctx(), &ids);
-        });
-        if out.closed {
-            ctx.data_mut(|data| data.remove::<String>(id.with("find")));
-            kit_ui::popover_close(&ctx, id, true);
-        }
-        chosen
-    }
-
-    fn option_row(&mut self, id: Id, label: &str, checked: bool, warn: Option<&str>) -> Response {
-        let c = self.kit.c;
-        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
-        let (response, ()) = self.hit(id, Look::Row { checked: false, danger: false }, Sense::click(), style, |m, _| {
-            m.label(label, TypeRole::Body, c.row_ink, false);
-            if warn.is_some() {
-                let dot = c.calendar_dot_size;
-                m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
-            }
-            if checked {
-                m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
-            } else {
-                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
-            }
-        });
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
-            info.selected = checked.then_some(true);
-            info
-        });
-        match warn {
-            Some(why) => {
-                self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
-                kit_ui::on_hover_tooltip(response, &self.kit, why, false)
-            }
-            None => response,
-        }
     }
 
     pub fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
