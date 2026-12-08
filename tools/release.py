@@ -437,8 +437,8 @@ def key_id(public_key):
 
 
 def verify_signature(installer, signature_file, version, public_key):
-    """The package verifies, as the apps will verify it, against the public key they carry, in either
-    of minisign's digest modes; the signing key's ID."""
+    """The package verifies, as the apps will verify it, against the public key they carry, signed
+    over its BLAKE2b-512 hash (the apps refuse a whole-file signature); the signing key's ID."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -449,12 +449,15 @@ def verify_signature(installer, signature_file, version, public_key):
     signature = base64.b64decode(lines[1])
     trusted = lines[2].removeprefix("trusted comment: ")
     global_signature = base64.b64decode(lines[3])
+    if signature[:2] != b"ED":
+        raise Refused(f"{Path(installer).name}'s signature signs the whole file rather than its BLAKE2b-512 hash, "
+                      "which the apps refuse.")
     if signature[2:10] != key[2:10]:
         raise Refused(f"The updater key is {signature[2:10][::-1].hex().upper()}, not the "
                       f"{key[2:10][::-1].hex().upper()} the apps carry; the signing key does not match.")
     public = Ed25519PublicKey.from_public_bytes(key[10:42])
     data = Path(installer).read_bytes()
-    message = hashlib.blake2b(data, digest_size=64).digest() if signature[:2] == b"ED" else data
+    message = hashlib.blake2b(data, digest_size=64).digest()
     try:
         public.verify(signature[10:74], message)
         public.verify(global_signature, signature[10:74] + trusted.encode("utf-8"))

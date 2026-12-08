@@ -291,6 +291,8 @@ fn minisign_text(encoded: &str, what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("its {what} isn’t base64-wrapped minisign text"))
 }
 
+pub const WHOLE_FILE: &str = "its signature signs the whole file rather than its BLAKE2b-512 hash, which this updater refuses";
+
 pub fn verify(package: &[u8], signature: &str, version: &str) -> Result<(), String> {
     verify_with_key(PUBLIC_KEY, package, signature, version)
 }
@@ -305,8 +307,12 @@ pub fn verify_with_key(
         .map_err(|error| format!("this build’s updater key isn’t valid: {error}"))?;
     let signature = Signature::decode(&minisign_text(signature, "signature")?)
         .map_err(|error| format!("its signature isn’t valid: {error}"))?;
-    key.verify(package, &signature, true)
-        .map_err(|error| format!("it failed signature verification: {error}"))?;
+    let mut stream = key.verify_stream(&signature).map_err(|error| match error {
+        minisign_verify::Error::UnsupportedLegacyMode => WHOLE_FILE.to_owned(),
+        error => format!("it failed signature verification: {error}"),
+    })?;
+    stream.update(package);
+    stream.finalize().map_err(|error| format!("it failed signature verification: {error}"))?;
     let signed = signature
         .trusted_comment()
         .split('\t')
@@ -325,8 +331,8 @@ pub fn verify_with_key(
 #[cfg(test)]
 mod tests {
     use super::{
-        Body, OfferError, ReleaseNotes, listed, min_native_windows_version, offered, parse_offer,
-        verify_with_key,
+        Body, OfferError, ReleaseNotes, WHOLE_FILE, listed, min_native_windows_version, offered,
+        parse_offer, verify_with_key,
     };
     use crate::test_signer::EphemeralKey;
 
@@ -408,16 +414,15 @@ mod tests {
         let signer = EphemeralKey::from_seed([0x42; 32], [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
         let other = EphemeralKey::from_seed([0x99; 32], [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
         let payload = b"synthetic-battleplan-windows-setup-payload";
-        let prehashed = signer.sign_prehashed(payload, "timestamp:1733120000\tversion:0.2.0");
-        let legacy = signer.sign_legacy(payload, "timestamp:1733120000\tversion:0.2.0");
+        let sig = signer.sign_prehashed(payload, "timestamp:1733120000\tversion:0.2.0");
+        assert_eq!(verify_with_key(&signer.public_key_b64(), payload, &sig, "0.2.0"), Ok(()));
+        assert!(verify_with_key(&signer.public_key_b64(), b"tampered", &sig, "0.2.0").is_err());
+        assert!(verify_with_key(&other.public_key_b64(), payload, &sig, "0.2.0").is_err());
+        let wrong_version = verify_with_key(&signer.public_key_b64(), payload, &sig, "0.2.1").unwrap_err();
+        assert!(wrong_version.contains("0.2.0") && wrong_version.contains("0.2.1"), "{wrong_version}");
 
-        for sig in [&prehashed, &legacy] {
-            assert_eq!(verify_with_key(&signer.public_key_b64(), payload, sig, "0.2.0"), Ok(()));
-            assert!(verify_with_key(&signer.public_key_b64(), b"tampered", sig, "0.2.0").is_err());
-            assert!(verify_with_key(&other.public_key_b64(), payload, sig, "0.2.0").is_err());
-            let wrong_version = verify_with_key(&signer.public_key_b64(), payload, sig, "0.2.1").unwrap_err();
-            assert!(wrong_version.contains("0.2.0") && wrong_version.contains("0.2.1"), "{wrong_version}");
-        }
+        let whole_file = signer.sign_whole_file(payload, "timestamp:1733120000\tversion:0.2.0");
+        assert_eq!(verify_with_key(&signer.public_key_b64(), payload, &whole_file, "0.2.0"), Err(WHOLE_FILE.to_owned()), "a whole-file signature is refused by name, even when it is genuine");
 
         let missing_version = signer.sign_prehashed(payload, "timestamp:1733120000\tfile:setup.exe");
         let err = verify_with_key(&signer.public_key_b64(), payload, &missing_version, "0.2.0").unwrap_err();
