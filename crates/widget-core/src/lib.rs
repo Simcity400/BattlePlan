@@ -1,4 +1,5 @@
 pub mod art;
+pub mod date_axis;
 pub use widget_data::ctx;
 pub mod family;
 pub mod fit;
@@ -27,7 +28,7 @@ pub use widget_data::{
 
 pub use ctx::Ctx;
 pub use family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
-pub use frame::{CountryChip, Drill, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
+pub use frame::{CountryChip, Drill, Expand, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
 pub use icons::Icon;
 pub use list::{ListEvent, ListRules, ListState, Rows, Scroll, Track};
 pub use out::{Axis, AxisKey, Length, Moving, Out, Picture, Pulse, Ranked, Target, TickLabel, Ticks, Wants};

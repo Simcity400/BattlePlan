@@ -74,6 +74,7 @@ impl Family for Timeline {
                     }
                 }
                 ListEvent::Activate(TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) => {}
+                ListEvent::Activate(TimelineTarget::Legend(id)) if widget_core::legend_toggle::is_more(id.as_str()) => next.legend_open = !next.legend_open,
                 ListEvent::Activate(TimelineTarget::Legend(id)) => {
                     let ids = layout.legend.as_ref().map(|(_, entries, _)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, id.as_str()));
@@ -122,7 +123,7 @@ impl Family for Timeline {
 
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
-        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped }
+        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped, legend_open: state.legend_open }
     }
 
     fn pinned(state: &TimelineState, target: &TimelineTarget) -> bool {

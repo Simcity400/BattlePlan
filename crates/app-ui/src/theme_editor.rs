@@ -8,10 +8,12 @@ use taffy::prelude::*;
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
+use crate::menu::build::{Segments, Steps};
 use crate::menu::{Kind as Mark, Look, Menu, build};
 use crate::settings_page::{DraftRefused, eased, since};
 
 pub const EDIT_THEME: &str = "Edit Theme";
+pub const THEME_NOT_USABLE: &str = "Theme Not Usable";
 pub const CREATE_THEME: &str = "Create Theme";
 pub const SAVE_CHANGES: &str = "Save Changes";
 pub const CANCEL: &str = "Cancel";
@@ -48,6 +50,15 @@ pub const FIND_FONT: &str = "Find A Font";
 pub const ROUND: &str = "Round";
 pub const CHOOSE_A_COLOUR: &str = "Choose A Colour";
 pub const HEX: &str = "HEX";
+pub const HUE: &str = "Hue";
+pub const MODE: &str = "Mode";
+pub const HALF: &str = "Light Or Dark";
+pub const SATURATION: &str = "Saturation";
+pub const VALUE: &str = "Value";
+const DEGREES_HIGH: f64 = chrome_controls::access::DEGREES;
+const PERCENT_HIGH: f64 = chrome_controls::access::PERCENT;
+const HUE_STEP: f32 = (1.0 / chrome_controls::access::DEGREES) as f32;
+const PLANE_STEP: f32 = (1.0 / chrome_controls::access::PERCENT) as f32;
 pub const RGB: &str = "RGB";
 pub const OPACITY: &str = "Opacity";
 
@@ -239,28 +250,7 @@ fn ink_of(colour: scene_style::Colour) -> scene_marks::Color {
 pub use app_state::look::{hex_of, opacity_of, typed_hex, typed_opacity};
 
 fn swatch(m: &mut Menu<'_>, id: egui::Id, size: f32, colour: Option<scene_style::Colour>, label: &str) -> egui::Response {
-    let c = m.kit.c;
-    let radius = m.kit.tokens.radius.get(c.chip_radius);
-    let (response, ()) = m.hit(id, Look::Bare, Sense::click(), build::fixed(size, size), |m, response| {
-        let ring = if response.hovered() || response.has_focus() { c.focus_line } else { c.control_line };
-        let edge = Style { size: build::sq(size, size), padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
-        let at = m.add(edge, Mark::Plate { fill: None, line: Some((ring, 1.0)), width: c.control_stroke, radius });
-        m.inside(at, |m| {
-            if colour.is_some_and(|colour| colour.alpha < 1.0) {
-                let inset = c.control_stroke;
-                let half = f32::midpoint(size - inset - inset - c.control_stroke - c.control_stroke, 0.0);
-                for (x, y) in [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)] {
-                    let role = if (x > 0.0) == (y > 0.0) { c.button_band } else { c.divider_line };
-                    m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(inset + x), right: auto(), top: length(inset + y), bottom: auto() }, size: build::sq(half, half), ..Default::default() }, Mark::Fill { role, radius: 0.0, opacity: 1.0 });
-                }
-            }
-            if let Some(colour) = colour {
-                m.add(build::grow(Style::default()), Mark::Swatch { colour: ink_of(colour), radius });
-            }
-        });
-    });
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response
+    m.colour_button(id, size, colour.map(ink_of), label)
 }
 
 fn drafted_field(m: &mut Menu<'_>, id: egui::Id, label: &str, shown: &str, width: f32) -> Option<String> {
@@ -303,11 +293,32 @@ fn knob(m: &mut Menu<'_>, left: f32, top: f32) {
     );
 }
 
+fn steps(response: &egui::Response, vertical: bool) -> Option<f32> {
+    if !response.has_focus() {
+        return chrome_controls::access::stepped(&response.ctx, response.id).map(|by| by as f32);
+    }
+    let filter = if vertical { egui::EventFilter { vertical_arrows: true, ..Default::default() } } else { egui::EventFilter { horizontal_arrows: true, ..Default::default() } };
+    response.ctx.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
+    let (down, up) = if vertical { (egui::Key::ArrowDown, egui::Key::ArrowUp) } else { (egui::Key::ArrowLeft, egui::Key::ArrowRight) };
+    let keys = response.ctx.input(|input| (input.key_pressed(down), input.key_pressed(up)));
+    match keys {
+        (true, false) => Some(-1.0),
+        (false, true) => Some(1.0),
+        _ => chrome_controls::access::stepped(&response.ctx, response.id).map(|by| by as f32),
+    }
+}
+
+fn channel(response: &egui::Response, label: &str, value: f32, high: f64, unit: &str) {
+    let shown = (f64::from(value) * high).round();
+    chrome_controls::access::adjustable(response, label, chrome_controls::access::Range { value: shown, low: 0.0, high, step: 1.0 }, &format!("{shown}{unit}"), chrome_controls::Availability::Open);
+}
+
 fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
     let c = m.kit.c;
     let height = if hue { c.builder_hue_height } else { c.builder_picker_plane_height };
+    let radius = m.kit.tokens.radius.get(c.control_radius);
     let mut changed = false;
-    m.hit(id, Look::Bare, Sense::click_and_drag(), Style { size: taffy::Size { width: auto(), height: length(height) }, ..Default::default() }, |m, response| {
+    let (response, ()) = m.hit(id, Look::Bare, Sense::click_and_drag(), Style { size: taffy::Size { width: auto(), height: length(height) }, ..Default::default() }, |m, response| {
         let rect = response.rect;
         if let Some(at) = response.interact_pointer_pos()
             && rect.width() > 0.0
@@ -320,12 +331,40 @@ fn plane(m: &mut Menu<'_>, id: egui::Id, hsv: &mut Hsv, hue: bool) -> bool {
                 hsv.s = x;
                 hsv.v = 1.0 - ((at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
             }
+            response.request_focus();
+            changed = true;
+        }
+        let unit = if hue { HUE_STEP } else { PLANE_STEP };
+        if let Some(by) = steps(response, false) {
+            if hue {
+                hsv.h = (hsv.h + by * unit).clamp(0.0, 1.0);
+            } else {
+                hsv.s = (hsv.s + by * unit).clamp(0.0, 1.0);
+            }
             changed = true;
         }
         m.add(Style { size: taffy::Size { width: percent(1.0), height: length(height) }, ..Default::default() }, Mark::Spectrum { hue: (!hue).then_some(hsv.h) });
         let (left, top) = if hue { (hsv.h * rect.width(), f32::midpoint(height, 0.0)) } else { (hsv.s * rect.width(), (1.0 - hsv.v) * height) };
         knob(m, left, top);
+        if !hue {
+            let value_id = id.with("value");
+            m.keyed(value_id, Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Mark::Box);
+            let value = m.interact(value_id, Sense::focusable_noninteractive());
+            let vertical = steps(response, true).or_else(|| steps(&value, true).or_else(|| steps(&value, false)));
+            if let Some(by) = vertical {
+                hsv.v = (hsv.v + by * PLANE_STEP).clamp(0.0, 1.0);
+                changed = true;
+            }
+            channel(&value, VALUE, hsv.v, PERCENT_HIGH, "%");
+            m.focus_ring(&value, radius);
+        }
+        m.focus_ring(response, radius);
     });
+    if hue {
+        channel(&response, HUE, hsv.h, DEGREES_HIGH, "°");
+    } else {
+        channel(&response, SATURATION, hsv.s, PERCENT_HIGH, "%");
+    }
     changed
 }
 
@@ -418,7 +457,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
         if edited {
             let dot = c.calendar_dot_size;
             m.add(build::centred(build::fixed(dot, dot)), Mark::Shape { fill: Some(c.guide_line), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
-            if m.ghost(key.with("reset"), Icon::Undo, &format!("{BACK_TO_DERIVED}: {label}"), false, c.popover_action_size, c.popover_small_icon_size).clicked() {
+            if m.icon_button(key.with("reset"), Icon::Undo, &format!("{BACK_TO_DERIVED}: {label}"), false, chrome_controls::Availability::Open).clicked() {
                 edit(acts, with_colour(theme, half, field.pick, None));
             }
         }
@@ -451,7 +490,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
         return;
     }
     let clip = picker_id(field.pick).with("clip");
-    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + c.field_height + c.button_small_height, |(_, content, _)| content);
+    let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + m.kit.field().height + m.kit.button(Size::Small).height, |(_, content, _)| content);
     let mut chosen = None;
     m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
     if let Some(chosen) = chosen {
@@ -499,11 +538,10 @@ fn above(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
     m.space(m.kit.space(SpaceRole::Sm));
 }
 
-fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, readout: &str) -> Option<f32> {
-    let c = m.kit.c;
+fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, text: &dyn Fn(f64) -> String) -> Option<f32> {
     let mut moved = f64::from(value);
-    let response = m.slider(id, &mut moved, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.settings_slider_width - c.builder_pad_x, label);
-    crate::settings_page::readout(m, readout);
+    let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text };
+    let response = m.range(id, &mut moved, &steps, label, chrome_controls::Availability::Open);
     response.changed().then_some(moved as f32)
 }
 
@@ -520,27 +558,19 @@ fn contrast_badge(kit: &Kit, role: ColourRole) -> Option<(String, ColourRole)> {
 
 fn strip(m: &mut Menu<'_>, colours: &[scene_marks::Color]) {
     let c = m.kit.c;
-    let radius = m.kit.tokens.radius.get(c.chip_radius);
-    let edge = Style { padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
-    let at = m.add(edge, Mark::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
-    m.inside(at, |m| {
-        m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.builder_chip_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {
-            for colour in colours {
-                m.add(build::grow(Style::default()), Mark::Swatch { colour: *colour, radius: 0.0 });
-            }
-        });
-    });
+    m.samples(colours, c.builder_chip_height);
     m.space(m.kit.space(SpaceRole::Xs));
 }
 
-fn gate(m: &mut Menu<'_>, refused: Option<&str>) {
+fn gate(m: &mut Menu<'_>, refused: Option<&str>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Xs);
     m.space(gap);
     m.row(gap, |m| match refused {
         Some(why) => {
-            m.icon(Icon::Alert, c.popover_small_icon_size, c.error_ink, false);
-            m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(why, TypeRole::Label, c.error_ink));
+            let shown = chrome_controls::status::failure(THEME_NOT_USABLE, "", why);
+            let press = m.boxed(build::grow(build::column(0.0)), |m| m.status(egui::Id::new("theme editor refused"), &shown));
+            acts.extend(crate::components::status_act(press, &shown, || None));
         }
         None => {
             let (safe, ()) = m.hit(egui::Id::new("theme editor gate"), Look::Bare, Sense::hover(), build::row(gap), |m, _| {
@@ -557,7 +587,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
-    if let Some(at) = m.segments_sliding(egui::Id::new("theme editor mode"), &modes, usize::from(state.advanced), true) {
+    if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &Segments::new(MODE, &modes, Some(usize::from(state.advanced))).full().sliding()) {
         state.advanced = at == 1;
     }
     m.space(m.kit.space(SpaceRole::Sm));
@@ -576,7 +606,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
         labelled(m, CONTRAST, |m| {
             let values = half_of(theme, half);
             let range = f32::from(*app_state::look::CONTRAST.start())..=f32::from(*app_state::look::CONTRAST.end());
-            if let Some(value) = slider(m, egui::Id::new("theme editor contrast"), CONTRAST, f32::from(values.contrast), range, &format!("{}", values.contrast))
+            if let Some(value) = slider(m, egui::Id::new("theme editor contrast"), CONTRAST, f32::from(values.contrast), range, &|value: f64| format!("{}", value.round()))
                 && value.round() as u8 != values.contrast
             {
                 let mut next = theme.clone();
@@ -592,7 +622,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
         strip(m, &derived);
         let series: Vec<scene_marks::Color> = (0..shown_series()).filter_map(|slot| m.kit.tokens.series.slot(slot)).map(ink_of).collect();
         strip(m, &series);
-        gate(m, refused);
+        gate(m, refused, acts);
         return;
     }
     let filter_id = egui::Id::new("theme editor filter");
@@ -640,13 +670,13 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
             row(m, state, Pick::Series(slot), acts, "");
         }
     }
-    gate(m, refused);
+    gate(m, refused, acts);
 }
 
 fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
     let labels: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
     let selected = options.iter().position(|(value, _)| *value == current);
-    if let Some(at) = m.segments(egui::Id::new(("theme editor choice", id)), &labels, &[], selected, true)
+    if let Some(at) = m.segments(egui::Id::new(("theme editor choice", id)), &Segments::new(id, &labels, selected).full())
         && let Some((value, _)) = options.get(at)
         && *value != current
     {
@@ -678,7 +708,8 @@ fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&
     above(m, BACKDROP, |m| {
         let kinds = [Ground::Ambient, Ground::Solid, Ground::Image, Ground::Clear];
         let tips = ["", "", "", CLEAR_NOT_YET];
-        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), true, &[kinds.len() - 1]);
+        let held = [kinds.len() - 1];
+        let picked = m.segments(egui::Id::new(("theme editor choice", BACKDROP)), &Segments::new(BACKDROP, &["Ambient", "Solid", "Image", "Clear"], kinds.iter().position(|kind| *kind == backdrop)).full().tips(&tips).held(&held));
         match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
             Some(Ground::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
             Some(Ground::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
@@ -694,7 +725,7 @@ fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&
     });
     labelled(m, GLASS, |m| {
         let range = f32::from(*app_state::look::GLASS.start())..=f32::from(*app_state::look::GLASS.end());
-        if let Some(value) = slider(m, egui::Id::new("theme editor glass"), GLASS, f32::from(s.glass), range, &format!("{}%", s.glass))
+        if let Some(value) = slider(m, egui::Id::new("theme editor glass"), GLASS, f32::from(s.glass), range, &crate::settings_page::percent_readout)
             && value.round() as u8 != s.glass
         {
             edit(acts, with(&|t| t.style.glass = value.round() as u8));
@@ -708,24 +739,14 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
     let corners = theme.style.corners;
     let mut flip = false;
     heading(m, CORNERS, None, |m| {
-        let c = m.kit.c;
-        let (response, ()) = m.hit(egui::Id::new("theme editor each corner"), Look::Button(Kind::Quiet), Sense::click(), build::centred(Style { size: taffy::Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), ..build::row(c.edit_button_gap) }), |m, _| {
-            m.text(EACH_CORNER, c.button_font, c.quiet_ink);
-            m.icon(if state.each_corner { Icon::ChevronUp } else { Icon::ChevronDown }, c.popover_small_icon_size, c.quiet_ink, false);
-        });
-        response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, EACH_CORNER);
-            info.selected = Some(state.each_corner);
-            info
-        });
-        flip = response.clicked();
+        flip = m.disclosure_button(egui::Id::new("theme editor each corner"), EACH_CORNER, state.each_corner).clicked();
     });
     if flip {
         state.each_corner = !state.each_corner;
     }
     labelled(m, CORNERS, |m| {
         let range = f32::from(*app_state::look::CORNER_SCALE.start())..=f32::from(*app_state::look::CORNER_SCALE.end());
-        if let Some(value) = slider(m, egui::Id::new("theme editor corners"), CORNERS, f32::from(corners.scale), range, &format!("{}%", corners.scale))
+        if let Some(value) = slider(m, egui::Id::new("theme editor corners"), CORNERS, f32::from(corners.scale), range, &crate::settings_page::percent_readout)
             && value.round() as u16 != corners.scale
         {
             let mut next = theme.clone();
@@ -744,10 +765,7 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
                 Corner::Points(points) => points,
                 Corner::Round => round_at,
             };
-            let readout = match now {
-                Corner::Points(points) => format!("{points} px"),
-                Corner::Round => ROUND.to_owned(),
-            };
+            let readout = |value: f64| if value.round() >= f64::from(round_at) { ROUND.to_owned() } else { format!("{} px", value.round()) };
             if let Some(value) = slider(m, egui::Id::new(("theme editor corner", role.label())), role.label(), f32::from(at), 0.0..=f32::from(round_at), &readout) {
                 let picked = value.round() as u8;
                 let corner = if picked >= round_at { Corner::Round } else { Corner::Points(picked) };
@@ -781,7 +799,7 @@ fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::Instal
     heading(m, FONTS, None, |_| {});
     let (options, bundled) = families(installed);
     let rules = [bundled.saturating_sub(1)];
-    let marks = build::Marks { rules: if options.len() > bundled { &rules } else { &[] }, warn: &[], find: Some(FIND_FONT) };
+    let marks = build::Marks { rules: if options.len() > bundled { &rules } else { &[] }, find: Some(FIND_FONT), ..build::Marks::default() };
     let width = m.kit.c.settings_select_width;
     for role in FontRole::ALL {
         labelled(m, role.label(), |m| {
@@ -806,14 +824,7 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
     m.inside(held, |m| {
         for (tab, label) in [(Tab::Colours, COLOURS), (Tab::Style, STYLE)] {
             let current = state.tab == tab;
-            let (response, ()) = m.hit(tab_key(tab), Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_tab_height) }, ..build::centred(build::row(0.0)) }, |m, _| {
-                m.text(label, if current { TypeRole::BodyStrong } else { TypeRole::Body }, if current { c.overlay_ink } else { c.quiet_ink });
-            });
-            response.widget_info(|| {
-                let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
-                info.selected = Some(current);
-                info
-            });
+            let response = m.underline_tab(tab_key(tab), label, current, c.builder_tab_height);
             if response.clicked() {
                 state.tab = tab;
             }
@@ -836,18 +847,7 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
 }
 
 fn header_button(m: &mut Menu<'_>, id: egui::Id, icon: Icon, label: &str, pressed: bool) -> egui::Response {
-    let c = m.kit.c;
-    let size = c.popover_action_size;
-    let (response, ()) = m.hit(id, Look::Nav { current: pressed }, Sense::click(), build::centred(build::fixed(size, size)), |m, response| {
-        m.icon(icon, c.popover_small_icon_size, if pressed || response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink }, false);
-    });
-    response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
-        info.selected = Some(pressed);
-        info
-    });
-    let kit = m.kit.clone();
-    kit_ui::on_hover_tooltip(response, &kit, label, false)
+    m.icon_toggle(id, icon, label, pressed, chrome_controls::Availability::Open)
 }
 
 fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, skip: &[Rect]) -> (Option<InspectAsk>, Option<(Use, String)>) {
@@ -1007,12 +1007,12 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     }
                 }
                 let fold = if state.minimised { RESTORE } else { MINIMISE };
-                let minimise = m.ghost(id().with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, c.popover_action_size, c.popover_small_icon_size);
+                let minimise = m.icon_button(id().with("minimise"), if state.minimised { Icon::ChevronDown } else { Icon::Minus }, fold, false, chrome_controls::Availability::Open);
                 buttons.push(minimise.rect);
                 if minimise.clicked() {
                     state.minimised = !state.minimised;
                 }
-                let close = m.ghost(id().with("close"), Icon::Close, CLOSE, false, c.popover_action_size, c.popover_small_icon_size);
+                let close = m.icon_button(id().with("close"), Icon::Close, CLOSE, false, chrome_controls::Availability::Open);
                 buttons.push(close.rect);
                 if close.clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
@@ -1043,7 +1043,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     next.name = name;
                     edit(acts, next);
                 }
-                crate::settings_page::choice(m, egui::Id::new(("theme editor choice", "half")), half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked)))));
+                crate::settings_page::choice(m, egui::Id::new(("theme editor choice", "half")), HALF, half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked)))));
             });
             m.boxed(Style { padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::column(0.0) }, |m| tabs(m, &mut state));
             let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
@@ -1064,7 +1064,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
                 }
             });
-            let grip = c.popover_action_size;
+            let grip = m.kit.icon_button().hit;
             let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: auto(), bottom: length(0.0) }, size: build::sq(grip, grip), ..Default::default() };
             let (resize, ()) = m.hit(id().with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
             if resize.hovered() || resize.dragged() {

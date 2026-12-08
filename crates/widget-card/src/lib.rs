@@ -1,3 +1,4 @@
+pub mod meter;
 pub mod draw;
 mod family;
 mod layout;

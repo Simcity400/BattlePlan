@@ -8,7 +8,7 @@ use app_state::session::Branch;
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot};
+use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot, UpdatingRecording};
 
 pub type Pixels = [u32; 2];
 
@@ -130,6 +130,8 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,
+    pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
+    pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
@@ -207,8 +209,10 @@ pub trait ChromeHost: PreparedPass {
     fn catalogue_previews(&self) -> &[Preview];
     fn scroll_to(&mut self, points: f32);
     fn scroll_by(&mut self, points: f32);
+    fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
+    fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;
     fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId>;
     fn tree(&self) -> Vec<crate::ui_types::A11y>;

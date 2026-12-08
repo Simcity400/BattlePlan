@@ -16,6 +16,13 @@ const LAST_HOUR: u8 = HOURS_PER_DAY as u8;
 const ENDS: &[End] = &[End::From, End::To];
 
 pub const NO_CALENDAR_DATE: &str = "This part of the recording has no calendar date.";
+pub const INVALID_DATE: &str = "Invalid Date";
+pub const OUTSIDE_RECORDING: &str = "Outside Recording";
+pub const IN_RECORDING_GAP: &str = "In A Recording Gap";
+pub const RANGE_REVERSED: &str = "Range Ends Before It Starts";
+pub const NO_DATE_HERE: &str = "No Calendar Date";
+pub const DATE_EXAMPLE: &str = "Use a date like 1 Sep 1939.";
+pub const TIME_EXAMPLE: &str = "Use a time like 14:00.";
 pub const NO_CAMPAIGN: &str = "No campaign";
 pub const HEADER_DATE: &str = "header date picker";
 pub const GO_TO_DATE: &str = "Go To Date";
@@ -58,14 +65,28 @@ pub enum DateError {
 }
 
 impl DateError {
-    pub fn message(&self) -> String {
+    pub fn title(&self) -> &'static str {
+        match self {
+            DateError::NoCalendar => NO_DATE_HERE,
+            DateError::InvalidFormat(_) => INVALID_DATE,
+            DateError::OutsideRecording { .. } => OUTSIDE_RECORDING,
+            DateError::InGap { .. } => IN_RECORDING_GAP,
+            DateError::RangeOrder => RANGE_REVERSED,
+        }
+    }
+
+    pub fn reason(&self) -> String {
         match self {
             DateError::NoCalendar => NO_CALENDAR_DATE.to_owned(),
             DateError::InvalidFormat(detail) => detail.clone(),
-            DateError::OutsideRecording { date, first, last } => format!("{date} is outside this recording ({first} – {last})."),
-            DateError::InGap { date, gap_from, gap_to } => format!("{date} · {} · {gap_from}–{gap_to}", crate::missing::RECORDING_GAP),
+            DateError::OutsideRecording { first, last, .. } => format!("Recorded {first} – {last}."),
+            DateError::InGap { gap_from, gap_to, .. } => format!("{} · {gap_from}–{gap_to}", crate::missing::RECORDING_GAP),
             DateError::RangeOrder => app_state::layout::RANGE_ORDER.to_owned(),
         }
+    }
+
+    pub fn message(&self) -> String {
+        format!("{} · {}", self.title(), self.reason())
     }
 }
 
@@ -304,7 +325,7 @@ fn build_game_hour(year: i32, month: u8, day: u8, hour: u8) -> Result<i32, DateE
     let max_day = MONTH_LENGTHS[usize::from(month - 1)] as u8;
     if day < 1 || day > max_day {
         let name = MONTH_NAMES[usize::from(month - 1)];
-        return Err(DateError::InvalidFormat(format!("{day} {name} {year} isn’t a valid game date ({name} has {max_day} days).")));
+        return Err(DateError::InvalidFormat(format!("{name} has {max_day} days.")));
     }
     if !(1..=LAST_HOUR).contains(&hour) {
         return Err(DateError::InvalidFormat(format!("Hour {hour} isn’t valid; game hours run from 01:00 to {LAST_HOUR}:00.")));
@@ -315,7 +336,7 @@ fn build_game_hour(year: i32, month: u8, day: u8, hour: u8) -> Result<i32, DateE
 pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(DateError::InvalidFormat("Enter a date like 1 Sep 1939 or 1939-09-01.".to_owned()));
+        return Err(DateError::InvalidFormat(DATE_EXAMPLE.to_owned()));
     }
     let fallback = fallback_hour.clamp(1, LAST_HOUR);
     let cleaned = trimmed.replace('·', " ");
@@ -339,13 +360,13 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
                 _ => None,
             };
             if let Some((year_s, month_s, day_s, hour_s)) = numeric {
-                let year: i32 = year_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read year in “{trimmed}”.")))?;
-                let month: u8 = month_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read month in “{trimmed}”.")))?;
-                let day: u8 = day_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read day in “{trimmed}”.")))?;
+                let year: i32 = year_s.parse().map_err(|_| DateError::InvalidFormat(DATE_EXAMPLE.to_owned()))?;
+                let month: u8 = month_s.parse().map_err(|_| DateError::InvalidFormat(DATE_EXAMPLE.to_owned()))?;
+                let day: u8 = day_s.parse().map_err(|_| DateError::InvalidFormat(DATE_EXAMPLE.to_owned()))?;
                 let hour = if let Some(hour_s) = hour_s {
-                    parse_hour_token(hour_s).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read hour in “{trimmed}”.")))?
+                    parse_hour_token(hour_s).ok_or_else(|| DateError::InvalidFormat(TIME_EXAMPLE.to_owned()))?
                 } else if let Some(extra) = rest.first() {
-                    parse_hour_token(extra).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{extra}”.")))?
+                    parse_hour_token(extra).ok_or_else(|| DateError::InvalidFormat(TIME_EXAMPLE.to_owned()))?
                 } else {
                     fallback
                 };
@@ -362,7 +383,7 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
     if let Some((first, second, third, time)) = named_parts {
         if let (Ok(day), Some(month), Ok(year)) = (first.parse::<u8>(), parse_month_name(second), third.parse::<i32>()) {
             let hour = if let Some(time) = time {
-                parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{time}”.")))?
+                parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(TIME_EXAMPLE.to_owned()))?
             } else {
                 fallback
             };
@@ -370,7 +391,7 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
         }
         if let (Some(month), Ok(day), Ok(year)) = (parse_month_name(first), second.trim_end_matches(',').parse::<u8>(), third.parse::<i32>()) {
             let hour = if let Some(time) = time {
-                parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{time}”.")))?
+                parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(TIME_EXAMPLE.to_owned()))?
             } else {
                 fallback
             };
@@ -378,7 +399,7 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
         }
     }
 
-    Err(DateError::InvalidFormat(format!("Couldn’t read “{trimmed}”. Use a date like 1 Sep 1939 or 1939-09-01.")))
+    Err(DateError::InvalidFormat(DATE_EXAMPLE.to_owned()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,7 +416,7 @@ struct Memory {
     value: Option<i32>,
     draft: Option<i32>,
     range: Option<Range>,
-    error: Option<String>,
+    error: Option<DateError>,
     texts: [String; ENDS.len()],
     synced: [Option<i32>; ENDS.len()],
     focus: Option<u8>,
@@ -453,7 +474,7 @@ impl Memory {
                 self.error = None;
                 self.show_month_of(hour);
             }
-            Err(error) => self.error = Some(error.message()),
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -489,6 +510,30 @@ pub fn open_range(ctx: &egui::Context, id: Id, anchor: Id, from: i32, to: i32, e
     ctx.data_mut(|data| data.insert_temp(memory_key(id), memory));
 }
 
+pub const PIN_CALENDAR: &str = "dossier pin calendar";
+pub const PIN_TO_DATE: &str = "Pin To Date";
+
+pub fn pin_picker(ctx: &egui::Context, kit: &Kit, key: u64, anchor: egui::Rect, value: i32, bounds: &CalendarBounds) -> Option<Option<i32>> {
+    let id = Id::new((PIN_CALENDAR, key));
+    let asked = id.with("asked");
+    if !ctx.data(|data| data.get_temp::<bool>(asked)).unwrap_or(false) {
+        open_one(ctx, id, id.with("anchor"), Some(value), bounds);
+        ctx.data_mut(|data| data.insert_temp(asked, true));
+    }
+    let shown = show(ctx, kit, id, AnchorRect::of(anchor), bounds, Some(value), PIN_TO_DATE);
+    let answer = match shown {
+        None => Some(None),
+        Some((Some(Picked::One(hour)), ..)) => Some(Some(hour)),
+        Some(_) if !is_open(ctx, id) => Some(None),
+        Some(_) => None,
+    };
+    if answer.is_some() {
+        close(ctx, id);
+        ctx.data_mut(|data| data.remove::<bool>(asked));
+    }
+    answer
+}
+
 pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32>, bounds: Option<&CalendarBounds>) -> Option<i32> {
     let ctx = ui.ctx().clone();
     let id = Id::new(HEADER_DATE);
@@ -511,20 +556,19 @@ pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32
 }
 
 pub fn trigger(m: &mut Menu<'_>, id: Id, label: &str, text: &str, width: Option<f32>, open: bool) -> Response {
-    let c = m.kit.c;
+    let (c, field) = (m.kit.c, m.kit.field());
     let style = Style {
-        size: Size { width: width.map_or(auto(), length), height: length(c.field_height) },
+        size: Size { width: width.map_or(auto(), length), height: length(field.height) },
         min_size: Size { width: length(0.0), height: auto() },
-        padding: build::pad(c.field_pad_x, 0.0),
+        padding: build::pad(field.pad_x, 0.0),
         flex_grow: if width.is_some() { 0.0 } else { 1.0 },
         flex_shrink: if width.is_some() { 0.0 } else { 1.0 },
         ..build::row(c.menu_row_gap)
     };
-    let (response, ()) = m.hit(id, Look::Field, Sense::click(), style, |m, _| {
+    let response = m.field_face(id, open, style, |m| {
         m.label(text, c.field_font, c.overlay_ink, false);
         m.icon(Icon::Calendar, c.picker_icon_size, c.overlay_quiet_ink, false);
     });
-    m.light(id, open);
     let spoken = format!("{label}: {text}");
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, true, spoken.as_str());
@@ -602,7 +646,8 @@ fn body(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>
             picked = Some(Picked::One(hour));
         }
         if let Some(error) = &memory.error {
-            m.wrapped(error, TypeRole::Label, c.negative_ink);
+            let reason = error.reason();
+            m.status(id.with("date refused"), &kit_ui::Status::failed(error.title()).reason(&reason));
         }
         if let Some(done) = footer(m, id, bounds, memory, commit) {
             picked = Some(done);
@@ -634,7 +679,7 @@ fn read_text(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Mem
     if entered || (response.lost_focus() && memory.synced[at] != memory.end_hour(at)) {
         match parse_date_input(&memory.texts[at], fallback).and_then(|hour| memory.typed(bounds, at, hour)) {
             Ok(()) => return (response, entered),
-            Err(error) => memory.error = Some(error.message()),
+            Err(error) => memory.error = Some(error),
         }
     }
     (response, false)
@@ -667,11 +712,8 @@ fn range_fields(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut 
 
 fn arrow(m: &mut Menu<'_>, id: Id, icon: Icon, label: &str, enabled: bool) -> bool {
     let c = m.kit.c;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let style = Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, ..build::fixed(c.calendar_nav_height, c.calendar_nav_height) };
-    let (response, ()) = m.hit(id, Look::Ghost { danger: false }, sense, style, |m, _| m.icon(icon, c.calendar_nav_icon_size, c.overlay_quiet_ink, !enabled));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-    enabled && response.clicked()
+    let size = chrome_controls::metrics::IconButton { hit: c.calendar_nav_height, glyph: c.calendar_nav_icon_size };
+    m.icon_button_sized(id, icon, label, size, false, crate::components::Availability::held_if(!enabled, "")).clicked()
 }
 
 fn title(m: &mut Menu<'_>, id: Id, memory: &mut Memory, first: i32, last: i32) {
@@ -685,16 +727,7 @@ fn title(m: &mut Menu<'_>, id: Id, memory: &mut Memory, first: i32, last: i32) {
         let text = format!("{} {year}", MONTH_NAMES[usize::from(month - 1)]);
         let style = Style { size: Size { width: auto(), height: length(c.calendar_nav_height) }, justify_content: JustifyContent::CENTER, ..build::grow(build::row(c.menu_item_gap)) };
         let open = memory.years;
-        let (response, ()) = m.hit(id.with("title"), Look::Ghost { danger: false }, Sense::click(), style, |m, _| {
-            m.text(&text, TypeRole::BodyStrong, c.overlay_ink);
-            m.icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, c.chevron_icon_size, c.overlay_quiet_ink, false);
-        });
-        m.light(id.with("title"), open);
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::Button, true, format!("{CHOOSE_MONTH}: {text}"));
-            info.selected = Some(open);
-            info
-        });
+        let response = m.title_toggle(id.with("title"), &format!("{CHOOSE_MONTH}: {text}"), &text, open, style);
         if response.clicked() {
             memory.years = !memory.years;
         }
@@ -839,7 +872,7 @@ fn days(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>
             let enter = ctx.input(|input| input.key_pressed(Key::Enter));
             match bounds.pick_hour_on_day(year, month, day, preferred) {
                 Ok(hour) => picked = Some((hour, enter)),
-                Err(error) => memory.error = Some(error.message()),
+                Err(error) => memory.error = Some(error),
             }
         }
         let response = match state {
@@ -895,11 +928,7 @@ fn step_focus(ctx: &egui::Context, bounds: &CalendarBounds, memory: &mut Memory,
 }
 
 fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
-    let c = m.kit.c;
-    let style = Style { size: Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), justify_content: JustifyContent::CENTER, ..build::row(0.0) };
-    let (response, ()) = m.hit(id, Look::Ghost { danger: false }, Sense::click(), style, |m, _| m.text(label, TypeRole::LabelStrong, ColourRole::AccentInk));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    response.clicked()
+    m.link(id, label).clicked()
 }
 
 fn footer(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Memory, commit: &str) -> Option<Picked> {
@@ -934,7 +963,7 @@ fn footer(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Memory
             picked = match memory.range {
                 Some(range) if range.from <= range.to => Some(Picked::Range(range.from, range.to)),
                 Some(_) => {
-                    memory.error = Some(DateError::RangeOrder.message());
+                    memory.error = Some(DateError::RangeOrder);
                     None
                 }
                 None => memory.draft.map(Picked::One),
@@ -1011,7 +1040,12 @@ mod tests {
         assert_eq!(parse_date_input("15 Apr 1939 · 01:00", 9), Ok(h(1939, 4, 15, 1)));
         assert_eq!(parse_date_input("1939.09.14.13", 1), Ok(h(1939, 9, 14, 13)));
         let feb29 = parse_date_input("29 Feb 1939", 1).unwrap_err();
-        assert!(feb29.message().contains("28 days"), "{}", feb29.message());
+        assert_eq!((feb29.title(), feb29.reason().as_str()), (INVALID_DATE, "February has 28 days."), "the allowed range, never the typed value");
+        let pasted = "Spain declared war on 1 Sep 1939 at noon, said the radio";
+        let refused = parse_date_input(pasted, 1).unwrap_err();
+        assert_eq!((refused.title(), refused.reason().as_str()), (INVALID_DATE, DATE_EXAMPLE), "an unreadable paste gets one accepted example");
+        assert!(!refused.message().contains("radio"), "the pasted text is not repeated: {}", refused.message());
+        assert_eq!(parse_date_input("1 Jan 1936 · 12:00garbage", 1).unwrap_err().reason(), TIME_EXAMPLE);
     }
 
     #[test]
@@ -1019,14 +1053,15 @@ mod tests {
         let bounds = bounds_with_gap();
         let before = validate_hour(&bounds, h(1938, 12, 31, 24)).unwrap_err();
         assert!(matches!(before, DateError::OutsideRecording { .. }));
-        assert!(before.message().contains("outside this recording"), "{}", before.message());
+        assert_eq!(before.title(), OUTSIDE_RECORDING);
+        assert!(before.reason().starts_with("Recorded "), "{}", before.reason());
 
         let after = validate_hour(&bounds, h(1939, 4, 1, 1)).unwrap_err();
         assert!(matches!(after, DateError::OutsideRecording { .. }));
 
         let in_gap = validate_hour(&bounds, h(1939, 2, 12, 12)).unwrap_err();
         assert!(matches!(in_gap, DateError::InGap { .. }));
-        assert_eq!(in_gap.message(), format!("12 Feb 1939 · 12:00 · {} · 10 Feb 1939 · 01:00–15 Feb 1939 · 24:00", crate::missing::RECORDING_GAP));
+        assert_eq!((in_gap.title(), in_gap.reason()), (IN_RECORDING_GAP, format!("{} · 10 Feb 1939 · 01:00–15 Feb 1939 · 24:00", crate::missing::RECORDING_GAP)));
 
         assert_eq!(bounds.day_state(1939, 2, 12), DayState::UnrecordedGap((h(1939, 2, 10, 1), h(1939, 2, 15, 24))));
         assert_eq!(bounds.day_state(1939, 2, 9), DayState::Recorded);
@@ -1079,7 +1114,7 @@ mod tests {
         assert_eq!(to.pick(h(1940, 12, 1, 1)), Err(DateError::RangeOrder), "a To before From is refused, never swapped");
         assert_eq!(to.pick(h(1941, 3, 1, 1)).map(|next| next.to), Ok(h(1941, 3, 1, 1)));
         assert_eq!(range.set(End::To, h(1940, 1, 1, 1)), Err(DateError::RangeOrder));
-        assert_eq!(DateError::RangeOrder.message(), app_state::layout::RANGE_ORDER);
+        assert_eq!(DateError::RangeOrder.reason(), app_state::layout::RANGE_ORDER);
     }
 
     #[test]

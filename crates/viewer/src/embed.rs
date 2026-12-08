@@ -361,9 +361,9 @@ impl Map {
         held.ctx.request_repaint();
     }
 
-    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
+    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles, reduced: bool) {
         let held = self.held();
-        held.viewer.restyle(tokens, styles);
+        held.viewer.restyle(tokens, styles, reduced);
         held.ctx.request_repaint();
     }
 
@@ -388,6 +388,18 @@ impl Map {
     pub fn fly_aircraft(&mut self, aircraft: Option<String>) {
         let held = self.held();
         held.viewer.choose_aircraft(aircraft);
+        held.ctx.request_repaint();
+    }
+
+    pub fn place(&mut self, x: f32, z: f32, height: f32) {
+        let held = self.held();
+        held.viewer.place_camera(viewer_gpu::camera::Placement { center: [x, z], height, pose: viewer_gpu::camera::Pose::Map });
+        held.ctx.request_repaint();
+    }
+
+    pub fn interface_scale(&mut self, scale: Option<f32>) {
+        let held = self.held();
+        held.viewer.set_interface_scale(scale);
         held.ctx.request_repaint();
     }
 

@@ -24,7 +24,11 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 pub use recording::{Changed, Field, release_scratch};
@@ -67,6 +71,99 @@ impl std::error::Error for NotSaved {}
 
 pub fn is_not_saved(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<NotSaved>())
+}
+
+pub const UPDATING_RECORDING: &str = "Updating Recording";
+const CANCELLED_MESSAGE: &str = "recording update cancelled";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub forms_done: usize,
+    pub forms_total: usize,
+    pub hours_done: usize,
+    pub hours_total: usize,
+    pub elapsed: Duration,
+    pub stale_names: Vec<String>,
+}
+
+fn grouped_count(mut n: usize) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    let mut parts = Vec::new();
+    while n >= 1_000 {
+        parts.push(format!("{:03}", n % 1_000));
+        n /= 1_000;
+    }
+    parts.push(n.to_string());
+    parts.reverse();
+    parts.join(",")
+}
+
+fn format_eta(remaining: Duration) -> String {
+    let secs = remaining.as_secs().max(1);
+    if secs < 60 {
+        format!("~{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 { format!("~{mins}m") } else { format!("~{mins}m {rem}s") }
+    }
+}
+
+impl UpdateProgress {
+    pub fn estimate_remaining(&self) -> Option<Duration> {
+        if self.hours_done == 0 || self.hours_done >= self.hours_total {
+            return None;
+        }
+        let elapsed_ms = self.elapsed.as_millis();
+        if elapsed_ms < 250 {
+            return None;
+        }
+        let remaining_hours = (self.hours_total - self.hours_done) as u128;
+        let est_ms = elapsed_ms.saturating_mul(remaining_hours) / (self.hours_done as u128);
+        u64::try_from(est_ms).ok().map(Duration::from_millis)
+    }
+
+    pub fn quantity(&self) -> String {
+        let base = if self.hours_total > 0 {
+            format!("{} / {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+        } else {
+            format!("{} / {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+        };
+        match self.estimate_remaining() {
+            Some(rem) => format!("{base} · {}", format_eta(rem)),
+            None => base,
+        }
+    }
+
+    pub fn hover_stale_names(&self) -> Option<String> {
+        if self.stale_names.is_empty() {
+            return None;
+        }
+        if self.stale_names.len() <= 12 {
+            Some(self.stale_names.join("\n"))
+        } else {
+            Some(format!("{}\n+ {} More", self.stale_names[..10].join("\n"), self.stale_names.len() - 10))
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct OpenControl {
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub progress: Option<Arc<dyn Fn(UpdateProgress) + Send + Sync>>,
+}
+
+pub fn is_cancelled(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Interrupted && error.to_string().contains(CANCELLED_MESSAGE)
+}
+
+fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+    }
+    Ok(())
 }
 
 pub fn is_older_format(error: &io::Error) -> bool {
@@ -162,6 +259,64 @@ impl Recorded {
         Self::open_as(path, Which::Saved)
     }
 
+    pub fn open_path_with(path: &Path, control: &OpenControl) -> io::Result<Self> {
+        Self::open_with_control(path, Which::Saved, Threads::Global, control).map(|(recorded, _)| recorded)
+    }
+
+    pub fn open_path_reporting(path: &Path, control: &OpenControl) -> io::Result<(Self, bool)> {
+        Self::open_with_control(path, Which::Saved, Threads::Global, control)
+    }
+
+    pub fn open_path_cli(path: &Path) -> io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<UpdateProgress>();
+        let printer = std::thread::Builder::new()
+            .name("recording-update-progress".into())
+            .spawn(move || {
+                use std::io::{IsTerminal, Write};
+                let tty = io::stderr().is_terminal();
+                let mut shown = false;
+                let mut last_bucket = None;
+                while let Ok(mut update) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        update = newer;
+                    }
+                    if tty {
+                        let _ = write!(io::stderr(), "\r\x1b[2K{UPDATING_RECORDING} · {}", update.quantity());
+                        let _ = io::stderr().flush();
+                        shown = true;
+                    } else {
+                        let bucket = if update.hours_total > 0 {
+                            (update.hours_done * 10) / update.hours_total
+                        } else {
+                            update.forms_done
+                        };
+                        if !shown || last_bucket != Some(bucket) {
+                            let _ = writeln!(io::stderr(), "{UPDATING_RECORDING} · {}", update.quantity());
+                            last_bucket = Some(bucket);
+                            shown = true;
+                        }
+                    }
+                }
+                if tty && shown {
+                    let _ = write!(io::stderr(), "\r\x1b[2K");
+                    let _ = io::stderr().flush();
+                }
+            })
+            .ok();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |update| {
+                let _ = tx.send(update);
+            })),
+        };
+        let result = Self::open_path_with(path, &control);
+        drop(control);
+        if let Some(handle) = printer {
+            let _ = handle.join();
+        }
+        result
+    }
+
     pub fn open_newest(path: &Path) -> io::Result<Self> {
         Self::open_as(path, Which::Newest)
     }
@@ -175,10 +330,23 @@ impl Recorded {
     }
 
     fn open_with(path: &Path, which: Which, threads: Threads) -> io::Result<Self> {
+        Self::open_with_control(path, which, threads, &OpenControl::default()).map(|(recorded, _)| recorded)
+    }
+
+    fn open_with_control(path: &Path, which: Which, threads: Threads, control: &OpenControl) -> io::Result<(Self, bool)> {
+        check_cancelled(control.cancel.as_deref())?;
         #[cfg(feature = "recording")]
-        let fallback = if which == Which::Saved { refresh_for_open(path)? } else { None };
+        let (fallback, replaced_in_place) = if which == Which::Saved {
+            match refresh_for_open(path, control)? {
+                RefreshOutcome::Unchanged => (None, false),
+                RefreshOutcome::ReplacedInPlace => (None, true),
+                RefreshOutcome::TempFallback(temp) => (Some(temp), false),
+            }
+        } else {
+            (None, false)
+        };
         #[cfg(not(feature = "recording"))]
-        let fallback: Option<PathBuf> = None;
+        let (fallback, replaced_in_place): (Option<PathBuf>, bool) = (None, false);
 
         let read_path = fallback.as_deref().unwrap_or(path);
         let newest = file::newest(read_path)?;
@@ -196,7 +364,7 @@ impl Recorded {
             return Err(invalid_static("the recording changed while it was opened"));
         }
         recorded.path = Some(path.to_path_buf());
-        Ok(recorded)
+        Ok((recorded, replaced_in_place))
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
@@ -473,25 +641,60 @@ fn resume_caller_for_rebuild(src: &recording_format::RecordingFile) -> io::Resul
 }
 
 #[cfg(feature = "recording")]
-fn refresh_for_open(path: &Path) -> io::Result<Option<PathBuf>> {
+enum RefreshOutcome {
+    Unchanged,
+    ReplacedInPlace,
+    TempFallback(PathBuf),
+}
+
+#[cfg(feature = "recording")]
+fn rebuild_options_from(control: &OpenControl) -> recorder_forms::rebuild::RebuildOptions {
+    let progress = control.progress.as_ref().map(|sink| {
+        let sink = Arc::clone(sink);
+        Arc::new(move |p: recorder_forms::rebuild::RebuildProgress| {
+            sink(UpdateProgress {
+                forms_done: p.forms_done,
+                forms_total: p.forms_total,
+                hours_done: p.hours_done,
+                hours_total: p.hours_total,
+                elapsed: p.elapsed,
+                stale_names: p.stale_names,
+            });
+        }) as recorder_forms::rebuild::ProgressSink
+    });
+    recorder_forms::rebuild::RebuildOptions {
+        cancel: control.cancel.clone(),
+        progress,
+        ..recorder_forms::rebuild::RebuildOptions::default()
+    }
+}
+
+#[cfg(feature = "recording")]
+fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
+    check_cancelled(control.cancel.as_deref())?;
     let src = file::open_reading(path)?;
     if !src.root().open.is_empty() || src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
-        return Ok(None);
+        return Ok(RefreshOutcome::Unchanged);
     }
     let stale = recorder_forms::cache::stale_forms(&src);
     if stale.is_empty() {
-        return Ok(None);
+        return Ok(RefreshOutcome::Unchanged);
     }
+    let options = rebuild_options_from(control);
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
     let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
-    let (tmp, in_place) = match rebuild_opened(&src, &beside, &recorder_forms::rebuild::RebuildOptions::default()) {
+    let (tmp, in_place) = match rebuild_opened(&src, &beside, &options) {
         Ok(_) => (beside, true),
+        Err(error) if is_cancelled(&error) => {
+            let _ = std::fs::remove_file(&beside);
+            return Err(error);
+        }
         Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
             let _ = std::fs::remove_file(&beside);
             let fallback = std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
-            if let Err(err) = rebuild_opened(&src, &fallback, &recorder_forms::rebuild::RebuildOptions::default()) {
+            if let Err(err) = rebuild_opened(&src, &fallback, &options) {
                 let _ = std::fs::remove_file(&fallback);
                 return Err(err);
             }
@@ -502,11 +705,16 @@ fn refresh_for_open(path: &Path) -> io::Result<Option<PathBuf>> {
             return Err(error);
         }
     };
+    if let Err(error) = check_cancelled(control.cancel.as_deref()) {
+        drop(src);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
     drop(src);
     if in_place && std::fs::rename(&tmp, path).is_ok() {
-        return Ok(None);
+        return Ok(RefreshOutcome::ReplacedInPlace);
     }
-    Ok(Some(tmp))
+    Ok(RefreshOutcome::TempFallback(tmp))
 }
 
 #[cfg(feature = "recording")]
@@ -603,5 +811,161 @@ mod schema_tests {
                 assert_eq!(got_stored, want_stored, "breaking schema change: table {expected_name} column {idx} stored kind changed from {want_stored} to {got_stored}");
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "recording"))]
+mod open_refresh_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::mpsc;
+
+    use replay_capture_spool::spool::Record;
+    use replay_capture_spool::spool::test_support::{branch, frame, session};
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "battleplan-open-refresh-{label}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write_stale_recording(path: &Path) -> String {
+        let records = vec![
+            session(),
+            branch(),
+            Record::Frame(frame(10, true)),
+            Record::Frame(frame(11, false)),
+            Record::Frame(frame(12, false)),
+            Record::Frame(frame(13, false)),
+        ];
+        crate::campaign::fixtures::record(path, recorder_derive::writers(), b"open-refresh-test", &[records])
+            .expect("write fixture recording");
+        let src = file::open_reading(path).expect("open fixture");
+        let mut root = src.root().clone();
+        let decl = root
+            .forms
+            .iter_mut()
+            .find(|form| form.derived)
+            .expect("fixture has at least one derived form");
+        let stale_name = decl.name.clone();
+        decl.version = 0;
+        root.revision += 1;
+        drop(src);
+        let encoded = root.encode();
+        let mut out = std::fs::OpenOptions::new().append(true).open(path).expect("append stale root");
+        let offset = out.metadata().expect("metadata").len();
+        let foot = recording_format::envelope::footer(
+            offset,
+            encoded.len() as u64,
+            &recording_format::envelope::root_digest(&encoded),
+        );
+        out.write_all(&encoded).expect("write stale root");
+        out.write_all(&foot).expect("write stale footer");
+        stale_name
+    }
+
+    #[test]
+    fn open_path_with_reports_progress_and_replaces_stale_recording_in_place() {
+        let dir = scratch_dir("progress");
+        let path = dir.join("campaign.battleplan");
+        let stale_name = write_stale_recording(&path);
+
+        let (tx, rx) = mpsc::channel();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |update| {
+                let _ = tx.send(update);
+            })),
+        };
+        let (recorded, replaced) = Recorded::open_path_reporting(&path, &control).expect("open refreshes stale form");
+        drop(control);
+        assert!(replaced, "writable stale recording should refresh in place");
+        assert_eq!(recorded.hour_span(), Some((10, 13)));
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(!updates.is_empty(), "expected progress updates during refresh");
+        assert!(updates.iter().any(|u| u.stale_names.iter().any(|n| n == &stale_name)));
+        let last = updates.last().expect("final progress");
+        assert_eq!(last.hours_done, last.hours_total);
+        assert!(last.hours_total >= 4);
+
+        let after = file::open_reading(&path).expect("reopen refreshed file");
+        assert!(recorder_forms::cache::stale_forms(&after).is_empty(), "refreshed file has no stale forms");
+        drop(after);
+        drop(recorded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_with_cancel_aborts_cleans_temp_and_keeps_original_intact() {
+        let dir = scratch_dir("cancel");
+        let path = dir.join("campaign.battleplan");
+        let _ = write_stale_recording(&path);
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        let control = OpenControl {
+            cancel: Some(cancel),
+            progress: Some(Arc::new(move |_| {
+                trigger.store(true, Ordering::Release);
+            })),
+        };
+        let err = match Recorded::open_path_with(&path, &control) {
+            Ok(_) => panic!("cancelled open must not succeed"),
+            Err(err) => err,
+        };
+        assert!(is_cancelled(&err), "expected cancellation error, got: {err}");
+        assert_eq!(std::fs::read(&path).expect("read after cancel"), original_bytes, "original file must stay intact on cancel");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".refresh.tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp refresh files must be cleaned up: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_with_readonly_file_reports_progress_via_temp_fallback_and_keeps_original_intact() {
+        let dir = scratch_dir("readonly");
+        let path = dir.join("campaign.battleplan");
+        let stale_name = write_stale_recording(&path);
+        let original_bytes = std::fs::read(&path).expect("read original bytes");
+
+        let original_perms = std::fs::metadata(&path).expect("metadata").permissions();
+        let mut perms = original_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).expect("set readonly");
+
+        let (tx, rx) = mpsc::channel();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |update| {
+                let _ = tx.send(update);
+            })),
+        };
+        let opened = Recorded::open_path_reporting(&path, &control);
+        drop(control);
+
+        let _ = std::fs::set_permissions(&path, original_perms);
+
+        let (recorded, replaced) = opened.expect("readonly recording opens via temp fallback");
+        assert!(!replaced, "readonly recording must use temp fallback rather than replacing in place");
+        assert_eq!(recorded.hour_span(), Some((10, 13)));
+        assert_eq!(std::fs::read(&path).expect("read after fallback"), original_bytes, "readonly original file must remain untouched");
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(!updates.is_empty(), "temp fallback must still deliver progress updates");
+        assert!(updates.iter().any(|u| u.stale_names.iter().any(|n| n == &stale_name)));
+        drop(recorded);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

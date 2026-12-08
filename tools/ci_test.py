@@ -830,6 +830,29 @@ class Local(unittest.TestCase):
         compiles = [job.name for job in runs_here if "cargo" in job.command]
         self.assertEqual(compiles, [])
 
+    def test_write_snapshot_records_tree_and_diff_and_runner_passes_env(self):
+        ctx = context(["src/a.rs"])
+        ctx.tracked = {"src/a.rs", "src/b.rs"}
+        ctx.untracked = {"new.rs"}
+        ctx.diff_no_renames = {"src/a.rs"}
+        job = next(j for j in ctx.pipeline.jobs if j.name == "scan")
+        with tempfile.TemporaryDirectory() as folder:
+            snap = ci.write_snapshot(Path(folder), ctx, {"base": "abc"}, [ci.Decision(job, "run")], "abc")
+            self.assertIsNotNone(snap)
+            data = ci.json.loads(snap.read_text(encoding="utf-8"))
+            self.assertEqual(data["tracked"], ["src/a.rs", "src/b.rs"])
+            self.assertEqual(data["untracked"], ["new.rs"])
+            self.assertEqual(data["changed_no_renames"], ["src/a.rs"])
+            self.assertEqual(data["ratchet_base"], "abc")
+            runner = ci.Runner(Path(folder), {}, {}, local=True, snapshot=snap)
+            seen = {}
+            def fake_run(cmd, **kwargs):
+                seen["env"] = kwargs["env"]
+                return subprocess.CompletedProcess(cmd, 0)
+            with patch.object(ci.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(runner.execute(["echo"], Path(folder) / "out.log"), 0)
+            self.assertEqual(seen["env"][ci.check_support.SNAPSHOT_ENV], str(snap))
+
 
 class Pipeline(unittest.TestCase):
     def test_the_pipeline_loads_and_runs_every_repo_check(self):
@@ -839,17 +862,20 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(scripts)
         self.assertEqual([script for script in scripts if f"tools/{script}" not in commands], [])
 
-    def test_a_shell_only_edit_runs_the_widget_literals_check(self):
+    def test_visual_source_and_registry_changes_run_the_visual_checks(self):
         spec = importlib.util.spec_from_file_location("check_widget_literals", ROOT / "tools" / "check-widget-literals.py")
         wl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(wl)
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
         definitions = {job.name: job.definition for job in pipeline.jobs}
-        for path in wl.CHROME:
+        for path in [*wl.LEGACY_CHROME, *(f"crates/{name}/src/new_panel.rs" for name in wl.visual_crates(ROOT)), "Cargo.toml"]:
             with self.subTest(path=path):
                 ctx = context([path], tree={path})
                 ctx.pipeline, ctx.definitions, ctx.frame = pipeline, definitions, pipeline.frame
                 self.assertEqual(decide("widget-literals", ctx).state, "run")
+                self.assertEqual(decide("visual-drawing", ctx).state, "run")
+                if path == "Cargo.toml":
+                    self.assertEqual(decide("build-dependencies", ctx).state, "run")
 
     def test_linux_builds_tests_and_lints_the_shell_and_never_the_windows_recording_crates(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use game_base::calendar::{HOURS_PER_DAY, first_hour_of_month, game_date};
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::TypeRole;
 use widget_core::art::unshown;
-use widget_core::date::{day_tick, format_day, quarter_of, short_month, short_year, year_tick};
+use widget_core::date::{format_day, quarter_of};
 use widget_core::legend_at::{self, LegendAt};
 use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
 use widget_core::model::{Cell, RowKey};
@@ -412,10 +411,10 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
     let wide = size == Size::Wide;
-    let max_lines = if wide { st.legend_lines.max(1.0) as usize } else { 1 };
+    let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let at = spec.legend.shown(wide);
     let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), max_lines, st.legend_step_width, cx) };
-    let band = st.legend_height * lines as f32;
+    let band = cx.styles.legend.row_height * lines as f32;
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
@@ -519,62 +518,21 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
     Some(DateChip { date, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) })
 }
 
-fn tick_hours(geo: &Geo, cx: &Ctx<'_>) -> Vec<(i32, String)> {
-    let st = &cx.styles.heat_lanes;
-    let count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).max(1);
-    let (quarter, week_days) = (count(st.quarter_months_count), count(st.week_days_count));
-    let (Some(a), Some(b)) = (game_date(geo.start), game_date(geo.end)) else { return Vec::new() };
-    let span = geo.end - geo.start;
-    let year_hours = HOURS_PER_DAY * game_base::calendar::DAYS_PER_YEAR;
-    let per_year = i32::try_from(game_base::calendar::MONTH_NAMES.len()).unwrap_or(i32::MAX);
-    let year_label = |y: i32| if geo.short_years { short_year(y) } else { year_tick(y) };
-    let mut out = Vec::new();
-    if span > count(st.yearly_above_years_count) * year_hours {
-        for y in (a.year + 1)..=b.year {
-            if let Some(h) = first_hour_of_month(y, 1) {
-                out.push((h, year_label(y)));
-            }
-        }
-    } else if span > count(st.quarterly_above_days_count) * HOURS_PER_DAY {
-        let months = |y: i32, m: u8| y * per_year + i32::from(m) - 1;
-        for k in months(a.year, a.month)..=months(b.year, b.month) {
-            if k.rem_euclid(quarter) != 0 {
-                continue;
-            }
-            let (y, m) = (k.div_euclid(per_year), u8::try_from(k.rem_euclid(per_year) + 1).unwrap_or(1));
-            if let Some(h) = first_hour_of_month(y, m).filter(|h| *h > geo.start) {
-                out.push((h, if m == 1 { year_label(y) } else { short_month(m).to_owned() }));
-            }
-        }
-    } else {
-        let week = week_days * HOURS_PER_DAY;
-        let mut h = geo.end - geo.end.rem_euclid(HOURS_PER_DAY);
-        while h > geo.start {
-            if let Some(d) = game_date(h) {
-                out.push((h, day_tick(d, false)));
-            }
-            h -= week;
-        }
-        out.reverse();
-    }
-    out
-}
-
 fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) {
     let st = &cx.styles.heat_lanes;
+    let font = cx.ty(TypeRole::Label);
+    let measure = |s: &str| cx.text.width(s, &font);
+    let clear: Vec<(f32, f32)> = chips.iter().map(|c| (c.x0 - st.date_chip_clear - geo.plot.x0, c.x1 + st.date_chip_clear - geo.plot.x0)).collect();
+    let axis = widget_core::date_axis::Axis { from: geo.start, to: geo.end, width: geo.plot.width(), finest: widget_core::date_axis::Unit::Day, short: geo.short_years, clear: &clear };
     let mut out: Vec<Tick> = Vec::new();
     let mut grid = Vec::new();
-    for (h, label) in tick_hours(geo, cx) {
-        let gx = geo.x(h).round();
-        if gx <= geo.plot.x0 || gx >= geo.plot.x1 {
-            continue;
+    for t in widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis) {
+        let x = geo.x(t.hour).round();
+        if x > geo.plot.x0 && x < geo.plot.x1 {
+            grid.push(x);
         }
-        grid.push(gx);
-        let t = cx.shape(&label, TypeRole::Label, None);
-        let x = (gx - f32::midpoint(t.width, 0.0)).round();
-        let covered = chips.iter().any(|c| x + t.width > c.x0 - st.date_chip_clear && x < c.x1 + st.date_chip_clear);
-        if !covered && x >= geo.plot.x0 && x + t.width <= geo.plot.x1 && out.last().is_none_or(|p| p.x + p.text.width + st.tick_gap <= x) {
-            out.push(Tick { x, text: t });
+        if let Some(label) = t.label {
+            out.push(Tick { x, text: cx.shape(&label, TypeRole::Label, None) });
         }
     }
     (out, grid)
@@ -843,9 +801,9 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let chips: Vec<Rect> = playhead_chip.iter().map(|c| c.rect).chain(hover_chip.iter().map(|c| c.rect)).collect();
     let (ticks, grid) = ticks(&geo, &chips, cx);
     let legend_marks = match geo.legend {
-        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, st.legend_height, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
         Some((r, _)) => {
-            let max_lines = if Size::of(body, cx) == Size::Wide { st.legend_lines.max(1.0) as usize } else { 1 };
+            let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
             legend::place(&legend, r, max_lines, st.legend_step_width, st.legend_ramp_radius, cx)
         }
         None => legend::Placed::default(),

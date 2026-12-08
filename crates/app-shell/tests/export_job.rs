@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
-use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Quality, Target, UHD_LEFT_OUT};
+use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Quality, Target, TOO_LARGE};
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, TimeMode, ViewRef};
 use app_state::map::Place;
 use app_state::session::{Recording, Role};
@@ -514,13 +514,13 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
 }
 
 #[test]
-fn a_4k_request_is_refused_by_name_on_the_command_line() {
-    let refused = app_shell::args::parse_export("export-video", ["--recording", "a.battleplan", "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--out", "a.mp4", "--size", "3840x2160"].map(OsString::from)).unwrap_err();
-    assert_eq!(refused, UHD_LEFT_OUT);
-    let portrait = app_shell::args::parse_export("render", ["--size", "2160x3840"].map(OsString::from)).unwrap_err();
-    assert_eq!(portrait, UHD_LEFT_OUT);
-    let largest = app_shell::args::parse_export("render", ["--recording", "a.battleplan", "--target", "page:alpha", "--hour", "3.5", "--out", "a.png", "--size", "2560x1440"].map(OsString::from)).unwrap();
-    assert_eq!((largest.size, largest.media), ([2560, 1440], app_shell::args::Media::Picture { hour: 3.5 }));
+fn a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken() {
+    let refused = app_shell::args::parse_export("export-video", ["--recording", "a.battleplan", "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--out", "a.mp4", "--size", "4096x2160"].map(OsString::from)).unwrap_err();
+    assert_eq!(refused, TOO_LARGE);
+    let portrait = app_shell::args::parse_export("render", ["--size", "2160x4096"].map(OsString::from)).unwrap_err();
+    assert_eq!(portrait, TOO_LARGE);
+    let largest = app_shell::args::parse_export("render", ["--recording", "a.battleplan", "--target", "page:alpha", "--hour", "3.5", "--out", "a.png", "--size", "3840x2160"].map(OsString::from)).unwrap();
+    assert_eq!((largest.size, largest.media), ([3840, 2160], app_shell::args::Media::Picture { hour: 3.5 }));
 }
 
 #[derive(Default)]

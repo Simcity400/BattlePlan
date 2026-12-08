@@ -58,6 +58,7 @@ pub struct Presentation {
     pub time_static: bool,
     pub table: Option<widget_models::table::Saved>,
     pub exported: Option<widget_core::Exported>,
+    pub expand: Option<widget_core::Expand>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
@@ -65,7 +66,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
     }
 }
 
@@ -269,6 +270,6 @@ pub fn register_host(factory: HostFactory) {
 }
 
 pub fn make_host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    let factory = HOST_FACTORY.get().expect("widget host factory was not registered; call dashboard_host::install()");
+    let factory = HOST_FACTORY.get().expect("widget host factory was not registered; install the widget families at app startup");
     factory(placement, source)
 }

@@ -17,11 +17,12 @@ pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No Campaign Open";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
+pub const UPDATING_RECORDING: &str = "Updating Recording";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES: &str = "Notices";
-pub const NO_LIBRARY: &str = "No recordings folder yet.";
+pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
@@ -33,16 +34,27 @@ pub const CLOSE_DETAILS: &str = "Close Details";
 pub use app_base::ui_types::FailureDetail;
 
 pub const SCANNING: &str = crate::missing::BUSY;
-pub const EMPTY_FOLDER: &str = "No recordings yet.";
-pub const NO_OTHERS: &str = "No other recordings.";
-pub const READ_AGAIN: &str = "Read the Folder Again";
+pub const EMPTY_FOLDER: &str = "No Recordings";
+pub const NO_OTHERS: &str = "No Other Recordings";
+pub const NO_MATCH: &str = "No Matching Recordings";
+pub const READ_AGAIN: &str = "Read The Folder Again";
+pub const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
-pub const NOT_OPENED: &str = "This Campaign Couldn’t Be Opened";
+pub const NOT_OPENED: &str = "Recording Couldn’t Open";
 pub const EMPTY_PAGE: &str = "No Widgets";
-pub const GAME_FOLDER_NOTICE: &str = "No game folder is set, so country flags and map art aren’t drawn.";
-pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set, so mod flags and art aren’t drawn.";
+pub const GAME_FOLDER_UNSET: &str = "Game Folder Not Set";
+pub const USER_FOLDER_UNSET: &str = "Paradox User Folder Not Set";
+pub const GAME_FOLDER_NOTICE: &str = "Country flags and map art aren’t drawn.";
+pub const USER_FOLDER_NOTICE: &str = "Mod flags and art aren’t drawn.";
+pub const SETTINGS_NOT_SAVED: &str = "Settings Not Saved";
+pub const PAGES_NOT_SAVED: &str = "Pages Not Saved";
+pub const NOTES_NOT_SAVED: &str = "Notes Not Saved";
+pub const POPOUT_STOPPED: &str = "Pop-Out Map Stopped";
+pub const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
+pub const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
+pub const FINISHED_WITH_WARNING: &str = "Finished With A Warning";
 pub const RECORDING_DETAILS: &str = "Recording Details";
 pub const GAME_VERSION_UNVERIFIED: &str = "Game Version Unverified";
 pub const RECORDING_DAMAGE: &str = "Recording Damage";
@@ -57,12 +69,16 @@ pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const SHOW_MORE: &str = "Show More";
 
 
-pub fn no_match(query: &str) -> String {
-    format!("No recordings match “{query}”.")
+pub fn unreadable_count(count: usize) -> String {
+    if count == 1 { "1 Recording Unreadable".to_owned() } else { format!("{count} Recordings Unreadable") }
 }
 
-pub fn unreadable(name: &str, why: &str) -> String {
-    format!("{name} couldn’t be read: {why}")
+pub fn failed_open(name: &str) -> String {
+    format!("{name} · Couldn’t Open")
+}
+
+fn details_line(title: &str, technical: &str) -> crate::frame::LibLine {
+    crate::frame::LibLine::Action(chrome_controls::status::DETAILS.to_owned(), crate::frame::Enter::Detail(Box::new(FailureDetail { title: title.to_owned(), detail: technical.to_owned() })))
 }
 
 
@@ -497,12 +513,12 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, editing, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to);
+                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
-                                kit.busy(ui, tile);
+                                kit_ui::loading_state(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), crate::map::LOADING_MAP, shown.map_loading.as_deref());
                             }
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
@@ -538,10 +554,16 @@ impl Chrome {
             {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
+            if let Some(pin) = shown.pin_calendar {
+                let bounds = crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: pin.first, last: pin.last }, &pin.gaps);
+                if let Some(hour) = crate::components::calendar::pin_picker(&ctx, &kit, pin.id.0, pin.anchor, pin.hour, &bounds) {
+                    acts.push(Act::PinDossier { id: pin.id, hour });
+                }
+            }
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
-            let size = view.size() * pixels_per_point * zoom;
+            let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
             crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
@@ -700,22 +722,11 @@ impl Chrome {
             }
             ui.scope_builder(egui::UiBuilder::new().max_rect(central).id_salt("pop-out map"), |ui| egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
                 Some(app_state::map::MapView::Failed { why, .. }) => {
-                    if kit_ui::empty_state(
-                        ui,
-                        &kit,
-                        egui::Id::new("pop-out map failed"),
-                        kit_ui::EmptyState { icon: crate::icons::Icon::Alert, title: crate::map::COULD_NOT_OPEN, detail: why, action: Some((None, TRY_AGAIN)), error: true, dashed: false },
-                    ) {
-                        acts.push(Act::RetryMap);
-                    }
+                    let shown = chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, TRY_AGAIN, why);
+                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, kit_ui::Disclosure::Inline, Act::RetryMap, &mut acts);
                 }
                 Some(app_state::map::MapView::Creating { .. }) | None => {
-                    kit_ui::empty_state(
-                        ui,
-                        &kit,
-                        egui::Id::new("pop-out map creating"),
-                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                    );
+                    opening_plate(ui, &kit, egui::Id::new("pop-out map creating"));
                 }
                 Some(_) => {
                     crate::access::graft(ui, shown.access.as_ref(), &mut acts);
@@ -804,6 +815,12 @@ impl app_base::draw_pass::PreparedPass for Chrome {
 }
 
 impl app_base::chrome_host::ChromeHost for Chrome {
+    fn timeline_span(&self) -> Option<playback_clock::Extent> {
+        let timeline = self.model.as_ref()?.timeline.as_ref()?;
+        let view = self.frame.goal(timeline);
+        Some(playback_clock::Extent { first: view.from.floor() as i32, last: view.to.ceil() as i32 })
+    }
+
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         Chrome::replace_device(self, device, format);
     }
@@ -858,6 +875,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn scroll_by(&mut self, points: f32) {
         Chrome::scroll_by(self, points);
+    }
+
+    fn expansion(&self) -> Option<app_base::ui_types::Expansion> {
+        self.frame.motion.expansion()
     }
 
     fn focus_search(&mut self) {
@@ -1008,7 +1029,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
         let selected = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
         entries.push(picker::country_entry(country, selected));
     }
-    let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| app_state::country::gone(&chosen.tag)).into_iter().collect() } else { Vec::new() };
+    let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| chosen.tag.clone()).into_iter().collect() } else { Vec::new() };
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), "Choose Country")
         .align(kit_ui::PopoverAlign::Start)
         .min_width(kit.c.country_menu_width)
@@ -1025,8 +1046,8 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
                 multi: false,
                 loading: header.pending && header.list.is_empty(),
                 error: header.error.as_deref(),
-                empty_message: "No countries at this date.",
-                no_match: &|query| format!("{query} isn’t in this recording at this date."),
+                empty_message: crate::popovers::NO_COUNTRIES_HERE,
+                no_match: picker::NO_MATCHING_COUNTRIES,
                 gone: &gone_notes,
                 autofocus_search: true,
                 head: Some(COUNTRIES),
@@ -1037,6 +1058,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
         if let Some(action) = picked {
             match action {
                 PickerAction::Retry => acts.push(Act::RetryCountries),
+                PickerAction::Details(detail) => acts.push(Act::ShowDetail(FailureDetail { title: picker::COUNTRIES_UNAVAILABLE.to_owned(), detail })),
                 PickerAction::Unset => acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow))),
                 PickerAction::Choose(tag) => {
                     if let Some(country) = header.list.iter().find(|country| country.tag == tag) {
@@ -1289,12 +1311,14 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let mut lines = Vec::new();
     match app.edits().task() {
         app_state::library::Task::Failed { job, why } => {
-            lines.push(LibLine::Note(format!("{} {why}", job.failed())));
+            lines.push(LibLine::Note(job.failed().to_owned()));
             lines.push(LibLine::Action(TRY_AGAIN.to_owned(), Enter::EditsRetry));
+            lines.push(details_line(job.failed(), why));
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
         app_state::library::Task::Warned { why } => {
-            lines.push(LibLine::Note(why.clone()));
+            lines.push(LibLine::Note(FINISHED_WITH_WARNING.to_owned()));
+            lines.push(details_line(FINISHED_WITH_WARNING, why));
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
         app_state::library::Task::Idle | app_state::library::Task::Running { .. } => {}
@@ -1306,7 +1330,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         let label = match slot.state() {
             Campaign::Opening { .. } => format!("{name} · opening…"),
-            Campaign::Failed { .. } => format!("{name} · couldn’t open"),
+            Campaign::Failed { .. } => failed_open(&name),
             Campaign::Open { recording, .. } => app.notes().value().of(&recording.id).and_then(|notes| notes.name.clone()).unwrap_or_else(|| name.clone()),
             Campaign::Empty => name.clone(),
         };
@@ -1344,7 +1368,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             edit,
         })));
         if let Some(why) = failed {
-            lines.push(LibLine::Note(why));
+            lines.push(details_line(NOT_OPENED, &why));
         }
     }
     let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
@@ -1353,13 +1377,16 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
         Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some((SCANNING.to_owned(), None)), Some(folder)),
         Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
-        Listing::Failed { entries, why, folder } => (entries.as_slice(), Some((why.clone(), Some((TRY_AGAIN, Enter::Retry)))), Some(folder)),
+        Listing::Failed { entries, folder, .. } => (entries.as_slice(), Some((LIBRARY_UNREADABLE.to_owned(), Some((TRY_AGAIN, Enter::Retry)))), Some(folder)),
     };
     let troubled = problem.is_some();
     if let Some((text, action)) = problem {
         lines.push(LibLine::Note(text));
         if let Some((label, enter)) = action {
             lines.push(LibLine::Action(label.to_owned(), enter));
+        }
+        if let Listing::Failed { why, .. } = library.state() {
+            lines.push(details_line(LIBRARY_UNREADABLE, why));
         }
     }
     let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
@@ -1368,16 +1395,19 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         if entries.is_empty() && library.unread().is_empty() {
             lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned()));
         } else if found.searching && found.open.is_empty() && matching.is_empty() {
-            lines.push(LibLine::Note(no_match(search.trim())));
+            lines.push(LibLine::Note(NO_MATCH.to_owned()));
         }
     }
     let unread = library.unread();
-    for entry in unread {
-        let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
-        lines.push(LibLine::Note(unreadable(&name, entry.unread.as_deref().unwrap_or_default())));
-    }
     if !unread.is_empty() {
+        let title = unreadable_count(unread.len());
+        let technical: Vec<String> = unread.iter().map(|entry| {
+            let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
+            format!("{name}: {}", entry.unread.as_deref().unwrap_or_default())
+        }).collect();
+        lines.push(LibLine::Note(title.clone()));
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
+        lines.push(details_line(&title, &technical.join("\n")));
     }
     for (entry, label) in matching {
         let flag = app.edits().flag(&entry.id).and_then(|tag| country_art(shown.header, tag));
@@ -1535,9 +1565,9 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
         actions: page_actions(app),
+        expanded: app.expanded().filter(|_| app.page() == Location::Analytics),
     };
-    frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
-    frame.motion.step(dt);
+    frame.motion.frame(&goals, &kit.tokens.motion, kit.reduced, dt);
     let float = if peek {
         Float::Peek
     } else if narrow {
@@ -1675,18 +1705,13 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
-            let look = crate::menu::Look::Row { checked: current, danger: false };
-            let (response, ()) = m.hit(id.with(("branch", other.id)), look, egui::Sense::click(), style, |m, _| {
+            let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
+            let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
                     m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
                     m.text(&history_span(other), TypeRole::Label, c.quiet_ink);
                 });
                 m.boxed(fixed(track_width, c.history_row_height), |m| history_track(m, other, (first, last)));
-                if current {
-                    m.icon(crate::icons::Icon::Check, c.menu_icon_size, c.row_ink, false);
-                } else {
-                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
-                }
             });
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str());
@@ -1720,7 +1745,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 continue;
             }
             for (k, choice) in join.choices.iter().enumerate() {
-                let response = m.row_choice(id.with(("join", at, k)), join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last));
+                let response = m.choice(id.with(("join", at, k)), &choice_row(choice.extent.first, choice.extent.last), join.parent == choice.segment);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
@@ -1728,7 +1753,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 }
             }
             if join.evidence == Evidence::Chosen {
-                let response = m.row_choice(id.with(("as recorded", at)), false, AS_RECORDED);
+                let response = m.choice(id.with(("as recorded", at)), AS_RECORDED, false);
                 rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
@@ -1937,41 +1962,61 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
 }
 
 pub(crate) struct NoticeLine {
-    pub text: String,
+    pub title: String,
+    pub reason: Option<String>,
+    pub details: Option<String>,
     pub tone: Severity,
     pub action: Option<(&'static str, AppEvent)>,
     pub dismiss: Option<AppEvent>,
 }
 
+impl NoticeLine {
+    fn failed(title: &str, technical: &str, action: Option<(&'static str, AppEvent)>) -> NoticeLine {
+        let shown = chrome_controls::status::failure(title, "", technical);
+        NoticeLine { title: title.to_owned(), reason: shown.reason.map(str::to_owned), details: shown.details.map(str::to_owned), tone: Severity::Error, action, dismiss: None }
+    }
+
+    fn status(&self) -> kit_ui::Status<'_> {
+        let tone = if self.tone == Severity::Error { kit_ui::StatusTone::Error } else { kit_ui::StatusTone::Warning };
+        let shown = kit_ui::Status::new(tone, &self.title).reason(self.reason.as_deref().unwrap_or_default()).details(self.details.as_deref().unwrap_or_default());
+        match &self.action {
+            Some((label, _)) => shown.action(label),
+            None => shown,
+        }
+    }
+}
+
 pub(crate) fn notice_lines(app: &App) -> Vec<NoticeLine> {
-    let line = |text: String, tone: Severity, action: Option<(&'static str, AppEvent)>| NoticeLine { text, tone, action, dismiss: None };
     let mut lines = Vec::new();
     let folders = app.folders();
     let settings = || Some((OPEN_FOLDER_SETTINGS, AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+    let unset = |title: &str, reason: &str| NoticeLine { title: title.to_owned(), reason: Some(reason.to_owned()), details: None, tone: Severity::Warning, action: settings(), dismiss: None };
     if folders.game.is_none() {
-        lines.push(line(GAME_FOLDER_NOTICE.to_owned(), Severity::Warning, settings()));
+        lines.push(unset(GAME_FOLDER_UNSET, GAME_FOLDER_NOTICE));
     }
     if folders.user.is_none() {
-        lines.push(line(USER_FOLDER_NOTICE.to_owned(), Severity::Warning, settings()));
+        lines.push(unset(USER_FOLDER_UNSET, USER_FOLDER_NOTICE));
     }
     for notice in app.notices().shown() {
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())));
-        lines.push(NoticeLine { text: notice.text.clone(), tone: Severity::Warning, action: None, dismiss });
+        let shown = NoticeLine::failed(app_base::notices::title(&notice.about), &notice.text, None);
+        lines.push(NoticeLine { tone: Severity::Warning, dismiss, ..shown });
     }
+    let retry_popout = || Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)));
     if let app_state::map::Window::Failed { why } = app.popout().state() {
-        lines.push(line(format!("{}: {why}", crate::map::POPOUT_STOPPED), Severity::Error, Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)))));
+        lines.push(NoticeLine::failed(POPOUT_STOPPED, why, retry_popout()));
     }
     if let Some(why) = app.popout().refused() {
-        lines.push(line(format!("{}: {why}", crate::map::NOT_MOVED), Severity::Error, Some((TRY_AGAIN, AppEvent::PopOut(app_state::map::PopOutEvent::Retry)))));
+        lines.push(NoticeLine::failed(POPOUT_NOT_MOVED, why, retry_popout()));
     }
     if let Some(why) = failed_write(app.settings().state()) {
-        lines.push(line(format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry)))));
+        lines.push(NoticeLine::failed(SETTINGS_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry)))));
     }
     if let Some(why) = failed_write(app.layouts().state()) {
-        lines.push(line(format!("Couldn’t save your pages and layouts: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry)))));
+        lines.push(NoticeLine::failed(PAGES_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry)))));
     }
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
-        lines.push(line(format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, AppEvent::NotesWrite(app_state::document::SaveEvent::Retry)))));
+        lines.push(NoticeLine::failed(NOTES_NOT_SAVED, why, Some((TRY_AGAIN, AppEvent::NotesWrite(app_state::document::SaveEvent::Retry)))));
     }
     lines.sort_by_key(|line| line.tone != Severity::Error);
     lines
@@ -1993,15 +2038,16 @@ pub(crate) fn notices_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             if at > 0 {
                 m.rule();
             }
-            let pressed = m.notice_row(id.with(("notice", at)), line.tone, &line.text, line.action.as_ref().map(|(label, _)| *label), line.dismiss.is_some());
-            let event = match pressed {
-                Some(crate::menu::build::NoticePress::Action) => line.action.map(|(_, event)| event),
-                Some(crate::menu::build::NoticePress::Dismiss) => line.dismiss,
+            let shown = line.status();
+            let act = match m.status_row(id.with(("notice", at)), &shown, line.dismiss.is_some()) {
+                Some(crate::menu::build::StatusPress::Press(press)) => kit_ui::status_act(Some(press), &shown, || line.action.clone().map(|(_, event)| Act::app(event))),
+                Some(crate::menu::build::StatusPress::Dismiss) => line.dismiss.clone().map(Act::app),
                 None => None,
             };
-            if let Some(event) = event {
-                acts.push(Act::app(event));
-                if last {
+            if let Some(act) = act {
+                let closes = matches!(act, Act::App(_)) && last;
+                acts.push(act);
+                if closes {
                     m.scope.close();
                 }
             }
@@ -2019,7 +2065,7 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
@@ -2027,6 +2073,8 @@ fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) 
         held
     });
     let area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
+    let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {
         Some(offset) => area.vertical_scroll_offset(offset),
         None => area,
@@ -2084,8 +2132,27 @@ pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, a
     }
 }
 
-fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str) {
-    ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
+fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str, acts: &mut Vec<Act>) {
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, MAP_NOT_FOLLOWING).details(refused);
+    let press = kit_ui::status(ui, kit, egui::Id::new("map not following"), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
+    acts.extend(kit_ui::status_act(press, &shown, || None));
+}
+
+fn opening_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id) {
+    kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, kit_ui::Disclosure::Host);
+}
+
+fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Status<'_>, disclosure: kit_ui::Disclosure, recover: Act, acts: &mut Vec<Act>) {
+    let press = kit_ui::status(ui, kit, id, shown, kit_ui::StatusLayout::Plate, disclosure);
+    acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
+}
+
+pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
+    if app.folders().game.is_none() {
+        (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, OPEN_FOLDER_SETTINGS, why), Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))
+    } else {
+        (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, TRY_AGAIN, why), Act::RetryMap)
+    }
 }
 
 fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
@@ -2097,23 +2164,9 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Campaign::Failed { why, .. } => Some(why.as_str()),
         _ => None,
     });
-    if let (Some(why), Location::Map | Location::Analytics) = (failed, app.page()) {
-        if kit_ui::empty_state(
-            ui,
-            kit,
-            egui::Id::new("empty campaign failed"),
-            kit_ui::EmptyState {
-                icon: crate::icons::Icon::Alert,
-                title: NOT_OPENED,
-                detail: why,
-                action: shown_role.map(|_| (None, TRY_AGAIN)),
-                error: true,
-                dashed: false,
-            },
-        ) && let Some(role) = shown_role
-        {
-            acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
-        }
+    if let (Some(why), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
+        let shown = chrome_controls::status::failure(NOT_OPENED, TRY_AGAIN, why);
+        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &shown, kit_ui::Disclosure::Host, Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)), acts);
         return;
     }
     let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
@@ -2125,54 +2178,52 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         }
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
-                if kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map failed"),
-                    kit_ui::EmptyState {
-                        icon: crate::icons::Icon::Alert,
-                        title: crate::map::COULD_NOT_OPEN,
-                        detail: why,
-                        action: Some((None, TRY_AGAIN)),
-                        error: true,
-                        dashed: false,
-                    },
-                ) {
-                    acts.push(Act::RetryMap);
-                }
+                let (shown, recover) = map_failure(app, why);
+                failure_plate(ui, kit, egui::Id::new("empty map failed"), &shown, kit_ui::Disclosure::Host, recover, acts);
             }
             _ if opening => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map opening"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                if let Some(updating) = shown.updating {
+                    kit_ui::loading_state_with(
+                        ui.ctx(),
+                        kit,
+                        egui::Id::new("updating recording"),
+                        ui.max_rect(),
+                        UPDATING_RECORDING,
+                        true,
+                        Some(&updating.quantity),
+                        updating.hover.as_deref(),
+                    );
+                } else {
+                    opening_plate(ui, kit, egui::Id::new("empty map opening"));
+                }
             }
             Some(app_state::map::MapView::Creating { .. }) => {
-                kit_ui::empty_state(
-                    ui,
-                    kit,
-                    egui::Id::new("empty map creating"),
-                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: "", action: None, error: false, dashed: false },
-                );
+                opening_plate(ui, kit, egui::Id::new("empty map creating"));
             }
             _ if !open => no_campaign(ui, kit, app, "map", acts),
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
-                    map_refused_note(ui, kit, refused);
+                    map_refused_note(ui, kit, refused, acts);
                 }
                 kit_ui::loading_state(ui.ctx(), kit, egui::Id::new("map loading"), ui.max_rect(), crate::map::LOADING_MAP, shown.map_loading.as_deref());
             }
         },
         Location::Analytics if opening => {
-            kit_ui::empty_state(
-                ui,
-                kit,
-                egui::Id::new("empty analytics opening"),
-                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
-            );
+            if let Some(updating) = shown.updating {
+                kit_ui::loading_state_with(
+                    ui.ctx(),
+                    kit,
+                    egui::Id::new("updating recording"),
+                    ui.max_rect(),
+                    UPDATING_RECORDING,
+                    true,
+                    Some(&updating.quantity),
+                    updating.hover.as_deref(),
+                );
+            } else {
+                opening_plate(ui, kit, egui::Id::new("empty analytics opening"));
+            }
         }
         Location::Analytics if !open => no_campaign(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
@@ -2241,6 +2292,8 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
+            pin_calendar: None,
+            updating: None,
             map_tile: None,
             grid_height: 0.0,
             semantics: &[],
@@ -2450,7 +2503,7 @@ mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None, false).1);
                 }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));
@@ -2513,7 +2566,7 @@ mod tests {
 
         drive.search.push_str("zz");
         let none = drive.settle(&shown);
-        assert!(has(&none, &no_match("zz")), "nothing found says so: {none:?}");
+        assert!(has(&none, NO_MATCH), "nothing found says so: {none:?}");
         drive.run(&shown, vec![key(egui::Key::Escape)]);
         assert!(drive.search.is_empty(), "Escape clears a filled search");
 
@@ -2535,7 +2588,7 @@ mod tests {
         assert_eq!(drive.click(&shown, plus), [Act::PickRecording]);
         assert!(app.folders().game.is_none() && app.campaigns().shown().is_none(), "the test starts with no game folder and no campaign");
         let lines = notice_lines(&app);
-        let folder = lines.iter().find(|line| line.text == GAME_FOLDER_NOTICE).expect("the missing game folder is a notice with no campaign open");
+        let folder = lines.iter().find(|line| line.title == GAME_FOLDER_UNSET).expect("the missing game folder is a notice with no campaign open");
         assert_eq!(folder.action.as_ref().map(|(label, _)| *label), Some(OPEN_FOLDER_SETTINGS));
         let library = library_lines(&drive.ctx, &shown, "");
         assert!(!library.iter().any(|line| matches!(line, crate::frame::LibLine::Action(_, crate::frame::Enter::Setup))), "the sidebar no longer repeats the notice: {library:?}");
@@ -2552,8 +2605,9 @@ mod tests {
         let mut app = listed_app(&[], &["alpha"]);
         assert!(app.step(AppEvent::Notice(app_state::notice::NoticeEvent::Post { about: app_state::notice::About::Fact("recorder".into()), text: "The recorder stopped.".into(), dismissal: app_state::notice::Dismissal::ByUser })).applied());
         let lines = notice_lines(&app);
-        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(texts, [GAME_FOLDER_NOTICE, USER_FOLDER_NOTICE, "The recorder stopped."], "one row per notice");
+        let texts: Vec<&str> = lines.iter().map(|line| line.title.as_str()).collect();
+        assert_eq!(texts, [GAME_FOLDER_UNSET, USER_FOLDER_UNSET, app_base::notices::NOTICE], "one row per notice, each named by what it's about");
+        assert_eq!((lines[0].reason.as_deref(), lines[2].reason.as_deref()), (Some(GAME_FOLDER_NOTICE), Some("The recorder stopped.")), "a plain cause is the reason, on hover");
         assert!(lines[2].dismiss.is_some() && lines[2].action.is_none(), "a dismissible notice has its cross and no button");
         shown_for!(&app, shown);
         let mut drive = Drive::new((1200.0, 900.0));
@@ -2564,6 +2618,33 @@ mod tests {
             assert!(has(&open, text), "{text} is a row of the popover");
         }
         assert!(has(&open, DISMISS), "the dismissible row offers Dismiss");
+    }
+
+    #[test]
+    fn a_save_that_fails_names_what_was_not_saved_and_keeps_the_path_and_os_reason_behind_details() {
+        let mut app = listed_app(&[], &["alpha"]);
+        let Act::App(event) = sidebar_shown(&app, false) else { panic!("a settings change is an app event") };
+        let token = app.step(*event).effects().iter().find_map(|effect| match effect {
+            app_state::app::AppEffect::Settings(app_state::document::SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        });
+        let why = "Couldn’t write D:\\BattlePlan\\settings.json: Access is denied. (os error 5)";
+        app.step(AppEvent::SettingsWrite(app_state::document::SaveEvent::NotWritten(token.expect("the change is written"), why.into())));
+        let lines = notice_lines(&app);
+        let failed = lines.iter().find(|line| line.title == SETTINGS_NOT_SAVED).expect("the failed save is named by what wasn't saved");
+        assert_eq!(failed.details.as_deref(), Some(why), "the path and OS message are kept for Details");
+        assert_eq!(failed.action.as_ref().map(|(label, _)| *label), Some(TRY_AGAIN));
+        assert!(lines.iter().all(|line| !line.title.contains("os error") && !line.title.contains(":\\")), "no title carries a path or an OS message");
+        shown_for!(&app, shown);
+        let mut drive = Drive::new((1200.0, 900.0));
+        let icon = centre_of(&drive.settle(&shown), NOTICES).expect("the notice icon");
+        drive.click(&shown, icon);
+        let open = drive.settle(&shown);
+        assert!(has(&open, SETTINGS_NOT_SAVED), "the row is named Settings Not Saved");
+        assert!(!has(&open, why), "the technical text stays behind Details");
+        let details = centre_of(&open, chrome_controls::status::DETAILS).expect("the row offers Details");
+        let acts = drive.click(&shown, details);
+        assert!(acts.contains(&Act::ShowDetail(FailureDetail { title: SETTINGS_NOT_SAVED.into(), detail: why.into() })), "Details opens the copyable failure details: {acts:?}");
     }
 
     #[test]
@@ -2721,7 +2802,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             }
             m.said(crate::map::POPOUT_TITLE, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Label);
             m.filler();
-            let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.ghost(egui::Id::new(("pop-out bar", key)), icon, label, false, c.button_small_height, c.menu_icon_size).clicked();
+            let button = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str| m.icon_button(egui::Id::new(("pop-out bar", key)), icon, label, false, chrome_controls::Availability::Open).clicked();
             if button(m, "monitor", crate::icons::Icon::Monitor, crate::map::NEXT_MONITOR) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::NextMonitor)));
             }
@@ -2739,7 +2820,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
             if button(m, "maximise", icon, label) {
                 acts.push(Act::Window(ask));
             }
-            if m.ghost(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, c.button_small_height, c.menu_icon_size).clicked() {
+            if m.icon_button(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, chrome_controls::Availability::Open).clicked() {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
         });

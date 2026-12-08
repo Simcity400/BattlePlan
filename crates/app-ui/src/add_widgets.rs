@@ -11,15 +11,17 @@ use scene_style::{ColourRole, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{Kind as ButtonKind, Kit, Size as ButtonSize};
+use crate::components::{Availability, Kind as ButtonKind, Kit, Size as ButtonSize};
+use chrome_controls::metrics::IconButton;
 use crate::icons::Icon;
-use crate::menu::build::{centred, column, fixed, grow, pad, row, sq};
+use crate::menu::build::{RowState, Segments, centred, column, fixed, grow, pad, row, sq};
 use crate::menu::{Kind, Lines, Look, Menu};
 
 pub const TITLE: &str = "Add Widgets";
 pub const SEARCH: &str = "Search";
 pub const ALL_WIDGETS: &str = "All Widgets";
 pub const ON_THIS_PAGE: &str = "On This Page";
+pub const UNAVAILABLE: &str = "Unavailable";
 pub const NOT_IN_RECORDING: &str = "Not In This Recording";
 pub const ADDED: &str = "Added";
 pub const BACK: &str = "Back";
@@ -31,6 +33,8 @@ pub const NOTHING_FOUND: &str = "No Widgets Match";
 pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
 pub const LIST: &str = "List";
+pub const LAYOUT: &str = "Layout";
+pub const COLUMNS: &str = "Columns";
 pub const GALLERY: &str = "Gallery";
 const ONE: &str = "1";
 const TWO: &str = "2";
@@ -492,17 +496,17 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                         let held = column_faces(look.columns, fitting(shape.main, &m.kit));
                         let faces: Vec<Face<'_>> = held.iter().map(|face| Face { icon: None, text: face.text, name: face.name, fits: face.fits }).collect();
                         let shown = held.iter().position(|face| face.shown).unwrap_or(0);
-                        if let Some(choice) = switch(m, id.with("columns"), &faces, shown).and_then(|at| held[at].choice) {
+                        if let Some(choice) = switch(m, id.with("columns"), COLUMNS, &faces, shown).and_then(|at| held[at].choice) {
                             chosen_look.columns = choice;
                         }
                     }
                     let faces = [Face { icon: Some(Icon::List), text: "", name: LIST, fits: true }, Face { icon: Some(Icon::Grid), text: "", name: GALLERY, fits: true }];
-                    let picked = switch(m, id.with("look"), &faces, usize::from(gallery));
+                    let picked = switch(m, id.with("look"), LAYOUT, &faces, usize::from(gallery));
                     if let Some(at) = picked {
                         chosen_look.look = if at == 0 { CatalogueLook::List } else { CatalogueLook::Gallery };
                     }
                 });
-                if m.ghost(id.with("close"), Icon::Close, crate::arrange::CLOSE_PICKER, false, c.catalogue_close_size, c.catalogue_close_glyph_size).clicked() {
+                if m.icon_button_sized(id.with("close"), Icon::Close, crate::arrange::CLOSE_PICKER, IconButton { hit: c.catalogue_close_size, glyph: c.catalogue_close_glyph_size }, false, Availability::Open).clicked() {
                     close = true;
                 }
             });
@@ -686,36 +690,14 @@ struct Face<'a> {
     fits: bool,
 }
 
-fn switch(m: &mut Menu<'_>, id: Id, faces: &[Face<'_>], selected: usize) -> Option<usize> {
-    let c = m.kit.c;
-    let chip = m.kit.tokens.radius.get(c.chip_radius);
-    let mut chosen = None;
-    let track = m.add(Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) }, Kind::Fill { role: c.tab_track_band, radius: chip, opacity: 1.0 });
-    m.inside(track, |m| {
-        for (at, face) in faces.iter().enumerate() {
-            let on = at == selected;
-            let style = Style { size: Size { width: length(c.catalogue_switch_width), height: length(c.catalogue_switch_height) }, ..centred(row(0.0)) };
-            let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
-                let ink = if on { c.tab_selected_ink } else { c.tab_ink };
-                match face.icon {
-                    Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !face.fits),
-                    None => {
-                        m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: face.text.to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !face.fits });
-                    }
-                }
-            });
-            response.widget_info(|| {
-                let mut info = WidgetInfo::labeled(WidgetType::Button, face.fits, face.name);
-                info.selected = on.then_some(true);
-                info
-            });
-            let tip = if face.fits { face.name.to_owned() } else { format!("{} · {NEEDS_WIDER}", face.name) };
-            if crate::components::on_hover_tooltip(response, &m.kit, &tip, false).clicked() && face.fits && !on {
-                chosen = Some(at);
-            }
-        }
-    });
-    chosen
+fn switch(m: &mut Menu<'_>, id: Id, name: &str, faces: &[Face<'_>], selected: usize) -> Option<usize> {
+    let labels: Vec<&str> = faces.iter().map(|face| if face.icon.is_some() { face.name } else { face.text }).collect();
+    let icons: Vec<Icon> = faces.iter().filter_map(|face| face.icon).collect();
+    let tips: Vec<String> = faces.iter().map(|face| if face.fits { face.name.to_owned() } else { format!("{} · {NEEDS_WIDER}", face.name) }).collect();
+    let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+    let held: Vec<usize> = faces.iter().enumerate().filter(|(_, face)| !face.fits).map(|(at, _)| at).collect();
+    let icons = if icons.len() == faces.len() { icons.as_slice() } else { &[] };
+    m.segments(id, &Segments::new(name, &labels, Some(selected)).tips(&tips).held(&held).icons(icons))
 }
 
 #[expect(clippy::too_many_arguments, reason = "a gallery tile draws its kind, the query and what it matched, its page count and its preview slot")]
@@ -773,8 +755,8 @@ fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool) -> Option<Stri
 fn rail_row(m: &mut Menu<'_>, id: Id, icon: Icon, label: &str, count: usize, active: bool, faded: bool) -> egui::Response {
     let c = m.kit.c;
     let style = Style { size: Size { width: auto(), height: length(c.catalogue_rail_row_height) }, padding: pad(c.catalogue_rail_pad_x, 0.0), ..row(c.catalogue_rail_gap) };
-    let sense = if faded { Sense::hover() } else { Sense::click() };
-    let (response, ()) = m.hit(id, Look::Row { checked: active, danger: false }, sense, style, |m, _| {
+    let state = RowState { selected: active, availability: Availability::held_if(faded, ""), ..RowState::default() };
+    let (response, ()) = m.menu_row(id, &state, style, |m, _| {
         m.icon(icon, c.catalogue_rail_icon_size, c.overlay_quiet_ink, faded);
         let (role, ink) = if active { (TypeRole::BodyStrong, c.overlay_ink) } else { (TypeRole::Body, c.overlay_quiet_ink) };
         m.label(label, role, ink, faded);
@@ -864,7 +846,7 @@ fn card_row(m: &mut Menu<'_>, id: Id, card: &Card<'_>, query: &str, found: Optio
         let size = c.catalogue_quick_add_size;
         if available && (response.contains_pointer() || selected || ticked) {
             let label = format!("Add {}", card.title);
-            let quick = m.ghost(id.with("quick add"), if ticked { Icon::Check } else { Icon::Plus }, &label, false, size, c.catalogue_quick_add_glyph_size);
+            let quick = m.icon_button_sized(id.with("quick add"), if ticked { Icon::Check } else { Icon::Plus }, &label, IconButton { hit: size, glyph: c.catalogue_quick_add_glyph_size }, false, Availability::Open);
             added = quick.clicked();
         } else {
             m.add(fixed(size, size), Kind::Box);
@@ -928,7 +910,7 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
         m.note(&still.caption());
     }
     m.row(c.catalogue_title_gap, |m| {
-        if held.back && m.ghost(id.with("back"), Icon::ChevronLeft, BACK, false, c.button_small_height, c.popover_small_icon_size).clicked() {
+        if held.back && m.icon_button(id.with("back"), Icon::ChevronLeft, BACK, false, Availability::Open).clicked() {
             did.back = true;
         }
         m.text(card.title, c.heading_font, c.overlay_ink);
@@ -939,7 +921,7 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
             m.group(VIEW);
             let labels: Vec<&str> = card.views.iter().map(|entry| view_label(entry)).collect();
             let current = card.views.iter().position(|entry| entry.view == view.view);
-            if let Some(index) = m.segments(id.with(("view", card.kind)), &labels, &[], current, true)
+            if let Some(index) = m.segments(id.with(("view", card.kind)), &Segments::new(VIEW, &labels, current).full())
                 && Some(index) != current
             {
                 did.events.push(PagesEvent::Pick(card.views[index].view.clone()));
@@ -953,9 +935,9 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
             for preset in ready {
                 let usable = !unavailable.contains_key(&preset.view);
                 let style = Style { size: Size { width: auto(), height: length(c.catalogue_ready_height) }, padding: pad(c.catalogue_ready_pad_x, 0.0), ..row(c.menu_row_gap) };
-                let sense = if usable { Sense::click() } else { Sense::hover() };
                 let ticked = held.readied == Some(&preset.id);
-                let (response, ()) = m.hit(id.with(("ready", preset.id.0.as_str())), Look::Row { checked: false, danger: false }, sense, style, |m, _| {
+                let state = RowState { availability: Availability::held_if(!usable, ""), ..RowState::default() };
+                let (response, ()) = m.menu_row(id.with(("ready", preset.id.0.as_str())), &state, style, |m, _| {
                     m.label(&preset.title, TypeRole::Body, c.overlay_ink, !usable);
                     m.icon(if ticked { Icon::Check } else { Icon::Plus }, c.catalogue_ready_glyph_size, c.overlay_quiet_ink, !usable);
                 });
@@ -971,7 +953,12 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
     m.filler();
     m.row(c.menu_row_gap, |m| {
         match (why, held.placed) {
-            (Some(why), _) => m.label(why, TypeRole::Label, c.warning_ink, false),
+            (Some(why), _) => {
+                let (held, ()) = m.hit(egui::Id::new(("widget unavailable", why)), Look::Bare, egui::Sense::hover() | egui::Sense::focusable_noninteractive(), grow(row(0.0)), |m, _| m.label(UNAVAILABLE, TypeRole::Label, c.warning_ink, false));
+                held.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, UNAVAILABLE));
+                m.ctx().accesskit_node_builder(held.id, |node| node.set_description(why.as_str()));
+                crate::components::reason_tip(held, &m.kit, why);
+            }
             (None, 0) => m.label("", TypeRole::Label, c.overlay_quiet_ink, false),
             (None, 1) => m.label(ON_THIS_PAGE, TypeRole::Label, c.overlay_quiet_ink, false),
             (None, n) => m.label(&format!("{ON_THIS_PAGE} ×{n}"), TypeRole::Label, c.overlay_quiet_ink, false),

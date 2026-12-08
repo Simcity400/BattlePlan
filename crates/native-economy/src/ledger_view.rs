@@ -14,7 +14,7 @@ use crate::market::FIXED5;
 
 const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 
-pub const EMPTY: &str = "No market contracts match these settings.";
+pub const EMPTY: &str = "No Matching Market Contracts";
 const NOT_A_FIGURE: &str = "The ledger holds no figure here";
 
 fn filter(options: &Options) -> Option<Filter> {

@@ -1,4 +1,5 @@
 use app_base::access;
+use app_details::details::controls::{self, Icon, Pointer};
 use app_details::details::battle::{
     ATTACKER_WON, BATTLE_TIME, BATTLE_WINDOW, CLOSE, DEFENDER_WON, DETAILS_TAB, HIDE_PANEL, Hit, Laid, Local, Look, MAP_TAB, PAUSE, PLAY, SHOW_PANEL, Side, hour_text, key,
 };
@@ -9,7 +10,6 @@ use game_model::land_battle::ResultAt;
 use game_model::naval_battle::NavalResultAt;
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ColourRole, Tokens, TypeRole};
-use widget_core::icons::{self, Icon};
 
 struct Chip {
     label: &'static str,
@@ -60,15 +60,17 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let mut nodes: Vec<access::Node> = Vec::new();
     let mut wants = Vec::new();
     let Some(arranged) = held.arranged else {
-        return (b.finish(), Laid { hits, nodes, pane: None, track: Rect::new(0.0, 0.0, 0.0, 0.0), content_height: 0.0, max_scroll: 0.0, wants });
+        return (b.finish(), Laid { hits, nodes, pane: None, controls: Vec::new(), folds: Vec::new(), track: Rect::new(0.0, 0.0, 0.0, 0.0), content_height: 0.0, max_scroll: 0.0, wants });
     };
     let full = arranged.form == Form::Narrow;
     let radius = if full { 0.0 } else { tokens.radius.get(c.overlay_radius) };
     plate(&mut b, Key::of("battle plate"), Rect::new(0.0, 0.0, w, h), tokens, radius, !full);
     let shape = |s: &str, role: TypeRole, room: Option<f32>| text.shape(s, &tokens.type_scale.get(role), room);
+    let kit = controls::Look { tokens, styles: &styles, text };
+    let mut states: Vec<access::Control> = Vec::new();
     let focus_ring = |b: &mut SceneBuilder, hit: Hit, rect: Rect| {
-        if held.focus == Some(hit) {
-            b.rect(Key::of(("battle focus", key(hit).0)), rect, &RectStyle::fill(Color::TRANSPARENT).radius(tokens.radius.get(c.control_radius)).stroke(c.focus_stroke, ink(c.focus_line)));
+        if held.ring(hit) {
+            controls::ring(b, &kit, key(hit), rect);
         }
     };
     let hovered = |rect: Rect| held.pane_pointer.is_some_and(|[x, y]| x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1);
@@ -83,26 +85,17 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let cy = (header.height() - control) / 2.0;
     let mut right = w - f.header_pad_right;
     let close = Rect::new(right - control, cy, right, cy + control);
-    let button = |b: &mut SceneBuilder, hit: Hit, rect: Rect, icon: Icon, on: bool| {
-        let band = if on { Some(c.button_press_band) } else if hovered(rect) { Some(c.button_hover_band) } else { None };
-        if let Some(band) = band {
-            b.rect(key(hit).child("band"), rect, &RectStyle::fill(ink(band)).radius(tokens.radius.get(c.control_radius)));
-        }
-        let glyph = f.icon_size;
-        let inner = Rect::new(rect.x0 + (rect.width() - glyph) / 2.0, rect.y0 + (rect.height() - glyph) / 2.0, rect.x0 + (rect.width() + glyph) / 2.0, rect.y0 + (rect.height() + glyph) / 2.0);
-        icons::paint(b, key(hit), inner, icon, ink(ColourRole::TextSecondary));
+    let button = |b: &mut SceneBuilder, hit: Hit, rect: Rect, icon: Icon, name: &str, on: bool| {
+        controls::icon_button_at(b, &kit, &controls::IconButton { key: key(hit), rect, icon, name, enabled: true, focused: held.ring(hit) }, Pointer { hovered: hovered(rect), pressed: on })
     };
-    button(&mut b, Hit::Close, close, Icon::Close, false);
-    focus_ring(&mut b, Hit::Close, close);
+    nodes.push(button(&mut b, Hit::Close, close, Icon::Close, CLOSE, false));
     hits.push((close, Hit::Close));
-    nodes.push(access::Node { key: key(Hit::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: CLOSE.to_owned(), value: None, bounds: close });
     right = close.x0 - f.control_gap;
     let panel = Rect::new(right - control, cy, right, cy + control);
-    button(&mut b, Hit::Panel, panel, Icon::Sidebar, !held.collapsed);
-    focus_ring(&mut b, Hit::Panel, panel);
-    hits.push((panel, Hit::Panel));
     let panel_name = if held.collapsed { SHOW_PANEL } else { HIDE_PANEL };
-    nodes.push(access::Node { key: key(Hit::Panel), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: panel_name.to_owned(), value: None, bounds: panel });
+    nodes.push(button(&mut b, Hit::Panel, panel, Icon::Sidebar, panel_name, !held.collapsed));
+    states.push(access::Control::pressed(key(Hit::Panel), !held.collapsed));
+    hits.push((panel, Hit::Panel));
     right = panel.x0 - f.control_gap;
     let map_held = look.map_note;
     let side = if map_held.is_some() { Side::Details } else { held.side };
@@ -112,22 +105,14 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         let widths: Vec<f32> = labels.iter().map(|(_, label)| shape(label, c.tab_font, None).width + c.tab_pad_x * 2.0).collect();
         let total = widths.iter().sum::<f32>() + c.tab_gap + c.tab_track_pad * 2.0;
         let track = Rect::new(right - total, cy, right, cy + control);
-        let chip = tokens.radius.get(c.chip_radius);
-        b.rect(Key::of("battle side track"), track, &RectStyle::fill(ink(c.tab_track_band)).radius(chip));
+        controls::track(&mut b, &kit, Key::of("battle side track"), track);
         let mut x = track.x0 + c.tab_track_pad;
         for ((which, label), width) in labels.into_iter().zip(widths) {
             let rect = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg_h);
             let on = side == which;
             let held_back = which == Side::Map && map_held.is_some();
-            if on {
-                b.rect(Key::of(("battle side band", which as u8)), rect, &RectStyle::fill(ink(c.tab_selected_band)).radius(chip));
-            } else if hovered(rect) && !held_back {
-                b.rect(Key::of(("battle side band", which as u8)), rect, &RectStyle::fill(ink(c.row_hover_band)).radius(chip));
-            }
-            let shaped = shape(label, c.tab_font, None);
-            let colour = if on { ink(c.tab_selected_ink) } else if held_back { ink(c.tab_ink).with_alpha(c.disabled_opacity) } else { ink(c.tab_ink) };
-            b.text(key(Hit::Side(which)), Point::new(rect.x0 + (rect.width() - shaped.width) / 2.0, widget_data::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, colour);
-            focus_ring(&mut b, Hit::Side(which), rect);
+            let (_, state) = controls::segment(&mut b, &kit, &controls::Segment { key: key(Hit::Side(which)), rect, label, name: label, selected: on, enabled: !held_back, hovered: hovered(rect), focused: held.ring(Hit::Side(which)) });
+            states.push(state);
             if !held_back {
                 hits.push((rect, Hit::Side(which)));
             }
@@ -168,7 +153,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let mut x = f.header_pad_left;
     let glyph = f.icon_size;
     let icon = if held.kind == BattleKind::Land { Icon::Swords } else { Icon::Anchor };
-    icons::paint(&mut b, Key::of("battle header icon"), Rect::new(x, (header.height() - glyph) / 2.0, x + glyph, (header.height() + glyph) / 2.0), icon, ink(ColourRole::TextSecondary));
+    controls::glyph(&mut b, &kit, Key::of("battle header icon"), Rect::new(x, (header.height() - glyph) / 2.0, x + glyph, (header.height() + glyph) / 2.0), icon, ColourRole::TextSecondary);
     x += glyph + f.title_gap;
     let (title, summary) = match held.kind {
         BattleKind::Land => {
@@ -213,6 +198,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     // The pane: Details or the campaign map.
     let mut content_height = 0.0;
     let mut max_scroll = 0.0;
+    let mut folds = Vec::new();
     let pane = arranged.pane;
     if let Some(pane) = pane {
         b.rect(Key::of("battle pane ground"), pane, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)));
@@ -234,6 +220,8 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
             max_scroll = (out.content_height - pane.height()).max(0.0);
             hits.extend(out.hits);
             nodes.extend(out.nodes);
+            states.extend(out.controls);
+            folds = out.folds;
             wants.extend(out.wants);
         } else {
             hits.push((pane, Hit::Body));
@@ -248,10 +236,8 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let play = Rect::new(f.header_pad_left, transport.y0 + (transport.height() - play_w) / 2.0, f.header_pad_left + play_w, transport.y0 + (transport.height() + play_w) / 2.0);
     let playing = held.clock.as_ref().is_some_and(Local::playing);
     let playable = held.clock.as_ref().is_some_and(|clock| clock.span().last > clock.span().first);
-    b.rect(Key::of("battle play band"), play, &RectStyle::fill(ink(if playable { c.primary_band } else { c.button_band })).radius(play_w / 2.0));
-    let glyph_r = Rect::new(play.x0 + play_w * 0.3, play.y0 + play_w * 0.3, play.x1 - play_w * 0.3, play.y1 - play_w * 0.3);
-    icons::paint(&mut b, key(Hit::Play), glyph_r, if playing { Icon::Pause } else { Icon::Play }, ink(if playable { c.primary_ink } else { ColourRole::TextTertiary }));
-    focus_ring(&mut b, Hit::Play, play);
+    controls::play_face(&mut b, &kit, key(Hit::Play), play, playable, Pointer { hovered: hovered(play), pressed: false }, held.ring(Hit::Play));
+    controls::glyph(&mut b, &kit, key(Hit::Play), play, if playing { Icon::Pause } else { Icon::Play }, if playable { c.primary_ink } else { ColourRole::TextTertiary });
     hits.push((play, Hit::Play));
     nodes.push(access::Node { key: key(Hit::Play), parent: None, role: egui::accesskit::Role::Button, actionable: playable, name: if playing { PAUSE } else { PLAY }.to_owned(), value: None, bounds: play });
     let mut track = Rect::new(play.x1 + f.title_gap * 1.5, transport.y0, w - f.header_pad_left, transport.y1);
@@ -298,7 +284,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
         b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_data::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     let track = Rect::new(track.x0, transport.y0, track.x1, transport.y1);
-    (b.finish(), Laid { hits, nodes, pane, track, content_height, max_scroll, wants })
+    (b.finish(), Laid { hits, nodes, pane, controls: states, folds, track, content_height, max_scroll, wants })
 }
 
 fn tooltip(b: &mut SceneBuilder, key: Key, label: &str, anchor: Rect, (width, game): (f32, Rect), tokens: &Tokens, text: &dyn TextMeasure) {

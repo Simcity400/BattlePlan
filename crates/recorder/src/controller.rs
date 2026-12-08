@@ -19,7 +19,6 @@ pub struct Recording<'a> {
     pub output: &'a Path,
     pub target: &'a Path,
     pub user: &'a Path,
-    pub capture_mode: CaptureMode,
     pub admit: &'a dyn Fn(&str, bool) -> Result<(), Refusal>,
     pub loaded: &'a dyn Fn() -> Option<(String, i64)>,
     pub opening: Option<(&'a str, i64)>,
@@ -47,7 +46,7 @@ pub fn record(
         game_score: true,
         operation_outcomes: true,
         politics_capture: true,
-        capture_mode: recording.capture_mode,
+        capture_mode: CaptureMode::Full,
         nothing_recorded_is_ok: true,
         live_status: true,
         admit: Some(recording.admit),
@@ -116,6 +115,10 @@ impl Probe {
             self.base,
             presentation,
         )
+    }
+
+    pub fn state_transfer_done(&self) -> Result<bool, &'static str> {
+        engine_native::cgame_state::state_transfer_done(&ProcessMemory(&self.process.handle), self.base)
     }
 
     pub fn loaded(&self) -> Option<LoadedCampaign> {

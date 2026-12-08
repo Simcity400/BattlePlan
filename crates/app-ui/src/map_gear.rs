@@ -1,10 +1,10 @@
 use app_state::app::{App, AppEvent, Location, MapPage, Section};
 use app_state::map_settings::{MapChange, Switch};
-use scene_style::TypeRole;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem, PopoverAlign, PopoverConfig};
-use crate::map_rows::{Global, line, set};
+use crate::components::{self as kit_ui, AnchorRect, Availability, Kit, MenuItem, PopoverAlign, PopoverConfig};
+use crate::map_rows::{Global, set};
+use crate::menu::build::Height;
 
 pub const MAP_SETTINGS: &str = "Map Settings";
 pub const FOG_OF_WAR: &str = "Fog Of War";
@@ -48,12 +48,11 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
     let global = Global::of(app, inputs);
     let mut all = false;
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, 0.0), ..crate::menu::build::column(0.0) }, |m| {
-            let mut fog = app.settings().value().map.fog;
-            let first = line(m, FOG_OF_WAR, TypeRole::Body, |m| m.switch(fog_id(), &mut fog, FOG_OF_WAR));
-            m.scope.autofocus(&first);
-            if first.changed() {
+        m.boxed(crate::menu::build::column(0.0), |m| {
+            let fog = app.settings().value().map.fog;
+            let first = m.setting_row(FOG_OF_WAR, Height::Row, |m| m.switch(fog_id(), fog, FOG_OF_WAR, Availability::Open));
+            m.scope.autofocus(&first.response);
+            if let Some(fog) = first.to {
                 acts.push(set(MapChange::Fog(fog)));
             }
             for (switch, label) in SWITCHES {

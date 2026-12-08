@@ -25,7 +25,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no reading for this design at this hour.",
     missing: "The dataset holds no equipment design readings",
-    empty: "No equipment designs at this date.",
+    empty: "No Equipment Designs",
+    noun: Some(("Design", "Designs")),
 };
 
 fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

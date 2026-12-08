@@ -283,7 +283,9 @@ pub struct Sidebar {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folders {
     pub game: Option<PathBuf>,
+    #[serde(skip)]
     pub user: Option<PathBuf>,
+    #[serde(skip)]
     pub recordings: Option<PathBuf>,
 }
 

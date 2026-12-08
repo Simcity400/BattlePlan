@@ -10,6 +10,7 @@ use engine_native_memory::{
 pub const SINGLETON_RVA: Rva = Rva(0x033d_d6b0);
 
 pub const PLAY_SESSION_STARTED_AT_RVA: Rva = Rva(0x033d_d888);
+pub const STATE_TRANSFER_DONE_RVA: Rva = Rva(0x033d_d6d4);
 const CLOCK_CONSTRUCTION_RVA: Rva = Rva(0x001d_7890);
 pub const CURRENT_HOUR: usize = 0x468;
 pub const PLAY_TIME: usize = 0x490;
@@ -361,6 +362,12 @@ pub fn clock_sites(base: usize) -> Result<(), &'static str> {
             HOURLY_UPDATE_RVA,
         ],
     )
+}
+
+pub fn state_transfer_done(memory: &impl Memory, base: usize) -> Result<bool, &'static str> {
+    engine_sites::require(base, &[STATE_TRANSFER_DONE_RVA])?;
+    let address = engine_sites::at(base, STATE_TRANSFER_DONE_RVA).ok_or("state transfer flag unlocated")?;
+    read::<u32>(memory, address).map(|done| done != 0).ok_or("state transfer flag unreadable")
 }
 
 pub fn read_clock(memory: &impl Memory, base: usize) -> Option<Clock> {

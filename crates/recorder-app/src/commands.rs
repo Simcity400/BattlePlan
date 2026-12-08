@@ -3,12 +3,13 @@ use crate::{
     host::Host,
     recordings::{Live, Recordings},
     startup,
-    worker::{Recorder, recordings_changed, save_folder},
+    worker::{Recorder, recordings_changed, shared_folders, shelves},
 };
-use replay_data::{identity::is_campaign_uuid, scope::CaptureMode};
+use replay_data::identity::is_campaign_uuid;
 use replay_settings::{
     exit::What,
     recorder_settings::{NextLoad, RecorderSettings},
+    shared_folders::Store,
 };
 use std::{
     ffi::OsString,
@@ -24,16 +25,18 @@ pub const RECORDING_ARGUMENT: &str = "--recording";
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsView {
     pub settings: RecorderSettings,
-    pub effective_save_folder: String,
+    pub recordings_folder: String,
+    pub folders_unread: Option<String>,
     pub start_with_windows: bool,
     pub warning: Option<String>,
 }
 
 fn view(settings: RecorderSettings) -> Result<SettingsView, Fault> {
-    let effective_save_folder = save_folder(&settings).display().to_string();
+    let (folders, default, folders_unread) = shared_folders();
     Ok(SettingsView {
         settings,
-        effective_save_folder,
+        recordings_folder: folders.effective_recordings(&default).display().to_string(),
+        folders_unread,
         start_with_windows: startup::starts_with_windows().map_err(|error| Fault::new(Cause::Unknown, error))?,
         warning: None,
     })
@@ -111,7 +114,6 @@ pub struct SettingsPatch {
     pub auto_save: Option<bool>,
     pub start_with_windows: Option<bool>,
     pub start_with_replay: Option<bool>,
-    pub capture_mode: Option<CaptureMode>,
 }
 
 pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, Fault> {
@@ -127,9 +129,6 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
             set(&mut settings.record_every_campaign, patch.record_every_campaign);
             set(&mut settings.auto_save, patch.auto_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
-            if let Some(mode) = patch.capture_mode {
-                settings.capture_mode = mode;
-            }
         })
     })?;
     recorder.settings_changed();
@@ -160,32 +159,18 @@ pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, ne
 
 pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
 
-pub fn choose_save_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
-    let current = save_folder(&RecorderSettings::load().unwrap_or_default());
+pub fn choose_recordings_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
+    let (folders, default, _) = shared_folders();
+    let current = folders.effective_recordings(&default);
     let Some(folder) = pick("Choose where recordings are saved", &current) else {
         return Ok(None);
     };
+    let store = Store::process().map_err(|error| Fault::new(Cause::Unknown, error.to_string()))?;
     let receipt = host.recorder().admit(What::Change)?;
-    let mut refused = None;
-    let view = receipt.carry(|| update(|settings| refused = settings.choose_save_folder(folder).err()))?;
-    refused.map_or(Ok(Some(view)), |error| Err(Fault::new(Cause::Unknown, error.to_string())))
-}
-
-pub fn set_user_folder(host: &Host, pick: Option<Pick<'_>>) -> Result<Option<SettingsView>, Fault> {
-    let Some(pick) = pick else {
-        let receipt = host.recorder().admit(What::Change)?;
-        return receipt.carry(|| update(|settings| settings.user_folder = None)).map(Some);
-    };
-    let current = RecorderSettings::load()
-        .ok()
-        .and_then(|settings| settings.user_folder)
-        .or_else(|| recorder::controller::resolve_user_directory().ok())
-        .unwrap_or_default();
-    let Some(folder) = pick("Choose your Paradox user folder", &current) else {
-        return Ok(None);
-    };
-    let receipt = host.recorder().admit(What::Change)?;
-    receipt.carry(|| update(move |settings| settings.user_folder = Some(folder))).map(Some)
+    let applied = receipt.carry(|| store.choose_recordings(folder)).map_err(|error| Fault::io(&error, format!("{}: {error}", store.path.display())))?;
+    recordings_changed(host);
+    let view = recorder_settings()?;
+    Ok(Some(SettingsView { warning: applied.warning, ..view }))
 }
 
 fn path_fault(error: &std::io::Error, path: &Path) -> Fault {
@@ -201,7 +186,8 @@ fn open_in_explorer(folder: &Path) -> Result<(), Fault> {
 }
 
 pub fn open_recordings_folder() -> Result<(), Fault> {
-    let folder = save_folder(&RecorderSettings::load().unwrap_or_default());
+    let (folders, default, _) = shared_folders();
+    let folder = folders.effective_recordings(&default);
     std::fs::create_dir_all(&folder).map_err(|error| path_fault(&error, &folder))?;
     open_in_explorer(&folder)
 }
@@ -209,7 +195,7 @@ pub fn open_recordings_folder() -> Result<(), Fault> {
 pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Recordings, Fault> {
     let library = host.library();
     let view = library.view(panel, visit, open);
-    let settings = RecorderSettings::load().map_err(|error| settings_fault(&error))?;
+    let shelves = shelves();
     let recorder = host.recorder();
     let snapshot = recorder.snapshot();
     let (session, set_aside, names) = recorder.set_aside();
@@ -222,7 +208,7 @@ pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Re
         names: &names,
     };
     let named = host.clone();
-    let listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
+    let listed = library.list_with_open(&shelves, view, &live, &recorder.flags(), move || recordings_changed(&named), |path| host.open_recorded(path));
     Ok(listed)
 }
 
@@ -240,8 +226,8 @@ fn waiting_part(
     if let Some(target) = recorder.live_target(&session) {
         return Ok((session, Some(target)));
     }
-    let settings = RecorderSettings::load().unwrap_or_default();
-    let known = settings.session_roots().iter().any(|root| {
+    let (folders, default, _) = shared_folders();
+    let known = folders.session_roots(&default).iter().any(|root| {
         root.join("sessions")
             .canonicalize()
             .is_ok_and(|sessions| session.parent() == Some(sessions.as_path()))
@@ -349,7 +335,7 @@ mod tests {
     use replay_settings::{exit::Exit, recorder_settings::RecorderSettings};
     use std::{cell::RefCell, ffi::OsStr, path::PathBuf};
 
-    const OURS: &str = "\"C:\\this\\recorder.exe\"";
+    const OURS: &str = "\"C:\\this\\battleplan-recorder.exe\"";
 
     struct Registry(RefCell<Vec<Option<RunValue>>>);
 

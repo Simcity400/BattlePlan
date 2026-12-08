@@ -676,6 +676,11 @@ pub struct Held {
     pub expanded: BTreeSet<(Section, u8)>,
     fade: Option<MotionRole>,
     fading: bool,
+    share: Spring,
+    opened: Option<std::time::Instant>,
+    folds: BTreeMap<Section, Spring>,
+    pub fold_shares: BTreeMap<Section, f32>,
+    pub fold_heights: BTreeMap<Section, f32>,
     pub rows: RowsState,
     pub scroll: f32,
     pub content_height: f32,
@@ -692,6 +697,7 @@ pub struct Held {
     pub reached: bool,
     pub failed: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scrubbing: bool,
     pub pointer: Option<surface::Pointer>,
     pub arranged: Option<Arranged>,
@@ -732,8 +738,13 @@ impl Held {
             choice,
             overflow: None,
             expanded: BTreeSet::new(),
-            fade: Some(MotionRole::OverlayIn),
+            fade: None,
             fading: false,
+            share: Spring::at(if saved.collapsed { 0.0 } else { 1.0 }),
+            opened: None,
+            folds: BTreeMap::new(),
+            fold_shares: BTreeMap::new(),
+            fold_heights: BTreeMap::new(),
             rows: RowsState::Wanted,
             scroll: 0.0,
             content_height: 0.0,
@@ -750,6 +761,7 @@ impl Held {
             reached: false,
             failed: false,
             focus: None,
+            keys: false,
             scrubbing: false,
             pointer: None,
             arranged: None,
@@ -982,6 +994,7 @@ impl Held {
     }
 
     pub fn key(&mut self, key: egui::Key, shift: bool) -> bool {
+        self.keys = true;
         let page = self.laid.as_ref().and_then(|laid| laid.pane).map_or(240.0, |pane| pane.height().max(40.0));
         let line = page.min(40.0);
         match key {
@@ -1027,7 +1040,12 @@ impl Held {
         self.arranged.and_then(|arranged| arranged.pane).map(|pane| self.absolute(pane))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, back: bool) -> bool {
+        self.keys = true;
         let at = self.focus.and_then(|focus| FOCUS_ORDER.iter().position(|hit| *hit == focus));
         self.focus = match (at, back) {
             (None, false) => Some(FOCUS_ORDER[0]),
@@ -1037,6 +1055,26 @@ impl Held {
             (Some(at), true) => Some(FOCUS_ORDER[at - 1]),
         };
         self.focus.is_some()
+    }
+
+    fn fold_springs(&mut self, tokens: &Tokens, reduced: bool) {
+        let motion = (!reduced).then(|| tokens.motion.get(MotionRole::Fold));
+        for &section in Section::of(self.kind) {
+            let target = if self.is_open(section) { 1.0 } else { 0.0 };
+            let spring = self.folds.entry(section).or_insert_with(|| Spring::at(target));
+            let share = spring.toward(target, motion);
+            self.fold_shares.insert(section, share);
+        }
+    }
+
+    fn pane_share(&mut self, tokens: &Tokens, reduced: bool) -> f32 {
+        let target = if self.collapsed { 0.0 } else { 1.0 };
+        let motion = tokens.motion.get(MotionRole::Layout);
+        self.share.toward(target, if reduced { None } else { Some(motion) })
+    }
+
+    pub fn animating(&self) -> bool {
+        self.share.moving() || self.folds.values().any(Spring::moving) || self.fading || self.opened.is_some_and(|at| at.elapsed().as_secs_f32() < OPEN_SECONDS_CAP)
     }
 
     pub fn hover_pane(&mut self, at: Option<[f32; 2]>) -> bool {
@@ -1049,10 +1087,63 @@ impl Held {
     }
 }
 
+const OPEN_SECONDS_CAP: f32 = 1.0;
+
+struct Closing {
+    id: DetailId,
+    widget: WidgetId,
+    scene: Scene,
+    rect: Rect,
+    since: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spring {
+    value: f32,
+    from: f32,
+    target: f32,
+    since: Option<std::time::Instant>,
+}
+
+impl Spring {
+    fn at(value: f32) -> Self {
+        Self { value, from: value, target: value, since: None }
+    }
+
+    fn toward(&mut self, target: f32, motion: Option<scene_style::Motion>) -> f32 {
+        if (target - self.target).abs() > f32::EPSILON {
+            self.from = self.value;
+            self.target = target;
+            self.since = Some(std::time::Instant::now());
+        }
+        match (motion, self.since) {
+            (Some(motion), Some(since)) => {
+                let t = motion.progress(since.elapsed().as_secs_f32());
+                self.value = self.from + (self.target - self.from) * t;
+                if (self.value - self.target).abs() < 0.002 {
+                    self.value = self.target;
+                    self.since = None;
+                }
+            }
+            _ => {
+                self.value = self.target;
+                self.since = None;
+            }
+        }
+        self.value
+    }
+
+    fn moving(&self) -> bool {
+        self.since.is_some()
+    }
+}
+
 pub struct Laid {
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
     pub pane: Option<Rect>,
+    pub controls: Vec<crate::access::Control>,
+    pub folds: Vec<(Section, f32)>,
     pub track: Rect,
     pub content_height: f32,
     pub max_scroll: f32,
@@ -1064,6 +1155,7 @@ pub struct Battles {
     held: BTreeMap<DetailId, Held>,
     viewport: Option<Rect>,
     reduced: bool,
+    closing: Vec<Closing>,
     resizes: Vec<(DetailId, Area)>,
     freed_art: Vec<scene_marks::ArtId>,
 }
@@ -1151,8 +1243,12 @@ impl Battles {
         for id in gone {
             if let Some(held) = self.held.remove(&id) {
                 self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
-                if let Some(widget) = held.widget {
-                    let _ = renderer.remove_widget(widget);
+                match held.widget {
+                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, scene: held.scene, rect: held.rect, since: std::time::Instant::now() }),
+                    Some(widget) => {
+                        let _ = renderer.remove_widget(widget);
+                    }
+                    None => {}
                 }
             }
         }
@@ -1288,10 +1384,10 @@ impl Battles {
             }
             if held.fading {
                 held.scene.advance(seconds as f32);
-                moving = true;
             }
+            moving |= held.animating();
         }
-        moving
+        moving || !self.closing.is_empty()
     }
 
     pub fn set_reduced(&mut self, reduced: bool) {
@@ -1339,7 +1435,9 @@ impl Battles {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
             let game = held.native.map_or_else(|| provisional(held.kind, tokens), |[w, h]| (w * ppp, h * ppp));
-            let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), held.collapsed, &metrics);
+            let share = held.pane_share(tokens, self.reduced);
+            held.fold_springs(tokens, self.reduced);
+            let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
                 let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
                 let off = |a: f32, b: f32| (a - b).abs() > 0.5;
@@ -1353,12 +1451,23 @@ impl Battles {
                 None => {
                     let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
+                    held.opened = (!self.reduced).then(std::time::Instant::now);
                     widget
                 }
             };
             if held.rect != rect {
                 renderer.set_placement(widget, Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                 held.rect = rect;
+            }
+            let opening = held.opened.is_some();
+            if let Some(at) = held.opened {
+                let t = tokens.motion.get(MotionRole::OverlayIn).progress(at.elapsed().as_secs_f32());
+                let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, tokens.styles().chrome.modal_in_offset * (1.0 - t)) };
+                if t >= 1.0 {
+                    held.opened = None;
+                }
+                renderer.set_placement(widget, Placement { rect: Rect::new(rect.x0, rect.y0 + rise, rect.x1, rect.y1 + rise), layer: Layer::Detached }).map_err(|why| why.to_string())?;
+                held.scene.set_opacity(opacity);
             }
             held.caught();
             let map_note = match held.selection() {
@@ -1385,14 +1494,28 @@ impl Battles {
                 held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.content_height = laid.content_height;
+                held.fold_heights.extend(laid.folds.iter().copied());
                 held.scroll = held.scroll.clamp(0.0, laid.max_scroll);
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
-            } else if held.fading {
+            } else if held.fading || opening {
                 held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
         }
+        let out = tokens.motion.get(MotionRole::OverlayOut);
+        let mut kept = Vec::new();
+        for mut closing in std::mem::take(&mut self.closing) {
+            let t = out.progress(closing.since.elapsed().as_secs_f32());
+            if t >= 1.0 {
+                let _ = renderer.remove_widget(closing.widget);
+                continue;
+            }
+            closing.scene.set_opacity(1.0 - t);
+            renderer.apply(closing.widget, &closing.scene.patch()).map_err(|why| why.to_string())?;
+            kept.push(closing);
+        }
+        self.closing = kept;
         Ok(())
     }
 
@@ -1434,6 +1557,11 @@ impl Battles {
             };
             out.push(Pane { id, widget, clip, game, map });
         }
+        for closing in &self.closing {
+            if let Some(clip) = viewport.map_or(Some(closing.rect), |view| meet(closing.rect, view)).and_then(|rect| clip_of(rect, size)) {
+                out.push(Pane { id: closing.id, widget: closing.widget, clip, game: None, map: None });
+            }
+        }
         out
     }
 
@@ -1446,7 +1574,7 @@ impl Battles {
                 let laid = held.laid.as_ref()?;
                 let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
             })
             .collect()
     }
@@ -1481,6 +1609,9 @@ impl Battles {
     }
 
     pub fn drop_all(&mut self, renderer: &mut Renderer) {
+        for closing in std::mem::take(&mut self.closing) {
+            let _ = renderer.remove_widget(closing.widget);
+        }
         for (_, held) in std::mem::take(&mut self.held) {
             if let Some(widget) = held.widget {
                 let _ = renderer.remove_widget(widget);
@@ -1780,7 +1911,7 @@ mod tests {
         chosen.result = None;
         held.linked(Ok(chosen));
         let metrics = Metrics { header: 44.0, transport: 56.0, land_pane: 520.0, naval_pane: 460.0, narrow_at: 800.0, narrow_scale: 0.74, margin: 16.0 };
-        held.arranged = Some(battle_layout::arrange(BattleKind::Naval, (1048.0, 731.0), (1600.0, 1000.0), false, &metrics));
+        held.arranged = Some(battle_layout::arrange(BattleKind::Naval, (1048.0, 731.0), (1600.0, 1000.0), 1.0, &metrics));
         battles.held.insert(DetailId(1), held);
         let first = battles.follow_backdrops();
         assert_eq!(first.len(), 1);
