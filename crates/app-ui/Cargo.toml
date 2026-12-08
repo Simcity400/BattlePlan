@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 app-base.workspace = true
 app-state.workspace = true
+chrome-controls.workspace = true
 content-reader-layers.workspace = true
 dashboard-core.workspace = true
 egui.workspace = true

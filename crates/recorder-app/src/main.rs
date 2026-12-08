@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod fault;
 mod flags;
 mod host;
 mod kit;
 mod model;
 mod panel;
 mod recordings;
+#[cfg(test)]
+mod shots;
 mod snapshot;
 mod startup;
 mod targets;
@@ -61,10 +64,14 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0)
 }
 
-fn tell(text: &str) {
+fn tell(title: &str, recovery: Option<&str>, details: &dyn std::fmt::Display) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, caption) = (wide(text), wide(app_update::recorder_name()));
+    let text = match recovery {
+        Some(recovery) => format!("{title}\n\n{recovery}\n\nDetails: {details}"),
+        None => format!("{title}\n\nDetails: {details}"),
+    };
+    let (text, caption) = (wide(&text), wide(app_update::recorder_name()));
     // SAFETY: both strings are valid and outlive the modal call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONWARNING) };
 }
@@ -138,7 +145,7 @@ impl App {
             Err(error) => {
                 eprintln!("The recorder panel could not open: {error}");
                 self.state.retire(self.clock.elapsed());
-                tell(&format!("BattlePlan Recorder couldn’t show its panel: {error}\n\nThe tray icon opens it again."));
+                tell("Panel Couldn’t Open", Some("The tray icon opens it again."), &error);
                 return;
             }
         };
@@ -221,7 +228,7 @@ impl App {
                 dialog.pick_folder()
             };
             let reply = model::run(work, &host, Some(&pick));
-            host.send(AppEvent::Reply(owner, reply));
+            host.send(AppEvent::Reply(owner, Box::new(reply)));
         });
         if let Err(error) = spawned {
             eprintln!("A panel action couldn’t start: {error}");
@@ -380,8 +387,8 @@ impl ApplicationHandler<AppEvent> for App {
                 self.redraw();
             }
             AppEvent::Reply(owner, reply) => {
-                let saved = matches!(reply, model::Reply::Saved { .. });
-                let picked = matches!(reply, model::Reply::Saved { picked: true, .. });
+                let saved = matches!(*reply, model::Reply::Saved { .. });
+                let picked = matches!(&*reply, model::Reply::Saved { save, .. } if save.picks());
                 if picked {
                     self.state.dialog = false;
                     if let Some(shown) = &self.panel {
@@ -389,7 +396,7 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
                 if let Some(model) = self.model().filter(|model| model.panel == owner) {
-                    let effects = model.reply(reply);
+                    let effects = model.reply(*reply);
                     self.effects(effects);
                 }
                 if saved && self.state.answered() {
@@ -471,7 +478,7 @@ fn main() {
     let event_loop = match EventLoop::<AppEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
-            tell(&format!("BattlePlan Recorder couldn’t start: {error}"));
+            tell("BattlePlan Recorder Couldn’t Start", None, &error);
             std::process::exit(2);
         }
     };
@@ -485,7 +492,7 @@ fn main() {
     let tray = match tray::NotifyIcon::create(Box::new(move |event| drop(tray_sender.send_event(event)))) {
         Ok(tray) => tray,
         Err(error) => {
-            tell(&format!("BattlePlan Recorder couldn’t put its icon in the notification area: {error}"));
+            tell("Tray Icon Unavailable", None, &error);
             std::process::exit(2);
         }
     };
@@ -494,7 +501,7 @@ fn main() {
         eprintln!("BattlePlan Recorder can’t hear Windows end the session, so a sign-out or shutdown may not wait for its recording to be saved: {error}");
     }
     if let Err(error) = recorder.start(host.clone()) {
-        tell(&format!("BattlePlan Recorder couldn’t start recording: {error}"));
+        tell("Recording Couldn’t Start", None, &error);
         std::process::exit(2);
     }
     let mut app = App { host: host.clone(), proxy, tray: Some(tray), panel: None, kept: None, state: panel::State::default(), service, started: false, clock: Instant::now() };
