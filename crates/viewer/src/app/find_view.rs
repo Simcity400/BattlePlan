@@ -25,6 +25,13 @@ struct Key {
 
 const BATTLE_HEIGHT: f32 = 80.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battle {
+    pub province: u32,
+    pub combat: u64,
+    pub naval: bool,
+}
+
 const LABELS_NOT_DRAWN: &str = "victory points are left out: the map's labels have not been laid \
      out for the viewing country";
 const LABELS_LOADING: &str = "victory points are loading: the map's labels have not been laid out \
@@ -59,8 +66,8 @@ pub struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
-    battle: Option<(u32, bool)>,
-    pending_battle: Option<(u32, bool)>,
+    battle: Option<Battle>,
+    pending_battle: Option<Battle>,
     focused: Option<u32>,
 }
 
@@ -98,21 +105,11 @@ impl FindState {
         }
     }
 
-    pub fn focus_battle(&mut self, battle: Option<(u32, bool)>) {
+    pub fn focus_battle(&mut self, battle: Option<Battle>) {
         if self.battle != battle {
             self.battle = battle;
             self.pending_battle = battle.or(self.pending_battle);
         }
-    }
-
-    fn take_battle(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {
-        let (province, naval) = self.pending_battle.take()?;
-        let counters = &document.content.counters;
-        let anchor = if naval { counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL) } else { counters.anchor(province, viewer_foundation::unit_rules::DEFENDING).or_else(|| counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL)) };
-        let point = anchor.map(|at| [at[0], at[2]]).or_else(|| document.province_geometry.centroid(province))?;
-        let width = document.map.width as f32;
-        let turns = ((camera_x - point[0]) / width).round();
-        Some([point[0] + turns * width, point[1]])
     }
 
     pub fn close(&mut self) {
@@ -345,8 +342,29 @@ impl Viewer {
         self.picker.find.search();
     }
 
+    fn battle_centre(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {
+        let battle = self.picker.find.pending_battle?;
+        let counters = &document.content.counters;
+        let anchor = |province: u32, kind: u32| counters.anchor(province, kind);
+        let width = document.map.width as f32;
+        let point = if battle.naval {
+            anchor(battle.province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
+        } else {
+            let markers = live_of(&self.playhead_map).and_then(|side| side.products().counters.land_markers.clone())?;
+            let attacker = markers.markers.iter().find(|marker| marker.id == battle.combat).and_then(|marker| marker.attacker);
+            viewer_counter_kit::combat_markers::combat_anchors(anchor, battle.province, attacker)
+                .ok()
+                .map(|(defender, attacker)| viewer_counter_kit::combat_markers::combat_midpoint(width, defender, attacker).0)
+                .map(|at| [at[0], at[2]])
+        };
+        self.picker.find.pending_battle = None;
+        let point = point.or_else(|| document.province_geometry.centroid(battle.province))?;
+        let turns = ((camera_x - point[0]) / width).round();
+        Some([point[0] + turns * width, point[1]])
+    }
+
     pub(super) fn find_view_move(&mut self, document: &Document, camera: &mut Camera, floor: Floor<'_>) {
-        if let Some(center) = self.picker.find.take_battle(document, camera.center[0]) {
+        if let Some(center) = self.battle_centre(document, camera.center[0]) {
             self.camera_manual = true;
             self.zoom.place(camera, center, Some(BATTLE_HEIGHT), floor);
         }

@@ -2375,7 +2375,7 @@ impl Shell {
                 let options = self.battle_map_options();
                 if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
                     let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
-                    self.map.lend(&options, fresh.then_some((lend.province, lend.naval)));
+                    self.map.lend(&options, fresh.then_some((lend.province, lend.combat, lend.naval)));
                     self.lent = Some((lend.id, options));
                 }
                 let area = embed::Area { x: lend.body.x0.max(0.0) as u32, y: lend.body.y0.max(0.0) as u32, width: lend.body.width().max(1.0) as u32, height: lend.body.height().max(1.0) as u32 };

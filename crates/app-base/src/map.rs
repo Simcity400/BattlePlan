@@ -361,12 +361,12 @@ impl MapView {
         self.held.as_ref().is_some_and(|held| held.map.holds(battle))
     }
 
-    pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, battle: Option<(u32, bool)>) {
+    pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, battle: Option<(u32, u64, bool)>) {
         if let Some(held) = &mut self.held {
             held.sent = None;
             held.map.configure(options);
-            if let Some((province, naval)) = battle {
-                held.map.focus_battle(province, naval);
+            if let Some((province, combat, naval)) = battle {
+                held.map.focus_battle(province, combat, naval);
             }
         }
     }

@@ -2016,7 +2016,7 @@ impl Viewer {
         self.picker.find.focus(province);
     }
 
-    pub(crate) fn focus_battle(&mut self, battle: Option<(u32, bool)>) {
+    pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
         self.picker.find.focus_battle(battle);
     }
 
