@@ -1,6 +1,6 @@
 # Share update channels and coordinate installation between apps
 
-Both apps follow a single saved channel and ship at the same version. Absent a user choice, the channel follows the running build. Builds without a release feed leave updates off. The updater uses Windows TLS and the system proxy, and checks the signed version in the minisign trusted comment as Tauri does. It accepts both whole-file and hashed signatures. A stalled download is timed by inactivity, and the progress control updates at whole-percentage increments.
+Both apps follow a single saved channel and ship at the same version. Absent a user choice, the channel follows the running build. Builds without a release feed leave updates off, unless a loopback test feed is set (ADR 1428). The updater uses Windows TLS and the system proxy, and checks the signed version in the minisign trusted comment as Tauri does. It accepts both whole-file and hashed signatures. A stalled download is timed by inactivity, and the progress control updates at whole-percentage increments.
 
 The two apps publish independent state for a shared update. Actions wait out a running check on a blocking thread. A failed recheck preserves an offer already shown, alongside its failure reason. Before applying a downloaded offer, the action lock serializes a fresh channel read with checks. A change made in the other app drops the old channel's offer and schedules a check. A successful installer launch keeps the action busy while the app closes.
 

@@ -249,7 +249,7 @@ mod tests {
     }
 
     fn confirmed_restart(app: &mut App) -> Vec<AppEffect> {
-        assert_eq!(app.step(AppEvent::Leave(Leave::Restart)).effects(), Vec::new(), "a restart asks first");
+        assert!(app.step(AppEvent::Leave(Leave::Restart)).effects().is_empty(), "a restart asks first");
         app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()
     }
 
