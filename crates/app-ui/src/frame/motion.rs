@@ -60,6 +60,7 @@ pub struct Goals {
     pub editing: bool,
     pub level: f32,
     pub surface: u8,
+    pub actions: super::PageActions,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,7 +72,8 @@ pub struct Motion {
     pub speed: Option<(String, Tween)>,
     pub edit: Tween,
     pub level: Tween,
-    pub page: Tween,
+    pub actions_was: Option<super::PageActions>,
+    actions: Option<super::PageActions>,
     surface: Option<u8>,
     seek: Option<(f64, f64, Tween)>,
     shown_speed: Option<String>,
@@ -86,13 +88,6 @@ impl Motion {
         self.side.aim(goals.side, m.layout, snap);
         let over = if goals.over > self.over.goal() { m.enter } else { m.exit };
         self.over.aim(goals.over, over, snap);
-        let turned = matches!((goals.page, self.tint.as_ref()), (Some(page), Some(tint)) if (tint.goal() - page as f32).abs() > f32::EPSILON);
-        if turned && !snap {
-            self.page = Tween::at(1.0);
-            self.page.aim(0.0, m.page, false);
-        } else if snap {
-            self.page = Tween::at(0.0);
-        }
         match (goals.page, self.tint.as_mut()) {
             (Some(page), Some(tint)) => tint.aim(page as f32, m.page, snap),
             (Some(page), None) => self.tint = Some(Tween::at(page as f32)),
@@ -110,6 +105,12 @@ impl Motion {
             self.speed = None;
         }
         self.edit.aim(if goals.editing { 1.0 } else { 0.0 }, m.settle, snap);
+        let was = self.actions.replace(goals.actions).filter(|was| was.arranging() != goals.actions.arranging() && *was != super::PageActions::None && goals.actions != super::PageActions::None);
+        if snap {
+            self.actions_was = None;
+        } else if was.is_some() {
+            self.actions_was = was;
+        }
         let switched = self.surface.replace(goals.surface).is_some_and(|was| was != goals.surface);
         self.level.aim(goals.level, if switched { m.page } else { m.hover }, snap);
         let was = std::mem::replace(&mut self.position, goals.position);
@@ -132,11 +133,14 @@ impl Motion {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit, &mut self.level, &mut self.page] {
+        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit, &mut self.level] {
             tween.step(dt);
         }
         if let Some(tint) = self.tint.as_mut() {
             tint.step(dt);
+        }
+        if !self.edit.moving() {
+            self.actions_was = None;
         }
         if let Some((_, fade)) = self.speed.as_mut() {
             fade.step(dt);
@@ -154,7 +158,7 @@ impl Motion {
     }
 
     pub fn moving(&self) -> bool {
-        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.page.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
+        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
     }
 }
 
@@ -167,7 +171,7 @@ mod tests {
     }
 
     fn goals() -> Goals {
-        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0 }
+        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0, actions: crate::frame::PageActions::View { narrow: false } }
     }
 
     fn changes() -> Vec<(&'static str, Goals)> {
@@ -181,7 +185,7 @@ mod tests {
             ("seek", Goals { page: Some(3), position: Some(900.0), ..base.clone() }),
             ("play", Goals { page: Some(3), position: Some(900.0), playing: true, ..base.clone() }),
             ("speed change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
-            ("edit enter", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), editing: true, ..base.clone() }),
+            ("edit enter", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), editing: true, actions: crate::frame::PageActions::Arranging { reset: false, dirty: false }, ..base.clone() }),
             ("edit leave", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
             ("speed level change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 4.0, ..base.clone() }),
             ("map to page switch", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, ..base }),
@@ -226,5 +230,29 @@ mod tests {
         assert!(drawn > 100.0 && drawn < 500.0, "the playhead is on its way: {drawn}");
         motion.aim(&Goals { position: Some(501.0), follow: true, ..goals() }, &motions, false);
         assert_eq!(motion.drawn(501.0), 501.0, "while playing the playhead is the data");
+    }
+
+    #[test]
+    fn the_page_actions_left_behind_by_an_edit_switch_are_held_only_while_the_edit_tween_runs() {
+        let motions = motions();
+        let arranging = Goals { editing: true, actions: crate::frame::PageActions::Arranging { reset: false, dirty: true }, ..goals() };
+        for reduced in [false, true] {
+            let mut motion = Motion::default();
+            motion.aim(&goals(), &motions, reduced);
+            motion.aim(&arranging, &motions, reduced);
+            motion.step(1.0 / 60.0);
+            let held = if reduced { None } else { Some(goals().actions) };
+            assert_eq!(motion.actions_was, held, "entering edit fades the view set out over the arranging set, and reduced motion swaps them");
+            motion.aim(&Goals { actions: crate::frame::PageActions::Arranging { reset: true, dirty: true }, ..arranging.clone() }, &motions, reduced);
+            assert_eq!(motion.actions_was, held, "a change within the arranging set starts no new fade");
+            for _ in 0..60 {
+                motion.step(1.0 / 60.0);
+            }
+            assert_eq!(motion.actions_was, None, "the old set is let go once the switch settles");
+            motion.aim(&goals(), &motions, reduced);
+            motion.step(1.0 / 60.0);
+            let left = if reduced { None } else { Some(crate::frame::PageActions::Arranging { reset: true, dirty: true }) };
+            assert_eq!(motion.actions_was, left, "leaving edit fades the arranging set out as it was");
+        }
     }
 }

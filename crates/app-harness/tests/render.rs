@@ -1035,6 +1035,35 @@ fn live_glass(t: &Tokens, source: GlassSource, slot_opacity: f32, clip: Option<R
 }
 
 #[test]
+fn a_widget_fade_multiplies_its_scene_opacity_and_outlasts_the_scene_s_patches() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let shoot = |opacity: f32, fade: f32, repatched: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(paint(0xd23c3c), Fades::NONE);
+        let mut p = s.patch();
+        p.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity });
+        off.renderer.apply(id, &p).expect("the patch applies");
+        off.renderer.set_fade(id, fade).expect("a live handle");
+        if repatched {
+            s.reconcile(paint(0xd23c3c), Fades::NONE);
+            let mut p = s.patch();
+            p.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity });
+            off.renderer.apply(id, &p).expect("the patch applies");
+        }
+        off.shot(&gpu)
+    };
+    let half = shoot(0.5, 1.0, false);
+    assert!(shoot(1.0, 1.0, false) != half, "half opacity drew like full");
+    assert!(shoot(1.0, 0.5, false) == half, "a half fade drew unlike half the scene's own opacity");
+    assert!(shoot(1.0, 0.5, true) == half, "the scene's next patch undid the fade");
+    assert!(shoot(1.0, 0.0, false) == shoot(0.0, 1.0, false), "a widget faded out still drew");
+}
+
+#[test]
 fn culled_live_glass_asks_for_no_capture() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
