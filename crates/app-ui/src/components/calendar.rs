@@ -539,7 +539,7 @@ pub fn trigger(m: &mut Menu<'_>, id: Id, label: &str, text: &str, width: Option<
         padding: build::pad(field.pad_x, 0.0),
         flex_grow: if width.is_some() { 0.0 } else { 1.0 },
         flex_shrink: if width.is_some() { 0.0 } else { 1.0 },
-        ..build::row(c.menu_row_gap)
+        ..build::row(m.kit.menu.gap)
     };
     let response = m.field_face(id, open, style, |m| {
         m.label(text, c.field_font, c.overlay_ink, false);

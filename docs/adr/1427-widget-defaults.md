@@ -1,4 +1,4 @@
-# 1425. Widget defaults: Settings › Widgets holds the defaults; a widget follows until it overrides
+# 1427. Widget defaults: Settings › Widgets holds the defaults; a widget follows until it overrides
 
 Fifteen viewing preferences that widgets share (Highlight Selected Country, Always Show, Countries Shown, Rank Changes, Row Height, Bars Behind Figures, Legend, End Labels, Labels On Bars And Rings, Area Fill, Butterfly Ratio, Time Axis, Game Artwork, Ended Items, Expeditionary Forces Count For) have one global value in the settings document (`settings.widgets`, version 5). Every member is optional: unset follows the code default, and choosing the code default clears it, so the document never pins a value that equals the default.
 

@@ -228,7 +228,7 @@ mod tests {
         let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
         let late = Axis { from: hour(1939, 2, 10), ..axis(520.0) };
-        let first = ticks(late, &measure, &st).into_iter().find_map(|t| t.label);
+        let first = ticks_at(late, Step::new(Unit::Month, 1), &measure, &st).into_iter().find_map(|t| t.label);
         assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");
         let years = Axis { from: hour(1936, 1, 1), to: hour(1940, 6, 1), width: 520.0, finest: Unit::Day, short: false, clear: &[] };
         let t = ticks(years, &measure, &st);

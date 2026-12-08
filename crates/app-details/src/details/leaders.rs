@@ -21,7 +21,7 @@ use widget_data::ctx::baseline;
 use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
 use crate::missing::{BUSY, DASH, NOT_RECORDED};
-use widget_data::{Art, Fixed, Format, TextValue, Value};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
 use super::{Census, Spec};
@@ -812,50 +812,6 @@ fn half(v: f32) -> f32 {
     f32::midpoint(v, 0.0)
 }
 
-#[expect(clippy::too_many_arguments, reason = "draws a framed art sprite or named placeholder in one helper")]
-fn draw_art(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    art: Option<&Art>,
-    fallback: &str,
-    radius: f32,
-    atlas: &dyn ArtAtlas,
-    tokens: &Tokens,
-    text: &dyn TextMeasure,
-) -> Option<(Arc<str>, scene_marks::ArtSize)> {
-    let size = widget_data::art::pixels(rect);
-    let rect = widget_data::art::snapped(rect);
-    let wanted = art.filter(|a| a.why_missing().is_none());
-    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
-        Some(id) => {
-            b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-            None
-        }
-        None => {
-            let stroke = tokens.space.get(SpaceRole::Hair);
-            b.rect(
-                k,
-                rect,
-                &RectStyle::fill(tokens.colour(ColourRole::FillControl).into())
-                    .radius(radius)
-                    .stroke(stroke, tokens.colour(ColourRole::Hairline).into()),
-            );
-            let label_text = art.map_or(fallback, |a| &*a.short);
-            let style = tokens.type_scale.get(TypeRole::Micro);
-            let shaped = text.shape(label_text, &style, Some(rect.width()));
-            let x = (rect.x0 + half(rect.width() - shaped.width)).max(rect.x0);
-            b.text(
-                k.child("short"),
-                Point::new(x, baseline(rect.y0, rect.height(), &shaped)),
-                &shaped,
-                tokens.colour(ColourRole::TextSecondary).into(),
-            );
-            wanted.map(|a| (Arc::clone(&a.handle), size))
-        }
-    }
-}
-
 #[expect(clippy::too_many_arguments, reason = "draws a labelled experience meter row with progress fill and accessible text")]
 fn draw_xp_meter(
     b: &mut SceneBuilder,
@@ -1209,7 +1165,7 @@ fn lay(
             let portrait_w = c.dossier_portrait_width;
             let portrait_h = c.dossier_portrait_height;
             let portrait_rect = Rect::new(inner_x, y, inner_x + portrait_w, y + portrait_h);
-            wants.extend(draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text));
+            wants.extend(super::controls::picture(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius));
             let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier portrait"),
@@ -1274,7 +1230,7 @@ fn lay(
             if let Some(flag) = &dossier.flag {
                 let flag_y = my + half((row_h - flag_h).max(0.0));
                 let flag_rect = Rect::new(meta_x, flag_y, meta_x + flag_w, flag_y + flag_h);
-                wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
+                wants.extend(super::controls::flag(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short));
                 country_x = flag_rect.x1 + gap;
             }
             let (country_text, country_missing) = text_shown("Commander Country", &dossier.country);
@@ -1605,7 +1561,7 @@ fn lay(
                         if let Some(tart) = &item.art {
                             let iy = y + half((row_h - icon_size).max(0.0));
                             let irect = Rect::new(inner_x, iy, inner_x + icon_size, iy + icon_size);
-                            wants.extend(draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
+                            wants.extend(super::controls::picture(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair)));
                             text_x = irect.x1 + gap;
                         }
                         let shaped_name = text.shape(&tname, &body_style, Some((date_x - text_x - gap).max(0.0)));

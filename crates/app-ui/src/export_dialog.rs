@@ -375,7 +375,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                         });
                     }
                     hair(m, true);
-                    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(c.menu_item_gap) }, |m| {
+                    m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, |m| {
                         let note = f.shown.summary.map_or_else(
                             || MISSING.to_owned(),
                             |summary| match summary.gap_count {
@@ -417,7 +417,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                             edit(ExportConfig { hours_per_second: speed, ..config });
                         }
                     });
-                    m.boxed(Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(0.0), bottom: length(c.menu_row_pad_y) }, ..build::row(c.menu_item_gap) }, |m| {
+                    m.boxed(Style { padding: taffy::Rect { left: length(m.kit.menu.pad_x), right: length(m.kit.menu.pad_x), top: length(0.0), bottom: length(m.kit.menu.pad_y) }, ..build::row(c.menu_item_gap) }, |m| {
                         m.text(&per, TypeRole::Label, c.overlay_quiet_ink);
                         if let Some(suggested) = cadence.and_then(|cadence| cadence.suggested_hours_per_second) {
                             m.text("·", TypeRole::Label, c.overlay_quiet_ink);
@@ -662,7 +662,7 @@ fn preview_pane(m: &mut Menu<'_>, job: &Job, preview: Option<&Preview>, shown: &
 
 fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
     let c = m.kit.c;
-    let style = Style { size: Size { width: auto(), height: length(c.export_head_height) }, padding: taffy::Rect { left: length(c.export_preview_pad), right: length(c.popover_compact_pad + c.popover_compact_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(c.menu_item_gap + c.menu_item_gap) };
+    let style = Style { size: Size { width: auto(), height: length(c.export_head_height) }, padding: taffy::Rect { left: length(c.export_preview_pad), right: length(m.kit.menu.compact_pad + m.kit.menu.compact_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(c.menu_item_gap + c.menu_item_gap) };
     m.boxed(style, |m| {
         m.text(EXPORT, TypeRole::Body, c.overlay_quiet_ink);
         for (at, crumb) in crumbs.iter().enumerate() {
@@ -696,7 +696,7 @@ fn bar(m: &mut Menu<'_>, fraction: f32) {
 fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let state = app.export().state();
-    let style = Style { size: Size { width: auto(), height: length(c.export_foot_height) }, padding: taffy::Rect { left: length(c.export_preview_pad), right: length(c.popover_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(c.popover_gap) };
+    let style = Style { size: Size { width: auto(), height: length(c.export_foot_height) }, padding: taffy::Rect { left: length(c.export_preview_pad), right: length(m.kit.menu.popover_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(c.popover_gap) };
     let ctx = m.ctx();
     m.boxed(style, |m| match state {
         Exporting::Idle => {}
@@ -727,7 +727,7 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             m.label(SAVING, TypeRole::LabelStrong, c.overlay_ink, false);
         }
         Exporting::Done { job, output, .. } => {
-            m.icon(Icon::Check, c.menu_icon_size, c.positive_ink, false);
+            m.icon(Icon::Check, m.kit.menu.icon, c.positive_ink, false);
             let name = output.file_name().map_or_else(|| output.display().to_string(), |name| name.to_string_lossy().into_owned());
             m.label(&format!("Saved {name}"), TypeRole::BodyStrong, c.overlay_ink, false);
             let _ = job;
@@ -740,7 +740,7 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         }
         Exporting::Failed { why, partial, .. } => {
             let shown = chrome_controls::status::failure(EXPORT_FAILED, RETRY, why);
-            m.icon(Icon::Alert, c.menu_icon_size, c.negative_ink, false);
+            m.icon(Icon::Alert, m.kit.menu.icon, c.negative_ink, false);
             let (title, ()) = m.hit(Id::new("export failed title"), Look::Bare, Sense::hover() | Sense::focusable_noninteractive(), build::grow(build::row(0.0)), |m, _| m.label(EXPORT_FAILED, TypeRole::BodyStrong, c.overlay_ink, false));
             title.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, EXPORT_FAILED));
             if let Some(reason) = shown.reason {
@@ -837,7 +837,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
             hair(m, false);
             m.boxed(Style { size: Size { width: length(c.export_form_width), height: length(body_height) }, ..build::column(0.0) }, |m| {
                 m.scroll(Id::new("export form scroll"), body_height, |m| {
-                    m.boxed(Style { padding: build::pad(c.popover_pad + c.menu_item_gap, c.popover_pad + c.menu_item_gap), ..build::column(0.0) }, |m| m.dimmed(running || !matches!(state, Exporting::Configuring { .. }), |m| form(m, &form_state, acts)));
+                    m.boxed(Style { padding: build::pad(kit.menu.popover_pad + c.menu_item_gap, kit.menu.popover_pad + c.menu_item_gap), ..build::column(0.0) }, |m| m.dimmed(running || !matches!(state, Exporting::Configuring { .. }), |m| form(m, &form_state, acts)));
                 });
             });
         });

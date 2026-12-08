@@ -130,12 +130,14 @@ fn y_ticks(l: &ChartLayout) -> Vec<f64> {
 }
 
 #[test]
-fn picks_four_or_five_value_ticks_at_default_size_and_names_the_start_year() {
+fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_first_boundary() {
     let kit = Kit::new();
     let m = power(hour(1941, 9, 15));
     let wide = draw(&kit, &m, None, &ChartState::default(), 958.0, 314.0);
     assert_eq!(y_ticks(&wide.layout), vec![0.0, 50.0, 100.0, 150.0, 200.0]);
-    assert_eq!(wide.layout.time_ticks[0].0.label.as_deref(), Some("1936"));
+    let dates: Vec<&str> = wide.layout.time_ticks.iter().filter_map(|t| t.0.label.as_deref()).collect();
+    assert_eq!(dates[..2], ["Apr", "Jul"], "a chart starting after New Year labels from its first quarter, with no faded label before it: {dates:?}");
+    assert!(dates.contains(&"1937"), "{dates:?}");
     let small = draw(&kit, &m, None, &ChartState::default(), 476.0, 186.0);
     assert_eq!(y_ticks(&small.layout), vec![0.0, 100.0, 200.0]);
     assert!(small.layout.axis.lo < 0.0, "room below zero for a negative reading");
@@ -712,17 +714,18 @@ fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
 
 #[test]
 fn time_ticks_label_days_months_and_years_as_today() {
-    let st = FamilyStyles::at(Scale::ONE).time_chart;
-    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, &st);
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, &cx);
     let labels: Vec<&str> = days.iter().filter_map(|t| t.label.as_deref()).collect();
-    assert!(labels[0].ends_with("Mar 1936"), "{labels:?}");
-    assert!(labels[1..].iter().all(|l| !l.contains("1936")), "{labels:?}");
-    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, &st);
+    assert!(labels.len() >= 5 && labels.iter().all(|l| l.ends_with(" Mar")), "days are labelled by date, and a dated first label would crowd the next: {labels:?}");
+    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, &cx);
     let labels: Vec<&str> = months.iter().filter_map(|t| t.label.as_deref()).collect();
-    assert_eq!(labels, vec!["Apr 1936", "Jul", "Oct", "1937"]);
-    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, &st);
+    assert_eq!(labels, ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "1937"], "every month is named from its tick, the year on January; Mar 1936 would crowd April");
+    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, &cx);
     assert_eq!(years.first().and_then(|t| t.label.as_deref()), Some("1936"));
-    assert!(years.iter().all(|t| t.major));
+    assert!(years.iter().filter(|t| t.label.is_some()).all(|t| t.major), "a ten-year span labels each year start");
+    assert!(years.iter().any(|t| t.label.is_none() && !t.major), "half years are marked between the years");
 }
 
 fn wave(e: usize, h: i32) -> i64 {

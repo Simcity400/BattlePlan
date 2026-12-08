@@ -211,7 +211,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let mut unshown_names = Vec::new();
     let (x0, x1) = span;
     let mut x = x0;
-    let art_radius = if spec.media == Media::Picture { st.art_radius } else { st.flag_radius };
+    let art_radius = if spec.media == Media::Picture { st.art_radius } else { widget_core::art::flag_radius(cx) };
     if columns.media.0 > 0.0 {
         if let Some(a) = facts.picture {
             pen.picture(x, columns.media, a, art_radius, &mut unshown_names, Field::Art);
@@ -354,7 +354,7 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height: columns.height, marks: Vec::new() };
     let mut unshown_names = Vec::new();
-    let radius = if spec.media == Media::Picture { st.art_radius } else { st.flag_radius };
+    let radius = if spec.media == Media::Picture { st.art_radius } else { widget_core::art::flag_radius(cx) };
     let media_room = if columns.media.0 > 0.0 { columns.media.0 + st.media_gap } else { 0.0 };
     if spot.first {
         let (x0, x1) = owner;
