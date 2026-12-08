@@ -677,7 +677,6 @@
    "rankDownMark",
    "liftPlate",
    "liftShadow",
-   "liftPadX",
    "liftRadius",
    "rankMotion",
    "axisMotion",
@@ -921,7 +920,6 @@
    "pairFigureGap",
    "fitSlack",
    "hoverBandOutset",
-   "liftOutset",
    "tileMin",
    "tileTopRatio",
    "ringBandRatio",
@@ -2356,8 +2354,7 @@
    "showMs",
    "fadeMs",
    "jumpMs",
-   "jumpHourCount",
-   "liftOverlap"
+   "jumpHourCount"
   ],
   "axis-follower": [
    "growRatio",
