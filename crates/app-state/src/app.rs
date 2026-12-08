@@ -1152,8 +1152,10 @@ impl App {
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
                 let hour = self.playhead(branch.extent);
-                let place = matches!(target, crate::export::Target::Map).then(|| self.map.kept().place).flatten();
-                let framed = crate::export::Framed { hour, place, viewport: None, drill: None };
+                let map = matches!(target, crate::export::Target::Map);
+                let place = map.then(|| self.map.kept().place).flatten();
+                let options = if map { self.map_options(MapSurface::Page) } else { ViewerOptions::default() };
+                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: options };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
