@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -32,6 +33,7 @@ MACHINE_NAMES = {
     0x014C: "x86",
     0xAA64: "arm64",
 }
+MAKENSIS_SECONDS = 1800
 SUBSYSTEM_NAMES = {
     1: "native",
     2: "gui",
@@ -691,7 +693,12 @@ def compile_nsis(
             raise PackError(f"Coordination include not found: {coordination_include}")
         cmd.append(f"/DBP_COORDINATION_INCLUDE={coordination_include}")
     cmd.append(str(nsi_script))
-    done = subprocess.run(cmd, cwd=nsi_script.parent, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    started = time.monotonic()
+    try:
+        done = subprocess.run(cmd, cwd=nsi_script.parent, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=MAKENSIS_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise PackError(f"makensis did not finish within {MAKENSIS_SECONDS} s compressing the setup.") from error
+    print(f"makensis compressed the setup in {time.monotonic() - started:.0f} s.", flush=True)
     if done.returncode != 0:
         detail = (done.stdout + "\n" + done.stderr).strip()[-3000:]
         raise PackError(f"makensis failed (exit {done.returncode}):\n{detail}")

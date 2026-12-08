@@ -31,7 +31,7 @@ pub struct Ctx<'a> {
 
 pub fn build_id() -> String {
     let stamp = std::env::current_exe().ok().and_then(|exe| std::fs::metadata(exe).ok()).and_then(|meta| meta.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs());
-    format!("{}+{stamp}", app_update::current_version())
+    format!("{}+{stamp}", app_update_linux::current_version())
 }
 
 #[cfg(test)]
