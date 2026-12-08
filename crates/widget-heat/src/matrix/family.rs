@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::Rect;
-use widget_breakdown::{Breakdown, BreakdownState, Piece};
+use crate::breakdown::{Breakdown, BreakdownState, Piece};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};

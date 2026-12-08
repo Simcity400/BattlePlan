@@ -246,8 +246,8 @@ pub enum Job {
 impl Job {
     pub fn failed(&self) -> &'static str {
         match self {
-            Job::Rename { .. } => "Couldn’t rename the recording.",
-            Job::Flag { .. } => "Couldn’t change the campaign flag.",
+            Job::Rename { .. } => "Recording Not Renamed",
+            Job::Flag { .. } => "Campaign Flag Not Changed",
         }
     }
 }

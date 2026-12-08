@@ -241,6 +241,7 @@ fn recording() -> Snapshot {
         first_hour: Some(hour(1936, 1, 1)),
         spool_bytes: Some(160 * MB),
         saved_bytes: Some(SPR_BYTES),
+        size_bytes: Some(SPR_BYTES + 160 * MB),
         started_at: Some(NOW - (60 + 12) * 60_000),
         automatic: true,
         session: Some(r"C:\Recordings\sessions\7".into()),
@@ -252,7 +253,7 @@ fn recording() -> Snapshot {
 }
 
 fn temporary() -> Snapshot {
-    Snapshot { name: Some("Nationalist Spain 1943 (Recording)".into()), recording: None, continued: false, saved_bytes: None, spool_bytes: Some(148 * MB), ..recording() }
+    Snapshot { name: Some("Nationalist Spain 1943 (Recording)".into()), recording: None, continued: false, saved_bytes: None, spool_bytes: Some(148 * MB), size_bytes: Some(148 * MB), ..recording() }
 }
 
 fn settings_view() -> SettingsView {
@@ -285,7 +286,6 @@ fn model(snapshot: Snapshot) -> Model {
     let mut model = Model::new("shot".into(), snapshot, false, Some(Ok(update(Status::UpToDate, None, None))));
     model.settings = Some(settings_view());
     model.recordings = Some(Recordings::default());
-    model.first_drawn();
     model.held_size = words::card_size(&model.snapshot);
     model
 }
@@ -340,8 +340,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     discard_new.act(Act::ToggleAsk, 1);
     discard_new.act(Act::AskDiscard, 1);
     scenes.push(("11-discard-new-file", panel_of(discard_new)));
-    let mut quit = model(Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() });
-    quit.first_drawn();
+    let quit = model(Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() });
     scenes.push(("12-quit-question", panel_of(quit)));
     let mut failed = model(recording());
     failed.act(Act::ToggleAsk, 1);
@@ -403,6 +402,11 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     scenes.push(("38-action-error-details", Scene::Panel(Box::new(details), Some(status::DETAILS))));
     let long = Snapshot { name: Some("Kingdom Of The Two Sicilies Under Regency 1936–1948 (Multiplayer)".into()), ..recording() };
     scenes.push(("39-long-name", panel_of(model(long.clone()))));
+    let long_temporary = Snapshot { name: Some("Kingdom Of The Two Sicilies Under Regency 1943 (Recording)".into()), ..temporary() };
+    scenes.push(("40-long-temporary-name", panel_of(model(long_temporary.clone()))));
+    scenes.push(("41-long-temporary-name-error", with_problem(long_temporary, words::dropped_hours(2, 2, "queue full at hour 59001232"))));
+    scenes.push(("42-not-recording-long-name", panel_of(model(Snapshot { phase: Phase::NotRecording, ..long.clone() }))));
+    scenes.push(("43-saved-long-name", panel_of(model(Snapshot { phase: Phase::Saved, ..long.clone() }))));
     scenes.push(("tooltip-recording", Scene::Tooltip(tray::tooltip(&long))));
     scenes.push(("tooltip-question", Scene::Tooltip(tray::tooltip(&Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() }))));
     scenes.push(("tooltip-error", Scene::Tooltip(tray::tooltip(&Snapshot { problem: Some(words::dropped_hours(2, 2, "")), ..recording() }))));

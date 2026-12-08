@@ -189,10 +189,7 @@ pub fn failure_text(write: &MapWrite) -> Option<String> {
     } else {
         format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named(&labels))
     };
-    Some(match &write.why {
-        Some(why) => format!("{text} {why}"),
-        None => text,
-    })
+    Some(text)
 }
 
 pub fn samples_label(samples: u32) -> String {
@@ -305,8 +302,33 @@ pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &
     m.setting_row(&global.label(label, Choice::Switch(switch)), Height::Row, |m| switch_control_as(m, global, switch, label, id, None, acts))
 }
 
-pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
-    m.notice(kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
+pub const MAP_SETTINGS_NOT_SAVED: &str = "Map Settings Not Saved";
+pub const MODS_UNAVAILABLE: &str = "Mods Unavailable";
+pub const FOLDERS_UNSET: &str = "Folders Not Set";
+pub const GAME_SETTINGS_UNREADABLE: &str = "Game Settings Unreadable";
+
+pub fn failure(m: &mut Menu<'_>, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
+    let press = m.status(id, shown);
+    acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
+}
+
+pub fn unsaved_status<'a>(write: &'a MapWrite, reason: &'a str) -> kit_ui::Status<'a> {
+    kit_ui::Status::failed(MAP_SETTINGS_NOT_SAVED).action(crate::chrome::TRY_AGAIN).reason(reason).details(write.why.as_deref().unwrap_or_default())
+}
+
+pub fn unsaved_line(m: &mut Menu<'_>, write: &MapWrite, acts: &mut Vec<Act>) {
+    if let Some(reason) = failure_text(write) {
+        failure(m, egui::Id::new("map settings not saved"), &unsaved_status(write, &reason), Act::app(retry()), acts);
+    }
+}
+
+pub fn mods_failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
+    failure(m, egui::Id::new("visual mods failed"), &chrome_controls::status::failure(MODS_UNAVAILABLE, crate::chrome::TRY_AGAIN, why), Act::RefreshVisualMods, acts);
+}
+
+pub fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, FOLDERS_UNSET).action(crate::chrome::OPEN_FOLDER_SETTINGS).reason(crate::map_mods::NO_FOLDERS);
+    failure(m, egui::Id::new("visual mods folders unset"), &shown, Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), acts);
 }
 
 pub struct Ask<'a> {

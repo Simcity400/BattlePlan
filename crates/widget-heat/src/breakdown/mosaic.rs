@@ -6,8 +6,8 @@ use widget_core::model::RowKey;
 use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, Pattern, legend_fit, legend_lines, legend_places, legend_rows_at};
 
-use crate::layout::{self, BreakdownLayout, Cx, Entry, Ink, Mark, Size, colour_of, dimmed, key, on_fill, text_mark};
-use crate::level::{Colour, Piece, Shown};
+use crate::breakdown::layout::{self, BreakdownLayout, Cx, Entry, Ink, Mark, Size, colour_of, dimmed, key, on_fill, text_mark};
+use crate::breakdown::level::{Colour, Piece, Shown};
 
 fn worst(row: &[f64], sum: f64, short: f64, scale: f64) -> f64 {
     if row.is_empty() || short <= 0.0 || sum <= 0.0 {
@@ -196,11 +196,11 @@ fn toggle_id(piece: &Piece) -> Option<std::sync::Arc<str>> {
     }
 }
 
-pub fn toggled_ids(level: &crate::level::Level) -> Vec<std::sync::Arc<str>> {
+pub fn toggled_ids(level: &crate::breakdown::level::Level) -> Vec<std::sync::Arc<str>> {
     level.parts.iter().filter_map(|s| toggle_id(&s.piece)).collect()
 }
 
-pub(crate) fn hidden(model: &crate::model::BreakdownModel, s: &Shown) -> bool {
+pub(crate) fn hidden(model: &crate::breakdown::model::BreakdownModel, s: &Shown) -> bool {
     toggle_id(&s.piece).is_some_and(|id| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &id))
 }
 
@@ -269,10 +269,10 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let mut anchors = HashMap::new();
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    let detail_h = crate::detail::heights(c, &details, content.width(), content.height(), !has_parts);
+    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {
-        crate::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
+        crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
     if has_parts {
         let at = c.model.spec.0.placed.shown(c.size == Size::Wide);

@@ -1,9 +1,9 @@
 use scene_marks::{Corners, Key, Rect};
 use widget_core::{Format, Value};
 
-use crate::facts;
-use crate::layout::{Cx, Ink, Mark, Size, text_mark};
-use crate::model::{Detail, DetailCell, DetailTable, Pair};
+use crate::breakdown::facts;
+use crate::breakdown::layout::{Cx, Ink, Mark, Size, text_mark};
+use crate::breakdown::model::{Detail, DetailCell, DetailTable, Pair};
 
 pub const RATIO: &str = "Ratio";
 

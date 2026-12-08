@@ -85,10 +85,6 @@ pub fn not_chosen(tag: &str) -> String {
     format!("{tag} isn’t in the list for the hour shown, so it wasn’t chosen. Choose again from the list.")
 }
 
-pub fn gone(tag: &str) -> String {
-    format!("{tag} doesn’t exist at this date. Choose another country, or follow the player’s country.")
-}
-
 impl Default for Header {
     fn default() -> Self {
         Header { state: HeaderCountry::Player, mint: Mint::default() }

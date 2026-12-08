@@ -270,6 +270,6 @@ pub fn register_host(factory: HostFactory) {
 }
 
 pub fn make_host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    let factory = HOST_FACTORY.get().expect("widget host factory was not registered; call dashboard_host::install()");
+    let factory = HOST_FACTORY.get().expect("widget host factory was not registered; install the widget families at app startup");
     factory(placement, source)
 }
