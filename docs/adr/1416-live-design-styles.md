@@ -59,6 +59,6 @@ leaf-edit = 12
 tolerance = 0.25
 ```
 
-On the reference machine the warm no-op shot took 4.23 s and the edited shot took 6.80 s. An earlier run with competing builds took 39.94 s and 15.94 s respectively and failed both limits. Cargo timing reports for individual edits in all nine widget families showed two dirty units in every case. In the four-edit run covering both shared units, the widget units took 0.5–1.4 s to compile and the complete builds took 5.45–24.14 s. With competing builds the card unit alone took up to 21.2 s. The two-unit rule holds under load while elapsed time also includes local scheduling and the dev binary build.
+On the reference machine a warm no-op shot took 4.23 s and the edited shot took 6.80 s. With competing builds those times reached 8.69 s and 87.34 s. The edited shot spent 65.22 s waiting for compiler permits after Cargo slot admission. Cargo reported two dirty units in every family. In one loaded card edit, Cargo attributed 21.2 s to the card unit. The build cache trace measured 20.59 s waiting for a permit and 0.52 s running its compiler. The benchmark counts the whole shot because that is how long the developer waits for the picture.
 
 [Live design](../../crates/scene-style/src/live.rs) · [Watcher](../../crates/app-base/src/dev_styles.rs) · [Session](../../crates/app-base/src/dev_session.rs) · [Dev binary](../../crates/app-dev/src/main.rs) · [Edit loop](../../tools/local/app_loop.py) · [Generator](../../tools/design.py)
