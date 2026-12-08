@@ -96,6 +96,19 @@ pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not rec
 pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 pub const TOO_LARGE: &str = "These casualties pass the largest figure the breakdown holds";
 const UNNAMED_ENEMY: &str = "Country not named at this hour";
+pub const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
+pub const UNNAMED_WAR: &str = "Unnamed War";
+
+fn unnamed_opponent() -> TextValue {
+    opponent(TextValue::NotRecorded(reason(UNNAMED_ENEMY)))
+}
+
+fn opponent(name: TextValue) -> TextValue {
+    match name {
+        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => TextValue::Partial { text: Text::new(UNNAMED_OPPONENT).expect("a fixed name"), reason: why, bound: Bound::Partial },
+        named => named,
+    }
+}
 const NO_WAR_LABEL: &str = "The war's name was not recorded at this hour";
 const NO_NAME: &str = "The recording holds no name for this part.";
 pub const CHOOSE: &str = "Choose a country to see the casualties it took.";
@@ -366,12 +379,12 @@ fn enemy_named(identities: &Identities, key: &NameKey) -> Option<[Cell; 3]> {
         [NameKey::Recorded(tag), NameKey::Hour(hour)] => {
             let [name, paint, art] = identities.at(tag, *hour).cells();
             let name = match name {
-                Cell::Text(text) => text,
-                _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+                Cell::Text(text) => opponent(text),
+                _ => unnamed_opponent(),
             };
             Some([Cell::Text(name), paint, art])
         }
-        [NameKey::Code(UNNAMED)] => Some([Cell::Text(TextValue::NotRecorded(reason(UNNAMED_ENEMY))), Cell::Empty, Cell::Empty]),
+        [NameKey::Code(UNNAMED)] => Some([Cell::Text(unnamed_opponent()), Cell::Empty, Cell::Empty]),
         _ => None,
     }
 }
@@ -850,8 +863,8 @@ impl CasualtyBreakdownFold {
                         }
                     };
                     let enemy_name = match name_cell {
-                        Cell::Text(t) => t,
-                        _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+                        Cell::Text(t) => opponent(t),
+                        _ => unnamed_opponent(),
                     };
                     let (enemy_paint, enemy_art) = (paint_cell.paint(), art_cell.art().cloned());
                     let comp = ended_last.map(|h| known_text(&format!("Last fought {}", format_day(h))));
@@ -1254,7 +1267,7 @@ pub fn war_names(mut wars: Vec<WarNaming>) -> Vec<TextValue> {
             };
             enemies_name(&war.enemies, &why)
         };
-        let first = war.enemies.first().map(|(key, name, _)| named_text(name, key));
+        let first = war.enemies.first().map(|(_, name, _)| named_text(name, UNNAMED_OPPONENT));
         quals.push(if key.starts_with('~') { Vec::new() } else { [war_year(key), first].into_iter().flatten().collect() });
         names.push(name);
     }
@@ -1296,7 +1309,7 @@ pub fn finish_names(columns: &[Column], rows: &mut [(RowKey, Vec<Cell>)]) {
     for (_, cells) in rows.iter() {
         let (Some(who), Some(enemy), Some(war)) = (text(cells, owner), text(cells, part), text(cells, parent)) else { continue };
         let Some((who, index)) = wars_at.get(&(who, war)) else { continue };
-        let enemy_name = cells[name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+        let enemy_name = cells[name].text().cloned().map_or_else(unnamed_opponent, opponent);
         let enemy_value = cells[value].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         if let Some(wars) = by_owner.get_mut(who) {
             wars[*index].1.enemies.push((enemy, enemy_name, enemy_value));
@@ -1312,7 +1325,7 @@ pub fn finish_names(columns: &[Column], rows: &mut [(RowKey, Vec<Cell>)]) {
 
 fn enemies_name(children: &[(String, TextValue, Value)], unnamed: &str) -> TextValue {
     let named: Vec<&(String, TextValue, Value)> = children.iter().take(2).collect();
-    let label = |child: &(String, TextValue, Value)| child.1.text().map_or_else(|| child.0.clone(), |text| text.as_str().to_owned());
+    let label = |child: &(String, TextValue, Value)| child.1.text().map_or_else(|| UNNAMED_OPPONENT.to_owned(), |text| text.as_str().to_owned());
     let text = match (named.as_slice(), children.len()) {
         ([], _) => return TextValue::NotRecorded(reason(unnamed)),
         ([one], _) => format!("War With {}", label(one)),
@@ -1372,7 +1385,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
                 wars.insert((owner.to_owned(), part.to_owned()), row);
             }
             Some(war) => {
-                let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+                let name = t.cell(row, name_col).text().cloned().map_or_else(unnamed_opponent, opponent);
                 children.entry((owner.to_owned(), war.to_owned())).or_default().push(ChildEntry { key: part.to_owned(), name, paint: None, art: None, value, note: None, last_hour: None });
             }
         }
@@ -1382,7 +1395,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
         let Some(&row) = wars.get(&(owner.clone(), war.clone())) else { continue };
         kids.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
         let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
-        let name = named_text(&name, &war);
+        let name = named_text(&name, UNNAMED_WAR);
         for kid in kids {
             out.entry((kid.key, owner.clone())).or_default().push((war.clone(), name.clone(), kid.value));
         }
@@ -1390,7 +1403,7 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
     out.into_iter()
         .map(|(pair, mut list)| {
             list.sort_by(|a, b| sort_key(&a.2).cmp(&sort_key(&b.2)).then_with(|| a.0.cmp(&b.0)));
-            let starts: Vec<String> = list.iter().map(|(k, _, _)| war_start(k).unwrap_or_else(|| k.clone())).collect();
+            let starts: Vec<String> = list.iter().enumerate().map(|(at, (k, _, _))| war_start(k).unwrap_or_else(|| (at + 1).to_string())).collect();
             let entries: Vec<LabelEntry<'_>> = list.iter().zip(&starts).map(|((_, name, _), from)| LabelEntry { label: name.as_str(), departed_date: None, fallback_suffix: from.as_str() }).collect();
             let named = disambiguate_labels(&entries);
             let wars = list.iter().zip(named).map(|((key, _, value), name)| PairWar { key: key.clone(), name, value: value.clone() }).collect();
@@ -1465,7 +1478,7 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
         match cell_text(t, row, parent_col) {
             None => war_rows.push((part_key.to_owned(), row)),
             Some(parent_key) => {
-                let name = t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(UNNAMED_ENEMY)));
+                let name = t.cell(row, name_col).text().cloned().map_or_else(unnamed_opponent, opponent);
                 let paint = paint_col.and_then(|c| t.cell(row, c).paint());
                 let art = art_col.and_then(|c| t.cell(row, c).art().cloned());
                 let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
@@ -1489,12 +1502,13 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
     let mut out = Parts::new(Format::Integer, whole);
     out.unsplit = unsplit;
     for war in wars {
-        let war_name = named_text(&war.name, &war.key);
+        let war_name = named_text(&war.name, UNNAMED_WAR);
         let mut part = Part::new(war.key.clone(), Who::unpainted(war.name.clone()), war.value).title(titled(&war_name));
         part.note = war.note;
-        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, &c.key)).collect();
+        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, UNNAMED_OPPONENT)).collect();
         let dates: Vec<Option<String>> = war.children.iter().map(|c| c.last_hour.map(format_day)).collect();
-        let entries: Vec<LabelEntry<'_>> = war.children.iter().enumerate().map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() }).collect();
+        let ordinals: Vec<String> = (1..=war.children.len()).map(|n| n.to_string()).collect();
+        let entries: Vec<LabelEntry<'_>> = (0..war.children.len()).map(|i| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
         let labels = disambiguate_labels(&entries);
         for (child, label) in war.children.into_iter().zip(labels) {
             let name = with_label(&child.name, label.clone());
@@ -1529,7 +1543,7 @@ fn by_enemy(tag: &str, dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Resu
             _ => continue,
         };
         let Some(owner) = read.owners.get(&enemy) else { continue };
-        let name = named_text(&owner.name, &owner.tag);
+        let name = named_text(&owner.name, UNNAMED_OPPONENT);
         let who = match owner.paint {
             Some(Paint::Role(_)) | None => Who::unpainted(owner.name.clone()),
             Some(p) => Who::new(owner.name.clone(), p),

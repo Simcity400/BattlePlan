@@ -256,11 +256,8 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
 
     let base_labels: Vec<String> = ends.iter().map(|end| end.base_name.text().map_or_else(|| end.tag.clone(), |t| t.as_str().to_owned())).collect();
     let dates: Vec<Option<String>> = ends.iter().map(|end| end.last_hour.map(format_day)).collect();
-    let label_entries: Vec<LabelEntry<'_>> = ends
-        .iter()
-        .enumerate()
-        .map(|(i, end)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: end.key.as_str() })
-        .collect();
+    let ordinals: Vec<String> = (1..=ends.len()).map(|n| n.to_string()).collect();
+    let label_entries: Vec<LabelEntry<'_>> = (0..ends.len()).map(|i| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
     let labels = disambiguate_labels(&label_entries);
     let heads: Vec<Head> = ends
         .iter()
@@ -382,11 +379,8 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 
     let base_labels: Vec<String> = rows.iter().map(|(owner, _, _)| base_label(owner)).collect();
     let dates: Vec<Option<String>> = rows.iter().map(|(owner, _, _)| owner.last_hour.map(format_day)).collect();
-    let label_entries: Vec<LabelEntry<'_>> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (owner, _, _))| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: owner.key.as_str() })
-        .collect();
+    let ordinals: Vec<String> = (1..=rows.len()).map(|n| n.to_string()).collect();
+    let label_entries: Vec<LabelEntry<'_>> = (0..rows.len()).map(|i| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
     let labels = disambiguate_labels(&label_entries);
 
     let (dealt_totals, _) = totals_by_entity(&read.pairs);

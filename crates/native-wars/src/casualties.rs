@@ -261,11 +261,8 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
 
     let bases: Vec<String> = selected.iter().map(|e| base_name_str(&e.base_name, &e.key)).collect();
     let dates: Vec<Option<String>> = selected.iter().map(|e| e.last_hour.map(format_day)).collect();
-    let label_entries: Vec<LabelEntry<'_>> = selected
-        .iter()
-        .enumerate()
-        .map(|(i, e)| LabelEntry { label: bases[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: e.key.as_str() })
-        .collect();
+    let ordinals: Vec<String> = (1..=selected.len()).map(|n| n.to_string()).collect();
+    let label_entries: Vec<LabelEntry<'_>> = (0..selected.len()).map(|i| LabelEntry { label: bases[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: ordinals[i].as_str() }).collect();
     let labels = disambiguate_labels(&label_entries);
 
     let mut b = if butterfly {
