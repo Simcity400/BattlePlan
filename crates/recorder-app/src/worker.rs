@@ -1300,20 +1300,19 @@ impl Recorder {
         let (recording, earlier) = match &live.campaign {
             Some(campaign) => {
                 let cached = self.lock().earlier.clone();
-                match cached {
-                    Some((id, recording, bytes)) if &id == campaign => (recording, bytes),
+                let opened = match cached {
+                    Some((id, opened, _)) if &id == campaign => opened,
                     _ => {
-                        let recording = targets::recording(target, campaign);
-                        let bytes = recording
-                            .as_ref()
-                            .and_then(|recording| fs::metadata(recording).ok())
-                            .map(|metadata| metadata.len());
-                        self.lock().earlier = Some((campaign.clone(), recording.clone(), bytes));
-                        (recording, bytes)
+                        let opened = targets::recording(target, campaign);
+                        self.lock().earlier = Some((campaign.clone(), opened.clone(), None));
+                        opened
                     }
-                }
+                };
+                let current = recordings.get(campaign).cloned().or_else(|| opened.clone());
+                let bytes = current.as_ref().and_then(|recording| fs::metadata(recording).ok()).map(|metadata| metadata.len());
+                (LiveFile { continued: opened.is_some(), current }, bytes)
             }
-            None => (None, None),
+            None => (LiveFile::default(), None),
         };
         let name = live
             .campaign
@@ -1543,14 +1542,19 @@ fn accept_stop(inner: &mut Inner, control: &Control, discard: bool, session: u64
 }
 
 fn loaded_live(mut live: snapshot::Live, loaded: Option<LoadedCampaign>) -> snapshot::Live {
-    if let Some(loaded) = loaded
-        && live.campaign.as_deref() != Some(loaded.campaign.as_str())
-    {
+    let Some(loaded) = loaded else { return live };
+    if live.campaign.as_deref() != Some(loaded.campaign.as_str()) {
         live.campaign = Some(loaded.campaign);
-        live.hour = Some(loaded.hour);
         live.flag_keys = None;
     }
+    live.hour = Some(loaded.hour);
     live
+}
+
+#[derive(Debug, Default)]
+struct LiveFile {
+    continued: bool,
+    current: Option<PathBuf>,
 }
 
 fn fold_live(
@@ -1559,7 +1563,7 @@ fn fold_live(
     session: &Path,
     names: &BTreeMap<String, String>,
     name: Option<String>,
-    recording: Option<PathBuf>,
+    recording: LiveFile,
     earlier: Option<u64>,
 ) {
     if let Some(hours) = live.hours {
@@ -1583,11 +1587,16 @@ fn fold_live(
         }
         snapshot.campaign = Some(campaign);
         snapshot.name = name;
-        snapshot.continued = recording.is_some();
-        snapshot.recording = recording.map(|path| path.display().to_string());
+        snapshot.continued = recording.continued;
+        snapshot.recording = recording.current.map(|path| path.display().to_string());
         snapshot.hour = live.hour.or(snapshot.hour);
         snapshot.saved_bytes = earlier;
         snapshot.spool_bytes = live.spool_bytes;
+        snapshot.size_bytes = match (earlier, live.spool_bytes, &snapshot.recording) {
+            (Some(file), Some(spool), Some(_)) => Some(file + spool),
+            (None, Some(spool), None) => Some(spool),
+            _ => None,
+        };
     }
     if live.build_warning.is_some() {
         snapshot.build_warning = live.build_warning;
@@ -2149,30 +2158,42 @@ mod tests {
         let read = snapshot::read_live(
             &serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 9, "spool_bytes": 4096}),
         );
-        fold_live(&mut inner, read, session, &names, None, None, None);
+        fold_live(&mut inner, read, session, &names, None, LiveFile::default(), None);
         assert_eq!((inner.hours, inner.snapshot.spool_bytes), (12, Some(4096)));
+        assert_eq!(inner.snapshot.size_bytes, Some(4096), "with no recording file yet the spool is all there is on disk");
+        let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 13, "last_hour": 10, "spool_bytes": 4096}));
+        fold_live(&mut inner, read, session, &names, None, recording, Some(1 << 20));
+        assert_eq!(inner.snapshot.size_bytes, Some((1 << 20) + 4096), "the recording file and the spool together");
+        let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 13, "last_hour": 10, "spool_bytes": 4096}));
+        fold_live(&mut inner, read, session, &names, None, recording, None);
+        assert_eq!(inner.snapshot.size_bytes, None, "a recording whose size couldn’t be read has no size, not the spool’s");
         let unread = snapshot::Live {
             campaign: Some(CAMPAIGN.into()),
             hour: Some(10),
             ..snapshot::Live::default()
         };
-        fold_live(&mut inner, unread, session, &names, None, None, None);
+        fold_live(&mut inner, unread, session, &names, None, LiveFile::default(), None);
         assert_eq!(inner.snapshot.spool_bytes, None);
+        assert_eq!(inner.snapshot.size_bytes, None);
         assert_eq!(inner.hours, 12);
         assert_eq!(inner.snapshot.phase, Phase::Recording);
     }
 
     #[test]
-    fn a_campaign_loaded_since_the_last_written_hour_is_the_live_one() {
+    fn a_campaign_loaded_since_the_last_written_hour_is_the_live_one_and_the_games_clock_gives_the_date() {
         const OTHER: &str = "00000000-0000-4000-8000-000000000001";
         let status = serde_json::json!({
             "campaign": CAMPAIGN, "hours": 12, "last_hour": 9, "spool_bytes": 4096,
             "player": {"tag":"OWN","cosmetic":"","original":"OWN","group":"synthetic_group"},
         });
-        let same = loaded_live(snapshot::read_live(&status), Some(loaded(CAMPAIGN, 7)));
+        let ahead = LoadedCampaign { hour: 40, ..loaded(CAMPAIGN, 7) };
+        let same = loaded_live(snapshot::read_live(&status), Some(ahead));
         assert_eq!(
             (same.campaign.as_deref(), same.hour),
-            (Some(CAMPAIGN), Some(9))
+            (Some(CAMPAIGN), Some(40)),
+            "the game’s current hour, not the last hour the recorder wrote"
         );
         assert!(same.flag_keys.is_some());
         let other = loaded_live(snapshot::read_live(&status), Some(loaded(OTHER, 8)));
@@ -2183,7 +2204,7 @@ mod tests {
         assert_eq!(other.flag_keys, None);
         assert_eq!((other.hours, other.spool_bytes), (Some(12), Some(4096)));
         let unread = loaded_live(snapshot::read_live(&status), None);
-        assert_eq!(unread.campaign.as_deref(), Some(CAMPAIGN));
+        assert_eq!((unread.campaign.as_deref(), unread.hour), (Some(CAMPAIGN), Some(9)), "an unreadable game clock leaves the last written hour");
     }
 
     #[test]

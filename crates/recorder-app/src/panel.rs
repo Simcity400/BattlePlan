@@ -117,6 +117,41 @@ impl State {
     }
 }
 
+pub const STARTUP: &str = "--startup";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    Shown,
+    Quiet,
+}
+
+pub fn launch(first: Option<&std::ffi::OsStr>) -> Launch {
+    match first {
+        Some(arg) if arg == STARTUP || arg == replay_settings::recorder_settings::STARTED_WITH_REPLAY => Launch::Quiet,
+        _ => Launch::Shown,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Alerts {
+    raised: Option<(Option<u64>, String)>,
+}
+
+impl Alerts {
+    pub fn raise<'a>(&mut self, snapshot: &'a crate::snapshot::Snapshot) -> Option<&'a crate::snapshot::Problem> {
+        let Some(problem) = snapshot.problem.as_ref() else {
+            self.raised = None;
+            return None;
+        };
+        let alert = (snapshot.session_key, problem.alert.clone()?);
+        if self.raised.as_ref() == Some(&alert) {
+            return None;
+        }
+        self.raised = Some(alert);
+        Some(problem)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Click {
     Close,
@@ -362,6 +397,32 @@ mod tests {
         let mut state = State { requests: 2, moved: Some((5, 6)), instance: 3, ..State::default() };
         assert_eq!(state.opened(None, false), 4);
         assert_eq!((state.requests, state.moved), (2, Some((5, 6))), "a panel opened again while saves are out still waits for their replies, where the user put it");
+    }
+
+    #[test]
+    fn the_panel_opens_when_the_user_starts_the_recorder_but_not_when_windows_or_battleplan_does() {
+        use std::ffi::OsStr;
+        assert_eq!(launch(None), Launch::Shown);
+        assert_eq!(launch(Some(OsStr::new(STARTUP))), Launch::Quiet);
+        assert_eq!(launch(Some(OsStr::new(replay_settings::recorder_settings::STARTED_WITH_REPLAY))), Launch::Quiet);
+        assert_eq!(launch(Some(OsStr::new("--other"))), Launch::Shown);
+    }
+
+    #[test]
+    fn an_error_that_affects_the_recording_opens_the_panel_once_and_a_new_one_opens_it_again() {
+        use crate::snapshot::{Problem, Snapshot};
+        let at = |session: u64, problem: Option<Problem>| Snapshot { session_key: Some(session), problem, ..Snapshot::default() };
+        let mut alerts = Alerts::default();
+        assert!(alerts.raise(&at(1, None)).is_none());
+        assert!(alerts.raise(&at(1, Some(Problem::caveat("Saved, but the file kept its old name.", "")))).is_none(), "a warning never opens it");
+        let stopped = Problem::failure("Recording stopped because of an error.", "collector detached");
+        assert_eq!(alerts.raise(&at(1, Some(stopped.clone()))), Some(&stopped));
+        assert!(alerts.raise(&at(1, Some(stopped.clone()))).is_none(), "the same ongoing error opens it once, so closing the panel keeps it closed");
+        assert!(alerts.raise(&at(1, Some(Problem::lost("2 hours couldn’t be recorded.", "")))).is_some(), "a different error opens it again");
+        assert!(alerts.raise(&at(1, Some(Problem::lost("3 hours couldn’t be recorded.", "")))).is_none(), "more of the same loss is the same error");
+        assert!(alerts.raise(&at(2, Some(Problem::lost("1 hour couldn’t be recorded.", "")))).is_some(), "the same loss in a new session is new");
+        assert!(alerts.raise(&at(2, None)).is_none());
+        assert!(alerts.raise(&at(2, Some(stopped))).is_some(), "an error that cleared and came back opens it again");
     }
 
     #[test]

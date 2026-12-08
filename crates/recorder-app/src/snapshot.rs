@@ -32,12 +32,15 @@ pub struct Problem {
     pub text: String,
     pub detail: String,
     pub failed: bool,
+    pub alert: Option<String>,
 }
 
 impl Problem {
     pub fn failure(text: impl Into<String>, detail: impl Into<String>) -> Self {
+        let text = text.into();
         Self {
-            text: text.into(),
+            alert: Some(text.clone()),
+            text,
             detail: detail.into(),
             failed: true,
         }
@@ -48,9 +51,16 @@ impl Problem {
             text: text.into(),
             detail: detail.into(),
             failed: false,
+            alert: None,
         }
     }
+
+    pub fn lost(text: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { alert: Some(LOST_HOURS.into()), ..Self::caveat(text, detail) }
+    }
 }
+
+pub const LOST_HOURS: &str = "Hours couldn’t be recorded";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -63,6 +73,7 @@ pub struct Snapshot {
     pub first_hour: Option<i32>,
     pub saved_bytes: Option<u64>,
     pub spool_bytes: Option<u64>,
+    pub size_bytes: Option<u64>,
     pub started_at: Option<u64>,
     pub stopping: bool,
     pub problem: Option<Problem>,
@@ -128,7 +139,7 @@ pub fn read_live(status: &Value) -> Live {
         } else {
             format!("{lost}.")
         };
-        Some(Problem::caveat(text, detail))
+        Some(Problem::lost(text, detail))
     } else {
         None
     };
@@ -197,7 +208,7 @@ mod tests {
         assert_eq!((live.hours, live.spool_bytes), (Some(12), Some(4096)));
         assert_eq!(
             live.problem,
-            Some(Problem::caveat(
+            Some(Problem::lost(
                 "2 hours couldn’t be recorded.",
                 "queue full"
             ))
