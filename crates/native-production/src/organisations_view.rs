@@ -31,7 +31,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no reading for this organisation at this hour.",
     missing: "The dataset holds no industrial organisation readings",
-    empty: "No industrial organisations at this date.",
+    empty: "No Industrial Organisations",
+    noun: Some(("Organisation", "Organisations")),
 };
 
 fn organisations_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

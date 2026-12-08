@@ -23,7 +23,8 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
-  of a catalogue card's match line, a table's counted end note) and of every `.unit(...)`;
+  of a catalogue card's match line, a table's counted end note, a widget's empty state) and of every
+  `.unit(...)`, and the `empty` state of a `TableLook`;
 - in the crates of TABLES (the app's settings, map gear and menus), every label table: each
   string at the one `&str` place of a `const` typed as a list of tuples, such as
   `&[(Switch, &str)]` or `&[(&str, &[Item])]`, and of a tuple-list field of a struct literal
@@ -56,6 +57,7 @@ FIELDS = {
     "Choices": ("find",),
     "EmptyState": ("title",),
     "PickerConfig": ("search_label", "search_placeholder"),
+    "TableLook": ("empty",),
 }
 ANY_FIELDS = frozenset(("commit_label",))
 CALLS = {
@@ -74,6 +76,7 @@ CALLS = {
     ("MenuItem", "new"): (0,),
     (".", "field"): (3,),
     (".", "field_with"): (3,),
+    (".", "empty"): (0,),
 }
 PENDING = {}
 TABLES = frozenset(("app-ui",))

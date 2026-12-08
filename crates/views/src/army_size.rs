@@ -120,7 +120,8 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
         ranked: true,
         absent: "The recording holds no army totals for this country at this hour.",
         missing,
-        empty: "No countries have armies at this date.",
+        empty: "No Armies",
+    noun: None,
     }
 }
 

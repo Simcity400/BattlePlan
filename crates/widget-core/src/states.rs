@@ -182,7 +182,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         .actions
         .iter()
         .map(|a| {
-            let t = cx.shape(a.label(), TypeRole::Ui, None);
+            let t = cx.shape(&a.label(), TypeRole::Ui, None);
             let w = (btn_pad + t.width + btn_pad).ceil();
             (t, w)
         })

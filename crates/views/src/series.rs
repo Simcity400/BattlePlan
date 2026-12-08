@@ -2089,7 +2089,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Some(why) = &lines.empty {
         b.empty(why);
     } else if lines.top.is_some() {
-        b.empty("No country is above zero at this date.");
+        b.empty("No Country Above Zero");
     } else {
         b.empty(&nothing_of(look.measure));
     }

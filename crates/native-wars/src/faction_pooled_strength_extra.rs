@@ -12,7 +12,7 @@ use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_P
 use crate::factions::{FACTION, FACTIONS};
 
 pub const NO_RESEARCH_POOL: &str = "The recording holds no research sharing pool for this faction at this hour: no research row, and no record of whether the pool was unlocked";
-pub const NO_DOCTRINES: &str = "This faction shares no doctrines yet";
+pub const NO_DOCTRINES: &str = "No Shared Doctrines";
 const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";

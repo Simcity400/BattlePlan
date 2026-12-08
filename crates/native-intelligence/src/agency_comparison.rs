@@ -37,7 +37,8 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no agency reading for this country at this hour.",
     missing: "The dataset holds no intelligence agency readings",
-    empty: "No intelligence agencies at this date.",
+    empty: "No Intelligence Agencies",
+    noun: None,
 };
 
 const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK };
