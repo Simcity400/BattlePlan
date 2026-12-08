@@ -152,7 +152,7 @@ impl Draw<'_> {
         match fix {
             Fix::Again => again,
             Fix::ChooseFolder => Some(Act::SaveFolder),
-            Fix::ChooseUserFolder => Some(Act::UserFolder(true)),
+            Fix::OpenBattlePlan => Some(Act::Open(None)),
             Fix::Refresh => Some(Act::Relist),
             Fix::ShowFiles => Some(Act::ShowFiles),
             Fix::Dismiss => Some(Act::Dismiss),
@@ -490,25 +490,8 @@ impl Draw<'_> {
             if draw.button(ui, Kind::Secondary, BROWSE, true) {
                 draw.act(Act::SaveFolder);
             }
-            let name = words::folder_name(&view.effective_save_folder);
-            kit::quiet(ui, draw.kit, &short(ui, draw.kit, &name, 120.0)).on_hover_text(&view.effective_save_folder);
-        });
-        self.row(ui, "Paradox User Folder", |draw, ui| {
-            if draw.button(ui, Kind::Secondary, BROWSE, true) {
-                draw.act(Act::UserFolder(true));
-            }
-            match &settings.user_folder {
-                Some(folder) => {
-                    let text = folder.display().to_string();
-                    if draw.button(ui, Kind::Quiet, "Automatic", true) {
-                        draw.act(Act::UserFolder(false));
-                    }
-                    kit::quiet(ui, draw.kit, &short(ui, draw.kit, &words::folder_name(&text), 100.0)).on_hover_text(text);
-                }
-                None => {
-                    kit::quiet(ui, draw.kit, "Automatic");
-                }
-            }
+            let name = words::folder_name(&view.recordings_folder);
+            kit::quiet(ui, draw.kit, &short(ui, draw.kit, &name, 120.0)).on_hover_text(&view.recordings_folder);
         });
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Start Automatically");

@@ -247,7 +247,7 @@ fn recording() -> Snapshot {
 }
 
 fn settings_view() -> SettingsView {
-    SettingsView { settings: RecorderSettings::default(), effective_save_folder: r"C:\Users\Player\Documents\BattlePlan\Recordings".into(), start_with_windows: true, warning: None }
+    SettingsView { settings: RecorderSettings::default(), recordings_folder: r"C:\Users\Player\Documents\BattlePlan\Recordings".into(), folders_unread: None, start_with_windows: true, warning: None }
 }
 
 fn update(available: bool) -> UpdateState {

@@ -3,6 +3,7 @@ use crate::{
     host::{AppEvent, Host},
     panel,
     fault::Notice,
+    recordings::Shelves,
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
     words,
     targets, tray,
@@ -15,7 +16,8 @@ use replay::campaign::recorded::Recorded;
 use replay_files::recording_files;
 use replay_settings::{
     exit::{Exit, Receipt, What},
-    recorder_settings::RecorderSettings,
+    recorder_settings::{self, RecorderSettings},
+    shared_folders::{SharedFolders, Store},
 };
 use replay_data::scope::CaptureMode;
 use serde_json::Value;
@@ -345,22 +347,44 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn save_folder(settings: &RecorderSettings) -> PathBuf {
-    settings.effective_save_folder()
+pub fn shelves() -> Shelves {
+    let settings = RecorderSettings::load().unwrap_or_else(|error| {
+        eprintln!("Recorder settings could not be read: {error}");
+        RecorderSettings::default()
+    });
+    let (folders, default, unread) = shared_folders();
+    Shelves { settings, folders, default, unread }
 }
 
-fn keep_session_root(settings: &Path, root: &Path) {
-    match RecorderSettings::update_at(settings, |settings| settings.keep_session_root(root.to_path_buf())) {
-        Ok(applied) => drop(applied.logged("The session's save folder")),
-        Err(error) => eprintln!("The session's save folder could not be kept listed: {error}"),
+pub fn shared_folders() -> (SharedFolders, PathBuf, Option<String>) {
+    let read = Store::process().and_then(|store| store.read().map(|read| (read, store.default_recordings)));
+    match read {
+        Ok((read, default)) => {
+            for warning in &read.warnings {
+                eprintln!("Shared folders: {warning}");
+            }
+            (read.folders, default, None)
+        }
+        Err(error) => (SharedFolders::default(), recorder_settings::default_save_folder(), Some(error.to_string())),
     }
 }
 
-fn save_root(settings: &RecorderSettings) -> Result<PathBuf, String> {
-    let root = save_folder(settings);
+fn keep_session_root(root: &Path) {
+    let kept = Store::process().and_then(|store| {
+        let default = store.default_recordings.clone();
+        store.change(|folders| Ok(folders.keep_session_root(root.to_path_buf(), &default)))
+    });
+    match kept {
+        Ok(applied) => drop(applied.logged("The session's recordings folder")),
+        Err(error) => eprintln!("The session's recordings folder could not be kept listed: {error}"),
+    }
+}
+
+fn save_root(shelves: &Shelves) -> Result<PathBuf, String> {
+    let root = shelves.root();
     fs::create_dir_all(&root)
         .and_then(|()| root.canonicalize())
-        .map_err(|error| format!("Save folder {}: {error}", root.display()))
+        .map_err(|error| format!("Recordings folder {}: {error}", root.display()))
 }
 
 struct GameProbe {
@@ -854,10 +878,8 @@ impl Recorder {
                 self.update(app, |_| {});
                 return;
             }
-            let settings = RecorderSettings::load().unwrap_or_else(|error| {
-                eprintln!("Recorder settings could not be read: {error}");
-                RecorderSettings::default()
-            });
+            let shelves = shelves();
+            let settings = &shelves.settings;
             let manual = std::mem::take(&mut self.lock().record_requested);
             let listed = controller::game_processes().map(|found| {
                 let choice = controller::choose_game(&found);
@@ -873,7 +895,7 @@ impl Recorder {
             });
             if let Ok((_, look)) = &listed {
                 if look.pass
-                    && let Some(retry) = self.end_abandoned(app, &settings)
+                    && let Some(retry) = self.end_abandoned(app, &shelves)
                 {
                     abandoned_retry.after(retry);
                     ended_abandoned = true;
@@ -887,15 +909,15 @@ impl Recorder {
             match listed.map(|(choice, _)| choice) {
                 Err(error) => self.idle(
                     app,
-                    &settings,
+                    &shelves,
                     true,
                     None,
                     Some(words::trouble(controller::trouble(&error, false), &error)),
                 ),
-                Ok(Discovery::None) => self.idle(app, &settings, false, None, None),
+                Ok(Discovery::None) => self.idle(app, &shelves, false, None, None),
                 Ok(Discovery::Several(several)) => self.idle(
                     app,
-                    &settings,
+                    &shelves,
                     true,
                     None,
                     Some(words::several_games(several.0.len(), &several.to_string())),
@@ -948,7 +970,7 @@ impl Recorder {
                         let started = loaded
                             .as_ref()
                             .map(|loaded| (loaded.campaign.clone(), loaded.load));
-                        let ended = self.capture(app, selected, &settings, manual, loaded, probe);
+                        let ended = self.capture(app, selected, &shelves, manual, loaded, probe);
                         held = ended.hold.map(|hold| match hold {
                             Hold::Game => Held::game(start),
                             Hold::Load => Held {
@@ -960,7 +982,7 @@ impl Recorder {
                         handover = ended.handover.map(|campaign| (start, campaign));
                         continue;
                     }
-                    self.idle(app, &settings, true, loaded.as_ref(), None);
+                    self.idle(app, &shelves, true, loaded.as_ref(), None);
                 }
             }
             self.wait(Duration::from_secs(1));
@@ -972,10 +994,10 @@ impl Recorder {
         Some(receipt.carry(pass))
     }
 
-    fn end_abandoned(&self, app: &Host, settings: &RecorderSettings) -> Option<bool> {
+    fn end_abandoned(&self, app: &Host, shelves: &Shelves) -> Option<bool> {
         let retry = self.abandoned_pass(|| {
             let mut retry = false;
-            for root in settings.session_roots() {
+            for root in shelves.folders.session_roots(&shelves.default) {
                 let root = root.canonicalize().unwrap_or(root);
                 let pass = controller::end_abandoned_sessions(&root);
                 for error in pass.errors {
@@ -992,14 +1014,14 @@ impl Recorder {
     fn idle(
         &self,
         app: &Host,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         game_running: bool,
         loaded: Option<&LoadedCampaign>,
         problem: Option<Notice>,
     ) {
         let named = loaded.and_then(|loaded| {
-            let root = save_root(settings).ok()?;
-            let folder = targets::current_folder(settings, &root, &loaded.campaign);
+            let root = save_root(shelves).ok()?;
+            let folder = targets::current_folder(&shelves.settings, &root, &loaded.campaign);
             let recording = self.recordings().idle.get(&folder, &loaded.campaign);
             let bytes = recording.as_ref().and_then(|recording| fs::metadata(recording).ok()).map(|metadata| metadata.len());
             Some((loaded.clone(), recording, bytes))
@@ -1017,7 +1039,7 @@ impl Recorder {
         let saved = shown.and_then(|(folder, campaign)| self.recordings().saved.get(&folder, &campaign));
         self.update(app, |inner| {
             inner.game_running = game_running;
-            let automatic = settings.record_every_campaign;
+            let automatic = shelves.settings.record_every_campaign;
             if inner.result {
                 inner.snapshot.automatic = automatic;
                 if let Some(saved) = saved {
@@ -1052,7 +1074,7 @@ impl Recorder {
         &self,
         app: &Host,
         selected: GameProcess,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         manual: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
@@ -1070,20 +1092,21 @@ impl Recorder {
             return Ended::again();
         };
         self.update(app, |inner| inner.capturing = true);
-        receipt.carry(|| self.capture_admitted(app, game, settings, manual, loaded, probe))
+        receipt.carry(|| self.capture_admitted(app, game, shelves, manual, loaded, probe))
     }
 
     fn capture_admitted(
         &self,
         app: &Host,
         game: controller::OpenedGame,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         manual: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
     ) -> Ended {
+        let settings = &shelves.settings;
         let folders = (|| -> Result<(PathBuf, PathBuf, PathBuf), String> {
-            let root = save_root(settings)?;
+            let root = save_root(shelves)?;
             let target = match &loaded {
                 Some(loaded) => {
                     let (target, used_up) =
@@ -1095,7 +1118,7 @@ impl Recorder {
                 }
                 None => root.clone(),
             };
-            let user = match &settings.user_folder {
+            let user = match &shelves.folders.user {
                 Some(folder) => folder.clone(),
                 None => controller::resolve_user_directory()?,
             };
@@ -1228,7 +1251,7 @@ impl Recorder {
                 if session_dir.borrow().is_none() {
                     session_dir.replace(Some(session.to_path_buf()));
                     self.lock().session = Some((session.to_path_buf(), target.clone()));
-                    keep_session_root(&settings_path, &root);
+                    keep_session_root(&root);
                 }
                 if !self.control.stopping() {
                     self.live(app, &target, session, status, names, probe);
