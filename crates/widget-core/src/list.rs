@@ -255,6 +255,18 @@ pub fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
     shift + if open.is_some_and(|(_, held)| held) { trim } else { 0.0 }
 }
 
+pub fn kept_in_sight(row: usize, height: f32, seen: std::ops::Range<usize>, span: impl Fn(usize) -> (f32, f32), (scroll, window): (f32, f32)) -> Option<(usize, f32)> {
+    if seen.is_empty() || seen.contains(&row) {
+        return None;
+    }
+    if row < seen.start {
+        return Some((seen.start, span(seen.start).0.max(scroll)));
+    }
+    let at = seen.end - 1;
+    let (top, h) = span(at);
+    Some((at, ((top + h).min(scroll + window) - height).max(scroll)))
+}
+
 pub fn spans(tops: &[(f32, f32)], extent: f32, viewport: f32) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
     Track::new(extent, viewport, move |y| band_of(tops.len(), |i| tops[i].0, extent, y))
 }
