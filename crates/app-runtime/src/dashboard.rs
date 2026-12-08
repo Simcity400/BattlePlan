@@ -339,7 +339,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);

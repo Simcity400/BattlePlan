@@ -26,29 +26,109 @@ pub fn mods(modifiers: egui::Modifiers) -> Mods {
     Mods { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, logo: modifiers.mac_cmd }
 }
 
+pub const NUM_PLUS: egui::Key = egui::Key::F34;
+pub const NUM_MINUS: egui::Key = egui::Key::F35;
+
 pub fn code(key: egui::Key, physical: Option<egui::Key>) -> u32 {
     physical.unwrap_or(key) as u32
 }
 
+pub fn keypad(event: &mut egui::Event, code: winit::keyboard::KeyCode) {
+    let marked = match code {
+        winit::keyboard::KeyCode::NumpadAdd => NUM_PLUS,
+        winit::keyboard::KeyCode::NumpadSubtract => NUM_MINUS,
+        _ => return,
+    };
+    if let egui::Event::Key { physical_key, .. } = event {
+        *physical_key = Some(marked);
+    }
+}
+
+pub fn key_of(key: egui::Key, physical: Option<egui::Key>) -> Key {
+    use egui::Key as E;
+    match physical {
+        Some(NUM_PLUS) => return Key::NumPlus,
+        Some(NUM_MINUS) => return Key::NumMinus,
+        _ => {}
+    }
+    match key {
+        E::Escape => Key::Escape,
+        E::Space => Key::Char(' '),
+        E::Enter => Key::Enter,
+        E::Tab => Key::Tab,
+        E::Backspace => Key::Backspace,
+        E::ArrowUp => Key::Up,
+        E::ArrowDown => Key::Down,
+        E::ArrowLeft => Key::Left,
+        E::ArrowRight => Key::Right,
+        E::PageUp => Key::PageUp,
+        E::PageDown => Key::PageDown,
+        E::Home => Key::Home,
+        E::End => Key::End,
+        E::Insert => Key::Insert,
+        E::Delete => Key::Delete,
+        E::Plus | E::Equals => Key::Char('+'),
+        E::Minus => Key::Char('-'),
+        E::Slash => Key::Char('/'),
+        other => {
+            let name = other.name();
+            if let Some(number) = name.strip_prefix('F').and_then(|rest| rest.parse::<u8>().ok()) {
+                return Key::F(number);
+            }
+            let mut chars = name.chars();
+            match (chars.next(), chars.next()) {
+                (Some(one), None) => Key::Char(one.to_ascii_lowercase()),
+                _ => Key::Other(other as u32),
+            }
+        }
+    }
+}
+
 pub fn key(key: egui::Key) -> Key {
-    let name = key.name();
-    if key == egui::Key::Escape {
-        return Key::Escape;
+    key_of(key, None)
+}
+
+pub fn egui_key(key: Key) -> Option<(egui::Key, Option<egui::Key>)> {
+    use egui::Key as E;
+    Some(match key {
+        Key::NumPlus => (E::Plus, Some(NUM_PLUS)),
+        Key::NumMinus => (E::Minus, Some(NUM_MINUS)),
+        Key::Escape => (E::Escape, None),
+        Key::Char(' ') => (E::Space, None),
+        Key::Enter => (E::Enter, None),
+        Key::Tab => (E::Tab, None),
+        Key::Backspace => (E::Backspace, None),
+        Key::Up => (E::ArrowUp, None),
+        Key::Down => (E::ArrowDown, None),
+        Key::Left => (E::ArrowLeft, None),
+        Key::Right => (E::ArrowRight, None),
+        Key::PageUp => (E::PageUp, None),
+        Key::PageDown => (E::PageDown, None),
+        Key::Home => (E::Home, None),
+        Key::End => (E::End, None),
+        Key::Insert => (E::Insert, None),
+        Key::Delete => (E::Delete, None),
+        Key::Char('+') => (E::Plus, None),
+        Key::Char('-') => (E::Minus, None),
+        Key::F(n) => (E::from_name(&format!("F{n}"))?, None),
+        Key::Char(ch) => (E::from_name(&ch.to_ascii_uppercase().to_string()).or_else(|| E::from_name(&ch.to_string()))?, None),
+        Key::Menu | Key::Other(_) => return None,
+    })
+}
+
+pub fn chord_of(event: &egui::Event) -> Option<(Key, Mods)> {
+    match event {
+        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => Some((key_of(*key, *physical_key), mods(*modifiers))),
+        _ => None,
     }
-    if let Some(number) = name.strip_prefix('F').and_then(|rest| rest.parse::<u8>().ok()) {
-        return Key::F(number);
-    }
-    if key == egui::Key::Slash {
-        return Key::Char('/');
-    }
-    if key == egui::Key::Space {
-        return Key::Char(' ');
-    }
-    let mut chars = name.chars();
-    match (chars.next(), chars.next()) {
-        (Some(one), None) => Key::Char(one.to_ascii_lowercase()),
-        _ => Key::Other(key as u32),
-    }
+}
+
+pub fn names_key(event: &egui::Event, chords: &[app_state::keys::Chord]) -> bool {
+    matches!(event, egui::Event::Key { key, physical_key, .. } if chords.iter().any(|chord| chord.key == key_of(*key, *physical_key)))
+}
+
+pub fn pressed(event: &egui::Event, chords: &[app_state::keys::Chord]) -> bool {
+    matches!(event, egui::Event::Key { repeat: false, .. }) && chord_of(event).and_then(|(key, mods)| app_state::keys::Chord::of(key, mods)).is_some_and(|chord| chords.contains(&chord))
 }
 
 pub enum Routed {
@@ -68,7 +148,7 @@ pub fn route(event: &egui::Event, over: impl Fn(egui::Pos2) -> Surface, last: Op
             None => Routed::Chrome,
         },
         egui::Event::Key { key: pressed_key, physical_key, pressed: true, repeat, modifiers } => {
-            Routed::Router(InputEvent::KeyDown { code: code(*pressed_key, *physical_key), key: key(*pressed_key), mods: mods(*modifiers), repeat: *repeat })
+            Routed::Router(InputEvent::KeyDown { code: code(*pressed_key, *physical_key), key: key_of(*pressed_key, *physical_key), mods: mods(*modifiers), repeat: *repeat })
         }
         egui::Event::Key { key: released, physical_key, pressed: false, .. } => Routed::Router(InputEvent::KeyUp { code: code(*released, *physical_key) }),
         egui::Event::Text(text) => Routed::Router(InputEvent::Text(text.clone())),

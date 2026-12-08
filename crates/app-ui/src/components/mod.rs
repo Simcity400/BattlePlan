@@ -221,6 +221,7 @@ pub struct MenuItem<'a> {
     pub label: &'a str,
     pub icon: Option<Icon>,
     pub hint: Option<&'a str>,
+    pub key: Option<app_state::keys::Chord>,
     pub checked: bool,
     pub checkable: bool,
     pub danger: bool,
@@ -236,6 +237,7 @@ impl<'a> MenuItem<'a> {
             label,
             icon: None,
             hint: None,
+            key: None,
             checked: false,
             checkable: false,
             danger: false,
@@ -258,6 +260,11 @@ impl<'a> MenuItem<'a> {
 
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = Some(hint);
+        self
+    }
+
+    pub fn key(mut self, key: Option<app_state::keys::Chord>) -> Self {
+        self.key = key;
         self
     }
 

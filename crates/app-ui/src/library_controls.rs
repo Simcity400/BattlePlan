@@ -32,7 +32,7 @@ impl RowAction {
     fn item(self) -> MenuItem<'static> {
         match self {
             RowAction::TryAgain => MenuItem::new(crate::chrome::TRY_AGAIN).icon(Icon::Refresh),
-            RowAction::Rename => MenuItem::new(RENAME).icon(Icon::Edit).hint("F2"),
+            RowAction::Rename => MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY)),
             RowAction::ChangeFlag => MenuItem::new(CHANGE_FLAG).icon(Icon::Flag),
             RowAction::ShownFlag => MenuItem::new(SHOWN_FLAG).icon(Icon::Refresh),
             RowAction::Unload => MenuItem::new(UNLOAD).icon(Icon::Close).ruled(),

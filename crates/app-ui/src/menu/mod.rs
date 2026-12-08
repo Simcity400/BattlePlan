@@ -42,6 +42,8 @@ pub enum Look {
     Search { holding: bool },
     Nav { current: bool },
     Swatch { colour: Option<scene_marks::Color> },
+    KeyGroup,
+    KeyField { refused: bool },
     Bare,
 }
 
@@ -101,6 +103,7 @@ pub enum Kind {
     Spectrum { hue: Option<f32> },
     Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
     Thumb { at: f32, held: bool },
+    Keycap { lit: bool },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
 }
 

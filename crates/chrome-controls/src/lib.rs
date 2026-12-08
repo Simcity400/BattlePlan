@@ -2,6 +2,7 @@ pub mod access;
 pub mod button;
 pub mod focus;
 pub mod glyph;
+pub mod keycap;
 pub mod menu;
 pub mod metrics;
 pub mod radio;

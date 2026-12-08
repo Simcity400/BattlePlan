@@ -153,6 +153,8 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, radius, false);
                 }
             }
+            Look::KeyGroup => chrome_controls::keycap::group(b, &kit, key, rect, shown),
+            Look::KeyField { refused } => chrome_controls::keycap::field(b, &kit, key, rect, refused),
             Look::Bare => {}
         }
     }
@@ -375,6 +377,7 @@ impl Painter<'_> {
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
+                Kind::Keycap { lit } => chrome_controls::keycap::face(&mut out.b, &at.kit(), key, rect, *lit),
                 Kind::Thumb { at: position, held } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, chrome_controls::scene::Live { held: *held, ..Default::default() }),
             }
             if clip.is_some() {

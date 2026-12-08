@@ -403,6 +403,8 @@ pub struct Settings {
     pub catalogue: CatalogueView,
     #[serde(default)]
     pub show_hidden: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: crate::keys::Overrides,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +446,7 @@ impl Default for Settings {
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
             show_hidden: false,
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -464,7 +467,7 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 6;
     const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
@@ -480,6 +483,7 @@ impl Document for Settings {
             within(f32::from(limit), FRAME_LIMIT, "The map frame rate limit")?;
         }
         self.map.choices.check()?;
+        crate::keys::overrides_check(&self.keys)?;
         if self.map.overlay.is_some_and(|place| place.x > PLACE_WHOLE || place.y > PLACE_WHOLE) {
             return Err(Refusal::new(BAD_OVERLAY_PLACE));
         }

@@ -584,22 +584,7 @@ struct LayeredOrders {
     routes: Option<u64>,
 }
 
-const DIAGNOSTICS_KEY: egui::Key = egui::Key::F3;
-
 const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
-
-pub(crate) fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Key {
-            key,
-            pressed: true,
-            repeat: false,
-            modifiers,
-            ..
-        } if *key == DIAGNOSTICS_KEY && modifiers.matches_exact(egui::Modifiers::CTRL)
-    )
-}
 
 struct Capture {
     path: PathBuf,
@@ -7671,9 +7656,6 @@ impl Viewer {
 
 impl Viewer {
     fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
-        if ui.input(|input| input.events.iter().any(is_diagnostics_shortcut)) {
-            self.diagnostics = !self.diagnostics;
-        }
         let changes = self.take_view_events();
         self.changes.extend(changes);
         let waited = if profiling() && self.capture.is_some() {
@@ -9446,42 +9428,6 @@ pub(crate) mod tests {
         assert_eq!(viewer.overlay_fraction, Some(0.0), "nothing painted again");
         assert!(!viewer.overlay_art_moved, "nor laid out again");
         assert_eq!(viewer.overlay_art_retries, 0);
-    }
-
-    #[test]
-    fn only_a_first_ctrl_f3_press_toggles_diagnostics() {
-        let press = |pressed, repeat, modifiers| egui::Event::Key {
-            key: egui::Key::F3,
-            physical_key: None,
-            pressed,
-            repeat,
-            modifiers,
-        };
-        assert!(super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::NONE
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            false,
-            false,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            true,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::CTRL | egui::Modifiers::SHIFT
-        )));
     }
 
     #[test]

@@ -229,7 +229,7 @@ pub fn shown_title(content: &FrameContent) -> String {
     content.back.as_ref().map_or_else(|| content.title.clone(), |d| d.title(&content.title))
 }
 
-pub use widget_data::frame::{CountryChip, DATE_RANGE, EXPAND, EXPAND_KEY, Expand, Exported, FOOT_PATH, FOOT_TOTAL, Form, FrameContent, FrameControl, HELD, LIVE, PINNED, READING, RESTORE, RESTORE_KEY, StaticTime, TimeChip, TimeMark as Mark, ViewSwitch, WHOLE_CAMPAIGN};
+pub use widget_data::frame::{CountryChip, DATE_RANGE, EXPAND, Expand, Exported, FOOT_PATH, FOOT_TOTAL, Form, FrameContent, FrameControl, HELD, LIVE, PINNED, READING, RESTORE, StaticTime, TimeChip, TimeMark as Mark, ViewSwitch, WHOLE_CAMPAIGN};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {

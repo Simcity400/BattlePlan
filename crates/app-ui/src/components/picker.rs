@@ -149,7 +149,7 @@ fn search_row(m: &mut Menu<'_>, query: &mut String, placeholder: &str, label: &s
     let mut cleared = false;
     let mut field = None;
     m.boxed(Style { padding: taffy::Rect { left: length(c.picker_search_inset), right: length(c.picker_search_inset), top: length(c.picker_search_inset), bottom: length(c.picker_search_margin_bottom) }, ..build::column(0.0) }, |m| {
-        let search = m.search(id, query, label, placeholder, "");
+        let search = m.search(id, query, label, placeholder, None);
         cleared = search.cleared;
         field = Some(search.field);
     });
