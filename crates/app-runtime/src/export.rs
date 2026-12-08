@@ -1006,6 +1006,11 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     config.date_stamp = args.date_stamp;
     config.follow_pinned = args.follow_pinned;
     config.crop = args.crop;
+    config.interface = args.interface;
+    config.size_limit = args.size_limit;
+    if let Some(shape) = args.preset {
+        config.shape = shape;
+    }
     match args.media {
         crate::args::Media::Picture { hour } => {
             config.output = Output::Picture;
@@ -1034,7 +1039,21 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, ..app_state::export::Framed::default() };
+    let mut camera = app_state::export::CameraSpec { zoom: args.follow_zoom, country: args.country.clone(), ..app_state::export::CameraSpec::default() };
+    if !args.framings.is_empty() {
+        camera.mode = app_state::export::CameraMode::Scripted;
+        camera.framings = video_export::camera::sorted(args.framings.iter().map(|framing| video_export::camera::Framing { hour: framing.hour, view: video_export::camera::View { x: framing.place.x, z: framing.place.z, height: framing.place.height } }).collect())
+            .into_iter()
+            .map(|framing| app_state::export::KeyFraming { hour: framing.hour, place: app_state::map::Place { x: framing.view.x, z: framing.view.z, height: framing.view.height } })
+            .collect();
+    }
+    if let Some((target, unit)) = args.follow {
+        (camera.mode, camera.follow, camera.unit) = (app_state::export::CameraMode::Follow, target, unit);
+    }
+    if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
+        return Err(why.to_owned());
+    }
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
