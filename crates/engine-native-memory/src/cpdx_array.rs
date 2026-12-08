@@ -117,27 +117,10 @@ pub fn pointer_pages(
     mut each: impl FnMut(u32, &[usize]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     const BATCH: usize = POINTER_PAGE;
-    let mut raw = [0_u8; BATCH * 8];
+    let mut pointers = [[0; 8]; BATCH];
     let mut page = [0_usize; BATCH];
     for first in (0..array.count).step_by(BATCH) {
         let count = ((array.count - first) as usize).min(BATCH);
-        let byte_len = count * 8;
-        if let Some(address) = array.element(first, 8)
-            && read_slice(memory, address, &mut raw[..byte_len])
-        {
-            for (pointer, chunk) in page[..count]
-                .iter_mut()
-                .zip(raw[..byte_len].chunks_exact(8))
-            {
-                *pointer = usize::try_from(u64::from_le_bytes(
-                    chunk.try_into().expect("eight bytes"),
-                ))
-                .map_err(|_| what)?;
-            }
-            each(first, &page[..count])?;
-            continue;
-        }
-        let mut pointers = [[0; 8]; BATCH];
         let addresses: [usize; BATCH] = std::array::from_fn(|index| {
             if index < count {
                 array.element(first + index as u32, 8).unwrap_or(0)

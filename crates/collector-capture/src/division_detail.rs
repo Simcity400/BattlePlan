@@ -17,6 +17,29 @@ use replay_data::rows::TableId;
 const EMPTY: Outcome = Outcome::Unavailable {
     reason: "division details not captured",
 };
+
+pub(crate) struct DivisionEquipmentPart {
+    pub(crate) base: usize,
+    pub(crate) sources: std::sync::Arc<[DivisionSource]>,
+    pub(crate) equipment: Vec<cequipment_variant_pool::DivisionRow>,
+    pub(crate) outcome: Outcome,
+    pub(crate) ticks: u64,
+}
+
+impl DivisionEquipmentPart {
+    pub(crate) fn capture(&mut self, memory: &impl Memory) {
+        let _reads = read_accounting::table(TableId::DivisionEquipment);
+        let started = qpc();
+        self.outcome = cequipment_variant_pool::walk_divisions(
+            memory,
+            self.base,
+            &self.sources,
+            &mut self.equipment,
+        );
+        self.ticks = qpc().saturating_sub(started).max(0) as u64;
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct OwnedDetails {
     equipment: Vec<cequipment_variant_pool::DivisionRow>,
@@ -79,11 +102,6 @@ impl OwnedDetails {
     }
 
     pub(crate) fn release_daily(&mut self) {
-        self.equipment = Vec::new();
-        self.groups = Vec::new();
-        self.requests = Vec::new();
-        self.deliveries = Vec::new();
-        self.produced = Vec::new();
         self.clear();
     }
 
@@ -137,6 +155,77 @@ impl OwnedDetails {
     #[cfg(test)]
     pub(crate) fn outcomes(&self) -> [Outcome; 5] {
         self.outcomes
+    }
+
+    pub(crate) fn prepare_parallel(
+        &mut self,
+        sources: &[DivisionSource],
+        source_outcome: Outcome,
+        capacities: [usize; 5],
+    ) -> Result<(), &'static str> {
+        self.clear();
+        self.ready_for(capacities);
+        let sources = match production::complete_source(sources, source_outcome) {
+            Ok(sources) => sources,
+            Err(reason) => {
+                self.outcomes = [Outcome::Unavailable { reason }; 5];
+                return Err(reason);
+            }
+        };
+        self.grow(sources.len());
+        Ok(())
+    }
+
+    pub(crate) fn take_equipment(
+        &mut self,
+        base: usize,
+        sources: std::sync::Arc<[DivisionSource]>,
+    ) -> DivisionEquipmentPart {
+        DivisionEquipmentPart {
+            base,
+            sources,
+            equipment: std::mem::take(&mut self.equipment),
+            outcome: EMPTY,
+            ticks: 0,
+        }
+    }
+
+    pub(crate) fn restore_equipment(&mut self, part: Option<DivisionEquipmentPart>) -> u64 {
+        let Some(part) = part else {
+            self.outcomes[0] = Outcome::Unavailable {
+                reason: "division equipment worker unavailable",
+            };
+            return 0;
+        };
+        self.equipment = part.equipment;
+        self.outcomes[0] = part.outcome;
+        part.ticks
+    }
+
+    pub(crate) fn capture_upgrades_only(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        sources: &[DivisionSource],
+    ) -> u64 {
+        let _upgrade_reads = read_accounting::table(TableId::ArmyUpgradeGroups);
+        let started = qpc();
+        let result = carmy_upgrades_status::walk(
+            memory,
+            base,
+            sources,
+            &mut self.groups,
+            &mut self.requests,
+            &mut self.deliveries,
+            &mut self.produced,
+        );
+        self.outcomes[1..].copy_from_slice(&[
+            result.groups,
+            result.requests,
+            result.deliveries,
+            result.produced,
+        ]);
+        qpc().saturating_sub(started).max(0) as u64
     }
 
     pub(crate) fn capture(

@@ -9,12 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, GetThreadId, SetThreadPriority, SetThreadPriorityBoost,
-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
+    GetCurrentThread, GetThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_NORMAL, WaitOnAddress, WakeByAddressAll,
 };
 
 pub(crate) fn beside_readers() -> usize {
-    (collector_workers::acquisition::usable_cpus() * 5 / 8)
+    collector_workers::acquisition::usable_cpus()
+        .saturating_sub(4)
         .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 
@@ -464,7 +465,6 @@ fn beside(
 fn run() {
     // SAFETY: This dedicated thread is the collector-owned capture thread that reads under the gate.
     unsafe { capture_gate::reader() };
-    unsafe { SetThreadPriorityBoost(GetCurrentThread(), 1) };
     let mut priority = i32::MIN;
     let mut seen_hurry = 0;
     let mut seen_away_cleared = 0;

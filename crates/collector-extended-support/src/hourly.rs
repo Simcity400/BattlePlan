@@ -1,7 +1,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub const BUFFERS: usize = 2;
+pub const BUFFERS: usize = 3;
 static ANY_TICKING: AtomicU32 = AtomicU32::new(0);
 std::thread_local! {
     pub static TICKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

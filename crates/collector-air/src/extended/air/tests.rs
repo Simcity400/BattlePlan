@@ -510,13 +510,15 @@ fn equipment_capture_preserves_full_handles_order_and_exact_capacity() {
         row: &row,
     };
     let mut output = Vec::new();
+    let mut variants = VariantMemo::new();
     assert_eq!(
         read_equipment_buffer(
             &memory,
             0,
             &source,
             engine_native_memory::walk::Buffer::Growing(&mut output),
-            0
+            0,
+            &mut variants,
         )
         .0,
         Outcome::Rows { len: 2 }
@@ -969,8 +971,8 @@ fn stats_split_copy_matches_direct_walk() {
     let anchor = TableId::AirStatistics;
     let mut expected = read_accounting::ZERO;
     expected[anchor.index()] = ReadCounts {
-        copy_calls: 49,
-        scattered_calls: 2,
+        copy_calls: 21,
+        scattered_calls: 8,
         record_calls: 1,
         plan_calls: 0,
         spans: 69,

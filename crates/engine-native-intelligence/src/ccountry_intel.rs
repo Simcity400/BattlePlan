@@ -91,80 +91,149 @@ pub fn walk_buffer(
     }
 }
 
+pub fn walk_slot_range(
+    memory: &impl Memory,
+    base: usize,
+    countries: &ccountry::Reader<'_, impl Memory>,
+    slots: std::ops::Range<u32>,
+    mut output: engine_native_memory::walk::Buffer<'_, country_intel_row::Row>,
+    scratch: &mut [u8],
+    visit: &mut dyn FnMut(u32, usize, usize),
+) -> Result<(usize, u32, bool), &'static str> {
+    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")? as u64;
+    if scratch.len() < country_intel_row::STRIDE {
+        return Err("country intel scratch holds no record");
+    }
+    let mut len = 0_usize;
+    let mut unread_rows = 0_u32;
+    let mut found_country = false;
+    for slot in slots {
+        let Some(country) = countries.at(slot)? else {
+            continue;
+        };
+        found_country = true;
+        let table = country
+            .pointer
+            .checked_add(ccountry::INTEL_TABLE)
+            .and_then(|address| read::<u64>(memory, address))
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or("country intel table unreadable")?;
+        if table == 0 {
+            continue;
+        }
+        if read::<u64>(memory, table) != Some(expected) {
+            return Err("country intel vtable mismatch");
+        }
+        visit(country.id, table, country.pointer);
+        let header = table
+            .checked_add(DATA)
+            .and_then(|address| read::<[u8; 16]>(memory, address))
+            .ok_or("country intel vector header unreadable")?;
+        let data = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
+            .map_err(|_| "country intel data pointer overflow")?;
+        let capacity = i32::from_le_bytes(header[8..12].try_into().unwrap());
+        let count = i32::from_le_bytes(header[12..].try_into().unwrap());
+        if count <= 0 {
+            if count < 0 || capacity < 0 {
+                return Err("country intel vector count or capacity is negative");
+            }
+            continue;
+        }
+        if count > capacity {
+            return Err("country intel vector count exceeds its capacity");
+        }
+        let count = count as u32;
+        let span = (count as usize)
+            .checked_mul(country_intel_row::STRIDE)
+            .ok_or("country intel span overflow")?;
+        if data == 0 || data.checked_add(span).is_none() {
+            return Err("country intel data pointer is null or overflows");
+        }
+        let (written, unread) =
+            copy_rows(memory, country.id, data, count, output.suffix(len), scratch)?;
+        len += written;
+        unread_rows = unread_rows
+            .checked_add(unread)
+            .ok_or("country intel unread row count overflow")?;
+    }
+    Ok((len, unread_rows, found_country))
+}
+
+pub fn walk_reserved_only(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    positive_len: usize,
+    mut output: engine_native_memory::walk::Buffer<'_, country_intel_row::Row>,
+    scratch: &mut [u8],
+    visit: &mut dyn FnMut(u32, usize, usize),
+) -> ReservedCapture {
+    let countries = match ccountry::Reader::new(memory, base, game_state) {
+        Ok(countries) => countries,
+        Err(reason) => {
+            return ReservedCapture {
+                outcome: Outcome::Unavailable { reason },
+                vector_count: Err("reserved country intel prerequisite positive table incomplete"),
+                reserved_required: 0,
+                reserved_reached: false,
+            };
+        }
+    };
+    let positive = Outcome::Rows { len: positive_len };
+    let mut known_count = None;
+    let mut written = 0;
+    let mut required = 0;
+    let vector_count = (|| {
+        let (data, count) =
+            reserved_vector_at(memory, base, countries.reserved(), &mut known_count, visit)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let (stored, unread) =
+            copy_rows(memory, 0, data, count, output.suffix(positive_len), scratch)?;
+        required = positive_len
+            .checked_add(stored)
+            .and_then(|n| n.checked_add(unread as usize))
+            .ok_or("reserved country intel row demand overflow")?;
+        if unread != 0 {
+            return Err("reserved country intel row arena too small");
+        }
+        written = stored;
+        Ok(count)
+    })();
+    if required == 0 {
+        required = known_count.map_or(0, |count| positive_len.saturating_add(count as usize));
+    }
+    ReservedCapture {
+        outcome: if vector_count.is_ok() {
+            Outcome::Rows {
+                len: positive_len + written,
+            }
+        } else {
+            positive
+        },
+        vector_count,
+        reserved_required: required,
+        reserved_reached: true,
+    }
+}
+
 fn walk_in_reader(
     memory: &impl Memory,
     base: usize,
     countries: &ccountry::Reader<'_, impl Memory>,
-    mut output: engine_native_memory::walk::Buffer<'_, country_intel_row::Row>,
+    output: engine_native_memory::walk::Buffer<'_, country_intel_row::Row>,
     scratch: &mut [u8],
     visit: &mut dyn FnMut(u32, usize, usize),
 ) -> Outcome {
-    let result = (|| {
-        let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")? as u64;
-        if scratch.len() < country_intel_row::STRIDE {
-            return Err("country intel scratch holds no record");
-        }
-        let mut len = 0_usize;
-        let mut unread_rows = 0_u32;
-        let mut found_country = false;
-        for slot in 1..countries.count() {
-            let Some(country) = countries.at(slot)? else {
-                continue;
-            };
-            found_country = true;
-            let table = country
-                .pointer
-                .checked_add(ccountry::INTEL_TABLE)
-                .and_then(|address| read::<u64>(memory, address))
-                .and_then(|value| usize::try_from(value).ok())
-                .ok_or("country intel table unreadable")?;
-            if table == 0 {
-                continue;
-            }
-            if read::<u64>(memory, table) != Some(expected) {
-                return Err("country intel vtable mismatch");
-            }
-            visit(country.id, table, country.pointer);
-            let header = table
-                .checked_add(DATA)
-                .and_then(|address| read::<[u8; 16]>(memory, address))
-                .ok_or("country intel vector header unreadable")?;
-            let data = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
-                .map_err(|_| "country intel data pointer overflow")?;
-            let capacity = i32::from_le_bytes(header[8..12].try_into().unwrap());
-            let count = i32::from_le_bytes(header[12..].try_into().unwrap());
-            if count <= 0 {
-                if count < 0 || capacity < 0 {
-                    return Err("country intel vector count or capacity is negative");
-                }
-                continue;
-            }
-            if count > capacity {
-                return Err("country intel vector count exceeds its capacity");
-            }
-            let count = count as u32;
-            let span = (count as usize)
-                .checked_mul(country_intel_row::STRIDE)
-                .ok_or("country intel span overflow")?;
-            if data == 0 || data.checked_add(span).is_none() {
-                return Err("country intel data pointer is null or overflows");
-            }
-            let (written, unread) =
-                copy_rows(memory, country.id, data, count, output.suffix(len), scratch)?;
-            len += written;
-            unread_rows = unread_rows
-                .checked_add(unread)
-                .ok_or("country intel unread row count overflow")?;
-        }
-        if !found_country {
-            Err("country table has no readable countries")
-        } else if unread_rows == 0 {
-            Ok(Outcome::Rows { len })
-        } else {
-            Ok(Outcome::Truncated { len, unread_rows })
-        }
-    })();
-    result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
+    match walk_slot_range(memory, base, countries, 1..countries.count(), output, scratch, visit) {
+        Ok((_, _, false)) => Outcome::Unavailable {
+            reason: "country table has no readable countries",
+        },
+        Ok((len, 0, true)) => Outcome::Rows { len },
+        Ok((len, unread_rows, true)) => Outcome::Truncated { len, unread_rows },
+        Err(reason) => Outcome::Unavailable { reason },
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

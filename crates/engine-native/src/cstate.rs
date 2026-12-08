@@ -1141,41 +1141,149 @@ pub fn read_flags(
         let vtable = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")? as u64;
         let mut previous = 0;
         let len = sources.len().min(output.len());
-        for (source, row) in sources.iter().take(len).zip(output.iter_mut()) {
-            if source.id <= previous || source.pointer == 0 {
-                return Err("state source identity invalid or duplicate");
+        const FLAG_STRIDE: usize = 14;
+        const FLAG_FIELDS: [RecordField; 3] = [
+            RecordField {
+                source_offset: 0,
+                destination_offset: 0,
+                len: 8,
+            },
+            RecordField {
+                source_offset: ID,
+                destination_offset: 8,
+                len: 4,
+            },
+            RecordField {
+                source_offset: DEMILITARIZED,
+                destination_offset: 12,
+                len: 2,
+            },
+        ];
+        const FLAG_LAYOUT: RecordLayout<'static> = match RecordLayout::new(&FLAG_FIELDS, FLAG_STRIDE)
+        {
+            Some(layout) => layout,
+            None => panic!("valid state flag layout"),
+        };
+        let mut slot_bytes = [0_u8; 64 * 8];
+        let mut ptrs = [0_usize; 64];
+        let mut raw = [0_u8; 64 * FLAG_STRIDE];
+        let mut idx = 0_usize;
+        while idx < len {
+            let chunk = (len - idx).min(64);
+            let src_slice = &sources[idx..idx + chunk];
+            let first_id = src_slice[0].id;
+            let mut contiguous = true;
+            for (i, source) in src_slice.iter().enumerate() {
+                if source.id <= previous || source.pointer == 0 {
+                    return Err("state source identity invalid or duplicate");
+                }
+                if source.id != first_id.wrapping_add(i as u32) {
+                    contiguous = false;
+                }
+                previous = source.id;
+                if array.element(source.id, 8).is_none() {
+                    return Err("state source slot outside root");
+                }
+                if source.pointer.checked_add(ID).is_none() {
+                    return Err("state source identity overflow");
+                }
+                if source.pointer.checked_add(DEMILITARIZED).is_none() {
+                    return Err("state flag address overflow");
+                }
+                ptrs[i] = source.pointer;
             }
-            previous = source.id;
-            let slot = array
-                .element(source.id, 8)
-                .ok_or("state source slot outside root")?;
-            let id = source
-                .pointer
-                .checked_add(ID)
-                .ok_or("state source identity overflow")?;
-            let flag = source
-                .pointer
-                .checked_add(DEMILITARIZED)
-                .ok_or("state flag address overflow")?;
-            if read::<u64>(memory, slot) != Some(source.pointer as u64)
-                || read::<u64>(memory, source.pointer) != Some(vtable)
-                || read::<u32>(memory, id) != Some(source.id)
-            {
-                return Err("state source identity changed");
+            if contiguous {
+                let start = array
+                    .element(first_id, 8)
+                    .ok_or("state source slot outside root")?;
+                if !read_slice(memory, start, &mut slot_bytes[..chunk * 8]) {
+                    return Err("state source identity changed");
+                }
+                let completed_fields = memory.copy_records(
+                    RecordSources::Pointers(&ptrs[..chunk]),
+                    &FLAG_LAYOUT,
+                    &mut raw[..chunk * FLAG_STRIDE],
+                );
+                let copied = completed_fields / FLAG_FIELDS.len();
+                let partial = completed_fields % FLAG_FIELDS.len();
+                for i in 0..copied {
+                    let source = &src_slice[i];
+                    let slot_ptr =
+                        u64::from_le_bytes(slot_bytes[i * 8..i * 8 + 8].try_into().unwrap());
+                    let rec = &raw[i * FLAG_STRIDE..(i + 1) * FLAG_STRIDE];
+                    let got_vt = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+                    let got_id = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+                    if slot_ptr != source.pointer as u64 || got_vt != vtable || got_id != source.id
+                    {
+                        return Err("state source identity changed");
+                    }
+                    let row = &mut output[idx + i];
+                    row.state = source.id;
+                    row.demilitarized = rec[12];
+                    row.border_conflict_active = rec[13];
+                    row.border_conflict_countries.clear();
+                    if rec[13] != 0 {
+                        border_conflicts::capture(
+                            memory,
+                            base,
+                            source.pointer,
+                            &mut row.border_conflict_countries,
+                        )?;
+                    }
+                }
+                if copied < chunk {
+                    let source = &src_slice[copied];
+                    let slot_ptr = u64::from_le_bytes(
+                        slot_bytes[copied * 8..copied * 8 + 8].try_into().unwrap(),
+                    );
+                    if slot_ptr != source.pointer as u64 || partial < 2 {
+                        return Err("state source identity changed");
+                    }
+                    let rec = &raw[copied * FLAG_STRIDE..(copied + 1) * FLAG_STRIDE];
+                    let got_vt = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+                    let got_id = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+                    if got_vt != vtable || got_id != source.id {
+                        return Err("state source identity changed");
+                    }
+                    return Err("state flag bytes unreadable");
+                }
+            } else {
+                for (i, source) in src_slice.iter().enumerate() {
+                    let slot = array
+                        .element(source.id, 8)
+                        .ok_or("state source slot outside root")?;
+                    let id = source
+                        .pointer
+                        .checked_add(ID)
+                        .ok_or("state source identity overflow")?;
+                    let flag = source
+                        .pointer
+                        .checked_add(DEMILITARIZED)
+                        .ok_or("state flag address overflow")?;
+                    if read::<u64>(memory, slot) != Some(source.pointer as u64)
+                        || read::<u64>(memory, source.pointer) != Some(vtable)
+                        || read::<u32>(memory, id) != Some(source.id)
+                    {
+                        return Err("state source identity changed");
+                    }
+                    let flags =
+                        read::<[u8; 2]>(memory, flag).ok_or("state flag bytes unreadable")?;
+                    let row = &mut output[idx + i];
+                    row.state = source.id;
+                    row.demilitarized = flags[0];
+                    row.border_conflict_active = flags[1];
+                    row.border_conflict_countries.clear();
+                    if flags[1] != 0 {
+                        border_conflicts::capture(
+                            memory,
+                            base,
+                            source.pointer,
+                            &mut row.border_conflict_countries,
+                        )?;
+                    }
+                }
             }
-            let flags = read::<[u8; 2]>(memory, flag).ok_or("state flag bytes unreadable")?;
-            row.state = source.id;
-            row.demilitarized = flags[0];
-            row.border_conflict_active = flags[1];
-            row.border_conflict_countries.clear();
-            if flags[1] != 0 {
-                border_conflicts::capture(
-                    memory,
-                    base,
-                    source.pointer,
-                    &mut row.border_conflict_countries,
-                )?;
-            }
+            idx += chunk;
         }
         let omitted = u32::try_from(sources.len() - len)
             .ok()

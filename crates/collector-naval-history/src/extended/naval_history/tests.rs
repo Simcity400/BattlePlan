@@ -1140,7 +1140,8 @@ fn supremacy_split_copy_matches_direct_walk() {
     let anchor = TableId::NavalSupremacy;
     let mut expected = read_accounting::ZERO;
     expected[anchor.index()] = ReadCounts {
-        copy_calls: 9,
+        copy_calls: 2,
+        record_calls: 3,
         spans: 9,
         bytes: 260,
         ..ReadCounts::ZERO

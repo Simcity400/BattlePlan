@@ -1893,6 +1893,11 @@ impl Captured {
                 let selection = &self.project_selection;
                 let native_started = self.profile_acquisition.then(qpc);
                 let mut runtime_acquired = false;
+                let mut census_pruned = false;
+                let mut snapshots_ready = false;
+                let full_census = census
+                    && (force_full
+                        || hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) == 0);
                 let cold = if (force_full || census) && defer_runtime {
                     cold_parts::capture(
                         memory,
@@ -1902,6 +1907,8 @@ impl Captured {
                         census.then_some(self.project_countries.as_slice()),
                         runtime_store,
                         force_full,
+                        full_census,
+                        is_shared,
                         dispatch,
                         &mut self.cold_parts,
                     )
@@ -1910,17 +1917,20 @@ impl Captured {
                 };
                 let (projects, histories) = if let Some(cold) = cold {
                     runtime_acquired = cold.runtime_acquired();
+                    census_pruned = cold.census_pruned();
                     let started = self.profile_acquisition.then(qpc);
-                    let outcomes = cold.join(
+                    let (p, h, snaps) = cold.join(
                         &mut self.projects.rows,
                         &mut self.history.rows,
                         runtime_store,
+                        &mut self.runtime_snapshots,
                         &mut self.cold_parts,
                     );
+                    snapshots_ready = snaps;
                     if let Some(started) = started {
                         self.acquisition_phases[4] = elapsed(started);
                     }
-                    outcomes
+                    (p, h)
                 } else if census && found_country && self.project_read.is_empty() {
                     self.projects.rows.clear();
                     self.history.rows.clear();
@@ -1963,21 +1973,18 @@ impl Captured {
                         base,
                         &self.projects.rows[..row_len],
                         force_full,
-                        census
-                            && matches!(self.projects.outcome, Outcome::Rows { .. })
-                            && (force_full
-                                || hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) == 0),
+                        full_census && matches!(self.projects.outcome, Outcome::Rows { .. }),
                         Some(&self.project_selection),
                     );
-                } else if census
-                    && matches!(self.projects.outcome, Outcome::Rows { .. })
-                    && (force_full
-                        || hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) == 0)
-                {
-                    runtime_store.finish_census(
-                        &self.projects.rows[..row_len],
-                        Some(&self.project_selection),
-                    );
+                } else if full_census && matches!(self.projects.outcome, Outcome::Rows { .. }) {
+                    if census_pruned {
+                        runtime_store.finish_census_owners(Some(&self.project_selection));
+                    } else {
+                        runtime_store.finish_census(
+                            &self.projects.rows[..row_len],
+                            Some(&self.project_selection),
+                        );
+                    }
                 }
                 if is_shared {
                     if census && matches!(self.projects.outcome, Outcome::Rows { .. }) {
@@ -1990,10 +1997,12 @@ impl Captured {
                         runtime_store.forget_owner_activity();
                     }
                     runtime_store.decode();
-                    runtime_store.snapshot_into(
-                        &self.projects.rows[..row_len],
-                        &mut self.runtime_snapshots,
-                    );
+                    if !snapshots_ready {
+                        runtime_store.snapshot_into(
+                            &self.projects.rows[..row_len],
+                            &mut self.runtime_snapshots,
+                        );
+                    }
                 }
                 if let Some(started) = runtime_started {
                     self.acquisition_phases[2] = elapsed(started);

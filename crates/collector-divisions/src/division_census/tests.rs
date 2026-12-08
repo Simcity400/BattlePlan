@@ -855,9 +855,9 @@ fn part_starts_split_entries_evenly_at_country_boundaries() {
     census.entries = vec![Entry::default(); entries];
     census.slot_ends = (1..=60).map(|slot| (slot, slot * 100)).collect();
     let mut starts = [0; MAX_PARTS - 1];
-    assert_eq!(parts_for(entries), 6);
-    assert_eq!(census.part_starts(&mut starts), 5);
-    assert_eq!(starts, [11, 21, 31, 41, 51]);
+    assert_eq!(parts_for(entries), 12);
+    assert_eq!(census.part_starts(&mut starts), 11);
+    assert_eq!(starts, [6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 56]);
 }
 
 #[test]

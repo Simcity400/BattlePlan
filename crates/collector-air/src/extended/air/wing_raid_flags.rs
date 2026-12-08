@@ -94,6 +94,7 @@ impl Store {
         base: usize,
         pointer: usize,
         row: &cair_wing::Row,
+        observed_raw: Option<u64>,
         observed_pointer: Option<usize>,
         observed_token: Option<(u64, u64)>,
     ) -> Option<bool> {
@@ -105,6 +106,7 @@ impl Store {
             base,
             pointer,
             row,
+            observed_raw,
             observed_pointer,
             observed_token,
             collector_observers::wing_changes::map_sequence_at,
@@ -121,6 +123,7 @@ impl Store {
         base: usize,
         pointer: usize,
         row: &cair_wing::Row,
+        observed_raw: Option<u64>,
         observed_pointer: Option<usize>,
         observed_token: Option<(u64, u64)>,
         sequence: impl FnMut(usize, usize) -> Option<((u64, u64), usize)>,
@@ -139,10 +142,10 @@ impl Store {
             sequence,
             &quiet,
             || {
-                if let Some(observed) = row.raid_reference
+                if let Some(raw) = observed_raw.or_else(|| row.raid_reference.map(|v| v.raw))
                     && observed_token.is_some_and(|token| Some(token) == quiet())
                 {
-                    return Some(observed.raw);
+                    return Some(raw);
                 }
                 pointer
                     .checked_add(sites::RAID_REFERENCE)
@@ -211,7 +214,9 @@ impl Store {
             && held.wing == wing
             && held.certificate.is_some()
         {
-            self.current.push(held);
+            if self.current.len() < self.current.capacity() {
+                self.current.push(held);
+            }
             return held.value;
         }
         let held_slot = found.map_or(usize::MAX, |row| row.slot);
@@ -589,6 +594,7 @@ mod tests {
                 0,
                 0x1000,
                 &row_zero,
+                None,
                 Some(0),
                 stale,
                 |at, slot| registry.sequence_at(at, slot),
@@ -602,6 +608,7 @@ mod tests {
                 0,
                 0x2000,
                 &row_nonzero,
+                None,
                 Some(0),
                 stale,
                 |at, slot| registry.sequence_at(at, slot),
@@ -617,6 +624,7 @@ mod tests {
                 0,
                 0x1000,
                 &row_zero,
+                None,
                 Some(0),
                 stale,
                 |at, slot| registry.sequence_at(at, slot),
@@ -630,6 +638,7 @@ mod tests {
                 0,
                 0x2000,
                 &row_nonzero,
+                None,
                 Some(0),
                 stale,
                 |at, slot| registry.sequence_at(at, slot),

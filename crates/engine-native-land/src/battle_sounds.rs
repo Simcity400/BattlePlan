@@ -144,14 +144,60 @@ fn list(memory: &impl Memory, base: usize, state: &mut State<'_>) -> Result<Outc
     let header = read::<[u8; 16]>(memory, nodes_at).ok_or("battle sound tree unreadable")?;
     let nodes =
         Array::from_header(header, NODE_STRIDE).ok_or("battle sound tree header invalid")?;
+    const NODE_BATCH: usize = 256;
+    const NODE_FIELDS: [engine_native_memory::memory::RecordField; 1] =
+        [engine_native_memory::memory::RecordField {
+            source_offset: NODE_BATTLES,
+            destination_offset: 0,
+            len: 16,
+        }];
+    const NODE_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
+        match engine_native_memory::memory::RecordLayout::new(&NODE_FIELDS, 16) {
+            Some(layout) => layout,
+            None => unreachable!(),
+        };
+    let mut batched_headers: Vec<[u8; 16]> = Vec::new();
+    let has_batched = nodes.count > 0
+        && engine_allocation::advisory(|| {
+            engine_allocation::reserve_exact(&mut batched_headers, nodes.count as usize).ok()?;
+            let mut chunk_buf = [0_u8; NODE_BATCH * 16];
+            let mut first = 0_u32;
+            while first < nodes.count {
+                let count = ((nodes.count - first) as usize).min(NODE_BATCH);
+                let base_at = nodes.element(first, NODE_STRIDE)?;
+                let copied = memory.copy_records(
+                    engine_native_memory::memory::RecordSources::Strided {
+                        base: base_at,
+                        stride: NODE_STRIDE,
+                        count,
+                    },
+                    &NODE_LAYOUT,
+                    &mut chunk_buf[..count * 16],
+                );
+                if copied != count {
+                    return None;
+                }
+                for rec in chunk_buf[..count * 16].chunks_exact(16) {
+                    batched_headers.push(rec.try_into().unwrap());
+                }
+                first += count as u32;
+            }
+            Some(())
+        })
+        .is_some();
     let mut node = (nodes.count > 0).then_some(0);
     while let Some(index) = node {
-        let battles = nodes
-            .element(index, NODE_STRIDE)
-            .and_then(|node| node.checked_add(NODE_BATTLES))
-            .ok_or("battle sound tree node address overflow")?;
-        let battles = Array::read(memory, battles, 8)
-            .ok_or("battle sound tree node unreadable or invalid")?;
+        let battles = if has_batched {
+            Array::from_header(batched_headers[index as usize], 8)
+                .ok_or("battle sound tree node unreadable or invalid")?
+        } else {
+            let battles = nodes
+                .element(index, NODE_STRIDE)
+                .and_then(|node| node.checked_add(NODE_BATTLES))
+                .ok_or("battle sound tree node address overflow")?;
+            Array::read(memory, battles, 8)
+                .ok_or("battle sound tree node unreadable or invalid")?
+        };
         cpdx_array::pointers(
             memory,
             battles,

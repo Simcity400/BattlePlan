@@ -57,7 +57,7 @@ const UNIT_TYPE_SITE: usize = 23;
 const HQ_MANPOWER_SITE: usize = 50;
 const HQ_DESTRUCTION_SITE: usize = 54;
 const AI_ROLE_SITE: usize = 25;
-const DIRTY_LOG_LEN: usize = 256;
+const DIRTY_LOG_LEN: usize = 2048;
 const fn is_hq_site(site: usize) -> bool {
     matches!(site, 43..=54)
 }
@@ -126,6 +126,15 @@ impl Watches {
             return None;
         }
         out.clear();
+        let count = (now - since) as usize;
+        if count > out.capacity()
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve(out, count - out.len())
+            })
+            .is_err()
+        {
+            return None;
+        }
         for seq in (since + 1)..=now {
             let slot = &self.dirty_log[(seq as usize) & (DIRTY_LOG_LEN - 1)];
             if slot.seq.load(Ordering::Acquire) != seq {
@@ -135,15 +144,10 @@ impl Watches {
             if slot.seq.load(Ordering::Acquire) != seq || receiver == 0 {
                 return None;
             }
-            if !out.contains(&receiver) {
-                if out.len() == out.capacity()
-                    && engine_allocation::advisory(|| engine_allocation::reserve(out, 1)).is_err()
-                {
-                    return None;
-                }
-                out.push(receiver);
-            }
+            out.push(receiver);
         }
+        out.sort_unstable();
+        out.dedup();
         (self.log_cursor.load(Ordering::Acquire) == now).then_some(now)
     }
 

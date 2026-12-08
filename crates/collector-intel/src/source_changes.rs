@@ -306,19 +306,50 @@ impl Store {
                 Changed::NONE
             };
             let mut owners_changed = false;
-            let membership = bootstrap || seeds.is_some() || self.network_due;
+            let mut networks_changed = false;
             self.acquired.clear();
             self.acquired_networks.clear();
             if let Some(seeds) = seeds {
                 allocation::reserve(&mut self.acquired, seeds.len())
                     .map_err(|_| "intel source bootstrap membership allocation failed")?;
+                let seeds_sorted = seeds.windows(2).all(|w| w[0].root <= w[1].root);
+                let has_seed = |target: &crate::source_state::Seed| -> bool {
+                    if seeds_sorted {
+                        let start = seeds.partition_point(|s| s.root < target.root);
+                        seeds[start..]
+                            .iter()
+                            .take_while(|s| s.root == target.root)
+                            .any(|s| s == target)
+                    } else {
+                        seeds.contains(target)
+                    }
+                };
                 let old_count = self.owners.len();
-                self.owners.retain(|owner| seeds.contains(&owner.seed));
+                self.owners.retain(|owner| has_seed(&owner.seed));
                 owners_changed = self.owners.len() != old_count;
+                let existing_len = self.owners.len();
+                let owners_sorted = self.owners[..existing_len]
+                    .windows(2)
+                    .all(|w| w[0].seed.owner <= w[1].seed.owner);
                 for &seed in seeds {
-                    let index = if let Some(index) =
+                    let found = if owners_sorted {
+                        let start = self.owners[..existing_len]
+                            .partition_point(|o| o.seed.owner < seed.owner);
+                        self.owners[start..existing_len]
+                            .iter()
+                            .take_while(|o| o.seed.owner == seed.owner)
+                            .position(|o| o.seed == seed)
+                            .map(|offset| start + offset)
+                            .or_else(|| {
+                                self.owners[existing_len..]
+                                    .iter()
+                                    .position(|o| o.seed == seed)
+                                    .map(|offset| existing_len + offset)
+                            })
+                    } else {
                         self.owners.iter().position(|owner| owner.seed == seed)
-                    {
+                    };
+                    let index = if let Some(index) = found {
                         index
                     } else {
                         allocation::reserve(&mut self.owners, 1)
@@ -344,11 +375,13 @@ impl Store {
                 allocation::reserve(&mut self.acquired_networks, self.network_seeds.len())
                     .map_err(|_| "intel acquired network membership allocation failed")?;
                 for &(owner, target, address) in &self.network_seeds {
-                    let held = self.networks.iter().find(|reference| {
-                        reference.address == address
-                            && reference.owner == owner
-                            && reference.target == target
-                    });
+                    let start = self
+                        .networks
+                        .partition_point(|r| (r.owner, r.target) < (owner, target));
+                    let held = self.networks[start..]
+                        .iter()
+                        .take_while(|r| (r.owner, r.target) == (owner, target))
+                        .find(|r| r.address == address);
                     self.next_networks.push(
                         if !bootstrap
                             && !self.network_refresh
@@ -369,12 +402,13 @@ impl Store {
                 }
                 self.next_networks
                     .sort_unstable_by_key(|reference| (reference.owner, reference.target));
-                changed.sources |= self.next_networks != self.networks;
+                networks_changed = self.next_networks != self.networks;
+                changed.sources |= networks_changed;
                 std::mem::swap(&mut self.networks, &mut self.next_networks);
                 self.network_due = false;
                 self.network_refresh = false;
             }
-            if membership {
+            if bootstrap || owners_changed || networks_changed {
                 self.publish_index()?;
             }
             if events.is_empty() && !changed.any() {
@@ -387,9 +421,11 @@ impl Store {
                 .map_err(|_| "intel dirty source owner storage allocation failed")?;
             allocation::reserve(&mut self.dirty_contributions, events.len())
                 .map_err(|_| "intel dirty source owner storage allocation failed")?;
+            self.acquired.sort_unstable();
+            self.acquired_networks.sort_unstable();
             for (_, _, _, event) in &events {
                 if event.kind == state::REFERENCE {
-                    if self.acquired_networks.contains(&event.object) {
+                    if self.acquired_networks.binary_search(&event.object).is_ok() {
                         continue;
                     }
                     let value = SourceReferenceValue::from_event(*event);
@@ -429,7 +465,10 @@ impl Store {
                                     .map(|position| (index, position))
                             })
                         })
-                        && !self.acquired.contains(&self.owners[index].seed.root)
+                        && self
+                            .acquired
+                            .binary_search(&self.owners[index].seed.root)
+                            .is_err()
                     {
                         let reference = &mut self.owners[index].references[position];
                         changed.sources |= reference.value != value;
@@ -437,7 +476,7 @@ impl Store {
                     }
                     continue;
                 }
-                if self.acquired.contains(&event.object) {
+                if self.acquired.binary_search(&event.object).is_ok() {
                     continue;
                 }
                 let index = self
@@ -459,23 +498,19 @@ impl Store {
                 changed.merge(applied);
                 if applied.contributions {
                     self.owners[index].cached_contributions = None;
-                    if !self.dirty_contributions.contains(&index) {
-                        self.dirty_contributions.push(index);
-                    }
+                    self.dirty_contributions.push(index);
                 }
                 reindex |= event.kind == state::RESET;
-                if !self.dirty.contains(&index) {
-                    self.dirty.push(index);
-                }
+                self.dirty.push(index);
             }
+            self.dirty.sort_unstable();
+            self.dirty.dedup();
             for &index in &self.dirty {
                 let acquired = self.owners[index].acquire(memory)?;
                 changed.merge(acquired);
                 if acquired.contributions {
                     self.owners[index].cached_contributions = None;
-                    if !self.dirty_contributions.contains(&index) {
-                        self.dirty_contributions.push(index);
-                    }
+                    self.dirty_contributions.push(index);
                 }
             }
             if reindex {

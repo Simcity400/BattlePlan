@@ -35,7 +35,8 @@ pub fn walk_country_buffer<M: Memory>(
         out.value(Kind::AheadFactor, context.ahead_factor)?;
         out.value(Kind::MinimumSpeed, context.minimum)?;
         out.value(Kind::SharingMaximum, context.sharing_maximum)?;
-        country_sources(memory, base, accumulator, &mut out)?;
+        let mut speed_operands = None;
+        country_sources(memory, base, accumulator, &mut speed_operands, &mut out)?;
 
         let status = inputs
             .iter()

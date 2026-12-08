@@ -30,6 +30,41 @@ struct Research {
     modifiers: Vec<research_modifiers::Row>,
 }
 
+pub struct ResearchMeta {
+    status: usize,
+    slots: Array,
+    entries: Vec<(usize, u32)>,
+}
+
+pub fn read_research_meta(
+    memory: &impl Memory,
+    base: usize,
+    country: usize,
+    status_hint: Option<usize>,
+) -> Option<ResearchMeta> {
+    let status = match status_hint {
+        Some(status) if status != 0 => status,
+        _ => status(memory, base, country).ok()?,
+    };
+    let slots = slots(memory, status)?;
+    let mut entries = Vec::new();
+    engine_allocation::advisory(|| {
+        engine_allocation::reserve(&mut entries, slots.count as usize).ok()?;
+        for position in 0..slots.count {
+            let slot = read::<u64>(memory, slots.element(position, 8)?)?;
+            let slot = usize::try_from(slot).ok().filter(|&slot| slot != 0)?;
+            let index = read::<u32>(memory, slot.checked_add(cresearch_slot::INDEX)?)?;
+            entries.push((slot, index));
+        }
+        Some(())
+    })?;
+    Some(ResearchMeta {
+        status,
+        slots,
+        entries,
+    })
+}
+
 pub enum Carried<T> {
     Rows(T),
     Miss,
@@ -58,6 +93,14 @@ impl Store {
     pub fn forget(&mut self, owner: u32) {
         self.technologies.remove(&owner);
         self.research.remove(&owner);
+    }
+
+    pub fn holds_technologies(&self, owner: u32) -> bool {
+        self.technologies.contains_key(&owner)
+    }
+
+    pub fn holds_research(&self, owner: u32) -> bool {
+        self.research.contains_key(&owner)
     }
 
     #[expect(
@@ -176,7 +219,7 @@ impl Store {
         rows[start..end].copy_from_slice(&held.rows);
         pointers[start..end].copy_from_slice(&held.pointers);
         let progress = drift(memory, &held.assigned_pointers, ctechnology::LIVE_PROGRESS);
-        if matches!(progress, Drift::Partial(_)) {
+        if progress.is_partial() {
             engine_native_memory::batch_fallback::record(
                 engine_native_memory::batch_fallback::Batch::GovernanceTechnologyDrift,
             );
@@ -220,21 +263,32 @@ impl Store {
             &[research_modifiers::Row],
         ),
     ) {
+        let meta = read_research_meta(memory, base, country, None);
+        self.hold_research_precomputed(owner, country, meta.as_ref(), rows);
+    }
+
+    pub fn hold_research_precomputed(
+        &mut self,
+        owner: u32,
+        country: usize,
+        meta: Option<&ResearchMeta>,
+        rows: (
+            &[research_inputs::Row],
+            &[research_inputs::BonusRow],
+            &[research_modifiers::Row],
+        ),
+    ) {
         let (inputs, bonuses, modifiers) = rows;
         let mut held = self.research.remove(&owner).unwrap_or_default();
         let research = &mut self.research;
         let kept = engine_allocation::advisory(|| {
-            let status = status(memory, base, country).ok()?;
-            let slots = slots(memory, status)?;
-            if inputs.len() != slots.count as usize {
+            let meta = meta?;
+            if inputs.len() != meta.entries.len() {
                 return None;
             }
             held.slots_to_rows.clear();
             engine_allocation::reserve(&mut held.slots_to_rows, inputs.len()).ok()?;
-            for position in 0..slots.count {
-                let slot = read::<u64>(memory, slots.element(position, 8)?)?;
-                let slot = usize::try_from(slot).ok().filter(|&slot| slot != 0)?;
-                let index = read::<u32>(memory, slot.checked_add(cresearch_slot::INDEX)?)?;
+            for &(slot, index) in &meta.entries {
                 let row = inputs.iter().position(|row| row.slot.index == index)?;
                 held.slots_to_rows.push((slot, row));
             }
@@ -266,8 +320,8 @@ impl Store {
                 held.slot_assigned.push(assigned);
             }
             held.country = country;
-            held.status = status;
-            held.slots = slots;
+            held.status = meta.status;
+            held.slots = meta.slots;
             copy_into(&mut held.inputs, inputs)?;
             copy_into(&mut held.bonuses, bonuses)?;
             copy_into(&mut held.modifiers, modifiers)?;
@@ -326,12 +380,12 @@ impl Store {
         }
         inputs[..held.inputs.len()].clone_from_slice(&held.inputs);
         let banked = drift(memory, &held.slot_pointers, cresearch_slot::BANKED_DAYS);
-        let progress = if matches!(banked, Drift::Partial(_)) {
+        let progress = if banked.is_partial() {
             Drift::Serial
         } else {
             drift(memory, &held.assigned_pointers, ctechnology::LIVE_PROGRESS)
         };
-        if matches!(banked, Drift::Partial(_)) || matches!(progress, Drift::Partial(_)) {
+        if banked.is_partial() || progress.is_partial() {
             engine_native_memory::batch_fallback::record(
                 engine_native_memory::batch_fallback::Batch::GovernanceResearchDrift,
             );
@@ -407,14 +461,29 @@ fn copy_into<T: Clone + PartialEq>(held: &mut Vec<T>, rows: &[T]) -> Option<()> 
     (held.as_slice() == rows).then_some(())
 }
 
+const INLINE_DRIFT: usize = 16;
+
 enum Drift {
+    Inline {
+        values: [i64; INLINE_DRIFT],
+        len: usize,
+        partial: bool,
+    },
     Complete(Vec<i64>),
     Partial(Vec<i64>),
     Serial,
 }
 impl Drift {
+    fn is_partial(&self) -> bool {
+        match self {
+            Self::Inline { partial, .. } => *partial,
+            Self::Partial(_) => true,
+            Self::Complete(_) | Self::Serial => false,
+        }
+    }
     fn values(&self) -> &[i64] {
         match self {
+            Self::Inline { values, len, .. } => &values[..*len],
             Self::Complete(values) | Self::Partial(values) => values,
             Self::Serial => &[],
         }
@@ -422,7 +491,36 @@ impl Drift {
 }
 fn drift(memory: &impl Memory, pointers: &[usize], offset: usize) -> Drift {
     if pointers.is_empty() {
-        return Drift::Complete(Vec::new());
+        return Drift::Inline {
+            values: [0; INLINE_DRIFT],
+            len: 0,
+            partial: false,
+        };
+    }
+    let fields = [engine_native_memory::memory::RecordField {
+        source_offset: offset,
+        destination_offset: 0,
+        len: 8,
+    }];
+    let layout = engine_native_memory::memory::RecordLayout::new(&fields, 8).unwrap();
+    if pointers.len() <= INLINE_DRIFT {
+        let mut bytes = [0_u8; INLINE_DRIFT * 8];
+        let done = memory
+            .copy_records(
+                engine_native_memory::memory::RecordSources::Pointers(pointers),
+                &layout,
+                &mut bytes[..pointers.len() * 8],
+            )
+            .min(pointers.len());
+        let mut values = [0_i64; INLINE_DRIFT];
+        for (dst, chunk) in values.iter_mut().zip(bytes[..done * 8].chunks_exact(8)) {
+            *dst = i64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        return Drift::Inline {
+            values,
+            len: done,
+            partial: done != pointers.len(),
+        };
     }
     let storage = engine_allocation::advisory(|| {
         let len = pointers.len().checked_mul(8)?;
@@ -436,12 +534,6 @@ fn drift(memory: &impl Memory, pointers: &[usize], offset: usize) -> Drift {
     let Some((mut bytes, mut values)) = storage else {
         return Drift::Serial;
     };
-    let fields = [engine_native_memory::memory::RecordField {
-        source_offset: offset,
-        destination_offset: 0,
-        len: 8,
-    }];
-    let layout = engine_native_memory::memory::RecordLayout::new(&fields, 8).unwrap();
     let done = memory
         .copy_records(
             engine_native_memory::memory::RecordSources::Pointers(pointers),

@@ -25,9 +25,12 @@ mod packs;
 use packs::ORDINARY_TABLES;
 pub(crate) use packs::{
     CharacterInputRoles, CharacterInputsRequest, FinalInputsReport, FinalInputsRequest, GatedPacks,
-    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryPacks, OrdinaryPart,
+    LatePacks, NavalMissionLoan, NaviesBegin, ORDINARY_PARTS, OrdinaryMapAux, OrdinaryMapExtra,
+    OrdinaryPacks,
+    OrdinaryPart,
     ProductionDailyPacks, RaidLaunchPacks, RaidStatePacks, RaidStateStores, RaidTargetPacks,
-    ScoresRailsParts, SlowPacks, SlowStores, StabilityPacks, WarOverviewPacks,
+    ScoresRailsParts, SlowLaneA, SlowLaneB, SlowLaneC, SlowPacks, SlowStores, StabilityPacks,
+    WarOverviewPacks,
 };
 pub(crate) use production::registry::Registry;
 
@@ -2177,6 +2180,7 @@ impl Captured {
         fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
     ) -> crate::acquisition_jobs::ResearchRequest {
         crate::acquisition_jobs::ResearchRequest {
+            workers: Default::default(),
             fingerprints,
             countries: engine_allocation::SharedBox::clone(countries),
             context: governance::CaptureContext {
@@ -2476,6 +2480,7 @@ impl Captured {
             self.supply_trains_report = None;
         }
         crate::acquisition_jobs::SupplyTrainsRequest {
+            workers: Default::default(),
             countries: engine_allocation::SharedBox::clone(countries),
             context: supply_trains::CaptureContext {
                 base,
@@ -2485,6 +2490,8 @@ impl Captured {
             },
             part,
             nodes: self.supply_trains.take_part(part),
+            nodes_aux: (part == 0 && supply_trains::NODE_PARTS > 1)
+                .then(|| self.supply_trains.take_part(1)),
             trains: (part == 0).then(|| self.supply_trains.take_trains()),
             slice: (part == 0).then(|| supply_trains::Slice {
                 selection: self.supply_trains.take_selection(),
@@ -2517,6 +2524,9 @@ impl Captured {
             *total = total.saturating_add(cost);
         }
         self.supply_trains.restore_part(request.part, request.nodes);
+        if let Some(aux) = request.nodes_aux.take() {
+            self.supply_trains.restore_part(1, aux);
+        }
         if let Some(trains) = request.trains.take() {
             self.supply_trains.restore_trains(trains);
         }
@@ -3039,6 +3049,7 @@ impl Captured {
         let part = captured.take_variables();
         (
             crate::acquisition_jobs::IntelResidualRequest {
+                workers: Default::default(),
                 countries: engine_allocation::SharedBox::clone(countries),
                 context,
                 captured,
@@ -3207,6 +3218,39 @@ impl Captured {
 
     pub(crate) fn economy_rest_pilot(&mut self) -> &mut economy::Captured {
         &mut self.economy
+    }
+
+    pub(crate) fn take_fuel_demand_request(
+        &mut self,
+        countries: &engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
+        base: usize,
+        state: usize,
+        hour: i32,
+    ) -> crate::acquisition_jobs::FuelDemandRequest {
+        self.economy.demand_pre_captured = true;
+        crate::acquisition_jobs::FuelDemandRequest {
+            workers: Default::default(),
+            countries: engine_allocation::SharedBox::clone(countries),
+            base,
+            game_state: state,
+            hour,
+            demand: self.economy.take_demand(),
+        }
+    }
+
+    pub(crate) fn restore_fuel_demand_request(
+        &mut self,
+        mut request: crate::acquisition_jobs::FuelDemandRequest,
+        ticks: u64,
+        failure: Option<&'static str>,
+    ) {
+        if let Some(reason) = failure {
+            request.demand.fail_capture(request.hour, reason);
+        }
+        self.economy.restore_demand(request.demand);
+        self.economy.demand_pre_captured = false;
+        self.overhead[TableId::CountryFuel.index()] =
+            self.overhead[TableId::CountryFuel.index()].saturating_add(ticks);
     }
 
     pub(crate) fn capitulation_pilot(&mut self) -> &mut intel::Captured {
