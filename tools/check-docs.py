@@ -8,6 +8,8 @@ Over the files Git tracks or would add, outside vendor/ and LICENSES/:
 - `dead-link`: a relative Markdown link whose file, or whose heading anchor in a Markdown file,
   does not exist.
 - `adr-number`: `ADR NNNN` naming a number no file in docs/adr/ starts with.
+- `adr-duplicate`: two files in docs/adr/ with the same number before the first `-` (1418 and 1418b
+  differ), from 1394 on. Lower numbers are series that several subjects share by design.
 Exits 1 on any failure.
 """
 import re
@@ -23,6 +25,7 @@ import check_support
 
 ROOT = Path(__file__).resolve().parents[1]
 ADR_DIR = "docs/adr/"
+UNIQUE_ADRS_FROM = "1394"
 ALLOWED_DOCS = {"README.md", "AGENTS.md", ".github/pull_request_template.md"}
 SKIPPED = ("vendor/", "LICENSES/")
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\s]+)\)|<img\s[^>]*src=\"([^\"]+)\"")
@@ -89,7 +92,16 @@ def check(names, read):
     present = set(names)
     directories = {str(PurePosixPath(name).parent) for name in names} | {
         str(parent) for name in names for parent in PurePosixPath(name).parents}
-    adr_numbers = {PurePosixPath(name).name[:4] for name in names if name.startswith(ADR_DIR)}
+    adrs = {}
+    for name in names:
+        if name.startswith(ADR_DIR):
+            adrs.setdefault(PurePosixPath(name).name.split("-", 1)[0], []).append(name)
+    adr_numbers = {number[:4] for number in adrs}
+    for number, files in sorted(adrs.items()):
+        if number < UNIQUE_ADRS_FROM:
+            continue
+        for name in sorted(files)[1:]:
+            failures.append(f"{name}: adr-duplicate: ADR {number} is already {min(files)}; take the next free number")
 
     @cache
     def headings(name):
