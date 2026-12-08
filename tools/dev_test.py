@@ -193,6 +193,29 @@ class Arguments(unittest.TestCase):
         nested = dev.parse(["run", "--", "cargo", "run", "-p", "x", "--", "--flag"]).command
         self.assertEqual(nested[1:] if nested[:1] == ["--"] else nested, ["cargo", "run", "-p", "x", "--", "--flag"])
 
+    def test_startup_bench_parses_options_and_clears_only_startup_caches(self):
+        import tempfile
+        args = dev.parse(["startup-bench", "--bin", "battleplan.exe", "--recording", "Spain", "--runs", "7", "--cold-runs", "2"])
+        self.assertEqual((args.task, args.bin, args.recording, args.runs, args.cold_runs),
+                         ("startup-bench", "battleplan.exe", "Spain", 7, 2))
+        with tempfile.TemporaryDirectory() as work:
+            data = Path(work)
+            (data / "cache").mkdir()
+            (data / "config").mkdir()
+            for name in dev.startup_bench.CACHE_FILES:
+                (data / "cache" / name).write_bytes(b"cached")
+            keep = data / "config" / "settings.json"
+            keep.write_text("{}", encoding="utf-8")
+            removed = dev.startup_bench.clear_startup_caches(data)
+            self.assertEqual(len(removed), len(dev.startup_bench.CACHE_FILES))
+            self.assertTrue(keep.is_file(), "clearing startup caches must keep user config files")
+            summary = dev.startup_bench.summarize_runs([
+                (340.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 12.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 300.0, "tookMs": None}]}}),
+                (380.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 16.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 350.0, "tookMs": None}]}}),
+                (360.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 14.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 320.0, "tookMs": None}]}}),
+            ])
+            self.assertEqual((summary["firstFrameMedianMs"], summary["firstFrameWorstMs"]), (320.0, 350.0))
+
 
 if __name__ == "__main__":
     unittest.main()

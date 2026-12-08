@@ -23,7 +23,39 @@ pub const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless 
 pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
 
-pub type Build = Box<dyn FnOnce(Gpu, [u32; 2], f32, Arc<dyn Fn() + Send + Sync>) -> Result<Shell, String> + Send>;
+pub type Build = Box<dyn FnOnce(Gpu, crate::gpu_startup::PreparedGpu, [u32; 2], f32) -> Result<Shell, String> + Send>;
+
+pub struct DeferredWake {
+    sender: Mutex<Option<Sender<Message>>>,
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl DeferredWake {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { sender: Mutex::new(None), pending: std::sync::atomic::AtomicBool::new(false) })
+    }
+
+    pub fn wake(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+        let held = Arc::clone(self);
+        Arc::new(move || {
+            let sender = held.sender.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(tx) = sender.as_ref() {
+                let _ = tx.send(Message::Wake);
+            } else {
+                held.pending.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })
+    }
+
+    fn bind(&self, tx: Sender<Message>) {
+        let mut sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+        let had_pending = self.pending.swap(false, std::sync::atomic::Ordering::AcqRel);
+        if had_pending {
+            let _ = tx.send(Message::Wake);
+        }
+        *sender = Some(tx);
+    }
+}
 
 #[derive(Default)]
 struct Driver {
@@ -301,6 +333,8 @@ fn warped_delta(at: PhysicalPosition<f64>, middle: PhysicalPosition<f64>) -> Opt
 
 struct Main {
     build: Option<Build>,
+    prepared_gpu: Option<crate::gpu_startup::PreparedGpu>,
+    wake: Arc<DeferredWake>,
     script: Vec<crate::script::Action>,
     title: String,
     size: [u32; 2],
@@ -374,34 +408,31 @@ impl ApplicationHandler<Back> for Main {
         #[cfg(windows)]
         let attributes = winit::platform::windows::WindowAttributesExtWindows::with_undecorated_shadow(attributes, true);
         let fail = |failed: &Arc<Mutex<Option<String>>>, why: String| *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
-        let window = match event_loop.create_window(attributes) {
+        let window = match dashboard_base::stamps::span("window: create", || event_loop.create_window(attributes)) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 fail(&self.failed, error.to_string());
                 return event_loop.exit();
             }
         };
-        let instance = viewer::embed::instance();
-        let surface = match instance.create_surface(Arc::clone(&window)) {
-            Ok(surface) => surface,
-            Err(error) => {
-                fail(&self.failed, error.to_string());
-                return event_loop.exit();
-            }
-        };
         let (sender, inputs) = mpsc::channel();
+        self.wake.bind(sender.clone());
         let Some(build) = self.build.take() else { return };
+        let Some(prepared_gpu) = self.prepared_gpu.take() else { return };
         let build = (build, std::mem::take(&mut self.script));
-        let ctx = egui::Context::default();
-        let mut state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
-        state.init_accesskit(event_loop, &window, self.proxy.clone());
+        let state = dashboard_base::stamps::span("window: egui_winit", || {
+            let ctx = egui::Context::default();
+            let mut state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
+            state.init_accesskit(event_loop, &window, self.proxy.clone());
+            state
+        });
         remember_native(&window);
         crate::update_host::follow_window(&window, Arc::clone(&self.close));
         window.set_visible(true);
         self.state = Some(state);
-        let (drawn, proxy, failed, wake, close) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), sender.clone(), Arc::clone(&self.close));
+        let (drawn, proxy, failed, close) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
-            if let Err(error) = frames(drawn, instance, surface, inputs, wake, build, &proxy, close) {
+            if let Err(error) = frames(drawn, prepared_gpu, inputs, build, &proxy, close) {
                 *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
             }
             let _ = proxy.send_event(Back::Exit);
@@ -746,13 +777,15 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool
     Ok(())
 }
 
-fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
+fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
-    let gpu = Gpu::new(&instance, Some(&surface), None)?;
+    let (gpu, mut surface) = Gpu::open_for_window(Arc::clone(&window))?;
+    let instance = gpu.instance().clone();
+    dashboard_base::stamps::mark("device ready");
     let mut state = window_state(&window, false);
     let mut scale = window.scale_factor() as f32;
-    let woken = wake;
-    let mut shell = build(gpu, state.size, scale, Arc::new(move || drop(woken.send(Message::Wake))))?;
+    let mut shell = build(gpu, prepared_gpu, state.size, scale)?;
+    dashboard_base::stamps::mark("shell ready");
     shell.bind_close_coordinator(Arc::clone(&close));
     if !driver.actions.is_empty() {
         shell.enable_trace();
@@ -1003,7 +1036,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     Ok(())
 }
 
-pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
+pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Action>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
@@ -1012,7 +1045,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
         arrivals.refuse_when(move || leaving.committed());
     }
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
+    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();

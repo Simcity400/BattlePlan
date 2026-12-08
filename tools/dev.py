@@ -10,6 +10,7 @@ Tasks:
   runs        the ledger of every run as a Markdown table
   scratch     the scratch folder's size; --clean deletes it
   shot        build the app as `app` does and write PNGs of it without a window, once (shot --help for the steps)
+  startup-bench  time a pre-built release `battleplan.exe` across truly cold and normal relaunches against ADR 1430
 
 Folders: --scratch or BATTLEPLAN_DEV_SCRATCH (recording copies, the recorder's cache; never inside the repository or
 %LOCALAPPDATA%\\BattlePlan) and --results or BATTLEPLAN_DEV_RESULTS (one folder per run and runs.jsonl). Nothing
@@ -63,6 +64,7 @@ import machine
 import record
 import recordings
 import scratch
+import startup_bench
 
 
 def folders(args):
@@ -372,6 +374,29 @@ def bench_task(args):
         return 0 if passed else 1
 
 
+def startup_bench_task(args):
+    work = scratch.root(args.scratch)
+    budget = startup_bench.load_budget(ROOT / "docs/adr/1430-desktop-cold-start.md")
+    exe = Path(args.bin).resolve()
+    recording_path = Path(recordings.get(work, args.recording)["path"]) if args.recording else None
+    run_dir = work / "startup-bench"
+    shots_dir = scratch.within(Path(args.shots), work) if args.shots else None
+    json_out = scratch.within(Path(args.json), work) if args.json else None
+    passed, report = startup_bench.run_benchmark(
+        exe=exe,
+        work_dir=run_dir,
+        recording_path=recording_path,
+        cold_runs=args.cold_runs,
+        relaunch_runs=args.runs,
+        budget_ms=float(budget["relaunch_ms"]),
+        shots_dir=shots_dir,
+    )
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    return 0 if passed else 1
+
+
 def runs_task(args):
     found = record.read(record.results_dir(args.results))
     found = [run for run in found if (not args.only_task or run["task"] == args.only_task) and (not args.label or args.label in run["label"])
@@ -407,6 +432,14 @@ def parse(argv):
     tasks = parser.add_subparsers(dest="task", required=True, metavar="task")
     one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
     one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
+    one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
+    one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
+    one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")
+    one.add_argument("--runs", type=int, default=5, help="number of normal-relaunch runs per scenario (default 5)")
+    one.add_argument("--cold-runs", type=int, default=3, help="number of truly-cold runs per scenario (default 3)")
+    one.add_argument("--json", help="optional JSON summary path inside scratch")
+    one.add_argument("--shots", help="optional folder inside scratch for first-frame and settled PNGs")
+    one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
     one = tasks.add_parser("app", help="run the desktop app with live styles, rebuilding and relaunching it on a source change")
     one.add_argument("--recording", help="open this recording on the first launch (later launches reopen where the app was)")
     one.add_argument("--data", help="the app's settings and pages folder (default the user's own, as an installed BattlePlan)")
@@ -450,7 +483,16 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"app": app_task, "bench": bench_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
+TASKS = {
+    "app": app_task,
+    "bench": bench_task,
+    "recordings": recordings_task,
+    "run": run_task,
+    "runs": runs_task,
+    "scratch": scratch_task,
+    "shot": shot_task,
+    "startup-bench": startup_bench_task,
+}
 
 
 def main(argv):
