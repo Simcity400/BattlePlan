@@ -34,6 +34,7 @@ pub fn sendable(shown: &Shown) -> Vec<DetailsEvent> {
         DetailsEvent::Open(opening(shown, "B", Fit::Centred, true, true)),
         DetailsEvent::Raise(DetailId(1)),
         DetailsEvent::Drag { id: DetailId(1), dx: 12.0, dy: -4.0 },
+        DetailsEvent::Resize { id: DetailId(1), rect: Area::new(100.0, 100.0, 500.0, 400.0) },
         DetailsEvent::Home(DetailId(1)),
         DetailsEvent::Close(DetailId(1)),
         DetailsEvent::Escape,
@@ -68,7 +69,7 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
         decode: |details, choice, pick| {
             let id = details.windows().get(pick as usize % details.windows().len().max(1)).map_or(DetailId(u64::from(pick % 4)), |window| window.id);
             let fit = [Fit::Anchored, Fit::Centred, Fit::Popup][pick as usize % 3];
-            match choice % 10 {
+            match choice % 11 {
                 0 | 1 => DetailsEvent::Open(opening(&shown(u64::from(pick % 5 == 0) + 1), ["A", "B", "C"][pick as usize / 3 % 3], fit, pick % 2 == 0, pick % 4 < 2)),
                 2 => DetailsEvent::Raise(id),
                 3 => DetailsEvent::Drag { id, dx: [f32::NAN, -5000.0, 30.0, 0.0][pick as usize % 4], dy: [9000.0, -12.0, 0.0][pick as usize % 3] },
@@ -77,6 +78,7 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
                 6 => DetailsEvent::Escape,
                 7 => DetailsEvent::Viewport([Area::new(0.0, 0.0, 640.0, 360.0), viewport(), Area::new(0.0, 0.0, 0.0, 10.0)][pick as usize % 3]),
                 8 => DetailsEvent::Shown(Some(Shown { revision: ["r1", "r2"][pick as usize / 3 % 2].into(), ..shown(u64::from(pick % 3)) })),
+                9 => DetailsEvent::Resize { id, rect: [Area::new(-400.0, 900.0, 3000.0, 2000.0), Area::new(200.0, 100.0, 560.0, 700.0), Area::new(0.0, 0.0, f32::NAN, 10.0)][pick as usize % 3] },
                 _ => DetailsEvent::Transport,
             }
         },
@@ -113,6 +115,19 @@ fn a_small_panel_opens_below_its_mark_flips_above_at_the_bottom_and_stays_inside
     assert_eq!(centred, Area::new(340.0, 200.0, 600.0, 400.0), "a battle-sized panel is centred whatever its source");
     let child = place((300.0, 200.0), Fit::Anchored, None, Some(Area::new(50.0, 60.0, 300.0, 200.0)), view);
     assert_eq!((child.x, child.y), (50.0 + CASCADE, 60.0 + CASCADE));
+}
+
+#[test]
+fn a_resized_window_takes_its_new_rect_as_home_inside_the_viewport() {
+    let mut details = ready();
+    let id = opened(&mut details, opening(&shown(1), "B", Fit::Centred, true, false));
+    let narrower = Area::new(360.0, 45.0, 560.0, 709.0);
+    assert_eq!(details.step(DetailsEvent::Resize { id, rect: narrower }), Outcome::none());
+    assert_eq!((details.window(id).unwrap().rect, details.window(id).unwrap().home), (narrower, narrower));
+    assert_eq!(details.step(DetailsEvent::Resize { id, rect: narrower }), Outcome::Ignored(Ignored::Unchanged));
+    details.step(DetailsEvent::Resize { id, rect: Area::new(-50.0, -50.0, 5000.0, 5000.0) });
+    assert_eq!(details.window(id).unwrap().rect, viewport(), "a window larger than the app fills it");
+    assert_eq!(details.step(DetailsEvent::Resize { id: DetailId(99), rect: narrower }), Outcome::Ignored(Ignored::Stale));
 }
 
 #[test]
