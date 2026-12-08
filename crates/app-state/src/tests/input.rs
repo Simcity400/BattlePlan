@@ -86,18 +86,18 @@ fn a_key_belongs_to_whoever_took_its_key_down_whatever_changes_in_between() {
 #[test]
 fn shortcuts_fire_outside_text_fields_but_ctrl_f3_fires_while_typing_and_find_moves_the_focus_to_search() {
     let mut input = Input::default();
-    assert_eq!(input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::ToggleSidebar)]);
+    assert_eq!(input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Sidebar)]);
     assert_eq!(input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: true }), Outcome::Ignored(Ignored::Unchanged), "a shortcut's repeats go nowhere");
     assert_eq!(input.step(InputEvent::KeyUp { code: 48 }), Outcome::none());
-    assert_eq!(input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::ToggleDiagnostics)]);
+    assert_eq!(input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Diagnostics)]);
     input.step(InputEvent::KeyUp { code: 61 });
-    assert_eq!(input.step(InputEvent::KeyDown { code: 53, key: Key::Char('/'), mods: Mods::default(), repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::FindCampaign)]);
+    assert_eq!(input.step(InputEvent::KeyDown { code: 53, key: Key::Char('/'), mods: Mods::default(), repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Search)]);
     assert_eq!(input.focus(), Surface::Text(Field::Search));
     input.step(InputEvent::KeyUp { code: 53 });
     let typed = input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects();
     assert!(matches!(&typed[..], [InputEffect::Deliver { to: Surface::Text(Field::Search), input: Delivery::KeyDown { .. } }]), "{typed:?}");
     input.step(InputEvent::KeyUp { code: 48 });
-    assert_eq!(input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::ToggleDiagnostics)], "Ctrl+F3 switches the technical overlay while a field has the keyboard");
+    assert_eq!(input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Diagnostics)], "Ctrl+F3 switches the technical overlay while a field has the keyboard");
     assert_eq!(input.focus(), Surface::Text(Field::Search), "and the field keeps it");
     assert_eq!(input.step(InputEvent::KeyUp { code: 61 }), Outcome::none());
     let slash = input.step(InputEvent::KeyDown { code: 53, key: Key::Char('/'), mods: Mods::default(), repeat: false }).effects();
@@ -149,4 +149,33 @@ fn the_cursor_grab_needs_the_focused_map_and_ends_when_a_popover_takes_focus_or_
     assert_eq!(input.step(InputEvent::FocusLost).effects(), [InputEffect::Grab(false)]);
     assert!(input.grab().is_none());
     assert_eq!(input.kind(), "idle");
+}
+
+#[test]
+fn a_rebound_shortcut_fires_on_its_new_chord_once_and_its_old_chord_reaches_the_focus() {
+    use crate::keys::{Action, Keymap, Overrides};
+    let mut overrides = Overrides::new();
+    overrides.insert(Action::Sidebar.id().into(), vec!["Ctrl+K".parse().unwrap()]);
+    overrides.insert(Action::Diagnostics.id().into(), vec!["Ctrl+Shift+D".parse().unwrap()]);
+    let mut input = Input::default();
+    input.set_keymap(Keymap::resolve(&overrides, &Default::default()));
+    assert_eq!(input.step(InputEvent::KeyDown { code: 37, key: Key::Char('k'), mods: CTRL, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Sidebar)]);
+    input.step(InputEvent::KeyUp { code: 37 });
+    let old = input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects();
+    assert!(matches!(&old[..], [InputEffect::Deliver { to: Surface::Chrome, input: Delivery::KeyDown { .. } }]), "Ctrl+B is an ordinary key now: {old:?}");
+    input.step(InputEvent::KeyUp { code: 48 });
+    input.step(InputEvent::Focus(Surface::Text(Field::Search)));
+    let shift_ctrl = Mods { ctrl: true, shift: true, ..Mods::default() };
+    assert_eq!(input.step(InputEvent::KeyDown { code: 32, key: Key::Char('d'), mods: shift_ctrl, repeat: false }).effects(), [InputEffect::Shortcut(Shortcut::Diagnostics)], "Diagnostics follows its chord while typing too");
+    input.step(InputEvent::KeyUp { code: 32 });
+    let f3 = input.step(InputEvent::KeyDown { code: 61, key: Key::F(3), mods: CTRL, repeat: false }).effects();
+    assert!(matches!(&f3[..], [InputEffect::Deliver { .. }]), "{f3:?}");
+}
+
+#[test]
+fn nothing_applies_while_a_key_is_being_recorded() {
+    let mut input = Input::default();
+    input.set_recording(true);
+    let pressed = input.step(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: CTRL, repeat: false }).effects();
+    assert!(matches!(&pressed[..], [InputEffect::Deliver { to: Surface::Chrome, .. }]), "{pressed:?}");
 }

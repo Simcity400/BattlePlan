@@ -85,6 +85,7 @@ pub struct State<'a> {
     pub click_info_assign: &'a str,
     pub all_tooltip: &'a str,
     pub default_tooltip: &'a str,
+    pub shortcuts: &'a [(usize, Option<String>)],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -639,9 +640,12 @@ fn picker_values(state: &State<'_>, root: &content_reader_gui::gui::native::Elem
         };
         for shown in [false, true] {
             let path = format!("{layout}/{}", button_name(button, shown));
-            let shortcut = authored_shortcut(root, &path)
-                .map(|shortcut| super::tooltips::shortcut_keycaps(&shortcut))
-                .unwrap_or_default();
+            let shortcut = match state.shortcuts.iter().find(|(held, _)| *held == slot) {
+                Some((_, given)) => given.clone(),
+                None => authored_shortcut(root, &path),
+            }
+            .map(|shortcut| super::tooltips::shortcut_keycaps(&shortcut))
+            .unwrap_or_default();
             let mut widget = Widget {
                 hidden: shown != selected,
                 enabled: mode.unavailable.is_some().then_some(false),
@@ -1116,6 +1120,7 @@ mod tests {
             click_info_assign: "",
             all_tooltip: "",
             default_tooltip: "",
+            shortcuts: &[],
         };
         assert!(
             picker_values(&state, root)
@@ -1169,6 +1174,7 @@ mod tests {
             click_info_assign: "",
             all_tooltip: "",
             default_tooltip: "",
+            shortcuts: &[],
         };
         let mut picker = Picker::default();
         picker.refresh_values(&state, root);

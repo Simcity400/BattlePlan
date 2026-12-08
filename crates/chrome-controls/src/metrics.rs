@@ -60,6 +60,18 @@ pub struct Slider {
     pub readout: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Keycap {
+    pub height: f32,
+    pub min_width: f32,
+    pub pad_x: f32,
+    pub gap: f32,
+    pub alternative_gap: f32,
+    pub field_width: f32,
+    pub font: TypeRole,
+    pub arrow_font: TypeRole,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonSize {
     Regular,
@@ -170,4 +182,11 @@ pub fn slider(c: &ChromeStyle, density: Density) -> Slider {
         Density::Menu => c.widget_slider_width,
     };
     Slider { width, height: c.switch_height, thumb: c.slider_thumb_size, track: c.slider_track_height, readout: c.settings_readout_width }
+}
+
+pub fn keycap(c: &ChromeStyle, density: Density) -> Keycap {
+    match density {
+        Density::Regular => Keycap { height: c.keycap_height, min_width: c.keycap_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, field_width: c.keycap_field_width, font: c.keycap_font, arrow_font: c.keycap_arrow_font },
+        Density::Menu => Keycap { height: c.keycap_menu_height, min_width: c.keycap_menu_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, field_width: c.keycap_field_width, font: c.keycap_menu_font, arrow_font: c.keycap_menu_font },
+    }
 }

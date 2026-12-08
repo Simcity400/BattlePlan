@@ -407,6 +407,8 @@ pub struct Settings {
     pub windows: WindowViews,
     #[serde(default, skip_serializing_if = "crate::widget_defaults::WidgetDefaults::is_empty")]
     pub widgets: crate::widget_defaults::WidgetDefaults,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: crate::keys::Overrides,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,6 +483,7 @@ impl Default for Settings {
             show_hidden: false,
             windows: WindowViews::default(),
             widgets: crate::widget_defaults::WidgetDefaults::default(),
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -501,7 +504,7 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
@@ -517,6 +520,7 @@ impl Document for Settings {
             within(f32::from(limit), FRAME_LIMIT, "The map frame rate limit")?;
         }
         self.map.choices.check()?;
+        crate::keys::overrides_check(&self.keys)?;
         if self.map.overlay.is_some_and(|place| place.x > PLACE_WHOLE || place.y > PLACE_WHOLE) {
             return Err(Refusal::new(BAD_OVERLAY_PLACE));
         }

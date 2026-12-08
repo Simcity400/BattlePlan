@@ -249,6 +249,11 @@
     ".rect_stroke(": 1,
     "FamilyStyles::at": 1
   },
+  "crates/chrome-controls/src/keycap.rs": {
+    ".painter(": 1,
+    ".rect_filled(": 2,
+    ".rect_stroke(": 1
+  },
   "crates/chrome-controls/src/menu.rs": {
     ".painter(": 1,
     ".rect_filled(": 1,
@@ -306,13 +311,13 @@
     "tokens.stroke": 1
   },
   "crates/scene-controls/src/paint.rs": {
-    "&mutSceneBuilder": 15,
-    "RectStyle::fill": 26,
+    "&mutSceneBuilder": 18,
+    "RectStyle::fill": 29,
     "SceneBuilder.hatch(": 1,
-    "SceneBuilder.rect(": 24,
+    "SceneBuilder.rect(": 27,
     "SceneBuilder.shadow(": 1,
     "tokens.colour": 1,
-    "tokens.radius": 2
+    "tokens.radius": 3
   },
   "crates/scene-marks/src/scene.rs": {
     "&mutSceneBuilder": 1

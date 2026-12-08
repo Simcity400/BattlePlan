@@ -50,11 +50,13 @@ pub struct PickerState {
     modes_for: Option<Weak<Content>>,
     pub minimap: super::minimap::MinimapState,
     pub find: super::find_view::FindState,
+    pub shortcuts: Vec<(usize, Option<String>)>,
 }
 
 impl Default for PickerState {
     fn default() -> Self {
         Self {
+            shortcuts: Vec::new(),
             radar: dashboard_core::map_display::option_defaults::RADAR,
             picker: Default::default(),
             open: Default::default(),
@@ -117,6 +119,7 @@ impl PickerState {
             click_info_assign: &labels.click_info_assign,
             all_tooltip: &labels.all_tooltip,
             default_tooltip: &labels.default_tooltip,
+            shortcuts: &self.shortcuts,
         };
         let fingerprint = {
             use std::hash::{Hash, Hasher};
@@ -126,6 +129,7 @@ impl PickerState {
             self.slots.hash(&mut hasher);
             self.open.hash(&mut hasher);
             toggles.hash(&mut hasher);
+            self.shortcuts.hash(&mut hasher);
             hasher.finish()
         };
         self.picker
@@ -352,6 +356,21 @@ pub fn four_buttons_at(frame: &replay_frame::frame::DecodedFrame) -> bool {
         .ok()
         .and_then(|rows| rows.first().map(|row| row.dlc_mask))
         .is_none_or(|mask| mask & FOURTH_BUTTON_DLC != 0)
+}
+
+pub fn control_id(control: &Control) -> Option<String> {
+    match control {
+        Control::Slot(slot) => Some(crate::keys::slot_id(*slot)),
+        Control::Toggle(name) => crate::keys::toggle_id(name).map(str::to_owned),
+        Control::All => Some(crate::keys::ALL_MODES.to_owned()),
+        Control::FindView => Some(crate::keys::FIND.to_owned()),
+        _ => None,
+    }
+}
+
+pub fn authored_chord(text: &str) -> Option<crate::keys::Chord> {
+    let (modifiers, key) = parse_shortcut(text)?;
+    Some(crate::keys::Chord { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, key, game: text.to_owned() })
 }
 
 pub fn parse_shortcut(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
@@ -629,6 +648,7 @@ impl Viewer {
         };
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         self.refresh_find_view(document);
+        self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
         let drawn = self.picker.draw(
             document,
             &self.map_mode,
@@ -700,37 +720,53 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn read_game_buttons(&mut self) {
+        if self.game_buttons.as_ref().is_some_and(Result::is_ok) {
+            return;
+        }
+        let Some(document) = self.document.take() else { return };
+        let extent = viewer_gpu::ui_scale::extent(self.options.size, self.options.ui_scale.unwrap_or(1.0));
+        let tables = document.content.tables;
+        let read = engine_executable::executable_tables::scope(tables, || self.authored_buttons(&document, extent));
+        self.game_buttons = Some(read);
+        self.document = Some(document);
+    }
+
+    pub(crate) fn authored_buttons(&mut self, document: &Document, extent: [f32; 2]) -> Result<Vec<(String, String)>, String> {
+        let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
+        let read = picker::shortcuts(&document.combat, extent, four, DEFAULT_SLOTS.len()).map_err(|error| error.to_string())?;
+        let mut out: Vec<(String, String)> = read.iter().filter_map(|(control, text)| Some((control_id(control)?, text.clone()))).collect();
+        if out.is_empty() {
+            return Err(format!("{} names no button shortcuts", picker::PICKER_WINDOW));
+        }
+        if let Ok(Some(text)) = viewer_combat::minimap::handle_shortcut(&document.combat, extent) {
+            out.push((crate::keys::MINIMAP.to_owned(), text));
+        }
+        if let Some(labels) = &self.picker.labels {
+            out.extend(labels.slots.iter().enumerate().map(|(slot, button)| (format!("{}{}", crate::keys::slot_id(slot), crate::keys::SLOT_MODE), button.name.clone())));
+        }
+        Ok(out)
+    }
+
     pub(crate) fn picker_keys(
         &mut self,
         ui: &egui::Ui,
         document: &Document,
         extent: [f32; 2],
-        filter: super::CameraKeyFilter,
+        filter: &super::CameraKeyFilter,
     ) {
         if !self.picker.hidden
             && self.find_view_keys(ui, document, extent, self.picker_now(), filter)
         {
             return;
         }
-        let minimap = viewer_combat::minimap::handle_shortcut(&document.combat, extent)
-            .ok()
-            .flatten()
-            .and_then(|text| parse_shortcut(&text));
+        let minimap_text = viewer_combat::minimap::handle_shortcut(&document.combat, extent).ok().flatten();
+        let minimap = minimap_text.as_deref().and_then(authored_chord);
+        let keys = &self.keys;
         let toggles = ui.input(|input| {
             input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key,
-                        physical_key,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                    } if !filter.blocks(physical_key.unwrap_or(*key))
-                        && minimap.is_some_and(|(wanted, wanted_key)| {
-                            wanted_key == *key && modifiers.matches_exact(wanted)
-                        })
-                )
+                matches!(event, egui::Event::Key { key, physical_key, .. } if !filter.blocks(physical_key.unwrap_or(*key)))
+                    && keys.pressed_or_authored(crate::keys::MINIMAP, minimap.as_ref(), event)
             })
         });
         if toggles {
@@ -741,24 +777,17 @@ impl Viewer {
         else {
             return;
         };
+        let authored: Vec<(Control, Option<String>, Option<crate::keys::Chord>)> = shortcuts.iter().map(|(control, text)| (control.clone(), control_id(control), authored_chord(text))).collect();
+        let keys = &self.keys;
         let pressed: Vec<Control> = ui.input(|input| {
             input
                 .events
                 .iter()
                 .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        physical_key,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                    } if !filter.blocks(physical_key.unwrap_or(*key)) => {
-                        shortcuts.iter().find_map(|(control, text)| {
-                            let (wanted, wanted_key) = parse_shortcut(text)?;
-                            (wanted_key == *key && modifiers.matches_exact(wanted))
-                                .then(|| control.clone())
-                        })
-                    }
+                    egui::Event::Key { key, physical_key, .. } if !filter.blocks(physical_key.unwrap_or(*key)) => authored.iter().find_map(|(control, id, chord)| {
+                        let id = id.as_deref()?;
+                        keys.pressed_or_authored(id, chord.as_ref(), event).then(|| control.clone())
+                    }),
                     _ => None,
                 })
                 .collect()
