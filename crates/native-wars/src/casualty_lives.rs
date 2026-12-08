@@ -29,6 +29,7 @@ pub struct BranchLives {
     flagged: Kept<Identity, ()>,
     dark: bool,
     by_identity: HashMap<Identity, BTreeSet<u128>>,
+    by_pair: HashMap<(Identity, Identity), Vec<u128>>,
     told: Scalars,
 }
 
@@ -63,6 +64,7 @@ impl BranchLives {
             flagged: Kept::new(),
             dark: false,
             by_identity: HashMap::new(),
+            by_pair: HashMap::new(),
             told: Scalars::default(),
         }
     }
@@ -83,6 +85,8 @@ impl BranchLives {
         for id in [life.a, life.b] {
             self.by_identity.entry(id).or_default().insert(key);
         }
+        let pair = if life.a <= life.b { (life.a, life.b) } else { (life.b, life.a) };
+        self.by_pair.entry(pair).or_default().push(key);
     }
 
     fn set(&mut self, key: u128, life: Life, dirty: &mut BTreeSet<Identity>) {
@@ -98,6 +102,80 @@ impl BranchLives {
 
     pub fn dark(&mut self) {
         self.dark = true;
+    }
+
+    pub fn update_pairs(&mut self, input: &In<'_>, reload: bool) -> (BTreeSet<(Identity, Identity)>, bool) {
+        let mut pairs = BTreeSet::new();
+        let mut lower_changed = false;
+        let [first, second] = self.columns;
+        let taken = |slot: u32| input.number(first, slot).zip(input.number(second, slot));
+        let mut record = |this: &mut Self, key: u128, life: Life| {
+            if let Some(&prev) = this.lives.get(&key) {
+                if prev == life {
+                    return;
+                }
+                if prev.lower != life.lower {
+                    lower_changed = true;
+                }
+            } else {
+                if life.lower {
+                    lower_changed = true;
+                }
+                this.index(key);
+            }
+            this.lives.insert(key, life);
+            let ends = Lifetime::of(key);
+            let pair = if ends.a <= ends.b { (ends.a, ends.b) } else { (ends.b, ends.a) };
+            pairs.insert(pair);
+        };
+        if reload {
+            let present: HashMap<u128, Option<(i64, i64)>> = input.rows().into_iter().map(|(slot, key)| (key, taken(slot))).collect();
+            let lost = self.dark;
+            let ended: Vec<(u128, Life)> = self.lives.iter().filter(|(key, life)| life.living && !present.contains_key(key)).map(|(&key, &life)| (key, life)).collect();
+            for (key, life) in ended {
+                record(self, key, Life { living: false, lower: life.lower || lost, ..life });
+            }
+            for (key, taken) in present {
+                record(self, key, Life { taken, living: true, lower: false });
+            }
+            self.dark = false;
+            return (pairs, lower_changed);
+        }
+        if input.quiet() {
+            return (pairs, lower_changed);
+        }
+        for &(_, key) in input.deleted() {
+            if let Some(&life) = self.lives.get(&key).filter(|life| life.living) {
+                record(self, key, Life { living: false, ..life });
+            }
+        }
+        for (slot, key) in input.touched() {
+            record(self, key, Life { taken: taken(slot), living: true, lower: false });
+        }
+        (pairs, lower_changed)
+    }
+
+    pub fn pair_sums(&self, a: Identity, b: Identity) -> Option<(game_model::casualties::PairSum, game_model::casualties::PairSum)> {
+        let pair = if a <= b { (a, b) } else { (b, a) };
+        let keys = self.by_pair.get(&pair)?;
+        if keys.is_empty() {
+            return None;
+        }
+        let incomplete = self.partial(a) || self.partial(b);
+        let mut a_to_b = game_model::casualties::PairSum { dealt: Some(0), incomplete };
+        let mut b_to_a = game_model::casualties::PairSum { dealt: Some(0), incomplete };
+        for &key in keys {
+            let Some(life) = self.lives.get(&key) else { continue };
+            let ends = Lifetime::of(key);
+            let (dealt_ab, dealt_ba) = match life.taken {
+                Some((taken_a, taken_b)) if ends.a == a => (Some(taken_b), Some(taken_a)),
+                Some((taken_a, taken_b)) => (Some(taken_a), Some(taken_b)),
+                None => (None, None),
+            };
+            a_to_b.dealt = add(a_to_b.dealt, dealt_ab);
+            b_to_a.dealt = add(b_to_a.dealt, dealt_ba);
+        }
+        Some((a_to_b, b_to_a))
     }
 
     pub fn update(&mut self, input: &In<'_>, reload: bool) -> BTreeSet<Identity> {
@@ -201,6 +279,7 @@ impl BranchLives {
         self.lives.import(lives, records, life_of)?;
         self.flagged.import(flagged, records, |_| Ok(()))?;
         self.by_identity.clear();
+        self.by_pair.clear();
         let keys: Vec<u128> = self.lives.keys().copied().collect();
         for key in keys {
             self.index(key);
