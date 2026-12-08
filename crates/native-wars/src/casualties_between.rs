@@ -279,6 +279,9 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     });
     let mut b = MatrixBuilder::new(hour, scale());
     b.margin(TOTAL, Format::Integer).figure(PAIR).drill(TITLE, CASUALTIES, CASUALTIES).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    if let Some(key) = options.country(FOLLOW.name).and_then(|tag| views::matrix::followed(ends.iter().filter(|e| e.tag == tag).map(|e| e.key.as_str()))) {
+        b.follow(key);
+    }
     for (end, head) in ends.iter().zip(&heads) {
         b.column(&end.key, head.clone());
     }

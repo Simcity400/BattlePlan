@@ -207,6 +207,16 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
     b.empty("No Active Espionage Networks").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    if let Some(tag) = options.country(FOLLOW.name) {
+        let slots = labels.slots(tag);
+        if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
+            Axis::Held(slot) => slots.contains(slot),
+            Axis::Unheld(unheld) => &**unheld == tag,
+        }).map(|e| e.key.as_str()))
+        {
+            b.follow(key);
+        }
+    }
     let agencies = capacities(beside);
     for end in &ends {
         b.column(&end.key, end.head.clone());
