@@ -158,7 +158,7 @@ impl Kit {
         spacing.item_spacing = egui::vec2(c.button_gap, tokens.space.get(SpaceRole::Sm));
         spacing.button_padding = egui::vec2(c.button_pad_x, tokens.space.get(SpaceRole::Xs));
         spacing.window_margin = margin(tokens.space.get(SpaceRole::Lg), tokens.space.get(SpaceRole::Lg));
-        spacing.interact_size = egui::vec2(c.button_height, c.button_small_height);
+        spacing.interact_size = egui::vec2(c.button_height, chrome_controls::metrics::button(c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height);
         let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
         spacing.scroll = bar;
         style.animation_time = if self.reduced { 0.0 } else { tokens.motion.hover.seconds() };
@@ -183,13 +183,11 @@ impl Kit {
         }
     }
 
-    pub fn track(&self) -> egui::Frame {
-        egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(margin(self.c.tab_track_pad, self.c.tab_track_pad))
-    }
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) -> Response {
-    ui.add_enabled_ui(enabled, |ui| chrome_controls::button(ui, &kit.c, &kit.tokens, kind, chrome_controls::Size::Small, label)).inner
+    let button = chrome_controls::Button::new(kind, chrome_controls::Size::Small, label).held(chrome_controls::Availability::held_if(!enabled, ""));
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
 pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
@@ -205,32 +203,8 @@ pub fn body(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
 }
 
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, kit: &Kit, name: &str, current: T, options: &[(T, &str)], enabled: bool) -> Option<T> {
-    let c = &kit.c;
-    let mut chosen = None;
-    kit.track().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = c.tab_gap;
-        ui.horizontal(|ui| {
-            for (value, label) in options {
-                let selected = current == *value;
-                let ink = if selected { c.tab_selected_ink } else { c.tab_ink };
-                let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
-                let response = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
-                        ui.add_enabled(
-                            enabled,
-                            egui::Button::new(RichText::new(*label).font(kit.font(c.tab_font)).color(kit.ink(ink))).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(c.tab_height, c.tab_height)),
-                        )
-                    })
-                    .inner;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, format!("{name}: {label}")));
-                if response.clicked() && !selected {
-                    chosen = Some(*value);
-                }
-            }
-        });
-    });
-    chosen
+    let choices = chrome_controls::segmented::Choices { name, current, options, availability: chrome_controls::Availability::held_if(!enabled, "") };
+    chrome_controls::segmented::segmented(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &choices)
 }
 
 pub fn divider(ui: &mut Ui, kit: &Kit) {
@@ -239,74 +213,21 @@ pub fn divider(ui: &mut Ui, kit: &Kit) {
     ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(ColourRole::Hairline));
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Glyph {
-    Minimise,
-    Close,
-    Back,
-    Settings,
-    Recordings,
-    Folder,
-    More,
-    App,
+pub use chrome_controls::glyph::Icon;
+
+fn icon_size(kit: &Kit) -> chrome_controls::metrics::IconButton {
+    chrome_controls::metrics::icon_button(&kit.c, chrome_controls::Density::Regular)
 }
 
-fn paint_glyph(painter: &egui::Painter, glyph: Glyph, centre: egui::Pos2, size: f32, ink: Color32) {
-    let stroke = Stroke::new(1.0, ink);
-    let half = size / 2.0;
-    let at = |x: f32, y: f32| egui::pos2(centre.x + x * half, centre.y + y * half);
-    match glyph {
-        Glyph::Minimise => {
-            painter.line_segment([at(-1.0, 0.0), at(1.0, 0.0)], stroke);
-        }
-        Glyph::Close => {
-            painter.line_segment([at(-1.0, -1.0), at(1.0, 1.0)], stroke);
-            painter.line_segment([at(1.0, -1.0), at(-1.0, 1.0)], stroke);
-        }
-        Glyph::Back => {
-            painter.line_segment([at(0.35, -0.8), at(-0.35, 0.0)], Stroke::new(1.5, ink));
-            painter.line_segment([at(-0.35, 0.0), at(0.35, 0.8)], Stroke::new(1.5, ink));
-        }
-        Glyph::Settings => {
-            painter.circle_stroke(centre, half * 0.55, Stroke::new(1.5, ink));
-            for tooth in 0..8 {
-                let angle = std::f32::consts::TAU * tooth as f32 / 8.0;
-                let (sin, cos) = angle.sin_cos();
-                painter.line_segment([at(cos * 0.62, sin * 0.62), at(cos, sin)], Stroke::new(1.6, ink));
-            }
-            painter.circle_stroke(centre, half * 0.2, stroke);
-        }
-        Glyph::Recordings => {
-            for row in [-0.6_f32, 0.0, 0.6] {
-                painter.circle_filled(at(-0.8, row), 1.1, ink);
-                painter.line_segment([at(-0.4, row), at(1.0, row)], stroke);
-            }
-        }
-        Glyph::Folder => {
-            let body = egui::Rect::from_min_max(at(-1.0, -0.45), at(1.0, 0.85));
-            painter.rect_stroke(body, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
-            painter.line_segment([at(-1.0, -0.45), at(-1.0, -0.85)], stroke);
-            painter.line_segment([at(-1.0, -0.85), at(-0.2, -0.85)], stroke);
-            painter.line_segment([at(-0.2, -0.85), at(0.05, -0.45)], stroke);
-        }
-        Glyph::More => {
-            for x in [-0.7_f32, 0.0, 0.7] {
-                painter.circle_filled(at(x, 0.0), 1.2, ink);
-            }
-        }
-        Glyph::App => {
-            let frame = egui::Rect::from_min_max(at(-1.0, -0.8), at(1.0, 0.8));
-            painter.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
-            painter.line_segment([at(-1.0, -0.3), at(1.0, -0.3)], stroke);
-        }
-    }
+pub fn icon_side(kit: &Kit) -> f32 {
+    icon_size(kit).hit
 }
 
-pub fn caption(ui: &mut Ui, kit: &Kit, rect: egui::Rect, glyph: Glyph, label: &str, close: bool) -> Response {
+pub fn caption(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str, close: bool) -> Response {
     let c = &kit.c;
     let response = ui.interact(rect, ui.id().with(("caption", label)), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let hovered = response.hovered() || response.has_focus();
+    let ring = chrome_controls::focus::ring(&response);
+    let hovered = response.hovered() || ring;
     let ground = match (hovered, close) {
         (true, true) => kit.ink(c.shell_close_ground),
         (true, false) => kit.ink(c.shell_hover_ground),
@@ -316,46 +237,41 @@ pub fn caption(ui: &mut Ui, kit: &Kit, rect: egui::Rect, glyph: Glyph, label: &s
     let corner = if close { CornerRadius { ne: radius.ne, ..CornerRadius::ZERO } } else { CornerRadius::ZERO };
     ui.painter().rect_filled(rect, corner, ground);
     let ink = if hovered && close { kit.ink(c.shell_close_tint) } else { kit.ink(ColourRole::TextSecondary) };
-    paint_glyph(ui.painter(), glyph, rect.center(), c.caption_glyph_size, ink);
+    chrome_controls::glyph::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), Vec2::splat(c.caption_glyph_size)), icon, ink);
+    if ring {
+        chrome_controls::focus::paint_ring(ui, c, &kit.tokens, rect, corner);
+    }
+    chrome_controls::access::button(&response, label, chrome_controls::Availability::Open);
     response.on_hover_text(label)
 }
 
-pub fn icon_button(ui: &mut Ui, kit: &Kit, glyph: Glyph, label: &str, side: f32, enabled: bool, badge: Option<usize>) -> Response {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
-    let response = ui.add_enabled_ui(enabled, |ui| icon_button_at(ui, kit, rect, glyph, label)).inner;
+pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enabled: bool, badge: Option<usize>) -> Response {
+    let response = chrome_controls::icon_button(ui, &kit.c, &kit.tokens, icon_size(kit), icon, label, chrome_controls::Availability::held_if(!enabled, ""));
     if let Some(count) = badge {
-        let centre = egui::pos2(rect.right() - 5.0, rect.top() + 5.0);
-        ui.painter().circle_filled(centre, 6.5, kit.ink(ColourRole::Accent));
+        let rect = response.rect;
+        let reach = kit.font(TypeRole::Micro).size * 0.55;
+        let centre = egui::pos2(rect.right() - reach * 0.6, rect.top() + reach * 0.6);
+        ui.painter().circle_filled(centre, reach, kit.ink(ColourRole::Accent));
         ui.painter().text(centre, egui::Align2::CENTER_CENTER, count.min(99).to_string(), kit.font(TypeRole::Micro), kit.ink(ColourRole::TextOnAccent));
     }
-    response
-}
-
-pub fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, glyph: Glyph, label: &str) -> Response {
-    let c = &kit.c;
-    let response = ui.interact(rect, ui.id().with(("icon", label, rect.min.x.to_bits(), rect.min.y.to_bits())), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, kit.radius(c.chip_radius), kit.ink(c.row_hover_band));
-    }
-    if response.has_focus() {
-        chrome_controls::focus_ring(ui, c, &kit.tokens, rect, kit.radius(c.chip_radius));
-    }
-    let ink = if ui.is_enabled() { kit.ink(ColourRole::TextSecondary) } else { kit.ink(c.quiet_ink) };
-    paint_glyph(ui.painter(), glyph, rect.center(), 12.0, ink);
     response.on_hover_text(label)
 }
 
-pub fn icon_label_button(ui: &mut Ui, kit: &Kit, glyph: Glyph, label: &str) -> Response {
-    let response = button(ui, kit, Kind::Secondary, &format!("    {label}"), true);
-    paint_glyph(ui.painter(), glyph, egui::pos2(response.rect.left() + 13.0, response.rect.center().y), 10.0, kit.ink(kit.c.button_ink));
-    response
+pub fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str) -> Response {
+    ui.put(rect, |ui: &mut Ui| icon_button(ui, kit, icon, label, true, None))
+}
+
+pub fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Response {
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, label).leading(icon);
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
 pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
-    let response = button(ui, kit, Kind::Secondary, "    Record", true);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Record"));
-    ui.painter().circle_filled(egui::pos2(response.rect.left() + 13.0, response.rect.center().y), 3.5, kit.ink(ColourRole::TextNegative));
+    let glyph = icon_size(kit).glyph;
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "    Record");
+    let response = chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button);
+    let pad = chrome_controls::metrics::button(&kit.c, chrome_controls::Density::Regular, chrome_controls::Size::Small).pad_x;
+    ui.painter().circle_filled(egui::pos2(response.rect.left() + pad + glyph / 2.0, response.rect.center().y), glyph / 3.0, kit.ink(ColourRole::TextNegative));
     response
 }
 
@@ -368,37 +284,26 @@ pub fn chip(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
         .inner
 }
 
-pub fn switch(ui: &mut Ui, kit: &Kit, label: &str, on: bool, enabled: bool) -> Option<bool> {
-    let c = &kit.c;
-    let size = Vec2::new(c.switch_width, c.switch_height);
-    let (rect, response) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
-    let radius = CornerRadius::same(whole(size.y / 2.0, f32::from(u8::MAX)) as u8);
-    let band = if on { kit.ink(c.switch_on_band) } else { kit.ink(c.switch_band) };
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, band);
-    if !on {
-        painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.switch_line)), egui::StrokeKind::Inside);
+pub fn switch_row(ui: &mut Ui, kit: &Kit, label: &str, on: bool, hover: Option<&str>) -> Option<bool> {
+    let (response, to) = chrome_controls::switch::switch_row(ui, &kit.c, &kit.tokens, label, chrome_controls::Toggle::from(on), chrome_controls::Availability::Open);
+    if let Some(hover) = hover {
+        response.on_hover_text(hover);
     }
-    let knob = c.switch_knob_size / 2.0;
-    let x = if on { rect.right() - c.switch_knob_inset - knob } else { rect.left() + c.switch_knob_inset + knob };
-    painter.circle_filled(egui::pos2(x, rect.center().y), knob, kit.ink(c.switch_knob_tint));
-    if response.has_focus() {
-        chrome_controls::focus_ring(ui, c, &kit.tokens, rect, radius);
-    }
-    response.clicked().then_some(!on)
+    to
 }
+
+const MENU_WIDTH: f32 = 150.0;
 
 pub fn menu(ui: &mut Ui, kit: &Kit, id: egui::Id, anchor: egui::Rect, items: &[&str]) -> Option<usize> {
     let mut chosen = None;
-    egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(anchor.right() - 150.0, anchor.bottom() + 2.0)).show(ui.ctx(), |ui| {
+    egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).fixed_pos(egui::pos2(anchor.right() - MENU_WIDTH, anchor.bottom() + 2.0)).show(ui.ctx(), |ui| {
         egui::Frame::new()
-            .fill(kit.ink(kit.c.overlay_plate))
+            .fill(ui.visuals().window_fill)
             .stroke(Stroke::new(kit.c.control_stroke, kit.ink(kit.c.overlay_edge)))
             .corner_radius(kit.radius(kit.c.overlay_radius))
             .inner_margin(Margin::same(4))
             .show(ui, |ui| {
-                ui.set_min_width(150.0);
+                ui.set_width(MENU_WIDTH);
                 for (at, item) in items.iter().enumerate() {
                     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::click());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *item));

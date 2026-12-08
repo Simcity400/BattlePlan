@@ -254,6 +254,7 @@ pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
 }
 
 pub const PART_UNREAD: &str = "Some months shown were not wholly read, so the total is at least this";
+pub const NONE_READ: &str = "No month shown holds a recorded reading";
 pub const TOO_LARGE: &str = "The months' figures are too large to add together";
 
 pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> Option<widget_core::frame::Total> {
@@ -263,11 +264,13 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
     let colours = vec![(Color::TRANSPARENT, 1.0); keys.len()];
     let mut sum = Fixed::ZERO;
     let mut short = false;
+    let mut read = false;
     for month in a..=z {
         let col = column(model, &keys, &colours, month);
         if col.outside {
             continue;
         }
+        read |= col.read;
         short |= col.dark.is_some() || !col.missing.is_empty() || !col.unread.is_empty();
         for part in &col.parts {
             match sum.checked_add(part.value) {
@@ -276,7 +279,13 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
             }
         }
     }
-    let value = if short { widget_core::Value::Partial { value: sum, reason: widget_core::Reason::new(PART_UNREAD).ok()?, bound: widget_core::Bound::AtLeast } } else { widget_core::Value::known(sum) };
+    let value = if !read {
+        widget_core::Value::NotRecorded(widget_core::Reason::new(NONE_READ).ok()?)
+    } else if short {
+        widget_core::Value::Partial { value: sum, reason: widget_core::Reason::new(PART_UNREAD).ok()?, bound: widget_core::Bound::AtLeast }
+    } else {
+        widget_core::Value::known(sum)
+    };
     Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None })
 }
 

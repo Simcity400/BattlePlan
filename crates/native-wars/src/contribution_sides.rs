@@ -113,6 +113,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     if let Some(note) = &war.partial_group {
         b.warn(note);
     }
+    b.noun("Side", "Sides");
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
@@ -198,7 +199,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             total = total.value(cols[m_idx], value);
         }
     }
-    b.empty("No war contribution at this date.", None);
+    b.empty("No War Contribution", None);
     b.build().map_err(|e| e.to_string())
 }
 

@@ -421,8 +421,11 @@ impl ProductionLines {
             ]);
             by_key.insert((country_slot, handle), (row_key, cells, NameKey::List(vec![design_key, mio_key])));
         }
-        self.shown.clear();
-        let rows: BTreeSet<String> = by_key.values().map(|(row_key, ..)| row_key.as_str().to_owned()).collect();
+        let stale: Vec<(u32, u64)> = self.shown.ids().filter(|id| !by_key.contains_key(id)).collect();
+        for id in stale {
+            self.shown.remove(id);
+        }
+        let rows: BTreeSet<&str> = by_key.values().map(|(row_key, ..)| row_key.as_str()).collect();
         self.keyed.retain(|row| rows.contains(row));
         for (id, (row_key, cells, name_key)) in by_key {
             if self.keyed.get(&row_key) != Some(&name_key) {

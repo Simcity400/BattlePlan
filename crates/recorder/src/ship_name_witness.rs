@@ -101,7 +101,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     if let Some((report, recording)) = &options.compare {
         let report: Report = serde_json::from_slice(&fs::read(report).map_err(|e| e.to_string())?)
             .map_err(|e| format!("ship-name witness report: {e}"))?;
-        let replay = Recording::open_path(recording).map_err(|e| e.to_string())?;
+        let replay = Recording::open_path_cli(recording).map_err(|e| e.to_string())?;
         let compared = compare(&report, &replay, options.hour, options.branch)?;
         println!(
             "{}",

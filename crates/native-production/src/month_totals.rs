@@ -138,7 +138,7 @@ impl MonthTotals {
         self.closed = Some(open);
     }
 
-    fn publish(&mut self, hour: i32, tally: Tally) {
+    fn publish(&mut self, hour: i32, tally: &Tally) {
         let month = month_index(hour);
         if self.closed.is_some_and(|closed| closed >= month) {
             return;
@@ -159,12 +159,16 @@ impl MonthTotals {
         }
         let closing = month_last_hour(month) == hour;
         for (id, amount) in rows {
+            let unchanged = self.open.get(&id) == Some(&amount);
             if closing {
                 self.closed_rows.insert(id, amount.clone());
-            } else {
+                if !unchanged {
+                    self.set(id, amount);
+                }
+            } else if !unchanged {
                 self.open.insert(id, amount.clone());
+                self.set(id, amount);
             }
-            self.set(id, amount);
         }
         if closing {
             self.open.clear();
@@ -198,16 +202,34 @@ impl Fold for MonthTotals {
         if (at.fresh && !self.counting.joining()) || self.from.is_none() {
             self.from = Some(at.hour);
         }
-        self.close_before(month_index(at.hour));
+        let month = month_index(at.hour);
+        self.close_before(month);
+        let closing = month_last_hour(month) == at.hour;
+        let was_refused = self.refused;
+        let need_publish = closing || was_refused || at.fresh || self.open.is_empty();
+        let prev_unknown = (!need_publish).then(|| match self.from {
+            Some(from) if from > month_first_hour(month) => Some(Arc::from(STRETCH_LATE)),
+            _ => self.counting.unknown_month(),
+        });
         match self.counting.hour(at) {
             Err(why) => {
                 self.refused = true;
                 self.shown.refuse(Some(why));
             }
-            Ok(tally) => {
+            Ok((tally, changed)) => {
                 self.refused = false;
                 self.shown.refuse(None);
-                self.publish(at.hour, tally);
+                let tally_owned = (need_publish || changed).then(|| tally.clone());
+                let now_unknown = tally_owned.is_none().then(|| match self.from {
+                    Some(from) if from > month_first_hour(month) => Some(Arc::from(STRETCH_LATE)),
+                    _ => self.counting.unknown_month(),
+                });
+                if let Some(tally) = tally_owned {
+                    self.publish(at.hour, &tally);
+                } else if prev_unknown != now_unknown {
+                    let tally = self.counting.cached_tally().clone();
+                    self.publish(at.hour, &tally);
+                }
             }
         }
     }

@@ -26,6 +26,7 @@ pub enum Step {
     Frames { count: u32, dt: f64 },
     Settle,
     Shot(PathBuf),
+    PopoutShot(PathBuf),
     Snapshot(PathBuf),
     Hide,
     Unhide,
@@ -67,6 +68,7 @@ pub enum Step {
     MoveBy { dx: f32, dy: f32 },
     UpHere,
     Draw(bool),
+    FullScreen(bool),
     Measure { name: String, #[serde(default)] beside: Option<PathBuf> },
     UntilPictured { name: String, seconds: f64 },
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
@@ -116,8 +118,10 @@ pub enum Action {
     UnconfirmWrites(u32),
     Resize([u32; 2]),
     Shot(PathBuf),
+    PopoutShot(PathBuf),
     Snapshot(PathBuf),
     Draw(bool),
+    FullScreen(bool),
     Measure(Measure),
 }
 
@@ -169,8 +173,10 @@ impl Action {
             | Action::WaitInput
             | Action::Resize(_)
             | Action::Shot(_)
+            | Action::PopoutShot(_)
             | Action::Snapshot(_)
             | Action::Draw(_)
+            | Action::FullScreen(_)
             | Action::Measure(_) => None,
         }
     }
@@ -202,6 +208,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Frames { count, dt } => Action::Frames { count, dt },
         Step::Settle => Action::Settle,
         Step::Shot(path) => Action::Shot(path),
+        Step::PopoutShot(path) => Action::PopoutShot(path),
         Step::Snapshot(path) => Action::Snapshot(path),
         Step::Hide => Action::Visible(false),
         Step::Unhide => Action::Visible(true),
@@ -253,6 +260,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::MoveBy { dx, dy } => Action::MoveBy { dx, dy },
         Step::UpHere => Action::UpHere,
         Step::Draw(on) => Action::Draw(on),
+        Step::FullScreen(on) => Action::FullScreen(on),
         Step::Measure { name, beside } => Action::Measure(Measure::Start { name, beside }),
         Step::UntilPictured { name, seconds } => Action::Measure(Measure::UntilPictured { name, seconds }),
         Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),

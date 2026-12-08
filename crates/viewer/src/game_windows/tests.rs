@@ -1775,7 +1775,7 @@ fn windows_are_admitted_by_bytes_and_the_oldest_leaves_first() {
 }
 
 #[test]
-fn a_panel_draws_a_native_effect_into_the_frame_as_its_bitmap_lays_over_the_ground() {
+fn a_native_effect_lays_over_the_ground_as_its_bitmap_through_a_panel_and_on_the_map() {
     let fixture = SyntheticModFixture::create(SYNTHETIC_BUTTON_SHADER);
     let (_guard, device, queue) = gpu::device();
     let gpu = GpuContext::from_device(device.clone(), queue.clone());
@@ -1844,6 +1844,53 @@ fn a_panel_draws_a_native_effect_into_the_frame_as_its_bitmap_lays_over_the_grou
         }
         assert!(translucent > 0, "the plate's translucent edge is blended at {scale}x");
         assert!(panel.bytes().gpu > 0 && panel.bytes().cpu > 0);
+    }
+
+    let scale = 1.0;
+    let ground = [200, 60, 30, 255];
+    let target = [64, 48];
+    let mut bitmap_pass = SpritePass::new(gpu.device(), gpu.queue(), &textures, &lazy, OUTPUT_FORMAT).unwrap();
+    let (bitmap, pixels) = render_batch_pixels(&gpu, &mut bitmap_pass, &batch, [24, 16], scale).unwrap();
+
+    let map = viewer_gpu::gpu_contract::Targets::new(&device, target, target, 1, viewer_gpu::gpu_contract::SeaBed::Half);
+    let [r, g, b, a] = ground.map(|value| f64::from(value) / 255.0);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("map ground"),
+        color_attachments: &[Some(map.output_attachment(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })))],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    queue.submit([encoder.finish()]);
+    let mut map_pass = SpritePass::new(gpu.device(), gpu.queue(), &textures, &lazy, OUTPUT_FORMAT).unwrap();
+    let arena = shader_pipeline::gpu::Arena::new(&device);
+    arena.reset();
+    map_pass.upload(&device, &queue, &arena, &batch, target, scale);
+    arena.flush(&queue);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    map_pass.draw(&mut encoder, &map);
+    queue.submit([encoder.finish()]);
+    let on_map = read_texture(&device, &queue, map.output(), 4).unwrap();
+    for y in 0..target[1] as i32 {
+        for x in 0..target[0] as i32 {
+            let inside = x < pixels[0] as i32 && y < pixels[1] as i32;
+            let want = if inside {
+                let from = ((y * pixels[0] as i32 + x) * 4) as usize;
+                over(ground, &bitmap[from..from + 4])
+            } else {
+                ground
+            };
+            let got = pixel(&on_map, target[0], x, y);
+            for channel in 0..3 {
+                assert!(
+                    got[channel].abs_diff(want[channel]) <= PARITY,
+                    "on the map at {scale}x, pixel ({x}, {y}): drawn {got:?}, bitmap over ground {want:?}"
+                );
+            }
+            assert_eq!(got[3], u8::MAX, "on the map at {scale}x, pixel ({x}, {y}) leaves the frame opaque, as the game's backbuffer is");
+        }
     }
 }
 

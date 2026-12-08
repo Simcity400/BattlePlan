@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use scene_marks::{ArtSize, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, LensId, Point, Rect, RectStyle, Shadow, ShapedText, Through};
+use scene_marks::{ArtSize, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, LensId, Point, Rect, RectStyle, Shadow, ShapedText, SlotId, Through, Transform};
 use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, LensFaceRole, RadiusRole, ShadowLayer, TypeRole};
 use widget_core::Ctx;
 use widget_core::date::Part;
@@ -40,6 +40,7 @@ pub struct Painter<'a> {
     pub c: &'a ChromeStyle,
     pub s: f32,
     pub tier: GlassTier,
+    pub reduced: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +91,10 @@ impl Painter<'_> {
 
     fn colour(&self, role: ColourRole) -> Color {
         self.cx.ink(role)
+    }
+
+    fn kit(&self) -> chrome_controls::scene::Paint<'_> {
+        chrome_controls::scene::Paint { c: self.c, tokens: self.cx.tokens, scale: self.s, opacity: 1.0 }
     }
 
     fn ink(&self, ink: Ink) -> Color {
@@ -221,11 +226,15 @@ impl Painter<'_> {
         in_line
     }
 
-    fn action_fade(&self, placed: &Placed) -> f32 {
-        match self.owner(placed).map(|(ctl, ..)| ctl) {
-            Some(Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::Discard | Ctl::Done | Ctl::DoneMenu) => self.model.bar.actions_shown.clamp(0.0, 1.0),
-            _ => 1.0,
+    fn in_actions(&self, at: usize) -> bool {
+        let mut up = Some(at);
+        while let Some(k) = up {
+            if self.laid.items[k].kind == Kind::Region(super::layout::Region::Actions) {
+                return true;
+            }
+            up = self.laid.items[k].parent;
         }
+        false
     }
 
     fn hidden(&self, placed: &Placed) -> bool {
@@ -243,13 +252,13 @@ impl Painter<'_> {
         if self.hidden(placed) {
             return;
         }
-        let key = Key::of(("frame", at, std::mem::discriminant(&placed.kind)));
+        let key = Key::of(("frame", self.laid.outgoing, at, std::mem::discriminant(&placed.kind)));
         let pose = self.pose(placed);
         let owner = self.owner(placed);
         let lit = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && matches!(skin.hover, Hover::Glow | Hover::Fill | Hover::Close));
         let closing = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && skin.hover == Hover::Close);
         let dim = owner.is_some_and(|(ctl, ..)| !self.enabled(ctl));
-        let line = if self.dimmed_with_line(at) { self.line_dim() } else { 1.0 } * self.action_fade(placed);
+        let line = if self.dimmed_with_line(at) { self.line_dim() } else { 1.0 };
         let clip = placed.clip.map(|clip| out.b.clip(self.r(clip)));
         if let Some(clip) = clip {
             out.b.set_clip(clip);
@@ -304,14 +313,6 @@ impl Painter<'_> {
                     }
                     _ => self.text_in(&mut out.b, key, text, *role, placed.rect, pose, colour),
                 }
-            }
-            Kind::UpDown => {
-                let r = self.r(placed.rect);
-                let colour = self.ink(Ink::Faint);
-                let w = r.width();
-                let (top, bottom) = (Rect::new(r.x0, r.y0, r.x1, r.y0 + w), Rect::new(r.x0, r.y1 - w, r.x1, r.y1));
-                widget_core::icons::draw(out, key.child("up"), top, widget_core::icons::Icon::ChevronUp, colour);
-                widget_core::icons::draw(out, key.child("down"), bottom, widget_core::icons::Icon::ChevronDown, colour);
             }
             Kind::Ring(progress) => {
                 let r = self.r(placed.rect);
@@ -384,7 +385,7 @@ impl Painter<'_> {
                 _ => None,
             };
             if let Some(fill) = fill {
-                let fill = faded(if self.dimmed_with_line(at) { faded(fill, self.line_dim()) } else { fill }, self.action_fade(placed));
+                let fill = if self.dimmed_with_line(at) { faded(fill, self.line_dim()) } else { fill };
                 out.b.rect(key, rect, &RectStyle::fill(fill).radius(radius));
             }
         }
@@ -405,15 +406,13 @@ impl Painter<'_> {
             out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
-            let ring = self.c.focus_stroke * self.s;
-            let r = Rect::new(rect.x0 - ring, rect.y0 - ring, rect.x1 + ring, rect.y1 + ring);
-            out.b.rect(key.child("focus"), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius + ring).stroke(ring, self.colour(self.c.shell_focus_tint)));
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, false);
         }
         if ctl == Ctl::Search {
             let ground = if self.look.focused == Some(ctl) || self.look.hovered == Some(ctl) { self.c.shell_hover_ground } else { self.c.shell_pill_ground };
             out.b.rect(key, rect, &RectStyle::fill(self.colour(ground)).radius(radius));
             if self.look.focused == Some(ctl) {
-                out.b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(self.c.focus_stroke * self.s, self.colour(self.c.shell_focus_tint)));
+                chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, true);
             }
         }
     }
@@ -478,16 +477,18 @@ impl Painter<'_> {
             out.b.rect(Key::of("page-tint"), self.r(tint), &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
             out.b.set_clip(ClipId::WIDGET);
         }
-        for (at, placed) in self.laid.items.iter().enumerate() {
-            if self.plane_of(at) == plane {
-                self.item(&mut out, at, placed);
-            }
+        self.items(&mut out, plane);
+        if let Some(was) = self.model.bar.actions_was.filter(|_| !self.laid.leaving.is_empty()) {
+            let laid = Laid { items: self.laid.leaving.clone(), outgoing: true, ..Laid::default() };
+            let mut model = self.model.clone();
+            model.bar.page_actions = was;
+            model.bar.actions_shown = 1.0 - self.model.bar.actions_shown;
+            model.bar.actions_was = None;
+            let look = Look::default();
+            Painter { laid: &laid, model: &model, look: &look, ..*self }.items(&mut out, plane);
         }
         match plane {
             Plane::Bar => {
-                if self.model.page_veil > 0.0 {
-                    out.b.rect(Key::of("page-veil"), self.r(self.laid.main), &RectStyle::fill(faded(self.colour(ColourRole::SurfaceCanvas), self.model.page_veil.clamp(0.0, 1.0))));
-                }
                 for (name, rule) in [("main-rule", self.laid.rule), ("side-edge", self.laid.edge)] {
                     if let Some(rule) = rule {
                         self.divider(&mut out.b, Key::of(name), rule);
@@ -508,6 +509,24 @@ impl Painter<'_> {
         }
         let (build, picture) = out.finish();
         (build, picture.wants.art)
+    }
+
+    fn items(&self, out: &mut Out<()>, plane: Plane) {
+        let shown = self.model.bar.actions_shown.clamp(0.0, 1.0);
+        let fading = (shown < 1.0).then(|| out.b.slot(Key::of(("frame actions", self.laid.outgoing)), Transform { opacity: shown, ..Transform::IDENTITY }));
+        for (at, placed) in self.laid.items.iter().enumerate() {
+            if self.plane_of(at) != plane {
+                continue;
+            }
+            let slot = fading.filter(|_| self.in_actions(at));
+            if let Some(slot) = slot {
+                out.b.set_slot(slot);
+            }
+            self.item(out, at, placed);
+            if slot.is_some() {
+                out.b.set_slot(SlotId::NONE);
+            }
+        }
     }
 
     fn rail(&self, out: &mut Out<()>) {

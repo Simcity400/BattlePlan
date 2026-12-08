@@ -14,7 +14,6 @@ use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
 pub const NO_ACTIVITY: &str = "No Activity";
-pub const MORE: &str = "More";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -131,6 +130,7 @@ pub enum Mark {
     Ramp { rect: Rect, ramp: Ramp, radius: f32 },
     Swatch { rect: Rect, look: Sample },
     Text { origin: Point, text: ShapedText, ink: Color },
+    Strike { from: (f32, f32), y: f32, ink: Color },
 }
 
 fn high_label(r: &RampKey, unit: Option<&str>) -> String {
@@ -165,7 +165,7 @@ fn items(legend: &Legend) -> Vec<Item<'_>> {
 }
 
 fn more(n: usize) -> String {
-    format!("+{n} {MORE}")
+    widget_core::paint::more_label(n)
 }
 
 fn more_id() -> std::sync::Arc<str> {
@@ -280,6 +280,9 @@ impl Pen<'_, '_> {
                 let x = self.swatch(x, band, look);
                 let ink = if e.hidden { hidden } else { self.ink };
                 let end = self.text(x, band, &e.label, right - x, ink);
+                if e.hidden {
+                    self.marks.push(Mark::Strike { from: (x.round(), end.round()), y: (band.0 + f32::midpoint(band.1, 0.0)).round(), ink });
+                }
                 if let Some(id) = &e.id {
                     self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));
                 }
@@ -294,7 +297,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
     let lines = flow(legend, rect.width(), max_lines, step, cx);
     let all = items(legend);
     let row_h = rect.height() / lines.len().max(1) as f32;
-    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.hidden_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     let shown: usize = lines.iter().flatten().filter(|&&i| i < all.len()).count();
@@ -333,7 +336,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
     let fit = if legend.open && folded { all.len() + 1 } else { fit };
     let hidden = all.len().saturating_sub(fit);
     let shown = if hidden > 0 { fit.saturating_sub(1) } else { all.len() };
-    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.hidden_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     for (r, item) in all.iter().take(shown).enumerate() {
@@ -422,6 +425,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                 Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
+            Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),
         }
     }
 }

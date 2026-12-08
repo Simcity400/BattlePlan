@@ -14,6 +14,12 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatingRecording {
+    pub quantity: String,
+    pub hover: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Folder {
     Game,
@@ -170,11 +176,19 @@ pub struct SpotControls {
     pub time: Option<egui::Rect>,
     pub view_menu: Option<egui::Rect>,
     pub measure: Option<egui::Rect>,
+    pub expand: Option<egui::Rect>,
     pub icon: Option<egui::Rect>,
     pub country_label: Option<String>,
     pub time_label: Option<String>,
     pub view_label: Option<String>,
     pub measure_label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Expansion {
+    pub placement: PlacementId,
+    pub grow: f32,
+    pub others: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -290,6 +304,7 @@ pub enum WindowAsk {
     Restore,
     Drag,
     Resize(winit::window::ResizeDirection),
+    FullScreen(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +330,7 @@ pub enum Act {
     FocusWidget { placement: PlacementId },
     MapAccess(egui::accesskit::ActionRequest),
     ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
+    StepDetail { id: app_state::details::DetailId, key: scene_marks::Key, by: i32 },
     FocusDetail { id: app_state::details::DetailId },
     Aircraft(AircraftAction),
     Lifted(Lift),
@@ -343,9 +359,14 @@ pub struct HeaderShown {
 }
 
 pub struct PopOutShown<'a> {
+    pub app: &'a app_state::app::App,
     pub map: Option<&'a app_state::map::MapView>,
-    pub loading: bool,
+    pub loading: Option<String>,
     pub access: Option<crate::access::MapTree<'a>>,
+    pub map_inputs: MapGearInputs<'a>,
+    pub flag: Option<widget_data::art::Art>,
+    pub full_screen: bool,
+    pub maximised: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -793,6 +793,19 @@ fn war_goals_saved_before_version_12_drop_show_names_once() {
 }
 
 #[test]
+fn placements_saved_before_version_15_drop_their_map_overrides_once() {
+    use crate::document::Stored;
+    let doc = catalogue().document();
+    let written = serde_json::to_string(&Stored(doc.clone())).unwrap();
+    assert!(written.starts_with("{\"version\":15,"), "pages are at version 15");
+    let older = written.replacen("\"version\":15", "\"version\":14", 1).replace("\"reads\":", "\"map\":{\"fog\":true,\"choices\":{\"switches\":{\"borders\":false},\"counters\":\"All\"}},\"reads\":");
+    assert!(older.contains("\"map\":{\"fog\""), "{older}");
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&older).unwrap().0;
+    assert_eq!(read, doc, "every placement's map overrides are dropped; the one global map setting applies");
+    assert!(serde_json::to_string(&Stored(read)).unwrap().starts_with(&format!("{{\"version\":{},", <crate::layout::PagesDocument as crate::document::Document>::VERSION)));
+}
+
+#[test]
 fn line_views_saved_before_version_14_trade_the_old_follow_mode_for_the_nearest_live_window_once() {
     use crate::document::{Document, Stored};
     let catalogue = catalogue();

@@ -54,7 +54,6 @@ pub struct Slide {
     pub offset: Point,
     pub enter: Option<(Point, Point)>,
     pub leave: Option<Leave>,
-    pub lift: Option<Key>,
     pub opacity: f32,
 }
 
@@ -102,7 +101,7 @@ pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
 
 impl Slide {
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, lift: None, opacity: 1.0 }
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, opacity: 1.0 }
     }
 }
 
@@ -113,16 +112,12 @@ pub struct Ranked {
     pub place: u32,
     pub enter: Option<f32>,
     pub leave: Option<f32>,
-    pub reach: f32,
-    pub plate: Key,
     pub up: Key,
     pub down: Key,
-    pub lift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RankedSlots {
-    pub plate: SlotId,
     pub up: SlotId,
     pub down: SlotId,
 }
@@ -715,9 +710,6 @@ impl<T: Hash + Clone> Out<T> {
     pub fn slide(&mut self, slide: Slide) -> SlotId {
         self.record(Declaration::Slide(slide));
         let transform = Transform { translate: Point::new(slide.offset.x + slide.at.x, slide.offset.y + slide.at.y), scale: UNSCALED, opacity: slide.opacity * self.dim };
-        if let Some(plate) = slide.lift {
-            self.b.slot(plate, transform.with_opacity(0.0));
-        }
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot
@@ -734,7 +726,7 @@ impl<T: Hash + Clone> Out<T> {
     pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
-        RankedSlots { plate: self.b.slot(ranked.plate, hidden), up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
+        RankedSlots { up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
     }
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {

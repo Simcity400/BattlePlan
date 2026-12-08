@@ -871,5 +871,5 @@ fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_mon
     assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
     let none = (stepping.project)(&options, &slice, &beside, hour).unwrap();
-    assert_eq!((none.keys().len(), none.spec().empty.as_deref()), (0, Some("Nothing lost in combat at this date.")), "a country with nothing in the ledger says so in a sentence");
+    assert_eq!((none.keys().len(), none.spec().empty.as_deref()), (0, Some("Nothing Lost In Combat")), "a country with nothing in the ledger says so in a short label");
 }

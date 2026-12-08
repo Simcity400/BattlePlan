@@ -100,7 +100,7 @@ name = "label-case"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/**/*.rs", "tools/check-label-case.py"]
+inputs = ["crates/**/*.rs", "tools/check-label-case.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-label-case.py"]
 
 [[job]]
@@ -108,7 +108,7 @@ name = "widget-literals"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/widget-*/**", "crates/app-base/src/**", "crates/app-ui/src/**", "crates/app-shell/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json"]
+inputs = ["crates/widget-*/**", "crates/app-base/src/**", "crates/app-ui/src/**", "crates/app-shell/src/**", "crates/app-details/src/**", "crates/app-details-ui/src/**", "crates/recorder-app/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json", "tools/controls-ratchet.json"]
 command = ["{python}", "tools/check-widget-literals.py"]
 
 [[job]]
@@ -125,7 +125,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
+inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-suppressions.py", "--against", "{base}"]
 
 [[job]]
@@ -135,7 +135,7 @@ tier = "check"
 kind = "files"
 toolchain = "python"
 inputs = ["crates/**", "tools/**", "docs/**", "*.md"]
-shared = ["tools/check-citations.py"]
+shared = ["tools/check-citations.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-citations.py", "{files}"]
 whole = ["{python}", "tools/check-citations.py"]
 
@@ -144,7 +144,7 @@ name = "build-dependencies"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-build-dependencies.py"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-build-dependencies.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-build-dependencies.py"]
 
 [[job]]
@@ -154,6 +154,15 @@ tier = "check"
 toolchain = "python"
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-content-dependencies.py"]
 command = ["{python}", "tools/check-content-dependencies.py"]
+
+[[job]]
+name = "recording-schema"
+group = "linux"
+tier = "check"
+toolchain = "python"
+base = true
+inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/schema-v19.json", "tools/check-recording-schema.py"]
+command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
 
 [[job]]
 name = "feature-unification"

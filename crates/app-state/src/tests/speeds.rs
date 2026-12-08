@@ -75,6 +75,44 @@ fn the_map_and_the_pages_keep_their_own_speeds_on_one_playhead() {
     assert_eq!(without.playback().speed().hours_per_second(), 168.0, "without levels the map's level 3 is the page level 3");
 }
 
+#[test]
+fn a_popped_out_map_plays_at_the_map_s_speed_whatever_page_the_main_window_shows() {
+    use crate::app::AppEffect;
+    use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEffect, PopOutEvent};
+    let mut app = super::app::start();
+    let path = PathBuf::from("campaign-9.battleplan");
+    let effects = app.step(AppEvent::Load(path.clone())).effects();
+    let (role, token) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Campaign(role, crate::session::CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+            _ => None,
+        })
+        .expect("an open request");
+    let recording = crate::session::Recording { map_levels: Box::new(MapLevels::from_define(Ok(vec![2.0, 0.5, 0.2, 0.1, 0.0]))), ..super::session::recording(&path, 1) };
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).effects();
+    let map = opened.iter().find_map(|effect| match effect {
+        AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token),
+        _ => None,
+    }).expect("the map is made");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
+    app.step(AppEvent::Go(Location::Analytics));
+    assert!(app.step(AppEvent::Speeds(SpeedEvent::Level(4))).applied());
+    assert_eq!(app.playback().speed().hours_per_second(), 720.0, "the pages play at their level 4");
+    let asked = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
+    let window = asked.iter().find_map(|effect| match effect {
+        AppEffect::PopOut(PopOutEffect::Make { token }) => Some(*token),
+        _ => None,
+    }).unwrap_or_else(|| panic!("the pop-out window is asked for: {asked:?}"));
+    app.step(AppEvent::PopOut(PopOutEvent::Made { token: window }));
+    assert_eq!(app.map_place(), Some(MapSurface::PopOut));
+    assert_eq!(app.speed_surface(), Shown::Map, "a popped-out map is the map surface, whatever page the main window shows");
+    assert_eq!(app.playback().speed().hours_per_second(), 5.0, "so the playhead plays at the map's level 3, as the pop-out's plate shows");
+    app.step(AppEvent::PopOut(PopOutEvent::Close));
+    assert_eq!(app.speed_surface(), Shown::Pages);
+    assert_eq!(app.playback().speed().hours_per_second(), 720.0, "bringing the map back to a page hands the playhead back to the pages' level");
+}
+
 fn key(input: &mut crate::input::Input, code: u32, key: Key, mods: Mods) -> Vec<InputEffect> {
     let effects = input.step(InputEvent::KeyDown { code, key, mods, repeat: false }).effects();
     input.step(InputEvent::KeyUp { code });

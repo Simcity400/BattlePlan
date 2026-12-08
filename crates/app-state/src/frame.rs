@@ -14,6 +14,12 @@ pub enum Popover {
     Measure,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Expand {
+    Toggle(PlacementId),
+    Restore,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub page: PageId,

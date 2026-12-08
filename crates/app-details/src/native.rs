@@ -177,7 +177,11 @@ impl Native {
     }
 
     pub fn open(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
-        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path(path)).map_err(|error| error.to_string())?;
+        Self::open_with(path, campaign, joins, &replay::campaign::recorded::OpenControl::default()).map(|(opened, _)| opened)
+    }
+
+    pub fn open_with(path: &Path, campaign: RecordingId, joins: &Joins, control: &replay::campaign::recorded::OpenControl) -> Result<(Opened, bool), String> {
+        let (recorded, replaced_in_place) = dashboard_base::stamps::span("open: recording index", || Recorded::open_path_reporting(path, control)).map_err(|error| error.to_string())?;
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
         let identity = dataset::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
@@ -189,7 +193,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok((Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs }, replaced_in_place))
     }
 
     pub fn reader(&self) -> &Reader {

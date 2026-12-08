@@ -604,7 +604,7 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
     assert_eq!(kept, Kept { place: Some(place), options: Some(options.clone()) }, "the map made again is given the place and map mode it was left with");
-    let given = app.map_options(MapSurface::Page);
+    let given = app.map_options();
     assert_eq!(given, ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: true, ..options }, "and the country it was left with, which the header holds");
     let second = open(&mut app, 1);
     let shown = app.step(AppEvent::Show(second)).effects();
@@ -620,18 +620,17 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
     let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
     let map = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }).unwrap_or_else(|| panic!("{opened:?}"));
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map }));
-    let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).expect("a shown campaign");
     let generation = app.map().generation();
     let changed = |change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token: map, generation, change });
-    let campaign_fog = |app: &App| app.notes().value().of(&id).and_then(|notes| notes.map.fog);
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
+    let fog = |app: &App| app.settings().value().map.fog;
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, ..ViewerOptions::default() }, "a first map follows the player, with the fog of the settings");
     let picked = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into(), "supply".into()], ..ViewerOptions::default() };
     assert!(app.step(changed(ViewerChange::Options(picked.clone()))).applied());
     assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
-    assert_eq!(campaign_fog(&app), Some(false), "the map's own fog button is this campaign's fog");
+    assert!(!fog(&app), "the game's own fog button writes the one global fog setting");
     let header = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
     let [AppEffect::Header(_, HeaderEffect::Resolve { token: asked, .. })] = header[..] else { panic!("{header:?}") };
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { country: Some("GER".into()), country_slot: Some(3), fog: false, ..picked.clone() }, "a header pick reaches the map at once, keeping the picked mode and the flipped fog");
+    assert_eq!(app.map_options(), ViewerOptions { country: Some("GER".into()), country_slot: Some(3), fog: false, ..picked.clone() }, "a header pick reaches the map at once, keeping the picked mode and the flipped fog");
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("GER".into()) }));
     let observed = app.step(changed(ViewerChange::Observe(ObservedCountry { slot: 7, tag: "AAA".into(), sequence: 41 }))).effects();
     let Some(asked) = observed.iter().find_map(|e| match e {
@@ -641,17 +640,17 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
         panic!("a country observed on the map is asked of the header: {observed:?}")
     };
     let handed = ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: false, observed: Some(41), ..picked.clone() };
-    assert_eq!(app.map_options(MapSurface::Page), handed, "the observe is echoed with its sequence while the header checks the country");
+    assert_eq!(app.map_options(), handed, "the observe is echoed with its sequence while the header checks the country");
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("AAA".into()) }));
     assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "the header follows the country observed on the map");
     assert!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))).applied());
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, ..handed }, "a second flip keeps the country, the mode and the echo");
     let camera = app.map().camera().with_overlays(true);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)));
     assert_eq!(app.step(changed(ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "a toggle the viewer sent before a camera change flips nothing");
-    assert_eq!(campaign_fog(&app), Some(true));
+    assert!(fog(&app));
     app.step(AppEvent::Header(role, HeaderEvent::Follow));
-    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, observed: Some(41), ..picked }, "a later header choice wins over the earlier observe");
+    assert_eq!(app.map_options(), ViewerOptions { fog: true, observed: Some(41), ..picked }, "a later header choice wins over the earlier observe");
 }
 
 #[test]
@@ -1167,12 +1166,14 @@ fn clearing_the_folder_invalidates_its_listing() {
 fn an_export_identifies_its_branch() {
     let mut app = start();
     let role = open(&mut app, 0);
+    app.step(AppEvent::TimelineSpan(Some(playback_clock::Extent { first: 110, last: 130 })));
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
-    let live = app.map_options(crate::map::MapSurface::Page);
+    assert_eq!((job.config.from, job.config.to), (110, 130), "the export opens on the timeline's visible span");
+    let live = app.map_options();
     assert!(live.fog, "the live map draws its fog");
-    assert_eq!(job.framed.map, live, "the map is exported with the options the live map shows");
+    assert_eq!(*job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
@@ -2160,4 +2161,113 @@ fn launch_options_choose_the_history_hour_and_camera_of_the_launched_recording_a
     assert_eq!(kept, Some(None));
     let texts: Vec<&str> = app.notices().shown().iter().map(|notice| notice.text.as_str()).collect();
     assert_eq!(texts, [crate::app::no_launch_branch(7).as_str(), crate::app::no_launch_hour(1, 999).as_str()], "each option it cannot use is named");
+}
+
+fn on_the_dashboard() -> (App, Role) {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Go(Location::Analytics));
+    (app, role)
+}
+
+fn expand(app: &mut App, id: crate::layout::PlacementId) -> Outcome<AppEffect> {
+    app.step(AppEvent::Expand(crate::frame::Expand::Toggle(id)))
+}
+
+#[test]
+fn one_widget_per_page_expands_a_second_takes_its_place_and_the_same_one_restores() {
+    let (mut app, _) = on_the_dashboard();
+    let [first, second] = [0, 1].map(|at| app.pages().placements()[at].id);
+    assert_eq!(app.expanded(), None);
+    let effects = expand(&mut app, first).effects();
+    assert_eq!(app.expanded(), Some(first));
+    assert_eq!(app.input().focus(), Surface::Widget(first), "the keys go to the expanded widget at once: {effects:?}");
+    expand(&mut app, second);
+    assert_eq!(app.expanded(), Some(second), "expanding a second widget restores the first");
+    expand(&mut app, second);
+    assert_eq!(app.expanded(), None, "the same control restores it");
+    assert_eq!(app.input().focus(), Surface::Widget(second), "and the keys stay with the widget it restored");
+    assert_eq!(app.step(AppEvent::Expand(crate::frame::Expand::Restore)), Outcome::Ignored(Ignored::Unchanged), "nothing to restore");
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Expand(crate::frame::Expand::Restore)).applied());
+    assert_eq!(app.expanded(), None);
+    assert_eq!(expand(&mut app, crate::layout::PlacementId(999)), Outcome::refuse(crate::pages::NO_WIDGET), "a widget not on the page is refused by name");
+}
+
+#[test]
+fn each_page_keeps_its_expanded_widget_in_memory_until_the_campaign_closes_and_the_pages_file_never_hears_of_it() {
+    let (mut app, role) = on_the_dashboard();
+    let land = crate::layout::PageId("land".into());
+    let overview = app.pages().shown().clone();
+    let first = app.pages().placements()[0].id;
+    let written = serde_json::to_vec(app.pages().document()).unwrap();
+    let effects = expand(&mut app, first).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Layouts(_))), "expanding writes nothing: {effects:?}");
+    assert_eq!(serde_json::to_vec(app.pages().document()).unwrap(), written, "the pages document is byte for byte what it was");
+    assert_eq!(app.layouts().kind(), "saved");
+    app.step(AppEvent::Pages(PagesEvent::Show(land.clone())));
+    assert_eq!(app.expanded(), None, "another page shows its own grid");
+    let table = app.pages().placements()[0].id;
+    expand(&mut app, table);
+    app.step(AppEvent::Pages(PagesEvent::Show(overview.clone())));
+    assert_eq!(app.expanded(), Some(first), "coming back finds the page as it was left");
+    app.step(AppEvent::Pages(PagesEvent::Show(land)));
+    assert_eq!(app.expanded(), Some(table), "and each page keeps its own");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    open(&mut app, 0);
+    app.step(AppEvent::Go(Location::Analytics));
+    assert_eq!(app.expanded(), None, "closing the campaign forgets every page's");
+    app.step(AppEvent::Pages(PagesEvent::Show(overview)));
+    assert_eq!(app.expanded(), None);
+}
+
+#[test]
+fn deleting_the_page_of_an_expanded_widget_forgets_it_and_the_other_pages_keep_theirs() {
+    let (mut app, _) = on_the_dashboard();
+    let land = crate::layout::PageId("land".into());
+    let first = app.pages().placements()[0].id;
+    expand(&mut app, first);
+    app.step(AppEvent::Pages(PagesEvent::Show(land.clone())));
+    let table = app.pages().placements()[0].id;
+    expand(&mut app, table);
+    app.step(AppEvent::Pages(PagesEvent::DeletePage(land.clone())));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert!(app.pages().document().page(&land).is_none());
+    assert_eq!(app.expanded(), Some(first), "the page shown after the deletion keeps its own expanded widget");
+    app.step(AppEvent::Pages(PagesEvent::ResetPages));
+    app.step(AppEvent::Pages(PagesEvent::Show(land)));
+    assert_eq!(app.pages().placements()[0].id, table, "the page comes back with a widget of the same id");
+    assert_eq!(app.expanded(), None, "but the deleted page's expanded widget is forgotten");
+}
+
+#[test]
+fn edit_and_add_widget_restore_first_and_edit_mode_never_expands() {
+    let (mut app, _) = on_the_dashboard();
+    let first = app.pages().placements()[0].id;
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
+    assert_eq!((app.expanded(), app.pages().kind()), (None, "editing"), "Edit restores, then edits");
+    assert_eq!(expand(&mut app, first), Outcome::Ignored(Ignored::NotNow), "nothing expands while the layout is edited");
+    assert_eq!(app.expanded(), None);
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    expand(&mut app, first);
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied());
+    assert_eq!((app.expanded(), app.pages().kind()), (None, "picking"), "Add Widget restores, then opens the picker");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    expand(&mut app, first);
+    app.step(AppEvent::Pages(PagesEvent::Add(view("chart"))));
+    assert_eq!(app.expanded(), None, "a widget added to the page restores the expanded one so it can be seen");
+}
+
+#[test]
+fn expanding_changes_no_setting_and_a_change_made_while_expanded_stays_after_restore() {
+    let (mut app, _) = on_the_dashboard();
+    let first = app.pages().placements()[0].clone();
+    expand(&mut app, first.id);
+    assert_eq!(app.pages().placement(first.id), Some(&first), "expanding is not a setting");
+    app.step(AppEvent::Frames(FramesEvent::Set(first.id, Change::Zoom(150))));
+    assert_eq!(app.expanded(), Some(first.id), "changing a setting keeps the widget expanded");
+    expand(&mut app, first.id);
+    assert_eq!(app.pages().placement(first.id).map(|placement| placement.zoom), Some(150), "a change made while expanded is a change to the widget");
 }
