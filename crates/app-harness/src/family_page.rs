@@ -230,6 +230,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         back: None,
         exported: None,
         expand: None,
+        expand_key: None,
     }
 }
 

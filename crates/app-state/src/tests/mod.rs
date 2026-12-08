@@ -21,6 +21,7 @@ mod audit;
 mod details;
 mod compare;
 mod speeds;
+mod keys;
 
 #[test]
 fn every_exported_table_names_the_resting_states_of_its_machine() {

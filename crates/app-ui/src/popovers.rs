@@ -115,7 +115,7 @@ fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction,
     let only_page = count <= 1;
     let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE });
     vec![
-        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
+        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY))),
         (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
         (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= count)),
         (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
@@ -384,7 +384,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some())), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -692,7 +692,11 @@ fn folded_expand(spot: &Spot, expanded: Option<PlacementId>, editing: bool) -> O
     folded.then_some(if expanded == Some(spot.placement) { widget_core::Expand::Restore } else { widget_core::Expand::Expand })
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>) {
+pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand) -> Option<app_state::keys::Chord> {
+    app_state::keys::expand_key(keymap, expand == widget_core::Expand::Restore)
+}
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
@@ -709,8 +713,8 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
             acts.push(frames(FramesEvent::Open(placement.id, popover)));
         }
     }
-    if let Some(expand) = expand
-        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).hint(expand.key())).clicked()
+    if let Some((expand, key)) = expand
+        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).key(key)).clicked()
     {
         acts.push(Act::app(AppEvent::Expand(app_state::frame::Expand::Toggle(placement.id))));
         m.scope.close();
@@ -721,7 +725,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -1896,7 +1900,7 @@ pub(crate) mod tests {
         assert_eq!(held(2, 3), [(PageAction::MoveDown, None)], "the last page cannot move down");
         assert_eq!(held(1, 3), [], "a middle page holds nothing");
         assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
-        assert_eq!(page_menu(0, 3, "")[0].1.hint, Some("F2"), "Rename shows its key");
+        assert_eq!(page_menu(0, 3, "")[0].1.key, Some(app_state::keys::RENAME_KEY), "Rename shows its key");
     }
 
     #[test]

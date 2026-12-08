@@ -69,7 +69,7 @@ pub const FFMPEG: &str = "FFmpeg";
 
 pub use app_base::ui_types::Folder;
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::About, "About & Data")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::KeyBindings, "Key Bindings"), (Section::About, "About & Data")];
 pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
 
 pub fn same_section(a: Section, b: Section) -> bool {
@@ -96,6 +96,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Folders => Icon::Folder,
         Section::Appearance => Icon::Palette,
         Section::Map(_) => Icon::Map,
+        Section::KeyBindings => Icon::Keyboard,
         Section::About => Icon::Info,
     }
 }
@@ -159,6 +160,7 @@ pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
     }
     ENTRIES
         .iter()
+        .chain(crate::settings_keys::entries())
         .filter(|entry| {
             let haystack = format!("{} {} {} {}", entry.title, entry.keywords, section_label(entry.section), page_label(entry.section)).to_lowercase();
             terms.iter().all(|term| haystack.contains(term.as_str()))
@@ -218,11 +220,12 @@ fn nav_info(response: &egui::Response, label: &str, selected: bool) {
     });
 }
 
-fn nav(m: &mut Menu<'_>, at: Section, height: f32, acts: &mut Vec<Act>) {
+fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act>) {
+    let search_key = app.keymap().first(app_state::keys::Action::Search);
     let c = m.kit.c;
     let ctx = m.ctx();
     let mut query = ctx.data(|data| data.get_temp::<String>(search_query_key())).unwrap_or_default();
-    let search = m.search(search_id(), &mut query, SEARCH_SETTINGS_LABEL, SEARCH_SETTINGS, "/");
+    let search = m.search(search_id(), &mut query, SEARCH_SETTINGS_LABEL, SEARCH_SETTINGS, search_key);
     let field = &search.field;
     let results = matching_settings(&query);
     let mut selected = if search.cleared { 0 } else { ctx.data(|data| data.get_temp::<usize>(search_index_key())).unwrap_or(0) };
@@ -387,7 +390,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
             let nav_width = nav_width(&c, window);
             let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, flex_shrink: 0.0, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);
-            m.boxed(side, |m| nav(m, at, results, acts));
+            m.boxed(side, |m| nav(m, app, at, results, acts));
             hairline(m, false);
             m.boxed(build::grow(build::column(0.0)), |m| {
                 let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_modal_header_height) }, flex_shrink: 0.0, padding: build::pad(c.settings_modal_header_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Xs)) };
@@ -561,6 +564,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
                 Section::Folders => folders(m, app, drafts, acts),
                 Section::Appearance => appearance(m, app, settings, (row_room(&c, width), compact), acts),
                 Section::Map(page) => crate::settings_map::page(m, app, settings, inputs.map, page, compact, acts),
+                Section::KeyBindings => crate::settings_keys::page(m, app, settings, acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
         });
@@ -1014,9 +1018,9 @@ mod tests {
     }
 
     #[test]
-    fn settings_sections_are_the_four_pages_and_map_holds_four_more() {
+    fn settings_sections_are_the_five_pages_and_map_holds_four_more() {
         let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
-        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::About]);
+        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::KeyBindings, Section::About]);
         assert_eq!(section_label(Section::About), "About & Data");
         assert_eq!((section_label(Section::Map(MapPage::Layers)), page_label(Section::Map(MapPage::Layers))), ("Map", "Layers"));
         assert_eq!(MAP_PAGES.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Graphics", "Layers", "Sound", "Visual Mods"]);

@@ -605,7 +605,8 @@ impl ApplicationHandler<Back> for Main {
         }
         if let Some(state) = &mut self.state {
             let _ = state.on_window_event(&window, &event);
-            let events = std::mem::take(&mut state.egui_input_mut().events);
+            let mut events = std::mem::take(&mut state.egui_input_mut().events);
+            mark_keypad(&event, &mut events);
             if !events.is_empty() {
                 send(Message::Events(events));
             }
@@ -620,6 +621,15 @@ impl ApplicationHandler<Back> for Main {
             let moved = vec![egui::Event::MouseMoved(egui::vec2(x as f32, y as f32))];
             let _ = sender.send(if self.grab_popout { Message::PopOutEvents(moved) } else { Message::Events(moved) });
         }
+    }
+}
+
+fn mark_keypad(event: &WindowEvent, events: &mut [egui::Event]) {
+    if let WindowEvent::KeyboardInput { event: key, .. } = event
+        && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
+        && let Some(last) = events.iter_mut().rev().find(|event| matches!(event, egui::Event::Key { .. }))
+    {
+        crate::input::keypad(last, code);
     }
 }
 
@@ -647,7 +657,8 @@ impl Main {
             return;
         }
         let _ = state.on_window_event(&overlay.window, &event);
-        let events: Vec<egui::Event> = std::mem::take(&mut state.egui_input_mut().events).into_iter().filter(|event| !matches!(event, egui::Event::PointerGone | egui::Event::WindowFocused(_))).collect();
+        let mut events: Vec<egui::Event> = std::mem::take(&mut state.egui_input_mut().events).into_iter().filter(|event| !matches!(event, egui::Event::PointerGone | egui::Event::WindowFocused(_))).collect();
+        mark_keypad(&event, &mut events);
         if events.is_empty() {
             return;
         }
@@ -726,7 +737,8 @@ impl Main {
         }
         if let Some((_, state)) = &mut self.popout {
             let _ = state.on_window_event(&window, &event);
-            let events = std::mem::take(&mut state.egui_input_mut().events);
+            let mut events = std::mem::take(&mut state.egui_input_mut().events);
+            mark_keypad(&event, &mut events);
             if !events.is_empty() {
                 send(Message::PopOutEvents(events));
             }

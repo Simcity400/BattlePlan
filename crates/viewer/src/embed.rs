@@ -334,9 +334,7 @@ impl Map {
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        if !app::is_diagnostics_shortcut(&event) {
-            self.held().events.push(event);
-        }
+        self.held().events.push(event);
     }
 
     #[must_use]

@@ -7,6 +7,7 @@ pub mod export;
 pub mod files;
 pub mod frame;
 pub mod input;
+pub mod keys;
 pub mod layout;
 pub mod leaving;
 pub mod library;

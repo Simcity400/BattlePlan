@@ -238,6 +238,7 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
         back: None,
         exported: None,
         expand: None,
+        expand_key: None,
     }
 }
 

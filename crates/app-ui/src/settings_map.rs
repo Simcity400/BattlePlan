@@ -360,7 +360,7 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
             let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
             settings_row(m, "map.visual_mods", true, Height::Row, |m| {
                 m.row(c.button_gap, |m| {
-                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, ""));
+                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, None));
                     if search.field.changed() || search.cleared {
                         ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
                     }

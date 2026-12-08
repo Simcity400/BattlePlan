@@ -127,13 +127,14 @@ fn the_speed_keys_act_only_while_live_and_never_while_typing() {
     assert!(matches!(key(&mut input, 2, Key::Char('3'), plain)[..], [InputEffect::Deliver { .. }]), "not live: the digit goes to the focus");
     input.step(InputEvent::SpeedKeys(true));
     input.step(InputEvent::Focus(Surface::Dashboard));
-    assert_eq!(key(&mut input, 2, Key::Char('3'), plain), [InputEffect::Shortcut(Shortcut::SpeedLevel(3))]);
-    assert_eq!(key(&mut input, 3, Key::Char('+'), plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "keypad + and the main-row + step up");
-    assert_eq!(key(&mut input, 4, Key::Char('='), shifted), [InputEffect::Shortcut(Shortcut::SpeedUp)], "= with or without Shift");
+    assert_eq!(key(&mut input, 2, Key::Char('3'), plain), [InputEffect::Shortcut(Shortcut::Speed(3))]);
+    assert_eq!(key(&mut input, 3, Key::Char('+'), plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "the main-row + steps up");
+    assert_eq!(key(&mut input, 7, Key::NumPlus, plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "and so does the keypad's, a key of its own");
+    assert_eq!(key(&mut input, 4, Key::Char('+'), shifted), [InputEffect::Shortcut(Shortcut::SpeedUp)], "+ with or without Shift");
     assert_eq!(key(&mut input, 5, Key::Char('-'), plain), [InputEffect::Shortcut(Shortcut::SpeedDown)]);
-    assert_eq!(key(&mut input, 6, Key::Char(' '), plain), [InputEffect::Shortcut(Shortcut::PlayPause)], "Space plays and pauses");
+    assert_eq!(key(&mut input, 6, Key::Char(' '), plain), [InputEffect::Shortcut(Shortcut::Play)], "Space plays and pauses");
     input.step(InputEvent::Focus(Surface::Map(0)));
-    assert_eq!(key(&mut input, 2, Key::Char('5'), plain), [InputEffect::Shortcut(Shortcut::SpeedLevel(5))], "on the map too");
+    assert_eq!(key(&mut input, 2, Key::Char('5'), plain), [InputEffect::Shortcut(Shortcut::Speed(5))], "on the map too");
     input.step(InputEvent::Focus(Surface::Text(crate::input::Field::Other(1))));
     assert!(matches!(key(&mut input, 2, Key::Char('2'), plain)[..], [InputEffect::Deliver { .. }]), "a text field keeps its digits");
     assert!(matches!(key(&mut input, 6, Key::Char(' '), plain)[..], [InputEffect::Deliver { .. }]), "and its spaces");
@@ -142,9 +143,9 @@ fn the_speed_keys_act_only_while_live_and_never_while_typing() {
     assert!(matches!(key(&mut input, 2, Key::Char('2'), plain)[..], [InputEffect::Deliver { .. }]), "a menu open or a sidebar list focused turns the keys off");
     let ctrl = Mods { ctrl: true, ..plain };
     input.step(InputEvent::SpeedKeys(true));
-    assert_eq!(key(&mut input, 48, Key::Char('b'), ctrl), [InputEffect::Shortcut(Shortcut::ToggleSidebar)], "Ctrl+B unchanged");
-    assert_eq!(key(&mut input, 61, Key::F(3), ctrl), [InputEffect::Shortcut(Shortcut::ToggleDiagnostics)], "Ctrl+F3 unchanged");
-    assert_eq!(key(&mut input, 53, Key::Char('/'), plain), [InputEffect::Shortcut(Shortcut::FindCampaign)], "/ unchanged");
+    assert_eq!(key(&mut input, 48, Key::Char('b'), ctrl), [InputEffect::Shortcut(Shortcut::Sidebar)], "Ctrl+B unchanged");
+    assert_eq!(key(&mut input, 61, Key::F(3), ctrl), [InputEffect::Shortcut(Shortcut::Diagnostics)], "Ctrl+F3 unchanged");
+    assert_eq!(key(&mut input, 53, Key::Char('/'), plain), [InputEffect::Shortcut(Shortcut::Search)], "/ unchanged");
 }
 
 #[test]

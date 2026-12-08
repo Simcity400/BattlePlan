@@ -2773,7 +2773,9 @@ impl Shell {
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
-                presentation.expand = Some(if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand });
+                let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
+                presentation.expand = Some(expand);
+                presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
             }
             for placement in &placements {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
@@ -3294,12 +3296,13 @@ impl Shell {
         });
         let ours = chrome.drawn_bounds();
         let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
+        let full_screen_keys = self.app.keymap().chords(Shortcut::FullScreen).to_vec();
         for event in &frame.events {
             let pointer = match event {
                 egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
                 _ => None,
             };
-            if open && !pointer.is_some_and(over_ours) && !matches!(event, egui::Event::Key { key: egui::Key::F11, .. }) {
+            if open && !pointer.is_some_and(over_ours) && !crate::input::names_key(event, &full_screen_keys) {
                 self.map.input(in_map_points(event.clone(), 1.0 / zoom));
             }
         }
@@ -4614,17 +4617,8 @@ impl Shell {
     fn route(&mut self, event: egui::Event) {
         if let egui::Event::Text(text) = &event
             && let Some(typed) = self.routing.shortcut_text.take()
-            && text.chars().eq([typed])
+            && text.chars().map(|ch| ch.to_ascii_lowercase()).eq([typed])
         {
-            return;
-        }
-        if let egui::Event::Key { key: egui::Key::F11, pressed, .. } = &event
-            && self.app.page() == Location::Map
-            && self.app.map_place() == Some(MapSurface::Page)
-        {
-            if *pressed {
-                self.window_asks.push(crate::chrome::WindowAsk::FullScreen(self.full_screen != Some(FullScreen::Main)));
-            }
             return;
         }
         self.chrome.note_input(std::slice::from_ref(&event));
@@ -4900,10 +4894,6 @@ impl Shell {
                     let input = dashboard_engine::Input::Key { nav: widget_core::Nav::Char('c'), mods, time_ms };
                     intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
-            }
-            egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt && !modifiers.shift => {
-                let placement = focused.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement).or(self.app.expanded());
-                expand = placement.map(app_state::frame::Expand::Toggle);
             }
             egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } if self.app.expanded().is_some() && focused.is_none_or(|at| self.dashboard.drilled(at).is_none()) => {
                 expand = Some(app_state::frame::Expand::Restore);
@@ -5765,11 +5755,28 @@ impl Shell {
                     self.map.release_input();
                 }
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => {
-                self.routing.shortcut_text = Some('/');
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::Search)) => {
+                self.routing.shortcut_text = self.app.keymap().chords(Shortcut::Search).iter().find_map(|chord| match chord.key {
+                    app_state::keys::Key::Char(ch) if !chord.ctrl && !chord.alt => Some(ch),
+                    _ => None,
+                });
                 self.chrome.focus_search();
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::FullScreen)) => {
+                if self.app.page() == Location::Map && self.app.map_place() == Some(MapSurface::Page) {
+                    self.window_asks.push(crate::chrome::WindowAsk::FullScreen(self.full_screen != Some(FullScreen::Main)));
+                }
+            }
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::Expand)) => {
+                let focused = match self.app.input().focus() {
+                    Surface::Widget(placement) => Some(placement),
+                    _ => None,
+                };
+                if let Some(placement) = focused.or(self.app.expanded()) {
+                    queue.push_back(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
+                }
+            }
+            AppEffect::Input(InputEffect::Shortcut(_)) => {}
             AppEffect::Exit => {
                 self.cancel_opening();
                 self.exit = true;

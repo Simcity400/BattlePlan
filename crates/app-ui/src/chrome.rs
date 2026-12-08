@@ -488,17 +488,7 @@ impl Chrome {
             if let Some(header) = shown.header {
                 crate::components::picker::store_countries_status(ui.ctx(), header.pending, header.error.clone());
             }
-            let typing = ui.ctx().memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
-            if !typing && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
-                if model.narrow {
-                    crate::frame::input::set_sidebar_over(ui.ctx(), !crate::frame::input::sidebar_over(ui.ctx()));
-                } else {
-                    acts.push(sidebar_shown(app, !sidebar_setting.shown));
-                }
-            }
-            if app.page() == Location::Map && !typing && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
-                acts.push(Act::Window(WindowAsk::FullScreen(!model.full_screen)));
-            }
+            crate::settings_keys::sync(ui.ctx(), app, &mut acts);
             if !model.full_screen {
                 crate::frame::input::interact(ui, shell_frame, crate::frame::input::Wiring { kit: &kit, shown, model: &model, search, acts: &mut acts });
             }
@@ -707,7 +697,8 @@ impl Chrome {
         let mut central = screen;
         let output = self.ctx.run_ui(raw, |ui| {
             let ctx = ui.ctx().clone();
-            if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            let full_screen_keys = shown.app.keymap().chords(app_state::keys::Action::FullScreen);
+            if ui.input(|input| input.events.iter().any(|event| app_base::input::pressed(event, full_screen_keys))) {
                 acts.push(Act::Window(WindowAsk::FullScreen(!shown.full_screen)));
             }
             if !shown.full_screen {
@@ -1181,19 +1172,20 @@ fn find_campaigns(app: &App, search: &str, shelf: usize) -> app_state::library::
     app_state::library::find(search, &open, &library, app.library().read_once(), shelf)
 }
 
-pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, search: &mut String) -> (bool, egui::Id) {
+pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, search: &mut String, shortcut: Option<app_state::keys::Chord>) -> (bool, egui::Id) {
     let c = &kit.c;
     let id = search_id();
     let focused = ui.memory(|memory| memory.has_focus(id));
     if focused && !search.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         search.clear();
     }
-    let kbd = from_right(rect.right(), rect.center().y, egui::Vec2::splat(c.nav_kbd_size));
-    if search.is_empty() && !focused {
-        ui.painter().rect_stroke(kbd, kit.radius(c.chip_radius), egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
-        let key = ui.painter().layout_no_wrap(crate::frame::input::SEARCH_KEY.to_owned(), kit.font(c.nav_detail_font), kit.ink(c.quiet_ink));
-        ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(kbd.center(), key.size()).min, key, kit.ink(c.quiet_ink));
-    }
+    let caps = chrome_controls::metrics::keycap(c, chrome_controls::Density::Menu);
+    let parts = shortcut.map(app_state::keys::Chord::parts).unwrap_or_default();
+    let kbd = if search.is_empty() && !focused && !parts.is_empty() {
+        chrome_controls::keycap::paint(ui, c, &kit.tokens, chrome_controls::Density::Menu, rect.right(), rect.center().y, &parts)
+    } else {
+        from_right(rect.right(), rect.center().y, egui::Vec2::splat(caps.height))
+    };
     let mut cleared = false;
     if !search.is_empty() {
         let clear = ui.interact(kbd, id.with("clear"), egui::Sense::click());
@@ -1229,7 +1221,7 @@ pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, searc
 }
 
 pub(crate) fn search_slot(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, app: &App, search: &mut String, acts: &mut Vec<Act>) {
-    let (entered, field) = search_field(ui, kit, rect, search);
+    let (entered, field) = search_field(ui, kit, rect, search, app.keymap().first(app_state::keys::Action::Search));
     let shelf = ui.data(|data| data.get_temp::<usize>(shelf_id())).unwrap_or(app_state::library::FIRST_SHELF);
     let mut found = find_campaigns(app, search, shelf);
     if let Some(sole) = &found.sole {
