@@ -33,6 +33,7 @@ pub mod dialog {
     pub use app_base::ui_types::ExportShown as Shown;
 }
 mod follow;
+mod limit;
 mod map;
 mod stamp;
 
@@ -78,7 +79,7 @@ impl Follow {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
     Picture { hour: i32, fraction: f64, hours_per_second: f64 },
-    Video { schedule: ScheduleRequest, quality: video_export::Quality, profile: ValidationProfile },
+    Video { schedule: ScheduleRequest, quality: video_export::Quality, profile: ValidationProfile, cap: Option<limit::Cap> },
     Loop { schedule: ScheduleRequest, profile: ValidationProfile, seam: video_export::loops::Seam, encoding: LoopEncoding, limit: Option<f64> },
 }
 
@@ -97,11 +98,7 @@ pub fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<vide
 }
 
 fn export_quality(quality: app_state::export::Quality) -> video_export::Quality {
-    match quality {
-        app_state::export::Quality::Standard => video_export::Quality::Standard,
-        app_state::export::Quality::High => video_export::Quality::High,
-        app_state::export::Quality::Max => video_export::Quality::Maximum,
-    }
+    app_base::export_plan::quality(quality)
 }
 
 pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
@@ -309,6 +306,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
             schedule: ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds },
             quality: export_quality(config.quality),
             profile: inputs.profile,
+            cap: None,
         },
         Output::Loop(_) => Media::Loop {
             schedule: loop_schedule(&config),
@@ -446,6 +444,7 @@ pub enum Stage {
 }
 
 pub trait Watch {
+    fn note(&mut self, _line: &str) {}
     fn progress(&mut self, _progress: Progress) {}
     fn at(&mut self, _stage: Stage, _frame: u64) {}
     fn accepted(&mut self, _key: &FrameKey, _raw: &[u8]) {}
@@ -458,6 +457,10 @@ impl Watch for Quiet {}
 pub struct Told;
 
 impl Watch for Told {
+    fn note(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+
     fn progress(&mut self, progress: Progress) {
         let phase = match progress.phase {
             Phase::Preparing => "preparing",
@@ -789,13 +792,20 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    match limit::planned(run, watch)? {
+        Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
+        None => drawn(run, watch),
+    }
+}
+
+fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let plan = plan(run.recipe, run.reader).map_err(Stopped::failed)?;
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     let mut painter = Painter::new(run).map_err(Stopped::failed)?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
-        Media::Video { quality, .. } => video(run, &plan, &mut painter, *quality, frames, watch),
+        Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), frames, watch),
         Media::Loop { seam, encoding, schedule, limit, .. } => looped(run, &plan, &mut painter, (*seam, *encoding, schedule.fps, *limit), frames, watch),
     }
 }
@@ -925,15 +935,17 @@ fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpecta
     mp4_boxes::MediaExpectation { frames, fps, width: size[0], height: size[1], audio_frames: None, color: ColorSignal::BT709_LIMITED }
 }
 
-fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, quality: video_export::Quality, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+struct Encoded {
+    stage: MediaStage,
+    accepted: u64,
+    backend: String,
+    selection: video_export::Selection,
+}
+
+fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: VideoConfig, stage: MediaStage, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
     let size = run.recipe.size;
-    let fps = plan.summary().fps;
-    let request = EncodeRequest {
-        video: VideoConfig { width: size[0], height: size[1], fps, quality, backend: run.recipe.inputs.backend, ffmpeg_path: run.recipe.inputs.ffmpeg.clone() },
-        audio: None,
-        worker: run.worker.clone(),
-    };
-    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+    let fps = config.fps;
+    let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
     let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
     let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|refusal| run.control.stopped(refusal.to_string()))?;
     run.control.check()?;
@@ -983,20 +995,60 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, quality: video_
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
     let finished = sink.finish_cancellable(&run.control.stop).map_err(|error| run.control.stopped(error.to_string()))?;
+    Ok(Encoded { stage, accepted, backend: finished.backend, selection })
+}
+
+fn file_bytes(path: &Path) -> Result<f64, Stopped> {
+    std::fs::metadata(path).map(|meta| meta.len() as f64).map_err(|error| Stopped::failed(format!("{} could not be read: {error}", path.display())))
+}
+
+fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap): (video_export::Quality, Option<limit::Cap>), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    let size = run.recipe.size;
+    let fps = plan.summary().fps;
+    let mut config = VideoConfig::new(size, fps, quality, run.recipe.inputs.backend, run.recipe.inputs.ffmpeg.clone());
+    if let Some(cap) = cap {
+        config.rate = video_export::Rate::Capped(cap.bps);
+    }
+    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+    let mut encoded = encode_video(run, plan, painter, config.clone(), stage, frames, watch)?;
+    let mut retried = None;
+    if let Some(cap) = cap {
+        let first = file_bytes(encoded.stage.path())?;
+        if first > cap.limit * video_export::size_plan::MB {
+            let streams = limit::stream_bytes(encoded.stage.path()).map_err(|error| Stopped::failed(error.to_string()))? as f64;
+            let seconds = plan.summary().schedule.output_seconds;
+            let audio = app_base::export_plan::audio_bps(&run.recipe.inputs.job.config);
+            let again = video_export::size_plan::retry_rate(f64::from(cap.bps), cap.limit, first, seconds, audio, (first - streams).max(0.0));
+            watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
+            config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
+            config.software = true;
+            encoded = encode_video(run, plan, painter, config, encoded.stage, frames, watch)?;
+            if file_bytes(encoded.stage.path())? > cap.limit * video_export::size_plan::MB {
+                return Err(run.control.stopped(limit::video_over(cap.limit, size)));
+            }
+            retried = Some(first);
+        }
+    }
+    let Encoded { stage, accepted, backend, selection } = encoded;
     let expect = expectation(size, fps, accepted);
     let mut samples = None;
+    let mut written = 0.0;
     let published = stage
         .publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
             let tables = mp4_boxes::verify_media(path, &expect)?;
             samples = tables.video.map(|video| u64::from(video.sample_count));
+            written = std::fs::metadata(path).map(|meta| meta.len() as f64).unwrap_or_default();
             Ok(())
         })
         .map_err(|why| run.control.stopped(why))?;
+    if cap.is_some() {
+        watch.note(&format!("Final {}{}", limit::megabytes(written), if retried.is_some() { " after one retry" } else { "" }));
+    }
     let mut warnings: Vec<String> = published.warning.into_iter().collect();
     if !selection.skipped.is_empty() {
         warnings.push(selection.report());
     }
-    Ok(Finished { path: published.path, frames: accepted, samples, warnings, backend: Some(finished.backend) })
+    Ok(Finished { path: published.path, frames: accepted, samples, warnings, backend: Some(backend) })
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -1081,6 +1133,8 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     config.crop = args.crop;
     config.interface = args.interface;
     config.size_limit = args.size_limit;
+    config.auto_size = args.size_limit.is_some() && args.auto_size;
+    config.auto_fps = args.size_limit.is_some() && args.auto_fps;
     if let Some(shape) = args.preset {
         config.shape = shape;
     }
@@ -1099,7 +1153,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
                     config.output = Output::Loop(format);
                     config.seam = seam;
                     config.loop_fps = fps;
-                    config.shape = app_state::export::Shape::Square;
+                    config.shape = args.preset.unwrap_or(app_state::export::Shape::Square);
                     config.hours_per_second = speed.unwrap_or_else(|| (f64::from(to - from) / app_state::export::DEFAULT_LOOP_SECONDS).max(app_state::export::MIN_DEFAULT_SPEED));
                 }
                 None => {

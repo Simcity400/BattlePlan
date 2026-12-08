@@ -563,6 +563,10 @@ pub struct ExportConfig {
     #[serde(default)]
     pub size_limit: Option<f64>,
     #[serde(default)]
+    pub auto_size: bool,
+    #[serde(default)]
+    pub auto_fps: bool,
+    #[serde(default)]
     pub speed_kept: bool,
     #[serde(default)]
     pub seam: Seam,
@@ -625,6 +629,8 @@ impl ExportConfig {
             shape: Shape::Wide,
             interface: InterfaceScale::Auto,
             size_limit: None,
+            auto_size: false,
+            auto_fps: false,
             speed_kept: false,
             seam: Seam::StartEqualsEnd,
             loop_fps: loop_fps(),

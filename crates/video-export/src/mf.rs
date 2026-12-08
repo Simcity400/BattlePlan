@@ -21,7 +21,9 @@ use windows::Win32::{
         MFAudioFormat_PCM, MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235,
         MFSTARTUP_LITE, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_NV12,
         MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
-        MFVideoTransferMatrix_BT709,
+        MFVideoTransferMatrix_BT709, CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
+        CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonRateControlMode,
+        eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_Quality,
     },
     System::{
         Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
@@ -215,6 +217,25 @@ fn create_sink_writer(
     writer.ok_or_else(|| io::Error::other("MFCreateSinkWriterFromURL returned null"))
 }
 
+fn encoding_parameters(api: &MfApi, config: &VideoConfig) -> io::Result<Option<IMFAttributes>> {
+    let values: Vec<(windows_core::GUID, u32)> = match config.rate {
+        crate::Rate::Quality => return Ok(None),
+        crate::Rate::Capped(bps) => vec![
+            (CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32),
+            (CODECAPI_AVEncCommonMeanBitRate, bps),
+            (CODECAPI_AVEncCommonMaxBitRate, bps),
+            (CODECAPI_AVEncCommonBufferSize, VideoConfig::buffer_bits(bps)),
+        ],
+        crate::Rate::Constant => vec![(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality.0 as u32), (CODECAPI_AVEncCommonQuality, crate::PROBE_MF_QUALITY)],
+    };
+    let attrs = create_attributes(api, values.len() as u32)?;
+    for (key, value) in values {
+        // SAFETY: attrs is a valid IMFAttributes and key a CODECAPI GUID the sink writer passes to the encoder.
+        unsafe { attrs.SetUINT32(&raw const key, value) }.map_err(io::Error::other)?;
+    }
+    Ok(Some(attrs))
+}
+
 fn configure_writer(
     api: &MfApi,
     config: &VideoConfig,
@@ -226,7 +247,7 @@ fn configure_writer(
     let writer = create_sink_writer(api, path, hardware)
         .map_err(|e| io::Error::other(format!("MFCreateSinkWriterFromURL: {e}")))?;
     let out_video = create_media_type(api)?;
-    let bitrate = config.quality.target_bitrate(config.width, config.height, config.fps);
+    let bitrate = config.mean_bitrate();
     // SAFETY: Valid COM calls on out_video media type.
     unsafe {
         out_video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(io::Error::other)?;
@@ -292,8 +313,9 @@ fn configure_writer(
             .SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)
             .map_err(io::Error::other)?;
     }
-    // SAFETY: in_video is a valid configured IMFMediaType for video_stream.
-    unsafe { writer.SetInputMediaType(video_stream, &in_video, None) }
+    let encoding = encoding_parameters(api, config)?;
+    // SAFETY: in_video is a valid configured IMFMediaType for video_stream; encoding is a valid attribute store or None.
+    unsafe { writer.SetInputMediaType(video_stream, &in_video, encoding.as_ref()) }
         .map_err(|e| io::Error::other(format!("SetInputMediaType(video): {e}")))?;
 
     let audio_stream = if let Some(audio) = audio {
@@ -384,7 +406,7 @@ impl MfEncoder {
             (false, H264_PROFILE_MAIN, "Windows Media Foundation (Software H.264 Main)"),
         ];
         let mut last_error = None;
-        for (hardware, profile, label) in attempts {
+        for (hardware, profile, label) in attempts.into_iter().filter(|(hardware, ..)| !(config.software && *hardware)) {
             let _ = fs::remove_file(&staged_path);
             match configure_writer(api, &config, audio, &staged_path, hardware, profile) {
                 Ok((writer, video_stream, audio_stream)) => {
