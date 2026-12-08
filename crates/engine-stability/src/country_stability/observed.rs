@@ -444,14 +444,12 @@ impl<M: Memory> Memory for Prepared<'_, '_, M> {
 #[cfg(test)]
 mod tests {
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[derive(Default)]
     struct Quiet {
         copies: Cell<usize>,
         scattered: Cell<usize>,
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     impl Memory for Quiet {
         fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
             self.copies.set(self.copies.get() + 1);
@@ -472,7 +470,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     #[ignore = "run alone: allocation hooks are process-global"]
     fn stability_full_memo_hit_under_denial_needs_no_growth() {
@@ -517,7 +514,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     #[ignore = "run alone: allocation hooks are process-global"]
     fn stability_denied_growth_discards_only_the_pending_chunk() {

@@ -360,6 +360,7 @@ pub struct Placed {
     pub ids: Ids,
     pub head_stamp: Stamp,
     pub stamp: Stamp,
+    pub selected: Option<Rect>,
 }
 
 impl PartialEq for Placed {
@@ -372,6 +373,7 @@ impl PartialEq for Placed {
             && self.entering == o.entering
             && self.spoken == o.spoken
             && self.ids == o.ids
+            && self.selected == o.selected
     }
 }
 
@@ -502,7 +504,7 @@ pub struct BarsLayout {
 
 impl BarsLayout {
     pub fn row_rect(&self, i: usize) -> Rect {
-        let (top, h) = self.tops.get(i).copied().unwrap_or_default();
+        let (top, h) = self.visible.iter().find(|p| p.slot == i).map_or_else(|| self.tops.get(i).copied().unwrap_or_default(), |p| (p.top, p.height));
         let y = self.rows_top + top - self.scroll;
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
@@ -1183,16 +1185,22 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         }
     }
     let first = tops.partition_point(|(top, rh)| top + rh <= scroll);
-    let mut i = first;
-    while i < shown && tops[i].0 < scroll + window {
-        let at = (order.get(i).copied().unwrap_or(i), i, i + 1 == shown);
-        let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, tops[i]));
+    let end = first + tops[first..shown].partition_point(|(top, _)| *top < scroll + window);
+    let slot_of = |key: &RowKey| t.position(key).filter(|&m| m < shown && !is_section(t, &cols, m)).map(|m| slots.get(m).copied().unwrap_or(m));
+    let focused = state.list.focus.as_ref().filter(|_| state.list.keyboard).and_then(BarTarget::row).and_then(slot_of);
+    let kept = spec.followed.as_ref().and_then(slot_of).and_then(|f| widget_core::list::kept_in_sight(f, tops[f].1, first..end, |i| tops[i], (scroll, window)).filter(|&(at, _)| Some(at) != focused).map(|(at, top)| (at, f, top)));
+    for i in first..end {
+        let (slot, span) = match kept {
+            Some((at, f, top)) if at == i => (f, (top, tops[f].1)),
+            _ => (i, tops[i]),
+        };
+        let at = (order.get(slot).copied().unwrap_or(slot), slot, slot + 1 == shown);
+        let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, span));
         visible.push(match taken {
             Taken::Whole(p) => p,
-            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
-            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, None),
+            Taken::Head(p) => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, None),
         });
-        i += 1;
     }
     let mut spare = reuse.map(|r| r.rows).unwrap_or_default();
     spare.clear();
@@ -1810,7 +1818,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -1825,11 +1833,9 @@ fn place(
         }
         None => {
             let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key));
-            let followed = spec.followed.as_ref() == Some(&key);
+            let followed = spec.emphasis && spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == Some(&key));
-            if followed {
-                r.marks.push(Mark::Band { rect: band, role: st.selected_band });
-            } else if hovered {
+            if hovered && !followed {
                 r.marks.push(Mark::Band { rect: band, role: st.hover_band });
             }
             if focused {
@@ -2340,7 +2346,8 @@ fn place(
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
-    Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
+    let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
+    Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected }
 }
 
 #[derive(Clone, Debug)]

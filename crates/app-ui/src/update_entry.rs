@@ -112,8 +112,7 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
             close = matches!(act, Act::App(_));
             acts.push(act);
         }
-        let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, 0.0), ..crate::menu::build::row(0.0) }, |m| {
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, 0.0), ..crate::menu::build::row(0.0) }, |m| {
             if m.button_as(id.with("later"), Kind::Quiet, Size::Small, None, LATER, true).clicked() {
                 close = true;
             }

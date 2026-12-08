@@ -1,7 +1,7 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::out::{TickLabel, Ticks};
 use scene_style::TypeRole;
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
@@ -82,11 +82,15 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
-    let cued = st.show_rank_cues && spec.form == Form::Race && l.geo.ranked;
+    let cued = st.show_rank_cues && spec.cues && spec.form == Form::Race && l.geo.ranked;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
+        if let Some(rect) = p.selected {
+            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
+        }
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
@@ -242,7 +246,7 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
-        Mark::Art { rect, art: a } => art(out, next_key("art"), *rect, a, cx.styles.bars.flag_radius, cx),
+        Mark::Art { rect, art: a } => flag(out, next_key("art"), *rect, a, cx),
         Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
         _ => {}
     }

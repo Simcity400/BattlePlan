@@ -148,6 +148,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         brand: None,
         maximised: false,
         full_screen,
+        agent: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }

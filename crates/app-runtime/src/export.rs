@@ -32,6 +32,8 @@ pub mod dialog {
     pub use app_base::export_meta::{TITLE_LOOP, TITLE_PICTURE, TITLE_VIDEO, crumbs, file_name, job_of};
     pub use app_base::ui_types::ExportShown as Shown;
 }
+mod follow;
+mod limit;
 mod map;
 mod stamp;
 
@@ -77,16 +79,26 @@ impl Follow {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
     Picture { hour: i32, fraction: f64, hours_per_second: f64 },
-    Video { schedule: ScheduleRequest, quality: video_export::Quality, profile: ValidationProfile },
-    Loop { schedule: ScheduleRequest, profile: ValidationProfile, seam: video_export::loops::Seam, colours: u32 },
+    Video { schedule: ScheduleRequest, quality: video_export::Quality, profile: ValidationProfile, cap: Option<limit::Cap> },
+    Loop { schedule: ScheduleRequest, profile: ValidationProfile, seam: video_export::loops::Seam, encoding: LoopEncoding, limit: Option<f64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoopEncoding {
+    Gif { colours: u32 },
+    Webp { quality: f32, frame_bytes: Option<usize> },
+}
+
+pub fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
+    let quality = export_quality(config.quality);
+    match config.output {
+        app_state::export::Output::Loop(app_state::export::LoopFormat::Webp) => LoopEncoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: plan.and_then(|plan| plan.frame_bytes).map(|bytes| bytes as usize) },
+        _ => LoopEncoding::Gif { colours: plan.and_then(|plan| plan.palette).unwrap_or_else(|| video_export::size_plan::palette(quality)) },
+    }
 }
 
 fn export_quality(quality: app_state::export::Quality) -> video_export::Quality {
-    match quality {
-        app_state::export::Quality::Standard => video_export::Quality::Standard,
-        app_state::export::Quality::High => video_export::Quality::High,
-        app_state::export::Quality::Max => video_export::Quality::Maximum,
-    }
+    app_base::export_plan::quality(quality)
 }
 
 pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
@@ -148,7 +160,7 @@ pub struct Chosen<'a> {
 impl Inputs {
     pub fn of(job: &Job, chosen: &Chosen<'_>) -> Result<Self, String> {
         let placements = match &job.target {
-            Target::Map => Vec::new(),
+            Target::Map => slot_placements(job, chosen.pages)?,
             Target::Page(page) => chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?.to_vec(),
             Target::Widget(page, placement) => {
                 let held = chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
@@ -182,7 +194,54 @@ impl Inputs {
 
 pub enum Drawing {
     Page { content: Box<Content>, rects: BTreeMap<PlacementId, Rect>, scale: f32 },
-    Map,
+    Map(Option<Box<Composed>>),
+}
+
+pub struct Composed {
+    pub content: Content,
+    pub rects: BTreeMap<PlacementId, Rect>,
+    pub scale: f32,
+    pub map: Rect,
+    pub stamp_left: bool,
+}
+
+pub fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec<Placement>, String> {
+    let layout = &job.framed.layout;
+    let mut placements: Vec<Placement> = Vec::new();
+    for (page, id) in layout.slots.iter().take(layout.template.slots()).flatten() {
+        let held = pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
+        let mut placement = held.iter().find(|held| held.id == *id).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, id.0))?;
+        if placements.iter().any(|taken| taken.id == placement.id) {
+            placement.id = PlacementId(placements.iter().map(|taken| taken.id.0).max().unwrap_or(0) + 1);
+        }
+        placements.push(placement);
+    }
+    Ok(placements)
+}
+
+pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> f32 {
+    app_state::export::auto_scale(size) * config.interface.factor()
+}
+
+fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
+    if !inputs.job.config.date_stamp {
+        return 0.0;
+    }
+    let tokens = Tokens::resolve(&inputs.theme, Scale::new(stamp_scale(&inputs.job.config, size)).unwrap_or(Scale::ONE));
+    widget_core::states::date_stamp_band(&tokens, &tokens.styles())
+}
+
+pub fn page_order(placements: &[Placement]) -> Vec<Placement> {
+    let mut order = placements.to_vec();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    order
+}
+
+pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
+    let order = page_order(placements);
+    let Some((most, _)) = shape.widget_limit() else { return order };
+    let picked: Vec<Placement> = if wanted.is_empty() { order.into_iter().take(app_state::export::DEFAULT_WIDGETS).collect() } else { order.into_iter().filter(|placement| wanted.contains(&placement.id)).collect() };
+    picked.into_iter().take(most).collect()
 }
 
 pub struct Recipe {
@@ -253,7 +312,7 @@ pub fn presented<'f, 'g>(
                 zoom: placement.zoom,
                 editing,
                 time_static,
-                table: Some(crate::table_choices::saved(&placement.table)),
+                table: Some(crate::table_choices::resolved(&placement.table, &catalogue.widgets)),
                 exported: None,
                 expand: None,
                 expand_key: None,
@@ -287,7 +346,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
     }
     let drawing = match &inputs.job.target {
         Target::Page(page) | Target::Widget(page, _) => drawn_page(&inputs, page.clone(), native, size),
-        Target::Map => Drawing::Map,
+        Target::Map => composed(&inputs, native, size),
     };
     let media = match config.output {
         Output::Picture => Media::Picture { hour: config.at.floor() as i32, fraction: config.at.fract(), hours_per_second: config.hours_per_second },
@@ -295,6 +354,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
             schedule: ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds },
             quality: export_quality(config.quality),
             profile: inputs.profile,
+            cap: None,
         },
         Output::Loop(_) => Media::Loop {
             schedule: loop_schedule(&config),
@@ -303,7 +363,8 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
                 app_state::export::Seam::StartEqualsEnd => video_export::loops::Seam::StartEqualsEnd,
                 app_state::export::Seam::PingPong => video_export::loops::Seam::PingPong,
             },
-            colours: video_export::size_plan::palette(export_quality(config.quality)),
+            encoding: loop_encoding(&config, None),
+            limit: config.size_limit,
         },
     };
     Ok(Recipe { inputs, drawing, size, media })
@@ -311,7 +372,7 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
 
 
 
-fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Placement], native: &crate::native::Native) -> Content {
     let job = &inputs.job;
     let config = job.config;
     let start = match config.output {
@@ -329,9 +390,9 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let follow = inputs.follow.clone();
     let follow = &follow;
     let followed = move |_: &Placement| follow.followed();
-    let memberships = inputs.placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
+    let memberships = placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
     let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
-    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, &followed, player.as_deref(), &lookup, &groups, false);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
         (Target::Widget(..), Some(drill)) => drill.path.clone(),
@@ -341,25 +402,9 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         presentation.exported = Some(header);
         presentation.drill.clone_from(&drill);
     }
-    let (rects, scale) = match &job.target {
-        Target::Widget(..) => {
-            let tokens = scene_style::Tokens::resolve(&inputs.theme, scene_style::Scale::ONE);
-            let band = if config.date_stamp { widget_core::states::date_stamp_band(&tokens, &tokens.styles()) } else { 0.0 };
-            (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, (size[1] as f32 - band).max(0.0)))).collect(), 1.0)
-        }
-        _ => {
-            let arrangement = app_state::layout::arranged(&inputs.placements, size[0], inputs.grid);
-            let scale = match config.framing {
-                Framing::FullPage if arrangement.height > size[1] as f32 => size[1] as f32 / arrangement.height,
-                _ => 1.0,
-            };
-            let left = (size[0] as f32 - size[0] as f32 * scale) / 2.0;
-            (arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
-        }
-    };
-    let content = Content {
+    Content {
         page,
-        placements: inputs.placements.clone(),
+        placements: placements.to_vec(),
         effective_options,
         presentations,
         unavailable,
@@ -370,8 +415,53 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         extent: job.extent,
         revision: 0,
         compared: Vec::new(),
+    }
+}
+
+fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+    let job = &inputs.job;
+    let config = job.config;
+    let reflow = app_state::export::widget_scale(config.shape, size, config.interface);
+    let band = stamp_band(inputs, size);
+    let room = (size[1] as f32 - band).max(0.0);
+    let (placements, rects, scale) = match &job.target {
+        Target::Widget(..) => (inputs.placements.clone(), inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, room))).collect(), reflow),
+        _ => {
+            let chosen = chosen_widgets(&inputs.placements, &job.framed.layout.widgets, config.shape);
+            let width = (size[0] as f32 / reflow).floor().max(1.0);
+            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid);
+            let fits = config.shape.widget_limit().is_some() || config.framing == Framing::FullPage;
+            let scale = if fits && arrangement.height * reflow > room { room / arrangement.height } else { reflow };
+            let left = (size[0] as f32 - width * scale).max(0.0) / 2.0;
+            (chosen, arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
+        }
     };
+    let content = content_of(inputs, page, &placements, native);
     Drawing::Page { content: Box::new(content), rects, scale }
+}
+
+fn composed(inputs: &Inputs, native: &crate::native::Native, size: [u32; 2]) -> Drawing {
+    let job = &inputs.job;
+    let layout = &job.framed.layout;
+    if layout.template == app_state::export::Template::MapOnly || inputs.placements.is_empty() {
+        return Drawing::Map(None);
+    }
+    let regions = app_state::export::regions(layout, job.config.shape, size);
+    let scale = app_state::export::widget_scale(job.config.shape, size, job.config.interface);
+    let rect = |at: app_state::layout::Rect| Rect::new(at.x.round(), at.y.round(), (at.x + at.w).round(), (at.y + at.h).round());
+    let mut held = inputs.placements.iter();
+    let mut rects = BTreeMap::new();
+    for (slot, region) in layout.slots.iter().take(layout.template.slots()).zip(regions.widgets) {
+        if slot.is_some()
+            && let Some(placement) = held.next()
+            && let Some(region) = region
+        {
+            rects.insert(placement.id, rect(region));
+        }
+    }
+    let page = layout.slots.iter().flatten().next().map(|(page, _)| page.clone()).unwrap_or_else(|| app_state::layout::PageId(String::new()));
+    let content = content_of(inputs, page, &inputs.placements, native);
+    Drawing::Map(Some(Box::new(Composed { content, rects, scale, map: rect(regions.map), stamp_left: regions.stamp_left })))
 }
 
 fn time(mode: TimeMode) -> ParticipantTime {
@@ -391,7 +481,9 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let bound = |placement: PlacementKey, label: String, time: ParticipantTime| ParticipantBinding { placement, label, tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time };
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
         Drawing::Page { .. } => recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time))).collect(),
-        Drawing::Map => vec![bound(MAP, "Map".to_owned(), ParticipantTime::Follow)],
+        Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
+            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time)))))
+            .collect(),
     };
     let coverage = match &recipe.inputs.job.target {
         Target::Widget(_, placement) => CoverageScope::SingleWidget { placement: PlacementKey(u64::from(placement.0)) },
@@ -431,6 +523,7 @@ pub enum Stage {
 }
 
 pub trait Watch {
+    fn note(&mut self, _line: &str) {}
     fn progress(&mut self, _progress: Progress) {}
     fn at(&mut self, _stage: Stage, _frame: u64) {}
     fn accepted(&mut self, _key: &FrameKey, _raw: &[u8]) {}
@@ -443,6 +536,10 @@ impl Watch for Quiet {}
 pub struct Told;
 
 impl Watch for Told {
+    fn note(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+
     fn progress(&mut self, progress: Progress) {
         let phase = match progress.phase {
             Phase::Preparing => "preparing",
@@ -556,7 +653,7 @@ pub struct Run<'a> {
 
 enum Subject {
     Page(Box<Page>),
-    Map(Box<map::Map>),
+    Map(Box<map::Map>, Option<Box<Page>>),
 }
 
 struct Painter {
@@ -566,18 +663,30 @@ struct Painter {
 
 impl Painter {
     fn new(run: &Run<'_>) -> Result<Self, String> {
-        let subject = match &run.recipe.drawing {
-            Drawing::Page { content, rects, scale } => Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)),
-            Drawing::Map => Subject::Map(Box::new(map::Map::new(run)?)),
+        let (subject, left) = match &run.recipe.drawing {
+            Drawing::Page { content, rects, scale } => (Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)), false),
+            Drawing::Map(composed) => {
+                let widgets = composed.as_ref().map(|composed| Page::new(run, &composed.content, &composed.rects, composed.scale).map(Box::new)).transpose()?;
+                let region = composed.as_ref().map(|composed| composed.map);
+                (Subject::Map(Box::new(map::Map::new(run, region)?), widgets), composed.as_ref().is_some_and(|composed| composed.stamp_left))
+            }
         };
-        let stamp = run.recipe.inputs.job.config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size)).transpose()?;
+        let config = &run.recipe.inputs.job.config;
+        let stamp = config.date_stamp.then(|| stamp::Stamp::new(run.device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size, (stamp_scale(config, run.recipe.size), left))).transpose()?;
         Ok(Painter { subject, stamp })
     }
 
     fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, queue: &wgpu::Queue, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         match &mut self.subject {
             Subject::Page(page) => page.settle(frame, text, queue, control, watch)?,
-            Subject::Map(map) => map.settle(frame, text, control, watch)?,
+            Subject::Map(map, widgets) => {
+                map.settle(frame, text, control, watch)?;
+                if let Some(widgets) = widgets {
+                    let mut own = frame.clone();
+                    own.participants.retain(|planned| planned.placement != map::MAP);
+                    widgets.settle(&own, text, queue, control, watch)?;
+                }
+            }
         }
         match (&mut self.stamp, frame.key.axis_hour) {
             (Some(stamp), Some(hour)) => stamp.settle(hour, text).map_err(Stopped::failed),
@@ -590,14 +699,14 @@ impl Painter {
         let stamp = self.stamp.as_mut();
         match &mut self.subject {
             Subject::Page(page) => page.draw(device, key, slot, stamp),
-            Subject::Map(map) => map.draw(device, key, slot, stamp),
+            Subject::Map(map, widgets) => map.draw(device, key, slot, stamp, widgets.as_deref_mut()),
         }
     }
 
     fn target(&self) -> &RenderTarget {
         match &self.subject {
             Subject::Page(page) => &page.target,
-            Subject::Map(map) => &map.target,
+            Subject::Map(map, _) => &map.target,
         }
     }
 }
@@ -757,7 +866,26 @@ fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control
     Ok(shot.shot.rgba)
 }
 
+pub struct Previewed {
+    pub shot: app_capture::Shot,
+    pub bands: Vec<app_base::ui_types::Band>,
+}
+
 pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot, String> {
+    previewed(run, target).map(|previewed| previewed.shot)
+}
+
+pub fn need(run: &Run<'_>) -> Result<app_base::export_plan::Need, String> {
+    limit::need(run, &mut Quiet).map_err(|stopped| stopped.why())
+}
+
+pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, to: i32) -> Vec<app_base::ui_types::UnitChoice> {
+    let native = reader.native();
+    let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+    follow::units(&frames, branch, &follow::unit_hours(from, to), slot)
+}
+
+pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, String> {
     let plan = plan(run.recipe, run.reader)?;
     let mut painter = Painter::new(run)?;
     let mut last = None;
@@ -770,58 +898,125 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_capture::Shot
     }
     let key = last.ok_or(EMPTY)?;
     let pixels = rgba(&mut painter, run.device, key, run.control, &mut Quiet).map_err(|stopped| stopped.why())?;
-    Ok(app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels })
+    let bands = match &painter.subject {
+        Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
+        Subject::Page(_) => Vec::new(),
+    };
+    Ok(Previewed { shot: app_capture::Shot { width: run.recipe.size[0], height: run.recipe.size[1], rgba: pixels }, bands })
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    match limit::planned(run, watch)? {
+        Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
+        None => drawn(run, watch),
+    }
+}
+
+fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let plan = plan(run.recipe, run.reader).map_err(Stopped::failed)?;
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     let mut painter = Painter::new(run).map_err(Stopped::failed)?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
-        Media::Video { quality, .. } => video(run, &plan, &mut painter, *quality, frames, watch),
-        Media::Loop { seam, colours, schedule, .. } => looped(run, &plan, &mut painter, (*seam, *colours, schedule.fps), frames, watch),
+        Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), frames, watch),
+        Media::Loop { seam, encoding, schedule, limit, .. } => looped(run, &plan, &mut painter, (*seam, *encoding, schedule.fps, *limit), frames, watch),
     }
 }
 
-fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, colours, fps): (video_export::loops::Seam, u32, u32), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+fn encode_loop(frames: &[Vec<u8>], order: &[u32], size: [u32; 2], fps: u32, encoding: LoopEncoding) -> std::io::Result<Vec<u8>> {
+    match encoding {
+        LoopEncoding::Gif { colours } => {
+            let mut gif = video_export::gif_loop::GifLoop::new(Vec::new(), size, fps, colours, colours > video_export::size_plan::SMALLEST_PALETTE)?;
+            for &at in order {
+                gif.push_rgba(&frames[at as usize])?;
+            }
+            gif.finish()
+        }
+        LoopEncoding::Webp { quality, frame_bytes } => {
+            let mut webp = video_export::webp_loop::WebpLoop::new(size, fps, quality, frame_bytes)?;
+            for &at in order {
+                webp.push_rgba(&frames[at as usize])?;
+            }
+            webp.finish()
+        }
+    }
+}
+
+pub fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
+    format!("This loop is over {} as a GIF at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
+}
+
+pub fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
+    format!("This loop is over {} as a WebP at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
+}
+
+fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encoding, fps, limit): (video_export::loops::Seam, LoopEncoding, u32, Option<f64>), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-    let dither = colours > video_export::size_plan::SMALLEST_PALETTE;
-    let mut gif = video_export::gif_loop::GifLoop::create(stage.path(), run.recipe.size, fps, colours, dither).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
     let mut held: Vec<Vec<u8>> = Vec::new();
     let mut through = run.recipe.inputs.job.config.from;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
-    let mut drawn = 0u32;
     while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
         painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
         let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
         watch.accepted(&frame.key, &pixels);
-        watch.at(Stage::Encode, frame.key.frame_index);
         run.control.check()?;
-        match seam {
-            video_export::loops::Seam::StartEqualsEnd => gif.push_rgba(&pixels).map_err(|error| Stopped::failed(error.to_string()))?,
-            video_export::loops::Seam::PingPong => held.push(pixels),
-        }
-        drawn += 1;
+        held.push(pixels);
         through = hour_of(&frame);
-        watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
+        watch.progress(Progress { frame: u32::try_from(held.len()).unwrap_or(u32::MAX), frames, hour: through, phase: Phase::Rendering });
     }
     run.control.check()?;
-    if seam == video_export::loops::Seam::PingPong {
-        let total = (2 * held.len()).saturating_sub(2).max(held.len()) as u32;
-        for at in video_export::loops::order(total, video_export::loops::Seam::PingPong) {
-            gif.push_rgba(&held[at as usize]).map_err(|error| Stopped::failed(error.to_string()))?;
+    let total = match seam {
+        video_export::loops::Seam::StartEqualsEnd => held.len(),
+        video_export::loops::Seam::PingPong => (2 * held.len()).saturating_sub(2).max(held.len()),
+    } as u32;
+    let order = video_export::loops::order(total, seam);
+    watch.at(Stage::Encode, u64::from(total));
+    watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
+    let fail = |error: std::io::Error| Stopped::failed(error.to_string());
+    let mut size = run.recipe.size;
+    let mut bytes = encode_loop(&held, &order, size, fps, encoding).map_err(fail)?;
+    if let Some(limit) = limit.filter(|limit| bytes.len() as f64 > limit * video_export::size_plan::MB) {
+        let over = bytes.len() as f64;
+        let retried = match encoding {
+            LoopEncoding::Webp { quality, frame_bytes } => {
+                let budget = frame_bytes.unwrap_or(bytes.len() / order.len().max(1));
+                let lower = (budget as f64 * limit * video_export::size_plan::MB * video_export::size_plan::HEADROOM / over) as usize;
+                Some((size, LoopEncoding::Webp { quality, frame_bytes: Some(lower.max(1)) }))
+            }
+            LoopEncoding::Gif { colours } => {
+                let sizes = run.recipe.inputs.job.config.shape.loop_sizes();
+                let smaller = sizes.iter().rev().copied().find(|candidate| candidate[0] < size[0] && candidate[1] < size[1]);
+                match smaller {
+                    Some(smaller) => Some((smaller, encoding)),
+                    None => (colours / 2 >= video_export::size_plan::SMALLEST_PALETTE).then_some((size, LoopEncoding::Gif { colours: colours / 2 })),
+                }
+            }
+        };
+        let missed = |size| match encoding {
+            LoopEncoding::Gif { .. } => gif_over(limit, size),
+            LoopEncoding::Webp { .. } => webp_over(limit, size),
+        };
+        let Some((next_size, next)) = retried else { return Err(run.control.stopped(missed(size))) };
+        if next_size != size {
+            held = held.iter().map(|frame| video_export::loops::shrink(frame, size, next_size)).collect();
+            size = next_size;
+        }
+        bytes = encode_loop(&held, &order, size, fps, next).map_err(fail)?;
+        if bytes.len() as f64 > limit * video_export::size_plan::MB {
+            return Err(run.control.stopped(missed(size)));
         }
     }
-    let written = gif.frames();
-    gif.finish().and_then(|mut out| std::io::Write::flush(&mut out)).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
-    watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
+    std::fs::write(stage.path(), &bytes).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
+    let magic: &[u8] = match encoding {
+        LoopEncoding::Gif { .. } => b"GIF89a",
+        LoopEncoding::Webp { .. } => b"RIFF",
+    };
     let published = stage.publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
-        let bytes = std::fs::read(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
-        if bytes.starts_with(b"GIF89a") { Ok(()) } else { Err(format!("{} did not read back as a GIF", path.display())) }
+        let read = std::fs::read(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
+        if read.starts_with(magic) && read.len() == bytes.len() { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
     }).map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, frames: u64::from(written), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
+    Ok(Finished { path: published.path, frames: u64::from(total), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
 }
 
 fn hour_of(frame: &PlannedFrame) -> i32 {
@@ -854,15 +1049,17 @@ fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpecta
     mp4_boxes::MediaExpectation { frames, fps, width: size[0], height: size[1], audio_frames: None, color: ColorSignal::BT709_LIMITED }
 }
 
-fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, quality: video_export::Quality, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+struct Encoded {
+    stage: MediaStage,
+    accepted: u64,
+    backend: String,
+    selection: video_export::Selection,
+}
+
+fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: VideoConfig, stage: MediaStage, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
     let size = run.recipe.size;
-    let fps = plan.summary().fps;
-    let request = EncodeRequest {
-        video: VideoConfig { width: size[0], height: size[1], fps, quality, backend: run.recipe.inputs.backend, ffmpeg_path: run.recipe.inputs.ffmpeg.clone() },
-        audio: None,
-        worker: run.worker.clone(),
-    };
-    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+    let fps = config.fps;
+    let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
     let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
     let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|refusal| run.control.stopped(refusal.to_string()))?;
     run.control.check()?;
@@ -912,20 +1109,60 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, quality: video_
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
     let finished = sink.finish_cancellable(&run.control.stop).map_err(|error| run.control.stopped(error.to_string()))?;
+    Ok(Encoded { stage, accepted, backend: finished.backend, selection })
+}
+
+fn file_bytes(path: &Path) -> Result<f64, Stopped> {
+    std::fs::metadata(path).map(|meta| meta.len() as f64).map_err(|error| Stopped::failed(format!("{} could not be read: {error}", path.display())))
+}
+
+fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap): (video_export::Quality, Option<limit::Cap>), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    let size = run.recipe.size;
+    let fps = plan.summary().fps;
+    let mut config = VideoConfig::new(size, fps, quality, run.recipe.inputs.backend, run.recipe.inputs.ffmpeg.clone());
+    if let Some(cap) = cap {
+        config.rate = video_export::Rate::Capped(cap.bps);
+    }
+    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+    let mut encoded = encode_video(run, plan, painter, config.clone(), stage, frames, watch)?;
+    let mut retried = None;
+    if let Some(cap) = cap {
+        let first = file_bytes(encoded.stage.path())?;
+        if first > cap.limit * video_export::size_plan::MB {
+            let streams = limit::stream_bytes(encoded.stage.path()).map_err(|error| Stopped::failed(error.to_string()))? as f64;
+            let seconds = plan.summary().schedule.output_seconds;
+            let audio = app_base::export_plan::audio_bps(&run.recipe.inputs.job.config);
+            let again = video_export::size_plan::retry_rate(f64::from(cap.bps), cap.limit, first, seconds, audio, (first - streams).max(0.0));
+            watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
+            config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
+            config.software = true;
+            encoded = encode_video(run, plan, painter, config, encoded.stage, frames, watch)?;
+            if file_bytes(encoded.stage.path())? > cap.limit * video_export::size_plan::MB {
+                return Err(run.control.stopped(limit::video_over(cap.limit, size)));
+            }
+            retried = Some(first);
+        }
+    }
+    let Encoded { stage, accepted, backend, selection } = encoded;
     let expect = expectation(size, fps, accepted);
     let mut samples = None;
+    let mut written = 0.0;
     let published = stage
         .publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
             let tables = mp4_boxes::verify_media(path, &expect)?;
             samples = tables.video.map(|video| u64::from(video.sample_count));
+            written = std::fs::metadata(path).map(|meta| meta.len() as f64).unwrap_or_default();
             Ok(())
         })
         .map_err(|why| run.control.stopped(why))?;
+    if cap.is_some() {
+        watch.note(&format!("Final {}{}", limit::megabytes(written), if retried.is_some() { " after one retry" } else { "" }));
+    }
     let mut warnings: Vec<String> = published.warning.into_iter().collect();
     if !selection.skipped.is_empty() {
         warnings.push(selection.report());
     }
-    Ok(Finished { path: published.path, frames: accepted, samples, warnings, backend: Some(finished.backend) })
+    Ok(Finished { path: published.path, frames: accepted, samples, warnings, backend: Some(backend) })
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -1010,6 +1247,8 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     config.crop = args.crop;
     config.interface = args.interface;
     config.size_limit = args.size_limit;
+    config.auto_size = args.size_limit.is_some() && args.auto_size;
+    config.auto_fps = args.size_limit.is_some() && args.auto_fps;
     if let Some(shape) = args.preset {
         config.shape = shape;
     }
@@ -1028,7 +1267,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
                     config.output = Output::Loop(format);
                     config.seam = seam;
                     config.loop_fps = fps;
-                    config.shape = app_state::export::Shape::Square;
+                    config.shape = args.preset.unwrap_or(app_state::export::Shape::Square);
                     config.hours_per_second = speed.unwrap_or_else(|| (f64::from(to - from) / app_state::export::DEFAULT_LOOP_SECONDS).max(app_state::export::MIN_DEFAULT_SPEED));
                 }
                 None => {
@@ -1055,7 +1294,18 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
         return Err(why.to_owned());
     }
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), ..app_state::export::Framed::default() };
+    let widgets = match &args.target {
+        Target::Page(page) => args.slots.iter().filter(|(held, ..)| held == page).map(|(_, id, _)| *id).collect(),
+        _ => Vec::new(),
+    };
+    let map = matches!(args.target, Target::Map);
+    let slots = if map { args.slots.iter().map(|(page, id, _)| Some((page.clone(), *id))).collect() } else { Vec::new() };
+    let placed = if map { args.slots.iter().map(|(.., placed)| *placed).collect() } else { Vec::new() };
+    let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets, placed };
+    if matches!(args.target, Target::Map) && layout.slots.len() < layout.template.slots() {
+        return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()));
+    }
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), layout: Box::new(layout), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
@@ -1070,11 +1320,13 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let config = folders.config().map_err(|error| error.to_string())?;
     let cache = folders.cache().map_err(|error| error.to_string())?;
     let documents = crate::io::Documents::under(&config);
-    let settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+    let mut settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+    settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
+    settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
     let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let mut job = job_of(args, &recording)?;
-    let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
+    let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
     job.framed.map.fog = settings.map.fog;
     let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
     let map = crate::map_settings::resolve(&game, &settings.map.choices);
@@ -1130,4 +1382,36 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
     finished.warnings.extend(unshown);
     Ok(finished)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use app_state::export::Shape;
+    use app_state::layout::{Cell, Placement, ViewRef};
+
+    fn placement(id: u32, x: u16, y: u16) -> Placement {
+        let catalogue = crate::catalogue::build();
+        let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
+        catalogue.placement(&view, PlacementId(id), Some(Cell { x, y, w: 4, h: 4 })).expect("a catalogue view places")
+    }
+
+    #[test]
+    fn a_tall_page_shows_its_first_two_widgets_in_page_order_and_never_more_than_the_shape_holds() {
+        let page = [placement(5, 4, 0), placement(2, 0, 0), placement(9, 0, 4), placement(7, 4, 4)];
+        let ids = |chosen: Vec<Placement>| chosen.into_iter().map(|placement| placement.id.0).collect::<Vec<_>>();
+        assert_eq!(ids(chosen_widgets(&page, &[], Shape::Tall)), [2, 5], "the first two in page order, top row left to right");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(2), PlacementId(9), PlacementId(5)], Shape::Tall)), [2, 5, 9], "9:16 holds three");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7), PlacementId(9)], Shape::Square)), [9, 7], "chosen widgets keep page order");
+        assert_eq!(ids(chosen_widgets(&page, &[PlacementId(7)], Shape::Wide)), [2, 5, 9, 7], "16:9 draws the whole page");
+    }
+
+    #[test]
+    fn the_date_stamp_follows_the_output_and_the_interface_scale() {
+        let config = app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 10 });
+        assert_eq!(stamp_scale(&config, [1080, 1920]), 1.0);
+        assert_eq!(stamp_scale(&config, [3840, 2160]), 2.0);
+        let larger = app_state::export::ExportConfig { interface: app_state::export::InterfaceScale::Percent(150), ..config };
+        assert_eq!(stamp_scale(&larger, [1920, 1080]), 1.5);
+    }
 }

@@ -11,7 +11,7 @@ pub const NO_CAMPAIGN_HEADER: &str = "No campaign";
 pub const CHOOSE_COUNTRY: &str = "Choose Country";
 pub const HEADER: &str = "Header Country";
 pub const PLAYER: &str = "The player";
-pub const NO_FLAG: &str = "Flag Not Recorded";
+pub const NO_FLAG: &str = widget_core::flag::NOT_RECORDED;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Country {

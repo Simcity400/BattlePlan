@@ -6,8 +6,6 @@ pub const CUTOVER_FORMAT: u32 = 19;
 
 pub const FORMAT: u32 = 19;
 
-pub const LEGACY_CONVERT_FORMAT: u32 = 18;
-
 pub const HEADER_BYTES: usize = 12;
 
 pub const OLDER_LAYOUT_MAGIC: &[u8; 4] = b"H4RP";
@@ -38,16 +36,4 @@ pub fn check(header: &[u8]) -> Result<u32, Refused> {
         return Err(Refused::NewerFormat { format });
     }
     Ok(format)
-}
-
-pub fn check_legacy_v18(header: &[u8]) -> Result<(), Refused> {
-    let format = format_of(header)?;
-    if format == LEGACY_CONVERT_FORMAT {
-        return Ok(());
-    }
-    if format < LEGACY_CONVERT_FORMAT {
-        Err(Refused::OlderFormat { format: Some(format) })
-    } else {
-        Err(Refused::NewerFormat { format })
-    }
 }

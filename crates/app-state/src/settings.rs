@@ -403,6 +403,8 @@ pub struct Settings {
     pub catalogue: CatalogueView,
     #[serde(default)]
     pub show_hidden: bool,
+    #[serde(default, skip_serializing_if = "crate::widget_defaults::WidgetDefaults::is_empty")]
+    pub widgets: crate::widget_defaults::WidgetDefaults,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: crate::keys::Overrides,
 }
@@ -446,6 +448,7 @@ impl Default for Settings {
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
             show_hidden: false,
+            widgets: crate::widget_defaults::WidgetDefaults::default(),
             keys: BTreeMap::new(),
         }
     }

@@ -170,6 +170,7 @@ pub struct Placed {
     pub hour: Option<i32>,
     pub cx: Option<RowCx>,
     pub stamp: Stamp,
+    pub selected: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -380,7 +381,8 @@ impl TableLayout {
     }
 
     pub fn row_rect(&self, nav: usize) -> Rect {
-        let (top, h) = self.span(nav);
+        let line = self.nav.get(nav).map(|&(_, line)| line);
+        let (top, h) = self.placed.iter().find(|p| !p.ghost && Some(p.line) == line).map_or_else(|| self.span(nav), |p| (p.top, p.height));
         let y = self.rows_top + top - self.scroll;
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
@@ -682,9 +684,23 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (scroll, track.window(scroll))
     };
 
+    let line_of = |key: &RowKey| model.rows.position(key).and_then(|r| order.line_of(r));
+    let followed = spec.followed.as_ref().and_then(line_of);
+    let focused = state.list.focus.as_ref().filter(|_| state.list.keyboard).and_then(TableTarget::row).and_then(line_of);
+    let kept: Vec<Option<(usize, usize, f32)>> = panes
+        .iter()
+        .map(|p| {
+            let f = followed.and_then(|line| p.local(line)).filter(|&f| f < p.geo.count)?;
+            let first = p.geo.first_below(scroll);
+            let end = first + (first..p.geo.count).take_while(|&i| p.geo.top(i) < scroll + whole).count();
+            let covered = widget_core::list::kept_in_sight(f, p.geo.height(f), first..end, |i| (p.geo.top(i), p.geo.height(i)), (scroll, whole));
+            covered.filter(|&(at, _)| focused != Some(p.line(at))).map(|(at, top)| (at, f, top))
+        })
+        .collect();
     let drawn: Vec<usize> = panes
         .iter()
-        .flat_map(|p| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + whole).map(move |i| p.line(i)))
+        .zip(&kept)
+        .flat_map(|(p, &kept)| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + whole).map(move |i| p.line(kept.filter(|&(at, ..)| at == i).map_or(i, |(_, f, _)| f))))
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.drawn == drawn);
@@ -808,7 +824,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let mut placed = Vec::new();
     let overscan = st.overscan_rows_count as usize;
-    for p in &panes {
+    for (p, &kept) in panes.iter().zip(&kept) {
         let first = p.geo.first_below(scroll).saturating_sub(overscan);
         let mut i = first;
         let mut after = 0usize;
@@ -820,7 +836,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     break;
                 }
             }
-            placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false));
+            match kept {
+                Some((at, f, kept_top)) if at == i => placed.push(place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false)),
+                Some((_, f, _)) if f == i => {}
+                _ => placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false)),
+            }
             i += 1;
         }
         if let Some(gl) = p.ghost {
@@ -1003,6 +1023,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         hour: None,
         cx: None,
         stamp: Stamp::fresh(),
+        selected: None,
     };
     if kind != PlacedKind::Row {
         divider_line(g, pane, line, &mut p);
@@ -1182,7 +1203,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         next_rank,
         level: l.level,
         open: info.branch.then(|| order::is_open(&model.rows, row, &g.state.open)),
-        followed: model.spec().followed.as_ref() == Some(key),
+        followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         pinned: list.pinned.as_ref().and_then(TableTarget::row) == Some(key),
         focused,
@@ -1206,12 +1227,9 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     p.name = cells::name_of(&info.name).spoken;
     let band = Rect::new(x0, 0.0, x1, height);
     if r.followed {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_band }));
+        p.selected = Some(band);
     } else if r.hovered {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
-    }
-    if r.followed {
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0, eased: false }));
     }
     if st.show_dividers && r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));

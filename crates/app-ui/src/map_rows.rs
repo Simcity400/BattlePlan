@@ -354,7 +354,7 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
         return pressed.then_some(Asked::Pressed);
     };
     let mut chosen = None;
-    m.column(c.popover_compact_pad, |m| {
+    m.column(m.kit.menu.compact_pad, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
         m.note(detail);
         m.row(c.button_gap, |m| {

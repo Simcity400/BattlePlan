@@ -80,6 +80,7 @@ unify-zerocopy = { package = "zerocopy", version = "0.8.57", default-features = 
 # End generated declarations.
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
+app-agent = { path = "crates/app-agent" }
 app-base = { path = "crates/app-base" }
 app-details = { path = "crates/app-details" }
 app-details-ui = { path = "crates/app-details-ui" }
@@ -89,6 +90,7 @@ app-shell = { path = "crates/app-shell" }
 app-capture = { path = "crates/app-capture" }
 chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }
+scene-controls = { path = "crates/scene-controls" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
 scene-text = { path = "crates/scene-text" }
@@ -99,6 +101,7 @@ dataset-fixtures = { path = "crates/dataset-fixtures" }
 fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
+recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
 branch-links = { path = "crates/branch-links" }
 views = { path = "crates/views" }
@@ -407,6 +410,7 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 gif = { version = "0.13", default-features = false, features = ["std"] }
 color_quant = "1.1"
+webp-animation = { version = "0.9", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
 accesskit = "0.24.1"

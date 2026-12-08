@@ -667,6 +667,11 @@ impl TableBuilder {
         self
     }
 
+    pub fn emphasis(&mut self, on: bool) -> &mut Self {
+        self.spec.emphasis = on;
+        self
+    }
+
     pub fn by_date(&mut self, on: bool) -> &mut Self {
         self.spec.log = Some(LogLook { by_date: on });
         self

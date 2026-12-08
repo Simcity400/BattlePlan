@@ -13,7 +13,7 @@ use std::{
 };
 
 pub const WORKER_ARG: &str = "--video-encoder-worker";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 const MAGIC: &[u8; 8] = b"BPVENC\x01\n";
 const MAGIC_SCAN_LIMIT: usize = 1 << 20;
 const MAX_TEXT: u32 = 64 * 1024;
@@ -97,6 +97,14 @@ fn encode_open(config: &VideoConfig, audio: Option<AudioConfig>, stage: &Path) -
     payload.extend_from_slice(&audio_config.sample_rate.to_le_bytes());
     payload.extend_from_slice(&audio_config.channels.to_le_bytes());
     payload.extend_from_slice(&audio_config.bitrate.to_le_bytes());
+    let (rate, bps) = match config.rate {
+        crate::Rate::Quality => (0u8, 0u32),
+        crate::Rate::Capped(bps) => (1, bps),
+        crate::Rate::Constant => (2, 0),
+    };
+    payload.push(rate);
+    payload.extend_from_slice(&bps.to_le_bytes());
+    payload.push(u8::from(config.software));
     let stage = std::path::absolute(stage)?;
     payload.extend_from_slice(stage.as_os_str().as_encoded_bytes());
     message(OPEN, &payload)
@@ -118,7 +126,14 @@ fn decode_open(payload: &[u8]) -> io::Result<Open> {
     let has_audio = *payload.get(17).ok_or_else(bad)? == 1;
     let channels = payload.get(22..24).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or_else(bad)?;
     let audio = AudioConfig { sample_rate: u32_at(18)?, channels, bitrate: u32_at(24)? };
-    let path = payload.get(28..).ok_or_else(bad)?;
+    let rate = match payload.get(28).ok_or_else(bad)? {
+        0 => crate::Rate::Quality,
+        1 => crate::Rate::Capped(u32_at(29)?),
+        2 => crate::Rate::Constant,
+        _ => return Err(bad()),
+    };
+    let software = *payload.get(33).ok_or_else(bad)? == 1;
+    let path = payload.get(34..).ok_or_else(bad)?;
     let text = std::str::from_utf8(path).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "encoder stage path is not valid text"))?;
     Ok(Open {
         config: VideoConfig {
@@ -128,6 +143,8 @@ fn decode_open(payload: &[u8]) -> io::Result<Open> {
             quality,
             backend: crate::BackendChoice::MediaFoundation,
             ffmpeg_path: None,
+            rate,
+            software,
         },
         audio: has_audio.then_some(audio),
         stage: PathBuf::from(text),
@@ -483,5 +500,21 @@ impl VideoSink for WorkerSink {
 
     fn child_pid(&self) -> Option<u32> {
         self.child.as_ref().map(OwnedChild::pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_open_message_carries_the_rate_control_and_the_software_choice() {
+        let stage = std::env::temp_dir().join("bp-open-message.mp4.stage");
+        for (rate, software) in [(crate::Rate::Quality, false), (crate::Rate::Capped(750_000), true), (crate::Rate::Constant, true)] {
+            let config = VideoConfig { rate, software, ..VideoConfig::new([1280, 720], 30, Quality::Standard, crate::BackendChoice::MediaFoundation, None) };
+            let message = encode_open(&config, None, &stage).unwrap();
+            let open = decode_open(&message[5..]).unwrap();
+            assert_eq!((open.config, open.stage), (config, std::path::absolute(&stage).unwrap()));
+        }
     }
 }

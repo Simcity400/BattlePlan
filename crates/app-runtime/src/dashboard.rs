@@ -1337,6 +1337,10 @@ impl Export {
         Ok(Self { page, widgets, key: None, motion: (0.0, f32::INFINITY, false), posed: false, missing: Vec::new(), questions: Vec::new() })
     }
 
+    pub fn widget_ids(&self) -> Vec<WidgetId> {
+        self.widgets.iter().map(|widget| widget.id).collect()
+    }
+
     pub fn of(content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Self, String> {
         let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
         let (mut engine, mut presentations, mut times, mut alone) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

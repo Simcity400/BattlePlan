@@ -1,7 +1,7 @@
 use scene_marks::{Color, Key, Rect, RectStyle, SceneBuilder, Shadow};
 use scene_style::{ChromeStyle, ColourRole, Tokens};
 
-use crate::button::Kind;
+use crate::Kind;
 use crate::state::Toggle;
 
 #[derive(Clone, Copy)]
@@ -86,7 +86,7 @@ pub fn slider(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, at: f32
     let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * at.clamp(0.0, 1.0);
     let y = f32::midpoint(rect.y0, rect.y1);
     let track = f32::midpoint(c.slider_track_height * p.scale, 0.0);
-    let fill = if live.held { c.quiet_ink } else { c.primary_band };
+    let fill = if live.held { c.quiet_ink } else { c.switch_on_band };
     b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(shown.ink(c.tab_track_band)).radius(track));
     b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(shown.ink(fill)).radius(track));
     let face = Rect::new(x - thumb, y - thumb, x + thumb, y + thumb);
@@ -161,6 +161,10 @@ pub fn button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, kind: K
 }
 
 pub fn icon_button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, danger: bool, live: Live) {
+    icon_face(b, p, key, rect, p.chip(), danger, live);
+}
+
+pub fn icon_face(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, danger: bool, live: Live) {
     let c = p.c;
     if live.active() || (live.pressed && !live.held) {
         let style = if danger {
@@ -168,10 +172,10 @@ pub fn icon_button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, da
         } else {
             RectStyle::fill(p.ink(if live.pressed { c.button_press_band } else { c.row_hover_band }))
         };
-        b.rect(key, rect, &style.radius(p.chip()));
+        b.rect(key, rect, &style.radius(radius));
     }
     if live.ring {
-        ring(b, p, key, rect, p.chip(), false);
+        ring(b, p, key, rect, radius, false);
     }
 }
 

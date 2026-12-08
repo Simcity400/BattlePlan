@@ -4,7 +4,7 @@ How recorded rows and nested values are encoded, framed and decoded, including c
 
 ## Encode changed masks without revalidating whole rows
 
-A row field can be unrecorded separately from every native value, including empty and `None`. Constructors for current producers start with a recorded native default. An older layout fills absent fields with unrecorded and carries field presence alongside the decoder's format. The snapshot's layout supplies presence. A restored whole opaque field recognizes its retired empty payload and can re-encode that payload byte-for-byte. Other nested values use their own structural framing within the parent's bounds.
+A row field can be unrecorded separately from every native value, including empty and `None`. Constructors for current producers start with a recorded native default. An older layout fills absent fields with unrecorded and carries field presence alongside the decoder's row format. The snapshot's layout supplies presence. A restored whole opaque field recognizes its retired empty payload and can re-encode that payload byte-for-byte. Other nested values use their own structural framing within the parent's bounds.
 
 Declare field position, field type and optional display step together in each typed codec. Wire visitors expose stepped values as step counts, and reading scales back to native units. Both sides of a stepped numeric delta are rounded first, making the delta a whole number of steps. Exact signed numeric differences use zigzag varints. A partial read leaves unselected members at their defaults and cannot assert whole-row validity. Some types need the full decoder and cannot patch a partial row in place. Const field names and masks keep callers aligned to declared positions. A shared error helper names the field without compiling a closure for every schema column.
 
@@ -26,6 +26,6 @@ Validate a declared count against the minimum encoding of one element before all
 
 The writer emits changed rows paired with their old indices and deleted keys in ascending order. Applying ranges from the end keeps earlier ranges' source indices valid and leaves unchanged rows under their current owner. Moving suffixes belongs to the spool thread. Reserve for the highest intermediate length since a later-key insertion can happen before an earlier-key deletion releases space.
 
-Legacy fixture types intentionally describe historical side encodings. The pre-`LAND_MODIFIER_ROWS_FORMAT` fixture preserves the nested land combat division list as its writers emitted it. The format-101 side fixture retains the hover-only and oracle-only fields that were later retired. These live alongside registry tests because the private row codecs expand here.
+Legacy fixture types intentionally describe historical row-format side encodings. The pre-`LAND_MODIFIER_ROWS_FORMAT` fixture preserves the nested land combat division list as its writers emitted it. The format-101 side fixture retains the hover-only and oracle-only fields that were later retired. These live alongside registry tests because the private row codecs expand here.
 
 [Nested values](../../crates/replay-rows/src/value.rs) · [Range replacement](../../crates/replay-rows/src/sliced/ranges.rs) · [Legacy fixtures](../../crates/replay-rows-land/src/test_support.rs) · [Registry fixtures](../../crates/replay-rows/src/rows/test_rows.rs)

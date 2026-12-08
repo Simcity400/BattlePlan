@@ -181,6 +181,8 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();
     assert_eq!(order, held, "one order on both axes, the unknown-target column last");
+    let following = project(&view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap(), &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+    assert_eq!(following.spec.0.followed, Some(RowKey::from("MNN#1")), "the matrix names its Always Show row");
 
     assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
@@ -453,6 +455,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let m_opts = matrix_view.options([]).unwrap();
     let mmodel = project_matrix(&m_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
     assert_eq!(entry_at(&mmodel, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::integer(50))));
+    let following = project_matrix(&matrix_view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("PQQ"))))]).unwrap(), &states[&0], &Population::default(), &m_beside, 0).unwrap();
+    assert_eq!(following.spec.0.followed, Some(RowKey::from("PQQ#2")), "a matrix built by the shared view names its Always Show row");
     assert!(matches!(entry_at(&mmodel, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
     assert_eq!(entry_at(&mmodel, "KRR#0", "PQQ#2"), &Entry::category("broken"), "a broken cipher is its own colour");
     assert_eq!(entry_at(&mmodel, "MNN#1", "KRR#0"), &Entry::category("paused"), "and a paused one is grey");
