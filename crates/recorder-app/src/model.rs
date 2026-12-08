@@ -42,7 +42,6 @@ pub enum Act {
     Settings(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
-    UserFolder(bool),
     Waiting { session: String, campaign: String, discard: bool },
     AskDiscardWaiting(Option<String>),
     Reveal(String),
@@ -84,12 +83,11 @@ pub enum Save {
     Patch(SettingsPatch),
     Campaign(String, Option<bool>, Option<NextLoad>),
     SaveFolder,
-    UserFolder(bool),
 }
 
 impl Save {
     pub fn picks(&self) -> bool {
-        matches!(self, Save::SaveFolder | Save::UserFolder(true))
+        matches!(self, Save::SaveFolder)
     }
 
     fn again(&self) -> Act {
@@ -97,7 +95,6 @@ impl Save {
             Save::Patch(patch) => Act::Settings(*patch),
             Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
             Save::SaveFolder => Act::SaveFolder,
-            Save::UserFolder(choose) => Act::UserFolder(*choose),
         }
     }
 
@@ -191,10 +188,9 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Save::Patch(patch) => commands::update_recorder_settings(host, *patch).map(Some),
                 Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
-                    Some(pick) => commands::choose_save_folder(host, pick),
+                    Some(pick) => commands::choose_recordings_folder(host, pick),
                     None => Ok(None),
                 },
-                Save::UserFolder(choose) => commands::set_user_folder(host, pick.filter(|_| *choose)),
             };
             Reply::Saved { result, save }
         }
@@ -598,7 +594,6 @@ impl Model {
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),
             Act::SaveFolder => self.save(Save::SaveFolder),
-            Act::UserFolder(choose) => self.save(Save::UserFolder(choose)),
             Act::Waiting { session, campaign, discard } => {
                 self.confirming_waiting = None;
                 self.clear_error();
@@ -968,7 +963,7 @@ mod tests {
             take(&mut model);
             model.reply(Reply::Settings { asked: model.queue.asked(), result: Err(fault.clone()) });
             take(&mut model);
-            for save in [Save::Patch(SettingsPatch::default()), Save::Campaign("x".into(), Some(true), None), Save::SaveFolder, Save::UserFolder(true)] {
+            for save in [Save::Patch(SettingsPatch::default()), Save::Campaign("x".into(), Some(true), None), Save::SaveFolder] {
                 model.queue.begin();
                 model.reply(Reply::Saved { result: Err(fault.clone()), save });
                 take(&mut model);

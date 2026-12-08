@@ -92,6 +92,48 @@ pub struct Folders {
     pub roots: Vec<PathBuf>,
     pub explicit_data: bool,
     pub recorder_settings: PathBuf,
+    pub shared: replay_settings::shared_folders::Store,
+}
+
+pub const SHARED_FOLDERS: &str = "shared folders";
+const SHARED_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SharedKnown {
+    user: Option<PathBuf>,
+    recordings: Option<PathBuf>,
+    detected_user: Option<PathBuf>,
+    stamp: replay_settings::shared_folders::Stamp,
+    checked: Option<std::time::Instant>,
+}
+
+impl SharedKnown {
+    fn of(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Self {
+        Self { user: read.folders.user.clone(), recordings: Some(store.effective_recordings(&read.folders)), detected_user: None, stamp: store.stamp(), checked: None }
+    }
+
+    fn folders(&self) -> app_state::settings::Folders {
+        app_state::settings::Folders { game: None, user: self.user.clone(), recordings: self.recordings.clone() }
+    }
+}
+
+fn library_changed(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Option<String> {
+    let (battleplan, recorder) = read.folders.merged.as_ref()?.library_changed()?;
+    let text = format!(
+        "Library Folder Changed: BattlePlan now uses {}, the folder BattlePlan Recorder saves to. Your earlier library, {}, is kept on disk; choose it again in Settings to use it.",
+        recorder.display(),
+        battleplan.display()
+    );
+    let marked = store.change(|folders| {
+        if let Some(merged) = &mut folders.merged {
+            merged.noticed = true;
+        }
+        Ok(())
+    });
+    if let Err(error) = marked {
+        eprintln!("battleplan: the library change notice couldn’t be marked as shown: {error}");
+    }
+    Some(text)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -420,6 +462,7 @@ pub struct Shell {
     system_reduced: bool,
     display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
+    shared_known: SharedKnown,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_session: Option<crate::dev_session::DevSession>,
@@ -641,7 +684,31 @@ impl Shell {
         let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
         let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
         let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
-        let settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
+        let shared_read = folders.shared.read();
+        let mut settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
+        let (shared_known, shared_notice) = match &shared_read {
+            Ok(read) => {
+                for warning in &read.warnings {
+                    eprintln!("battleplan: {warning}");
+                }
+                (SharedKnown::of(&folders.shared, read), library_changed(&folders.shared, read))
+            }
+            Err(error) => (SharedKnown { recordings: Some(folders.shared.default_recordings.clone()), ..SharedKnown::default() }, Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
+        };
+        let shared_folders = shared_known.folders();
+        match &mut settings_restored {
+            Restored::Read(saved) => {
+                saved.folders.user.clone_from(&shared_folders.user);
+                saved.folders.recordings.clone_from(&shared_folders.recordings);
+            }
+            Restored::Missing => {
+                let mut fresh = app_state::settings::Settings::default();
+                fresh.folders.user.clone_from(&shared_folders.user);
+                fresh.folders.recordings.clone_from(&shared_folders.recordings);
+                settings_restored = Restored::Read(fresh);
+            }
+            Restored::Unreadable(_) => {}
+        }
         let saved_folders = match &settings_restored {
             Restored::Read(saved) => saved.folders.without(&overrides.set_aside),
             Restored::Missing | Restored::Unreadable(_) => app_state::settings::Folders::default(),
@@ -749,6 +816,7 @@ impl Shell {
             system_reduced,
             display_rate: None,
             watcher: None,
+            shared_known,
             dev: match (&overrides.dev_styles, &overrides.dev_theme) {
                 (None, None) => None,
                 (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
@@ -871,9 +939,13 @@ impl Shell {
                 next.folders.game = auto_detected.game;
             }
             if next.folders.user.is_none() {
+                shell.shared_known.detected_user.clone_from(&auto_detected.user);
                 next.folders.user = auto_detected.user;
             }
             shell.act(AppEvent::Settings(next));
+        }
+        if let Some(text) = shared_notice {
+            shell.post(About::Fact(SHARED_FOLDERS.into()), text, Dismissal::ByUser);
         }
         if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
             shell.check_backdrop(name.clone());
@@ -1074,6 +1146,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         self.held.extend(self.pool.finished());
+        self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
             self.refreshes += 1;
@@ -5074,6 +5147,60 @@ impl Shell {
         self.dashboard.retry(index)
     }
 
+    fn share_folders(&mut self, folders: &app_state::settings::Folders) {
+        let known = &self.shared_known;
+        let recordings = folders.recordings.clone().filter(|chosen| known.recordings.as_ref().is_none_or(|known| !replay_settings::recorder_settings::same_path(known, chosen)));
+        let user = (folders.user != known.user && folders.user != known.detected_user).then(|| folders.user.clone());
+        if recordings.is_none() && user.is_none() {
+            return;
+        }
+        if let Some(chosen) = &recordings {
+            self.shared_known.recordings = Some(chosen.clone());
+        }
+        if let Some(user) = &user {
+            self.shared_known.user.clone_from(user);
+        }
+        let store = self.folders.shared.clone();
+        let default = store.default_recordings.clone();
+        let written = store.change(move |shared| {
+            if let Some(chosen) = recordings {
+                shared.choose_recordings(chosen, &default)?;
+            }
+            if let Some(user) = user {
+                shared.user = user;
+            }
+            Ok(())
+        });
+        match written {
+            Ok(_) => self.shared_known.stamp = store.stamp(),
+            Err(error) => self.post(About::Fact(SHARED_FOLDERS.into()), format!("Folders Not Shared: BattlePlan Recorder keeps its earlier folders until this saves. {error}"), Dismissal::ByUser),
+        }
+    }
+
+    fn follow_shared_folders(&mut self) {
+        let now = std::time::Instant::now();
+        if self.shared_known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < SHARED_CHECK) {
+            return;
+        }
+        self.shared_known.checked = Some(now);
+        let stamp = self.folders.shared.stamp();
+        if stamp == self.shared_known.stamp {
+            return;
+        }
+        self.shared_known.stamp = stamp;
+        let Ok(read) = self.folders.shared.read() else { return };
+        let next = SharedKnown { detected_user: self.shared_known.detected_user.clone(), checked: Some(now), ..SharedKnown::of(&self.folders.shared, &read) };
+        if (next.user.as_ref(), next.recordings.as_ref()) == (self.shared_known.user.as_ref(), self.shared_known.recordings.as_ref()) {
+            return;
+        }
+        let mut shared = next.folders();
+        if shared.user.is_none() {
+            shared.user.clone_from(&next.detected_user);
+        }
+        self.shared_known = next;
+        self.act(AppEvent::FoldersShared(shared));
+    }
+
     fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
         self.drain([AppEvent::Notice(NoticeEvent::Post { about, text, dismissal })].into());
     }
@@ -5253,6 +5380,7 @@ impl Shell {
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.updates.sync_channel(document.0.channel);
+                self.share_folders(&document.0.folders);
                 self.write(Doc::Settings, token, *document);
             }
             AppEffect::CheckFolders { token, folders } => {

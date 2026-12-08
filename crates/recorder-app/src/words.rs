@@ -97,7 +97,7 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         Trouble::UnknownBuild => Notice::failed("Game Build Not Recognised").reason("Nothing it holds could be checked, so nothing was recorded."),
         Trouble::AnotherRecorder => Notice::failed("Another Recorder Connected").reason("Close the other recorder to record here."),
         Trouble::Unfinished => Notice::failed("Recording Not Finished").reason("The captured data was kept."),
-        Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::ChooseUserFolder),
+        Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::OpenBattlePlan),
         Trouble::Stopped => Notice::failed("Recording Stopped"),
         Trouble::NotStarted => Notice::failed("Recording Couldn’t Start"),
     };

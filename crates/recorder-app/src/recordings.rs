@@ -1,7 +1,10 @@
 use crate::flags::{BackgroundPriority, FlagImage};
 use recorder::controller::{self, Waiting, WaitingCampaign, WaitingName, WaitingNames};
 use replay::campaign::recorded::Recorded;
-use replay_settings::recorder_settings::{self, RecorderSettings};
+use replay_settings::{
+    recorder_settings::{self, RecorderSettings},
+    shared_folders::{SharedFolders, Store},
+};
 use replay_files::recording_files;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -72,7 +75,21 @@ pub struct Library {
     namer: Option<Arc<Namer>>,
     installation: Arc<dyn Fn() -> Result<(PathBuf, PathBuf), String> + Send + Sync>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
-    settings: PathBuf,
+    store: Option<Store>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shelves {
+    pub settings: RecorderSettings,
+    pub folders: SharedFolders,
+    pub default: PathBuf,
+    pub unread: Option<String>,
+}
+
+impl Shelves {
+    pub fn root(&self) -> PathBuf {
+        self.folders.effective_recordings(&self.default)
+    }
 }
 
 impl Default for Library {
@@ -83,7 +100,7 @@ impl Default for Library {
             namer: None,
             installation: Arc::new(WaitingNames::installation_key),
             clock: Arc::new(Instant::now),
-            settings: RecorderSettings::path(),
+            store: Store::process().ok(),
         }
     }
 }
@@ -281,16 +298,18 @@ fn settled(root: &Path) -> bool {
     true
 }
 
-fn forget_settled(path: &Path, folders: &[PathBuf]) -> std::io::Result<()> {
-    RecorderSettings::update_at(path, |settings| {
-        for folder in folders {
-            let root = folder.canonicalize().unwrap_or_else(|_| folder.clone());
-            if settled(&root) {
-                settings.forget_save_folder(folder);
+fn forget_settled(store: &Store, folders: &[PathBuf]) -> std::io::Result<()> {
+    store
+        .change(|shared| {
+            for folder in folders {
+                let root = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+                if settled(&root) {
+                    shared.forget_recordings(folder);
+                }
             }
-        }
-    })
-    .map(|applied| drop(applied.logged("Earlier save folders")))
+            Ok(())
+        })
+        .map(|applied| drop(applied.logged("Earlier recordings folders")))
 }
 
 fn version(path: &Path) -> Option<(SystemTime, u64)> {
@@ -307,20 +326,13 @@ impl Library {
             namer: Some(namer),
             installation: Arc::new(|| Err("custom recording namer".into())),
             clock: Arc::new(Instant::now),
-            settings: std::env::temp_dir().join(format!(
-                "hoi4-library-settings-{}-{}.json",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )),
+            store: None,
         }
     }
 
     #[cfg(test)]
-    pub fn with_settings(mut self, path: PathBuf) -> Self {
-        self.settings = path;
+    pub fn with_store(mut self, store: Store) -> Self {
+        self.store = Some(store);
         self
     }
 
@@ -354,14 +366,15 @@ impl Library {
 
     pub fn list(
         &self,
-        settings: &RecorderSettings,
+        shelves: &Shelves,
         view: Option<ViewToken>,
         live: &Live<'_>,
         flags: &BTreeMap<String, FlagImage>,
         changed: impl FnOnce() + Send + 'static,
     ) -> Recordings {
-        let root = settings.effective_save_folder();
-        let made_when_needed = recorder_settings::same_path(&root, &recorder_settings::default_save_folder());
+        let settings = &shelves.settings;
+        let root = shelves.root();
+        let made_when_needed = recorder_settings::same_path(&root, &shelves.default);
         let root = root.canonicalize().unwrap_or(root);
         let flag = |campaign: &str| {
             flags
@@ -433,8 +446,9 @@ impl Library {
                 );
             }
         }
-        let roots: Vec<(PathBuf, PathBuf)> = settings
-            .session_roots()
+        let roots: Vec<(PathBuf, PathBuf)> = shelves
+            .folders
+            .session_roots(&shelves.default)
             .into_iter()
             .map(|root| (root.canonicalize().unwrap_or_else(|_| root.clone()), root))
             .collect();
@@ -494,9 +508,10 @@ impl Library {
             .map(|(_, chosen)| chosen.clone())
             .collect();
         if !forgotten.is_empty()
-            && let Err(error) = forget_settled(&self.settings, &forgotten)
+            && let Some(store) = &self.store
+            && let Err(error) = forget_settled(store, &forgotten)
         {
-            eprintln!("Earlier save folders could not be forgotten: {error}");
+            eprintln!("Earlier recordings folders could not be forgotten: {error}");
         }
         let settings_stamp = version(&RecorderSettings::path());
         let installation = (self.installation)();
@@ -523,7 +538,7 @@ impl Library {
                     chosen: target
                         .canonicalize()
                         .is_ok_and(|folder| settings.name_chosen(&folder, row.campaign.as_bytes())),
-                    user_folder: settings.user_folder.clone(),
+                    user_folder: shelves.folders.user.clone(),
                     installation: installation.clone(),
                     settings: settings_stamp,
                 })
@@ -533,7 +548,7 @@ impl Library {
         let view_open = view.is_some_and(|view| view.0 == names.request);
         if view_open {
             names.view(Some(NameScope {
-                user_folder: settings.user_folder.clone(),
+                user_folder: shelves.folders.user.clone(),
                 settings: settings_stamp,
             }));
         }
@@ -749,6 +764,19 @@ mod tests {
         root.canonicalize().unwrap()
     }
 
+    fn store_at(root: &Path) -> Store {
+        Store { path: root.join("folders.json"), battleplan: root.join("battleplan.json"), recorder: root.join("settings.json"), default_recordings: root.join("captures") }
+    }
+
+    fn shelves(recordings: PathBuf, earlier: Vec<PathBuf>) -> Shelves {
+        Shelves {
+            settings: RecorderSettings::default(),
+            folders: SharedFolders { recordings: Some(recordings), earlier_recordings: earlier, ..SharedFolders::default() },
+            default: PathBuf::from(r"C:\default-captures"),
+            unread: None,
+        }
+    }
+
     fn write(path: &Path, bytes: usize) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![0; bytes]).unwrap();
@@ -799,14 +827,10 @@ mod tests {
         let (earlier, current) = (root.join("earlier"), root.join("current"));
         let gone = root.join("gone");
         fs::create_dir_all(&current).unwrap();
-        let path = root.join("settings.json");
-        let settings = RecorderSettings {
-            save_folder: Some(current),
-            earlier_save_folders: vec![earlier.clone(), gone.clone()],
-            ..RecorderSettings::default()
-        };
+        let store = store_at(&root);
+        let settings = shelves(current, vec![earlier.clone(), gone.clone()]);
         let saved = settings.clone();
-        let _ = RecorderSettings::update_at(&path, move |held| *held = saved).unwrap();
+        let _ = store.change(move |held| { *held = saved.folders; Ok(()) }).unwrap();
         let ended = earlier.join("sessions").join("1-1");
         journal(&ended.join(OTHER), 0, 100);
         let waiting = |waiting: serde_json::Value| {
@@ -820,7 +844,7 @@ mod tests {
         waiting(serde_json::json!([
             {"campaign": OTHER, "hours": 1, "first_hour": 3, "last_hour": 3}
         ]));
-        let library = namer(BTreeMap::new(), Arc::default()).with_settings(path.clone());
+        let library = namer(BTreeMap::new(), Arc::default()).with_store(store.clone());
         let names = BTreeMap::new();
         let live = Live {
             session: None,
@@ -844,9 +868,7 @@ mod tests {
             .collect();
         assert_eq!(rows, [(ended.display().to_string(), OTHER.to_owned())]);
         assert_eq!(
-            RecorderSettings::load_from(&path)
-                .unwrap()
-                .earlier_save_folders,
+            store.read().unwrap().folders.earlier_recordings,
             [earlier.clone(), gone.clone()]
         );
         waiting(serde_json::json!([]));
@@ -865,9 +887,7 @@ mod tests {
         );
         assert!(listed.unsaved.is_empty());
         assert_eq!(
-            RecorderSettings::load_from(&path)
-                .unwrap()
-                .earlier_save_folders,
+            store.read().unwrap().folders.earlier_recordings,
             [earlier.clone(), gone.clone()]
         );
         let live = Live {
@@ -884,9 +904,7 @@ mod tests {
                 || {},
             );
             assert_eq!(
-                RecorderSettings::load_from(&path)
-                    .unwrap()
-                    .earlier_save_folders,
+                store.read().unwrap().folders.earlier_recordings,
                 [earlier.clone(), gone.clone()]
             );
         }
@@ -899,9 +917,7 @@ mod tests {
             || {},
         );
         assert_eq!(
-            RecorderSettings::load_from(&path)
-                .unwrap()
-                .earlier_save_folders,
+            store.read().unwrap().folders.earlier_recordings,
             [gone]
         );
         fs::remove_dir_all(root).unwrap();
@@ -912,21 +928,15 @@ mod tests {
         let root = scratch();
         let earlier = root.join("earlier");
         fs::create_dir_all(&earlier).unwrap();
-        let path = root.join("settings.json");
-        let settings = RecorderSettings {
-            save_folder: Some(root.join("current")),
-            earlier_save_folders: vec![earlier.clone()],
-            ..RecorderSettings::default()
-        };
+        let store = store_at(&root);
+        let settings = shelves(root.join("current"), vec![earlier.clone()]);
         let saved = settings;
-        let _ = RecorderSettings::update_at(&path, move |held| *held = saved).unwrap();
+        let _ = store.change(move |held| { *held = saved.folders; Ok(()) }).unwrap();
         assert!(settled(&earlier));
         fs::create_dir_all(earlier.join("sessions").join("3-3")).unwrap();
-        forget_settled(&path, std::slice::from_ref(&earlier)).unwrap();
+        forget_settled(&store, std::slice::from_ref(&earlier)).unwrap();
         assert_eq!(
-            RecorderSettings::load_from(&path)
-                .unwrap()
-                .earlier_save_folders,
+            store.read().unwrap().folders.earlier_recordings,
             std::slice::from_ref(&earlier)
         );
         fs::write(
@@ -934,11 +944,9 @@ mod tests {
             b"{}",
         )
         .unwrap();
-        forget_settled(&path, std::slice::from_ref(&earlier)).unwrap();
+        forget_settled(&store, std::slice::from_ref(&earlier)).unwrap();
         assert!(
-            RecorderSettings::load_from(&path)
-                .unwrap()
-                .earlier_save_folders
+            store.read().unwrap().folders.earlier_recordings
                 .is_empty()
         );
         fs::remove_dir_all(root).unwrap();
@@ -965,10 +973,7 @@ mod tests {
     #[test]
     fn recordings_list_unsaved_spool_and_saved_files_from_metadata() {
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..RecorderSettings::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let germany = root.join("Germany 1936–1941.battleplan");
         recording(&germany, CAMPAIGN, 3000);
         recording(
@@ -1079,10 +1084,7 @@ mod tests {
     #[test]
     fn the_running_sessions_recordings_stay_in_its_folder_after_the_save_folder_changes() {
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.join("moved")),
-            ..RecorderSettings::default()
-        };
+        let settings = shelves(root.join("moved"), Vec::new());
         let germany = root.join("Germany 1936.battleplan");
         recording(&germany, CAMPAIGN, 3000);
         let running = root.join("sessions").join("2-2");
@@ -1118,12 +1120,9 @@ mod tests {
     #[test]
     fn a_waiting_recording_is_named_as_its_save_names_it_once_worked_out() {
         let root = scratch();
-        let mut settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..RecorderSettings::default()
-        };
+        let mut settings = shelves(root.clone(), Vec::new());
         let map = format!("{CAMPAIGN} (2)");
-        settings.campaigns.insert(
+        settings.settings.campaigns.insert(
             CAMPAIGN.into(),
             replay_settings::recorder_settings::CampaignChoice {
                 folder: Some(map.clone()),
@@ -1205,10 +1204,7 @@ mod tests {
     #[test]
     fn waiting_names_revalidate_resolution_settings_and_waiting_revisions() {
         let root = scratch();
-        let mut settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let mut settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         fs::create_dir_all(&session).unwrap();
         let waiting = replay_settings::publication::unsaved_path(&root, CAMPAIGN);
@@ -1257,7 +1253,7 @@ mod tests {
             names: &BTreeMap::new(),
         };
         let visit = std::cell::Cell::new(1);
-        let refresh = |settings: &RecorderSettings, expected: Option<&str>| {
+        let refresh = |settings: &Shelves, expected: Option<&str>| {
             let (done, ready) = std::sync::mpsc::channel();
             let view = library.view("panel", visit.get(), true);
             let listed = library.list(settings, view, &live, &BTreeMap::new(), move || {
@@ -1280,7 +1276,7 @@ mod tests {
         recording(&waiting, CAMPAIGN, 200);
         refresh(&settings, Some("Z01"));
         *response.lock().unwrap() = Some("Named country".into());
-        settings.user_folder = Some(root.join("other-user"));
+        settings.folders.user = Some(root.join("other-user"));
         refresh(&settings, Some("Named country"));
         *installation.lock().unwrap() = Ok((root.join("other-game"), root.join("user")));
         refresh(&settings, Some("Named country"));
@@ -1374,10 +1370,7 @@ mod tests {
             mpsc,
         };
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         journal(&session.join(CAMPAIGN), 0, 10);
         fs::write(
@@ -1473,10 +1466,7 @@ mod tests {
         use std::sync::mpsc;
 
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         journal(&session.join(CAMPAIGN), 0, 10);
         fs::write(
@@ -1501,7 +1491,7 @@ mod tests {
         let cached = {
             let mut names = library.names.lock().unwrap();
             names.view(Some(NameScope {
-                user_folder: settings.user_folder.clone(),
+                user_folder: settings.folders.user.clone(),
                 settings: None,
             }));
             *names.content.lock().unwrap() =
@@ -1548,10 +1538,7 @@ mod tests {
 
     fn delayed_open_after_close(destroyed: bool) {
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         journal(&session.join(CAMPAIGN), 0, 10);
         fs::write(
@@ -1620,10 +1607,7 @@ mod tests {
     #[test]
     fn out_of_order_visit_bodies_and_listings_preserve_the_latest_view() {
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         journal(&session.join(CAMPAIGN), 0, 10);
         fs::write(
@@ -1711,10 +1695,7 @@ mod tests {
     #[test]
     fn same_visit_refresh_bodies_in_reverse_order_keep_cached_names() {
         let root = scratch();
-        let settings = RecorderSettings {
-            save_folder: Some(root.clone()),
-            ..Default::default()
-        };
+        let settings = shelves(root.clone(), Vec::new());
         let session = root.join("sessions/1-1");
         journal(&session.join(CAMPAIGN), 0, 10);
         fs::write(

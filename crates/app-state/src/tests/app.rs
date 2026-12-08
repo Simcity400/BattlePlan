@@ -988,6 +988,23 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
 }
 
 #[test]
+fn a_shared_folder_changed_by_the_recorder_lists_the_library_again_and_session_folders_stay_unsaved() {
+    use crate::settings::Folders;
+    let mut app = start();
+    let shared = Folders { game: Some(PathBuf::from("/ignored/game")), user: Some(PathBuf::from("/shared/user")), recordings: Some(PathBuf::from("/shared/recordings")) };
+    let effects = app.step(AppEvent::FoldersShared(shared)).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if folder.as_path() == std::path::Path::new("/shared/recordings"))), "{effects:?}");
+    let folders = &app.settings().value().folders;
+    assert_eq!((folders.user.as_deref(), folders.recordings.as_deref()), (Some(std::path::Path::new("/shared/user")), Some(std::path::Path::new("/shared/recordings"))));
+    assert_eq!(folders.game, None, "only the two shared folders follow the store");
+    let session = Folders { game: None, user: None, recordings: Some(PathBuf::from("/session/recordings")) };
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
+    let effects = app.step(AppEvent::FoldersShared(Folders { recordings: Some(PathBuf::from("/shared/recordings")), ..Folders::default() })).effects();
+    assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands: {effects:?}");
+    assert_eq!(app.folders().recordings, session.recordings);
+}
+
+#[test]
 fn a_full_path_is_judged_by_the_hosts_own_syntax() {
     let full = |syntax: PathSyntax| FOLDERS.iter().filter(|text| syntax.full(std::path::Path::new(text))).copied().collect::<Vec<_>>();
     assert_eq!(full(PathSyntax::Windows), [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "//server/share"]);
