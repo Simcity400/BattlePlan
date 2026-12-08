@@ -15,6 +15,8 @@ pub fn top_choices(spec: &OptionSpec) -> &'static [u32] {
     if *spec == SHOWN { SHOWN_CHOICES } else { TOP_CHOICES }
 }
 pub const FOLLOW: OptionSpec = OptionSpec { name: "follow", label: "Always Show", kind: OptionKind::Country };
+pub const HIGHLIGHT: OptionSpec = OptionSpec { name: "highlight", label: "Highlight Selected Country", kind: OptionKind::Toggle { default: true } };
+pub const RANK_CHANGES: OptionSpec = OptionSpec { name: "rankChanges", label: "Rank Changes", kind: OptionKind::Toggle { default: true } };
 pub const COUNTRIES: OptionSpec = OptionSpec { name: "countries", label: "Countries", kind: OptionKind::Countries };
 pub const COUNTRY: OptionSpec = OptionSpec { name: "country", label: "Country", kind: OptionKind::Country };
 
@@ -104,6 +106,8 @@ pub fn countries(mut bind: Bind, options: &Options) -> Bind {
         bind.only = Some(chosen.iter().map(|tag| RowKey::new(tag.clone())).collect());
     }
     bind.followed = options.country(FOLLOW.name).map(RowKey::from);
+    bind.emphasis = options.emphasis();
+    bind.cues = options.cues();
     bind.legend = crate::chart::legend_at(options);
     bind.hidden = crate::chart::hidden(options);
     bind

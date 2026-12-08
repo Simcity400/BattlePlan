@@ -24,6 +24,7 @@ pub mod snapshot;
 pub mod speeds;
 pub mod table;
 pub mod update;
+pub mod widget_defaults;
 
 #[cfg(test)]
 mod check;

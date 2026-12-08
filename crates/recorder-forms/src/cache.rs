@@ -1,20 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 
-use recording_format::{CUTOVER_FORMAT, FormDecl, FormKind, RecordingFile};
+use recording_format::{FormDecl, FormKind, RecordingFile};
 
 use crate::decl::{self, Shape};
 use crate::{CHILDREN, COUNTS, SERIES, TABLE, carried, form_name, instances, kind_of, logs, registration};
-
-pub const RAW_FACT_FORMS: &[&str] = &[
-    recording_format::marks::READS,
-    recording_format::marks::TIMINGS,
-    recording_writer::transpose::STRINGS,
-    recording_writer::texts::TEXTS,
-];
-
-pub fn is_raw_fact_form(name: &str) -> bool {
-    RAW_FACT_FORMS.contains(&name)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormGroup {
@@ -108,10 +97,7 @@ impl StaleForms {
         self.groups.is_empty() && self.orphans.is_empty()
     }
 
-    pub fn keep_form(&self, decl: &FormDecl, legacy_v18: bool) -> bool {
-        if legacy_v18 {
-            return is_raw_fact_form(&decl.name);
-        }
+    pub fn keep_form(&self, decl: &FormDecl) -> bool {
         !decl.derived || self.fresh_forms.contains(&decl.name)
     }
 }
@@ -126,7 +112,6 @@ pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) ->
     if file.runs().is_empty() {
         return StaleForms { total_groups, ..StaleForms::default() };
     }
-    let legacy_v18 = file.format() < CUTOVER_FORMAT;
     let present: HashMap<&str, &FormDecl> = file.root().forms.iter().map(|decl| (decl.name.as_str(), decl)).collect();
     let mut known_derived: BTreeSet<&str> = BTreeSet::new();
     let mut stale = StaleForms { total_groups, ..StaleForms::default() };
@@ -136,8 +121,7 @@ pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) ->
             known_derived.insert(name.as_str());
         }
         let forced = force_stale.contains(&group.name);
-        let fresh = !legacy_v18
-            && !forced
+        let fresh = !forced
             && group.mandatory.iter().all(|name| {
                 present.get(name.as_str()).is_some_and(|decl| decl.derived && decl.version == group.version)
             })
@@ -157,8 +141,7 @@ pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) ->
     }
 
     for decl in &file.root().forms {
-        let is_derived = if legacy_v18 { !is_raw_fact_form(&decl.name) } else { decl.derived };
-        if is_derived && !known_derived.contains(decl.name.as_str()) {
+        if decl.derived && !known_derived.contains(decl.name.as_str()) {
             stale.orphans.insert(decl.name.clone());
         }
     }

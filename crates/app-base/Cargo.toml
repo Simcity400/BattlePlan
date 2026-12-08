@@ -63,6 +63,7 @@ viewer-audio = { path = "../viewer-audio" }
 viewer-runtime.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
+widget-core.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true
 winit = "=0.30.13"

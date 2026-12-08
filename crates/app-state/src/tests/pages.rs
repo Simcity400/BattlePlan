@@ -41,6 +41,7 @@ pub fn catalogue() -> Catalogue {
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), Cell { x: 0, y: 0, w: 6, h: 8 }), (view("chart"), Cell { x: 6, y: 0, w: 6, h: 8 })] },
             DefaultPage { id: PageId("land".into()), label: "Army".into(), views: vec![(view("table"), Cell { x: 0, y: 0, w: 12, h: 10 })] },
         ],
+        widgets: Default::default(),
     }
 }
 
@@ -566,7 +567,7 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     let added = placements.iter().find(|placement| placement.title.as_deref() == Some("Division race")).expect("added preset placement is present");
     assert_eq!(added.view, view("bars"));
     assert_eq!(added.options.get("metric"), Some(&OptionValue::Choice("divisions".into())));
-    assert_eq!(added.options.get("top"), Some(&OptionValue::Count(Some(10))), "non-preset options keep the view defaults");
+    assert_eq!(added.options.get("top"), None, "a bound option the preset leaves alone follows Settings › Widgets");
     assert_eq!(catalogue.unavailable(added), None);
     assert!(preset.matches(added));
 
@@ -909,7 +910,7 @@ fn a_flow_measure_counted_as_a_total_offers_whole_campaign_and_ranges_and_a_rate
         when: Some(layout::When { option: "measure".into(), is: layout::Is::Choices(vec!["ic".into()]) }),
     };
     let entry = ViewEntry { totals: Some("flow-period".into()), view: view("flows"), title: "Flows".into(), category: "Economy".into(), min: Size { w: 3, h: 4 }, size: Size { w: 6, h: 8 }, options: vec![measure, period], times: vec![TimeKind::Follow, TimeKind::Pin], map: false };
-    let catalogue = Catalogue { views: vec![entry.clone()], presets: Vec::new(), pages: Vec::new() };
+    let catalogue = Catalogue { views: vec![entry.clone()], presets: Vec::new(), pages: Vec::new(), ..Catalogue::default() };
     let placement = catalogue.placement(&view("flows"), PlacementId(1), None).unwrap();
     let ic = BTreeMap::from([("measure".to_owned(), OptionValue::Choice("ic".into()))]);
     assert_eq!(entry.times_for(&placement.options), [TimeKind::Follow, TimeKind::Pin], "units are a rate: Live and Pin only");

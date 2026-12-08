@@ -9,7 +9,7 @@ pub struct Later<T> {
     fallback: fn() -> T,
 }
 
-impl<T> Later<T> {
+impl<T: Send> Later<T> {
     pub fn new(make: impl FnOnce() -> T + Send + 'static, fallback: fn() -> T) -> Self {
         Self { held: OnceLock::new(), make: Mutex::new(Some(Box::new(make))), fallback }
     }
@@ -17,12 +17,28 @@ impl<T> Later<T> {
     pub fn get(&self) -> &T {
         self.held.get_or_init(|| {
             let make = self.make.lock().unwrap_or_else(PoisonError::into_inner).take();
-            make.map_or_else(self.fallback, |make| make())
+            make.and_then(apart).unwrap_or_else(self.fallback)
         })
     }
 
     pub fn made(&self) -> bool {
         self.held.get().is_some()
+    }
+}
+
+fn apart<T: Send>(make: Make<T>) -> Option<T> {
+    let threads = rayon::current_num_threads();
+    let made = std::thread::scope(|scope| {
+        let maker = std::thread::Builder::new().name("later".into()).spawn_scoped(scope, move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("later {at}")).build().ok()?;
+            Some(pool.install(make))
+        });
+        maker.ok().map(std::thread::ScopedJoinHandle::join)
+    });
+    match made {
+        Some(Ok(made)) => made,
+        Some(Err(panicked)) => std::panic::resume_unwind(panicked),
+        None => None,
     }
 }
 
@@ -37,8 +53,9 @@ impl<T: fmt::Debug> fmt::Debug for Later<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, mpsc};
+    use std::time::Duration;
 
     use super::Later;
 
@@ -53,5 +70,38 @@ mod tests {
         assert!(readers.into_iter().all(|reader| reader.join().unwrap() == 7));
         assert_eq!(made.load(Ordering::SeqCst), 1, "readers at once share one making");
         assert!(later.made());
+    }
+
+    #[test]
+    fn a_making_that_needs_the_pool_finishes_while_every_worker_of_that_pool_waits_for_it() {
+        let started = Arc::new(AtomicBool::new(false));
+        let making = Arc::clone(&started);
+        let later = Arc::new(Later::new(
+            move || {
+                making.store(true, Ordering::SeqCst);
+                let both = Barrier::new(2);
+                rayon::join(|| both.wait(), || both.wait());
+                7
+            },
+            || 0,
+        ));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let (sent, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let after = Arc::clone(&later);
+            let reads = pool.install(|| {
+                rayon::join(
+                    || *later.get(),
+                    || {
+                        while !started.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        *after.get()
+                    },
+                )
+            });
+            let _ = sent.send(reads);
+        });
+        assert_eq!(read.recv_timeout(Duration::from_secs(30)), Ok((7, 7)), "the making finished and both readers of the pool share it");
     }
 }

@@ -41,6 +41,7 @@ pub enum Section {
     Folders,
     Appearance,
     Map(MapPage),
+    Widgets,
     KeyBindings,
     About,
 }
@@ -57,6 +58,7 @@ enum PagedSection {
     Folders,
     Appearance,
     Map(MapPage),
+    Widgets,
     KeyBindings,
     About,
 }
@@ -72,6 +74,7 @@ impl From<SectionWire> for Section {
             SectionWire::Paged(PagedSection::Folders) => Section::Folders,
             SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
             SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
+            SectionWire::Paged(PagedSection::Widgets) => Section::Widgets,
             SectionWire::Paged(PagedSection::KeyBindings) => Section::KeyBindings,
             SectionWire::Paged(PagedSection::About) => Section::About,
             SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
@@ -127,6 +130,8 @@ pub enum AppEvent {
     Go(Location),
     Load(PathBuf),
     Open(PathBuf),
+    #[serde(skip)]
+    Launch(Box<Launch>),
     Show(Role),
     Campaign(Role, CampaignEvent),
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
@@ -217,7 +222,7 @@ impl AppEvent {
     pub fn area(&self) -> &'static str {
         match self {
             AppEvent::Go(_) => "navigation",
-            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
+            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
@@ -321,8 +326,9 @@ type Shown = Option<(RecordingId, String, u64)>;
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
         let mut notices = Vec::new();
-        let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
         let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let catalogue = crate::layout::Catalogue { widgets: settings.widgets.clone(), ..start.catalogue };
+        let pages = Pages::new(catalogue, restore(start.pages, &mut notices));
         let (folders, mut dropped) = settings.folders.kept(start.paths);
         settings.folders = folders;
         let (session, refused) = start.session.kept(start.paths);
@@ -762,6 +768,7 @@ impl App {
         let tick = matches!(event, AppEvent::Tick(_));
         self.changes.beside_clock = !tick;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
+        self.pages.follow_widgets(&self.settings.value().widgets);
         self.sync_keys(false);
         let changed = if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
@@ -951,6 +958,22 @@ impl App {
                 match (loaded, shown) {
                     (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => Outcome::Refused(refusal),
                     (Outcome::Ignored(ignored), Outcome::Ignored(_)) => Outcome::Ignored(ignored),
+                    (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
+                }
+            }
+            AppEvent::Launch(launch) => {
+                let (role, loaded) = self.campaigns.load(launch.recording.clone());
+                let shown = self.campaigns.show(role);
+                self.launch = Some((role, *launch));
+                match (loaded, shown) {
+                    (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => {
+                        self.launch = None;
+                        Outcome::Refused(refusal)
+                    }
+                    (Outcome::Ignored(_), _) => {
+                        self.launched(role);
+                        Outcome::none()
+                    }
                     (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
                 }
             }

@@ -169,18 +169,64 @@ fn chosen_countries_filter_the_rows_at_read_time_and_keep_each_requested_tag() {
 }
 
 #[test]
-fn an_always_shown_country_beyond_the_top_is_laid_out() {
-    let mut bind = Bind::race("battalions");
-    bind.top = Some(2);
-    bind.followed = Some(RowKey::from("SOV"));
-    let model = project(&bind, &army(), 0).unwrap();
+fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_has() {
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("part:armor", "Armor"), Column::new("sent", "Sent")]);
+    for n in 0..40i64 {
+        let key = format!("C{n:02}");
+        t.push(RowKey::from(key.as_str()), vec![name(&key), Cell::Paint(Paint::Series(0)), Cell::Empty, known(1000 - n * 10), known(600 - n * 6), known(400 - n * 4), known(n)]).unwrap();
+    }
     let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
     let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
-    let layout = <crate::Bars as widget_core::Family>::layout(&model, None, &crate::BarsState::default(), scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0), &cx);
-    let shown: Vec<&str> = layout.visible.iter().map(|p| p.key.as_str()).collect();
-    assert_eq!(shown, ["GER", "FRA", "SOV"], "the followed row the binding kept must be drawn");
+    let forms = [("Race", Bind { ranks: true, ..Bind::race("battalions") }), ("Mix", Bind::shares("battalions", Parts::Prefix(Arc::from("part:")))), ("Butterfly", Bind::paired("battalions", "sent"))];
+    for (form, bind) in forms {
+        let bind = Bind { top: Some(10), followed: Some(RowKey::from("C38")), ..bind };
+        let model = project(&bind, &t, 0).unwrap();
+        assert_eq!(keys(&model).len(), 11, "{form}: the top ten and the followed country");
+        if form == "Race" {
+            let rank = model.rows.cell(10, model.rows.column(col::RANK).unwrap()).int();
+            assert_eq!(rank, Some(39), "the followed row keeps its true rank");
+        }
+        for height in (140..=420).step_by(5) {
+            let body = scene_marks::Rect::new(0.0, 0.0, 480.0, height as f32);
+            let at_top = <crate::Bars as widget_core::Family>::layout(&model, None, &crate::BarsState::default(), body, &cx);
+            for scrolled in [0, 2] {
+                let mut state = crate::BarsState::default();
+                state.list.scroll = widget_core::list::Scroll::new(at_top.tops[scrolled].0);
+                let layout = <crate::Bars as widget_core::Family>::layout(&model, None, &state, body, &cx);
+                let shown: Vec<&str> = layout.visible.iter().map(|p| p.key.as_str()).collect();
+                assert_eq!(shown.last(), Some(&"C38"), "{form} at {height} px, {scrolled} rows scrolled: the Always Show country is drawn last, below the rows in sight: {shown:?}");
+                let spain = layout.placed(&RowKey::from("C38")).unwrap();
+                let bottom = layout.visible.iter().map(|p| p.top + p.height).fold(0.0, f32::max);
+                assert!(spain.top >= layout.scroll && spain.top + spain.height <= layout.scroll + layout.window + 0.01, "{form} at {height} px, {scrolled} rows scrolled: the followed row is wholly in the window");
+                assert_eq!(spain.top + spain.height, bottom, "{form} at {height} px, {scrolled} rows scrolled: nothing is drawn over or under it");
+            }
+            let covered = model.rows.rows()[at_top.model_row(at_top.visible.len() - 1)].key.clone();
+            let mut state = crate::BarsState::default();
+            state.list.keyboard = true;
+            state.list.focus = Some(crate::BarTarget::Row(covered.clone()));
+            let focused = <crate::Bars as widget_core::Family>::layout(&model, None, &state, body, &cx);
+            assert!(focused.placed(&covered).is_some(), "{form} at {height} px: the row the kept country covers shows while it has keyboard focus");
+        }
+    }
+    let race = Bind { ranks: true, top: Some(10), followed: Some(RowKey::from("C38")), ..Bind::race("battalions") };
+    let body = scene_marks::Rect::new(0.0, 0.0, 480.0, 420.0);
+    let laid = |bind: &Bind| <crate::Bars as widget_core::Family>::layout(&project(bind, &t, 0).unwrap(), None, &crate::BarsState::default(), body, &cx);
+    let banded = |layout: &crate::layout::BarsLayout| layout.visible.iter().filter(|p| p.selected.is_some()).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let shown = |layout: &crate::layout::BarsLayout| layout.visible.iter().map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let lit = laid(&race);
+    assert_eq!(banded(&lit), ["C38"], "the highlight bands the followed row");
+    let plain_bind = Bind { emphasis: false, ..race.clone() };
+    let quiet = laid(&plain_bind);
+    assert!(banded(&quiet).is_empty(), "with the highlight off no row is banded");
+    assert_eq!(shown(&quiet), shown(&lit), "the followed row stays kept in sight");
+    let (model, plain) = (project(&race, &t, 0).unwrap(), project(&plain_bind, &t, 0).unwrap());
+    assert!(model.spec.0.emphasis && !plain.spec.0.emphasis);
+    let rank = |model: &crate::model::BarsModel| model.rows.position(&RowKey::from("C38")).and_then(|row| model.rows.cell(row, model.rows.column(col::RANK).unwrap()).int());
+    assert_eq!((rank(&plain), rank(&model)), (Some(39), Some(39)), "and keeps its true rank");
+    assert_eq!(value_at(&plain, "C38", col::VALUE), value_at(&model, "C38", col::VALUE), "and its value");
+    assert!(!project(&Bind { cues: false, ..race }, &t, 0).unwrap().spec.0.cues, "Rank Changes off reaches the race's model");
 }
 
 #[test]

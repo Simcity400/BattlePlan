@@ -21,6 +21,7 @@ mod audit;
 mod details;
 mod compare;
 mod speeds;
+mod widgets;
 mod keys;
 
 #[test]

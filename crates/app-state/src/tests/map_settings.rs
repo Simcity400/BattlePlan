@@ -118,9 +118,8 @@ fn settings_version_3_with_a_counter_filter_reads_without_it_and_saves_at_the_cu
     let mut value = Settings::default();
     value.map.choices.switches.insert(Switch::Rivers, false);
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
-    let current = format!("\"version\":{}", Settings::VERSION);
-    assert!(text.starts_with(&format!("{{{current},")), "{text}");
-    let older = text.replacen(&current, "\"version\":3", 1).replacen("\"switches\":", "\"counters\":{\"Countries\":[\"GER\",\"ITA\"]},\"switches\":", 1);
+    assert!(text.starts_with(&format!("{{\"version\":{},", Settings::VERSION)), "{text}");
+    let older = text.replacen(&format!("\"version\":{}", Settings::VERSION), "\"version\":3", 1).replacen("\"switches\":", "\"counters\":{\"Countries\":[\"GER\",\"ITA\"]},\"switches\":", 1);
     assert!(older.contains("counters"), "{older}");
     let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
     assert_eq!(read, value, "the counter filter is dropped, the other choices kept");

@@ -467,15 +467,14 @@ impl<F: Family> Panel<F> {
             (Some(model), true) => F::foot(model, &self.state, &body_cx),
             _ => frame::Foot::default(),
         };
-        let exported = |detail: &str| presented.exported.is_none_or(|_| cx.offers(detail));
-        let path = presented.back.as_ref().filter(|_| shows && exported(frame::FOOT_PATH));
+        let path = presented.back.as_ref().filter(|_| shows && cx.offers(frame::FOOT_PATH));
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         let content = frame::FootContent {
             title: &presented.title,
             path,
             share: share.as_deref(),
             scope: self.foot.scope.as_ref(),
-            total: self.foot.total.as_ref().filter(|_| exported(frame::FOOT_TOTAL)),
+            total: self.foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
         };
         let foot_h = frame::foot_height(&content, cx).min(body.height());
         let full = body;
@@ -513,11 +512,15 @@ impl<F: Family> Panel<F> {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
         };
-        self.placed = frame::FootPlaced::default();
         if foot_h > 0.0 && !empty {
-            let mut placed = frame::FootPlaced::default();
-            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| placed = frame::foot(out, &content, full, hover, cx).1);
-            self.placed = placed;
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover));
+            let mut drawn = None;
+            self.out.group(Key::of("crumbs"), stamp, |out| drawn = Some(frame::foot(out, &content, full, hover, cx).1));
+            if let Some(placed) = drawn {
+                self.placed = placed;
+            }
+        } else {
+            self.placed = frame::FootPlaced::default();
         }
         drop(presented);
         self.out.begin_body(states::opacity(state_body, held, &body_cx));

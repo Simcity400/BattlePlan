@@ -111,6 +111,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     if let Some(follow) = followed {
         b.follow(follow);
     }
+    b.emphasis(options.emphasis());
 
     let mut rows: Vec<usize> = (0..t.len())
         .filter(|&row| {

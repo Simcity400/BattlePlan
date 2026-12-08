@@ -230,6 +230,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.value = bar.notices.map(|(worst, count)| format!("{count} · {}", severity_name(worst)));
         }),
         Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
+        Ctl::Agent => Named::button(AGENT_CHIP).with(|n| n.value = bar.agent.as_ref().map(|agent| format!("{agent} is controlling BattlePlan"))),
         Ctl::Aircraft => match &bar.aircraft {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
             None => Named::button(String::new()),
@@ -344,6 +345,8 @@ pub struct Wiring<'w, 's> {
     pub search: &'w mut String,
     pub acts: &'w mut Vec<Act>,
 }
+
+pub const AGENT_CHIP: &str = "Agent · Stop";
 
 fn app(acts: &mut Vec<Act>, event: AppEvent) {
     acts.push(Act::app(event));
@@ -484,6 +487,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
+            Ctl::Agent => model.bar.agent.as_ref().map(|agent| format!("{agent} is controlling this window. Stop ends its control until BattlePlan restarts.")),
             Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
                 None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
@@ -716,6 +720,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
         Ctl::Exporting if clicked => app(acts, AppEvent::Export(app_state::export::ExportEvent::Show)),
+        Ctl::Agent if clicked => acts.push(Act::AgentStop),
         Ctl::Notices => {
             if clicked {
                 kit_ui::popover_toggle(&ctx, notices_id(), Some(response.id));

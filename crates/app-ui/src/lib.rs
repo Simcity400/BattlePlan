@@ -19,6 +19,7 @@ pub mod recording_diagnostics;
 pub mod settings_map;
 pub mod settings_keys;
 pub mod settings_page;
+pub mod settings_widgets;
 pub mod spotlight;
 pub mod table_menu;
 pub mod theme_editor;

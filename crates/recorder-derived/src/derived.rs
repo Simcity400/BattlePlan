@@ -22,7 +22,7 @@ mod naval_trees;
 mod power_balance;
 mod temperature;
 
-pub const USAGE: &str = "battleplan-recorder-cli derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
+pub const USAGE: &str = "battleplan-cli dev derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]";
 
 const LISTED: usize = 40;
 

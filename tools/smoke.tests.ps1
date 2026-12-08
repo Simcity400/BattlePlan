@@ -18,7 +18,7 @@ if ($errors.Count) { throw $errors[0] }
 foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
-        'Get-PinnedGameBuild',
+        'Get-PinnedGameBuild', 'Get-RecordingFormat', 'Assert-PublishedRecording', 'Assert-RecordingInspection',
         'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler', 'Get-PinnedShaderCompilerProduct', 'Test-PinnedShaderCompiler',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
@@ -37,6 +37,16 @@ foreach ($source in @($buildLiteral, $buildAlias)) {
     if ($build.Groups[1].Value -ne '1.0.0' -or $build.Groups[2].Value -ne '2_000' -or $build.Groups[3].Value -ne '0x12') {
         throw 'The smoke driver did not resolve the pinned game build declaration.'
     }
+}
+
+$recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Driver)) 'crates\recording-format\src\header.rs')))
+if ($recordingFormat -lt 19) { throw 'The smoke driver did not read the published recording format.' }
+$inspected = "replay=x format=1 bytes=2`r`nheader game=1`r`ncontent_verified=true sessions=1 branches=1 runs=3`r`nsession=1"
+Assert-RecordingInspection $inspected
+foreach ($refused in @('content_verified=true sessions=1 branches=1 blocks=3', 'content_verified=true sessions=1 branches=1 runs=0', 'content_verified=false sessions=1 branches=1 runs=3')) {
+    $accepted = $true
+    try { Assert-RecordingInspection $refused } catch { $accepted = $false }
+    if ($accepted) { throw "The smoke driver accepted the inspection '$refused'." }
 }
 
 try { $ScratchRoot = Resolve-LaunchUserDirectory $ScratchRoot }
@@ -150,6 +160,22 @@ function Assert-SmokeRestore([byte[]]$before, [string]$mode = 'normal') {
 }
 
 try {
+    $published = Join-Path $root 'published.battleplan'
+    [IO.File]::WriteAllBytes($published, [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]$recordingFormat) + @(0, 0, 0, 0)))
+    Assert-PublishedRecording $published $recordingFormat
+    $olderHeaders = [ordered]@{
+        'H4RP container' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4RP') + [BitConverter]::GetBytes([uint16]$recordingFormat) + @(0, 0, 0, 0, 0, 0))
+        'older H4COLUMN format' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]($recordingFormat - 1)))
+        'truncated header' = [byte[]][Text.Encoding]::ASCII.GetBytes('H4COLUMN')
+    }
+    foreach ($name in $olderHeaders.Keys) {
+        [IO.File]::WriteAllBytes($published, $olderHeaders[$name])
+        $accepted = $true
+        try { Assert-PublishedRecording $published $recordingFormat } catch { $accepted = $false }
+        if ($accepted) { throw "The smoke driver accepted a $name as the published recording." }
+    }
+    $script:Passed++; Write-Host 'PASS published recording header, format source and inspection identity'
+
     Assert-Launch 'missing selection is created with exact bytes'
     $bad = [ordered]@{
         'empty selection' = [byte[]]@()
@@ -465,7 +491,7 @@ throw "Unexpected action received by driver: $Action"
     if (-not $badPatchErr -or $badPatchErr -notlike '*calibrated pause-menu reference image*' -or (Test-Path -LiteralPath $badPatchLock)) {
         throw "Invalid UI patch stranded shared game lock or failed unexpectedly: err=$badPatchErr lockExists=$(Test-Path -LiteralPath $badPatchLock)"
     }
-    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'battleplan-recorder-cli' -or $fixtureState.QueriedProcesses -contains 'the') {
+    if ($fixtureState.QueriedProcesses -notcontains 'hoi4' -or $fixtureState.QueriedProcesses -notcontains 'battleplan-cli' -or $fixtureState.QueriedProcesses -contains 'the') {
         throw "Smoke preflight queried wrong process names: $($fixtureState.QueriedProcesses -join ',')"
     }
 
