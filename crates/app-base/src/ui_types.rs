@@ -14,6 +14,12 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatingRecording {
+    pub quantity: String,
+    pub hover: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Folder {
     Game,

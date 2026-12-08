@@ -8,7 +8,7 @@ use app_state::session::Branch;
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot};
+use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot, UpdatingRecording};
 
 pub type Pixels = [u32; 2];
 
@@ -130,6 +130,7 @@ pub struct Shown<'a> {
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,
+    pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
