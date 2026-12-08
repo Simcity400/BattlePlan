@@ -176,13 +176,13 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
     let line = cx.ty(TypeRole::Body).line_height;
-    let btn_pad = cx.space(SpaceRole::Lg);
-    let btn_gap = cx.space(SpaceRole::Sm);
+    let kit = &cx.styles.chrome;
+    let (btn_pad, btn_gap, btn_h) = (kit.button_small_pad_x, kit.button_gap, kit.button_small_height);
     let buttons: Vec<(ShapedText, f32)> = text
         .actions
         .iter()
         .map(|a| {
-            let t = cx.shape(&a.label(), TypeRole::Ui, None);
+            let t = cx.shape(&a.label(), kit.button_font, None);
             let w = (btn_pad + t.width + btn_pad).ceil();
             (t, w)
         })
@@ -191,7 +191,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
 
     let disc = if failed { f.state_icon_disc + gap_line + gap_line } else { 0.0 };
     let lines = (titles.len() + details.len()) as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
-    let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + f.state_button_height };
+    let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
     let total = disc + lines + actions;
     let mut y = (rect.centre().y - f32::midpoint(total, 0.0)).round().max(rect.y0);
     let cxm = rect.centre().x;
@@ -225,16 +225,18 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     }
     spoken.extend(text.detail.clone());
     let role = if text.alert { Role::Alert } else { Role::Status };
-    out.node(Node::new(Key::of(("state", "status")), role, rect).name(spoken.join(" ")));
+    if !spoken.is_empty() {
+        out.node(Node::new(Key::of(("state", "status")), role, rect).name(spoken.join(" ")));
+    }
 
     if !buttons.is_empty() {
         y += cx.space(SpaceRole::Md);
         let mut x = (cxm - f32::midpoint(row_w, 0.0)).round();
         for (action, (t, w)) in text.actions.iter().zip(&buttons) {
-            let r = Rect::from_size(x, y, *w, f.state_button_height);
+            let r = Rect::from_size(x, y, *w, btn_h);
             let key = Key::of(("state", "button", action.label()));
             let (fill, ink) = if action.primary() { (f.state_primary_button_band, f.state_primary_button_ink) } else { (f.state_button_band, f.state_button_ink) };
-            out.b.rect(key, r, &RectStyle::fill(cx.ink(fill)).radius(cx.radius(RadiusRole::Chip)));
+            out.b.rect(key, r, &RectStyle::fill(cx.ink(fill)).radius(cx.radius(kit.chip_radius)));
             out.b.text(key.child("label"), Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), t)), t, cx.ink(ink));
             let hit = r.centred(r.width().max(f.hit_target), r.height().max(f.hit_target));
             let hit_key = out.hit_action(action.clone(), hit);
