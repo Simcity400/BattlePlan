@@ -161,8 +161,6 @@ pub struct View {
     pub sample: Option<Sample>,
     pub scrubbing: bool,
     pub apart: bool,
-    /// Seconds the canvas takes to give way to the map's first whole picture; zero shows it at once
-    /// (reduced motion, exports and hidden passes).
     pub reveal: f32,
 }
 
