@@ -18,6 +18,7 @@ pub const LONGEST_WAIT: f64 = 1.0;
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
 pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
+const POPOUT_SHOT_HEADLESS: &str = "A pop-out shot is taken in a headless run, where the pop-out draws offscreen";
 pub const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
 pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
@@ -155,6 +156,7 @@ impl Driver {
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
                 Action::Draw(_) => return Err(DRAWS_ALWAYS.into()),
+                Action::PopoutShot(_) => return Err(POPOUT_SHOT_HEADLESS.into()),
                 Action::Measure(_) => return Err(MEASURES_HEADLESS.into()),
                 Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
