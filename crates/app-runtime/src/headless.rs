@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::script::{self, Action};
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
+pub const NO_POPOUT_TO_SHOOT: &str = "No pop-out window is open to shoot";
+
 pub struct Offscreen {
     pub texture: wgpu::Texture,
 }
@@ -295,6 +297,10 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
             }
             Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
+            Action::PopoutShot(path) => {
+                let shot = popout.borrow().as_ref().map(|(_, held)| held.shot(shell.gpu())).ok_or_else(|| NO_POPOUT_TO_SHOOT.to_owned())??;
+                write_shot(&shell, &shot, &path)?;
+            }
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
             Action::Measure(step) => {
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {

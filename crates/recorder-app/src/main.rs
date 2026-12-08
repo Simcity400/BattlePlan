@@ -151,10 +151,11 @@ impl App {
         };
         let snapshot = self.host.recorder().snapshot();
         let update = self.host.updates().map(|updates| updates.map(|updates| updates.state()));
-        let model = match self.kept.take() {
+        let mut model = match self.kept.take() {
             Some(model) => model,
             None => Model::new(model::panel_name(instance), snapshot, prompted, update),
         };
+        model.updating = self.host.updating();
         self.host.library().register_panel(&model.panel);
         let first = model.first();
         self.panel = Some(Shown { window, model, drawn_revision: 0 });
@@ -386,6 +387,12 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.redraw();
             }
+            AppEvent::Updating(updating) => {
+                if let Some(model) = self.model() {
+                    model.updating = updating;
+                }
+                self.redraw();
+            }
             AppEvent::Reply(owner, reply) => {
                 let saved = matches!(*reply, model::Reply::Saved { .. });
                 let picked = matches!(&*reply, model::Reply::Saved { save, .. } if save.picks());
@@ -415,7 +422,10 @@ impl ApplicationHandler<AppEvent> for App {
                     shown.window.access(event.window_event);
                 }
             }
-            AppEvent::Exit => event_loop.exit(),
+            AppEvent::Exit => {
+                self.host.cancel_updates();
+                event_loop.exit();
+            }
         }
     }
 

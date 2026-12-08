@@ -216,6 +216,61 @@ impl CasualtyPairs {
         }
         self.ids = next;
     }
+
+    fn emit_owner_if_missing(&mut self, id: Identity, holders: &Holders, hour: i32) {
+        let Some(rec) = self.book.get(id) else { return };
+        let row_id = RowId::Owner(rec.slot, rec.ordinal);
+        if self.ids.contains(&row_id) {
+            return;
+        }
+        let (Some(key), Some(id_cells)) = (self.book.row_key(id, holders), self.book.cells(id, holders, &self.identities, hour)) else {
+            return;
+        };
+        let entity = rec.entity_id();
+        let last_hour = if rec.live { Cell::Empty } else { count(Some(i64::from(rec.last_hour)), None, None) };
+        let mut cells = Vec::with_capacity(9);
+        cells.push(count(i64::try_from(entity).ok(), None, None));
+        cells.push(Cell::Empty);
+        cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+        cells.extend(id_cells);
+        cells.push(last_hour);
+        cells.push(count(Some(i64::from(rec.slot)), None, None));
+        self.shown.set(row_id, key, cells);
+        self.ids.insert(row_id);
+    }
+
+    fn update_pair(&mut self, a: Identity, b: Identity, holders: &Holders, hour: i32) {
+        if a == b {
+            return;
+        }
+        let (Some(a_rec), Some(b_rec)) = (self.book.get(a).cloned(), self.book.get(b).cloned()) else {
+            return;
+        };
+        let Some((ab, ba)) = self.lives.pair_sums(a, b) else {
+            return;
+        };
+        self.emit_owner_if_missing(a, holders, hour);
+        self.emit_owner_if_missing(b, holders, hour);
+        for (from_rec, to_rec, sum) in [(&a_rec, &b_rec, ab), (&b_rec, &a_rec, ba)] {
+            let row_id = RowId::Pair(from_rec.slot, from_rec.ordinal, to_rec.slot, to_rec.ordinal);
+            self.ids.insert(row_id);
+            let from_entity = from_rec.entity_id();
+            let to_entity = to_rec.entity_id();
+            let key = RowKey::new(format!("{}>{}", end_tag(from_rec.slot, from_rec.ordinal), end_tag(to_rec.slot, to_rec.ordinal)));
+            let cells = vec![
+                count(i64::try_from(from_entity).ok(), None, None),
+                count(i64::try_from(to_entity).ok(), None, None),
+                casualties(sum.dealt, sum.incomplete, COUNTER_NOT_RECORDED),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+            ];
+            self.shown.set(row_id, key, cells);
+        }
+    }
 }
 
 impl Fold for CasualtyPairs {
@@ -237,20 +292,26 @@ impl Fold for CasualtyPairs {
             self.refuse(why);
             return;
         }
-        let mut changed = !book_dirty.is_empty();
-        changed |= !self.lives.update(&lives, lives.whole || lives.moved || recovering).is_empty();
+        let lives_reload = lives.whole || lives.moved || recovering;
+        let (dirty_pairs, lower_changed) = self.lives.update_pairs(&lives, lives_reload);
         let reload = totals.whole || totals.moved || recovering;
         let touched = self.totals.update(&totals, reload);
         let checked: Vec<Identity> = if reload { self.totals.identities().collect() } else { touched.iter().copied().collect() };
-        changed |= !touched.is_empty() | !self.lives.flag(&self.totals, checked).is_empty();
-        changed |= held.whole() || held.renamed() || holding.version() != self.seen;
+        let flagged = self.lives.flag(&self.totals, checked);
+        let holders_moved = held.whole() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
         if recovering {
             self.shown.refuse(None);
             self.refused = None;
         }
-        if changed || recovering {
+        let full = recovering || !book_dirty.is_empty() || holders_moved || lower_changed || !flagged.is_empty() || lives_reload;
+        if full {
             self.rebuild(held, at.hour);
+            self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
+        } else if !dirty_pairs.is_empty() {
+            for (a, b) in dirty_pairs {
+                self.update_pair(a, b, held, at.hour);
+            }
             self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
         }
     }
