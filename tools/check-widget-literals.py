@@ -66,6 +66,7 @@ CHROME = (
     "crates/app-ui/src/icons.rs",
     "crates/app-ui/src/map_controls.rs",
     "crates/app-ui/src/menu/build.rs",
+    "crates/app-ui/src/menu/controls.rs",
     "crates/app-ui/src/menu/host.rs",
     "crates/app-ui/src/menu/layout.rs",
     "crates/app-ui/src/menu/mod.rs",

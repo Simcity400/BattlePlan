@@ -137,7 +137,7 @@ impl Menu<'_> {
                     && let Some(at) = response.interact_pointer_pos()
                 {
                     let rect = response.rect;
-                    let fraction = f64::from(((at.x - rect.left() - metrics.thumb / 2.0) / (rect.width() - metrics.thumb).max(1.0)).clamp(0.0, 1.0));
+                    let fraction = f64::from(((at.x - rect.left() - f32::midpoint(metrics.thumb, 0.0)) / (rect.width() - metrics.thumb).max(1.0)).clamp(0.0, 1.0));
                     *value = snap(low + fraction * span);
                     response.request_focus();
                 }
@@ -352,7 +352,7 @@ impl Menu<'_> {
             m.label(label, TypeRole::Body, c.row_ink, !availability.open());
             if warn.is_some() {
                 let dot = c.calendar_dot_size;
-                m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: dot / 2.0, corners: scene_marks::Corners::ROUND });
+                m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
             }
         });
         access::option(&response, label, chosen, availability);
@@ -668,7 +668,7 @@ impl Menu<'_> {
                     let size = c.catalogue_clear_size;
                     let (clear, ()) = m.hit(id.with("clear"), Look::Bare, Sense::click(), centred(fixed(size, size)), |m, response| {
                         let ink = if response.hovered() || focus::ring(response) { c.overlay_ink } else { c.overlay_quiet_ink };
-                        let at = m.add(Style { size: sq(size, size), ..centred(row(0.0)) }, Kind::Shape { fill: Some(c.row_selected_band), line: None, radius: size / 2.0, corners: scene_marks::Corners::ROUND });
+                        let at = m.add(Style { size: sq(size, size), ..centred(row(0.0)) }, Kind::Shape { fill: Some(c.row_selected_band), line: None, radius: f32::midpoint(size, 0.0), corners: scene_marks::Corners::ROUND });
                         m.inside(at, |m| m.icon(Icon::Close, c.catalogue_clear_glyph_size, ink, false));
                     });
                     access::button(&clear, CLEAR_SEARCH, Availability::Open);
