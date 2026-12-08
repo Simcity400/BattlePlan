@@ -6,9 +6,9 @@ use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Moving, Out, Ranked, Slide};
 use widget_core::paint::hatch;
 
-use crate::layout::{self, BreakdownLayout, BreakdownState, Mark};
-use crate::level::Piece;
-use crate::model::BreakdownModel;
+use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark};
+use crate::breakdown::level::Piece;
+use crate::breakdown::model::BreakdownModel;
 
 pub fn list_key() -> Key {
     Key::of(("breakdown", "list"))

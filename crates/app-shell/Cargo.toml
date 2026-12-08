@@ -14,6 +14,10 @@ name = "battleplan"
 path = "src/main.rs"
 
 [dependencies]
+widget-models.workspace = true
+widget-timeline.workspace = true
+widget-flow.workspace = true
+widget-card.workspace = true
 taffy.workspace = true
 widget-time-chart.workspace = true
 notify.workspace = true
@@ -104,12 +108,9 @@ libc.workspace = true
 x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
-app-harness.workspace = true
-widget-card.workspace = true
-widget-meter.workspace = true
 widget-breakdown.workspace = true
-widget-flow.workspace = true
-widget-timeline.workspace = true
+widget-meter.workspace = true
+app-harness.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true

@@ -16,19 +16,19 @@ platform.workspace = true
 scene-marks.workspace = true
 unheld.workspace = true
 views.workspace = true
+widget-core.workspace = true
+widget-models.workspace = true
+
+[dev-dependencies]
 widget-bars.workspace = true
 widget-breakdown.workspace = true
 widget-card.workspace = true
-widget-core.workspace = true
 widget-flow.workspace = true
 widget-heat.workspace = true
 widget-meter.workspace = true
-widget-models.workspace = true
 widget-table.workspace = true
 widget-time-chart.workspace = true
 widget-timeline.workspace = true
-
-[dev-dependencies]
 catalogue.workspace = true
 content-reader-layers.workspace = true
 dataset = { workspace = true, features = ["test-support"] }

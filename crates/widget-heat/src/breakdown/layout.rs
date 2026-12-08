@@ -7,10 +7,10 @@ use widget_core::ctx::{Ctx, baseline, mix, readable_on};
 use widget_core::model::RowKey;
 use widget_core::{Art, ListState, Previous, Rows, Shown as Seen, Value};
 
-use crate::facts;
-use crate::family::Breakdown;
-use crate::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
-use crate::model::{BreakdownModel, Detail, Form, col};
+use crate::breakdown::facts;
+use crate::breakdown::family::Breakdown;
+use crate::breakdown::level::{self, Colour, Level, Memory, Piece, Room, Rules, Shade, Shown, Step, Tree};
+use crate::breakdown::model::{BreakdownModel, Detail, Form, col};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
@@ -346,9 +346,9 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let c = Cx { model, state, cx, size, level };
     let drilled = drilled(&c);
     let mut l = match model.spec.0.form {
-        Form::Parts => crate::parts::layout(&c, body),
-        Form::Ring => crate::ring::layout(&c, body),
-        Form::Mosaic => crate::mosaic::layout(&c, body),
+        Form::Parts => crate::breakdown::parts::layout(&c, body),
+        Form::Ring => crate::breakdown::ring::layout(&c, body),
+        Form::Mosaic => crate::breakdown::mosaic::layout(&c, body),
     };
     l.drilled = drilled;
     l.fresh = fresh;
@@ -416,7 +416,7 @@ fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
     level
         .parts
         .iter()
-        .filter(|s| !hidden.is_empty() && crate::mosaic::hidden(model, s))
+        .filter(|s| !hidden.is_empty() && crate::breakdown::mosaic::hidden(model, s))
         .try_fold(whole, |left, s| left.difference(&s.value))
         .unwrap_or_else(|_| Value::NotRecorded(widget_core::Reason::new(facts::UNSUMMED).expect("a fixed reason")))
 }

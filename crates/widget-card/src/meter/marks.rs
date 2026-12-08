@@ -4,9 +4,9 @@ use widget_core::out::{Exit, Leave, Out, Slide, UNSCALED};
 use widget_core::paint::{band, focus_ring};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{Ids, MeterLayout, MeterState, MeterTarget};
-use crate::model::{Height, MeterModel};
-use crate::row::draw;
+use crate::meter::layout::{Ids, MeterLayout, MeterState, MeterTarget};
+use crate::meter::model::{Height, MeterModel};
+use crate::meter::row::draw;
 
 pub const OPEN: &str = "Open";
 pub const FOLDED: &str = "Folded";
