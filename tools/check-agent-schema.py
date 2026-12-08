@@ -1,4 +1,4 @@
-"""Keep the agent interface's JSON contract additive (ADR 1422) (Python 3.11+).
+"""Keep the agent interface's JSON contract additive (ADR 1433) (Python 3.11+).
 
 usage: python tools/check-agent-schema.py [--against REF]
 

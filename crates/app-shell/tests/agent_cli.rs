@@ -143,9 +143,8 @@ fn a_crashed_session_is_listed_gone_and_cleaned_by_stop() {
     #[cfg(not(windows))]
     let ended = Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap();
     assert!(ended.status.success());
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let listed = ok(&root, &["session", "list", "crash-1"]);
-    assert_eq!(listed["sessions"][0]["state"], "gone");
+    let gone = (0..200).any(|_| ok(&root, &["session", "list", "crash-1"])["sessions"][0]["state"] == "gone");
+    assert!(gone, "a killed session host is listed gone");
     let cleaned = ok(&root, &["session", "stop", "crash-1"]);
     assert_eq!(cleaned["cleaned"], json!(["crash-1"]));
     assert!(!PathBuf::from(started["folder"].as_str().unwrap()).exists());
