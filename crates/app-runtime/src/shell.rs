@@ -2853,6 +2853,10 @@ impl Shell {
         std::mem::take(&mut self.popout_asks)
     }
 
+    pub fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
+        self.window_asks.push(ask);
+    }
+
     pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.window_asks)
     }

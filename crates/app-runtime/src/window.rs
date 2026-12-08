@@ -183,6 +183,7 @@ impl Driver {
                 }
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
                 Action::Settle | Action::Visible(_) => {}
+                Action::FullScreen(on) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
                 Action::Scheme(scheme) => app.push(crate::script::scheme(shell, scheme)),
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
                 Action::PopOutLost => return Err(POPOUT_HEADLESS.into()),
