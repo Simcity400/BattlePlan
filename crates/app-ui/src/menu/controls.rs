@@ -382,7 +382,7 @@ impl Menu<'_> {
         };
         let availability = if item.disabled { Availability::Held(held.unwrap_or("")) } else { Availability::Open };
         let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
-        let state = RowState { selected: item.checked, danger: item.danger, check: item.checked, availability };
+        let state = RowState { selected: item.checked, danger: item.danger, check: item.checkable || item.checked, availability };
         let (response, ()) = self.menu_row(id, &state, style, |m, _| {
             let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
             match item.icon {
