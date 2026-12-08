@@ -256,6 +256,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
             Action::Draw(on) => drawing.set(on),
+            Action::FullScreen(on) => shell.set_full_screen(on.then_some(crate::shell::FullScreen::Main)),
             Action::Until { label, frames } => {
                 let mut left = frames;
                 while shell.find(&label).is_none() {
