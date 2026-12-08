@@ -377,7 +377,7 @@ impl Renderer {
                 (Some(blend), mask)
                     if blend.color == SOURCE_OVER && mask.contains(wgpu::ColorWrites::COLOR) =>
                 {
-                    self.stream.accumulate_alpha()
+                    self.stream.apply_alpha(stream::Alpha::Accumulate)
                 }
                 (blend, mask) => {
                     return Err(format!(
