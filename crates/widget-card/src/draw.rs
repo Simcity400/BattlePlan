@@ -229,7 +229,7 @@ impl Pen<'_, '_> {
 pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
-    pen.art(rect, a, cx.styles.card.flag_radius, "Flag", Field::Flag, &mut names);
+    pen.art(rect, a, widget_core::art::flag_radius(cx), "Flag", Field::Flag, &mut names);
     pen.marks
 }
 
@@ -284,7 +284,7 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (p
                 let r = Formatted { drawn: format!("{rank}{}", crate::facts::SUB_JOIN), ..w.clone() };
                 sx = pen.words((sx, x + width - sx, cy), &r, (st.sub_font, cx.ink(st.sub_tertiary_ink)), Field::Sub, false).1;
                 if let Some(a) = p.sub_art {
-                    pen.art(Rect::from_size(sx, (cy - f32::midpoint(st.profile_flag_h, 0.0)).round(), st.profile_flag_w, st.profile_flag_h), a, st.flag_radius, "Owner flag", Field::SubArt, &mut names);
+                    pen.art(Rect::from_size(sx, (cy - f32::midpoint(st.profile_flag_h, 0.0)).round(), st.profile_flag_w, st.profile_flag_h), a, widget_core::art::flag_radius(cx), "Owner flag", Field::SubArt, &mut names);
                     sx += st.profile_flag_w + st.battle_word_gap;
                 }
                 let rest = Formatted { drawn: rest, ..w.clone() };
@@ -603,7 +603,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
     let mut x = slot.x0;
     let marked = i.look == ItemLook::Mark || geo.size == Size::Tiny;
     if let Some(a) = i.flag {
-        pen.art(Rect::from_size(x, (mid - f32::midpoint(st.item_flag_h, 0.0)).round(), st.item_flag_w, st.item_flag_h), a, st.flag_radius, "Flag", Field::RowFlag, &mut names);
+        pen.art(Rect::from_size(x, (mid - f32::midpoint(st.item_flag_h, 0.0)).round(), st.item_flag_w, st.item_flag_h), a, widget_core::art::flag_radius(cx), "Flag", Field::RowFlag, &mut names);
         x += st.item_flag_w + st.tile_gap;
     } else if let Some(a) = i.art {
         pen.art(Rect::from_size(x, (mid - f32::midpoint(st.tile_art_h, 0.0)).round(), st.tile_art_w, st.tile_art_h), a, 0.0, "Picture", Field::Art, &mut names);
@@ -633,7 +633,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let mut x = slot.x0;
     if geo.flag {
         if let Some(a) = i.flag {
-            pen.art(Rect::from_size(x, centred(st.item_flag_h), st.item_flag_w, st.item_flag_h), a, st.flag_radius, "Flag", Field::RowFlag, &mut names);
+            pen.art(Rect::from_size(x, centred(st.item_flag_h), st.item_flag_w, st.item_flag_h), a, widget_core::art::flag_radius(cx), "Flag", Field::RowFlag, &mut names);
         }
         x += st.item_flag_w + st.gap;
     }
@@ -721,7 +721,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let mut sx = x;
         let sub_ink = cx.ink(st.sub_tertiary_ink);
         if let Some(a) = i.sub_art {
-            pen.art(Rect::from_size(sx, (sy - f32::midpoint(st.sub_flag_h, 0.0)).round(), st.sub_flag_w, st.sub_flag_h), a, st.flag_radius, "Owner flag", Field::SubArt, &mut names);
+            pen.art(Rect::from_size(sx, (sy - f32::midpoint(st.sub_flag_h, 0.0)).round(), st.sub_flag_w, st.sub_flag_h), a, widget_core::art::flag_radius(cx), "Owner flag", Field::SubArt, &mut names);
             sx += st.sub_flag_w + st.sub_flag_gap;
         }
         let joined = match (i.sub.map(|s| text_of(s, "Detail")), place_line.map(|p| text_of(p, "Place"))) {

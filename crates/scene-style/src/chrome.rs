@@ -38,6 +38,8 @@ mod tests {
         for line in [floating.control_line, floating.switch_line] {
             assert_eq!(dark.colour(line).alpha, 0.0, "{line:?} draws no outline in a dark menu");
         }
-        assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::Accent), "a dark menu's switch is on in the accent, as on the page");
+        assert_eq!(dark.colour(floating.switch_on_band), dark.colour(page.switch_on_band), "a dark menu's switch is on in the page's switch fill");
+        let light = Tokens::resolve(Theme::light(), Scale::ONE);
+        assert_eq!(dark.colour(page.switch_on_band).srgb, light.colour(ColourRole::Accent).srgb, "a dark switch is on in the light theme's deeper accent, not dark's lighter one");
     }
 }

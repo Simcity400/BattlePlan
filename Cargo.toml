@@ -89,6 +89,7 @@ app-shell = { path = "crates/app-shell" }
 app-capture = { path = "crates/app-capture" }
 chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }
+scene-controls = { path = "crates/scene-controls" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
 scene-text = { path = "crates/scene-text" }

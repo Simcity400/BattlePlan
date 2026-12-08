@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::{BandEdges, BandStyle, Color, Key, Node, Point, Rect, RectStyle, Role as NodeRole, ShapedText, Stamp, Tween};
 use scene_style::TypeRole;
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::Summary;
 use widget_core::model::{Paint, RowKey};
@@ -386,7 +386,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             if let Some(a) = &q.art {
                 let b = &cx.styles.bars;
                 let r = Rect::from_size(x, (q.head.centre().y - f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-                art(out, k.child("flag"), r, a, b.flag_radius, cx);
+                flag(out, k.child("flag"), r, a, cx);
                 x = r.x1 + b.flag_gap;
             }
             out.b.text(k.child("name"), Point::new(x.round(), baseline(q.head.y0, q.head.height(), &q.name)), &q.name, cx.ink(st.panel_name_ink));
