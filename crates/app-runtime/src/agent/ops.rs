@@ -1085,7 +1085,7 @@ mod tests {
     fn a_shot_is_cropped_by_logical_pixels_and_shrunk_to_its_longest_edge() {
         let shot = app_capture::Shot { width: 4, height: 2, rgba: (0..32).collect() };
         let cropped = crop(&shot, [1.0, 0.0, 3.0, 1.0], 1.0);
-        assert_eq!((cropped.width, cropped.height, cropped.rgba.clone()), (2, 1, (4..12).collect::<Vec<u8>>()));
+        assert_eq!((cropped.width, cropped.height, cropped.rgba), (2, 1, (4..12).collect::<Vec<u8>>()));
         let small = shrink(app_capture::Shot { width: 400, height: 200, rgba: vec![9; 400 * 200 * 4] }, 100);
         assert_eq!((small.width, small.height, small.rgba[0]), (100, 50, 9));
         assert_eq!(base64(b"Man"), "TWFu");

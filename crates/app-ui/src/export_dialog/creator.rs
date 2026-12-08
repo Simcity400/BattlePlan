@@ -524,6 +524,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
                     note: notes[at].as_deref(),
                     selected: Some(all[at].unit) == camera.unit,
                     is_unset: false,
+                    ruled: false,
                 })
                 .collect();
             let armies = all.iter().filter(|choice| matches!(choice.unit, UnitRef::Army(_))).count();
