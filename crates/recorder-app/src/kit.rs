@@ -3,7 +3,7 @@ use app_state::{
     settings::{Motion, Scheme, Settings},
 };
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2};
-use scene_style::{ChromeStyle, ColourRole, FrameStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FrameStyle, MissingStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
 use std::sync::Arc;
 
 pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
@@ -65,6 +65,7 @@ pub fn reduced(settings: &Settings) -> bool {
 pub struct Kit {
     pub c: ChromeStyle,
     pub frame: FrameStyle,
+    pub missing: MissingStyle,
     pub tokens: Tokens,
     pub reduced: bool,
 }
@@ -76,7 +77,7 @@ impl Kit {
         let unit = Scale::new(1.0).expect("one is a usable scale");
         let tokens = Tokens::resolve(theme, unit);
         let styles = tokens.styles();
-        Self { c: styles.chrome.floating(), frame: styles.frame, tokens, reduced }
+        Self { c: styles.chrome.floating(), frame: styles.frame, missing: styles.missing, tokens, reduced }
     }
 
     pub fn status_theme(&self) -> chrome_controls::status::Theme<'_> {

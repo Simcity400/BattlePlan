@@ -338,15 +338,15 @@ impl Menu<'_> {
     pub fn check(&mut self, shown: bool) {
         let c = self.kit.c;
         if shown {
-            self.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            self.icon(Icon::Check, self.kit.menu.icon, c.primary_band, false);
         } else {
-            self.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
+            self.add(fixed(self.kit.menu.icon, self.kit.menu.icon), Kind::Box);
         }
     }
 
     pub fn choice_row(&mut self, id: Id, label: &str, chosen: bool, warn: Option<&str>, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
-        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+        let style = Style { min_size: Size { width: auto(), height: length(self.kit.menu.row_height) }, padding: pad(self.kit.menu.pad_x, self.kit.menu.pad_y), ..row(self.kit.menu.gap) };
         let state = RowState { selected: chosen, danger: false, check: true, availability };
         let (response, ()) = self.menu_row(id, &state, style, |m, _| {
             m.label(label, TypeRole::Body, c.row_ink, !availability.open());
@@ -375,20 +375,21 @@ impl Menu<'_> {
     }
 
     pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let (shown, held) = match item.hint.filter(|hint| !hint.is_empty()) {
             Some(why) if item.disabled => (None, Some(why)),
             hint => (hint, None),
         };
         let availability = if item.disabled { Availability::Held(held.unwrap_or("")) } else { Availability::Open };
-        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+        let style = Style { min_size: Size { width: auto(), height: length(spacing.row_height) }, padding: pad(spacing.pad_x, spacing.pad_y), ..row(spacing.gap) };
         let state = RowState { selected: item.checked, danger: item.danger, check: item.checkable || item.checked, availability };
         let (response, ()) = self.menu_row(id, &state, style, |m, _| {
             let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
             match item.icon {
-                Some(icon) => m.icon(icon, c.menu_icon_size, ink, item.disabled),
+                Some(icon) => m.icon(icon, spacing.icon, ink, item.disabled),
                 None if item.reserve_icon_slot => {
-                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
+                    m.add(fixed(spacing.icon, spacing.icon), Kind::Box);
                 }
                 None => {}
             }
@@ -446,7 +447,7 @@ impl Menu<'_> {
     pub fn setting_row_wrapping<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let metrics = self.kit.row();
-        let style = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(metrics.gap), height: length(c.popover_compact_pad) }, min_size: Size { width: auto(), height: length(metrics.height) }, padding: pad(metrics.pad_x, 0.0), ..row(metrics.gap) };
+        let style = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(metrics.gap), height: length(self.kit.menu.compact_pad) }, min_size: Size { width: auto(), height: length(metrics.height) }, padding: pad(metrics.pad_x, 0.0), ..row(metrics.gap) };
         self.boxed(style, |m| {
             m.text(label, metrics.label, c.overlay_ink);
             m.filler();
@@ -496,9 +497,9 @@ impl Menu<'_> {
         let (min, pad_y) = match height {
             Height::Row => (metrics.height, metrics.pad_y),
             Height::Tight => (metrics.tight, metrics.pad_y.min(self.kit.space(scene_style::SpaceRole::Xs))),
-            Height::Form => (self.kit.c.export_row_min_height, self.kit.c.menu_row_pad_y),
+            Height::Form => (self.kit.c.export_row_min_height, self.kit.menu.pad_y),
         };
-        Style { min_size: Size { width: auto(), height: length(min) }, padding: pad(metrics.pad_x, pad_y), justify_content: JustifyContent::CENTER, ..column(self.kit.c.popover_compact_pad) }
+        Style { min_size: Size { width: auto(), height: length(min) }, padding: pad(metrics.pad_x, pad_y), justify_content: JustifyContent::CENTER, ..column(self.kit.menu.compact_pad) }
     }
 
     pub fn button(&mut self, kind: ButtonKind, size: ButtonSize, label: &str) -> Response {
@@ -574,7 +575,7 @@ impl Menu<'_> {
         let base = self.auto_id();
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
-        self.boxed(Style { size: Size { width: auto(), height: length(c.popover_heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
+        self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
             m.label(title, c.heading_font, c.overlay_ink, false);
             if let Some(reset) = actions.reset {
                 let style = centred(Style { size: Size { width: auto(), height: length(button.height) }, padding: pad(c.popover_reset_pad_x, 0.0), ..row(c.popover_reset_gap) });
@@ -612,7 +613,7 @@ impl Menu<'_> {
         let c = self.kit.c;
         let metrics = self.kit.field();
         let hit = id.with("field");
-        let style = Style { size: Size { width: auto(), height: length(metrics.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(metrics.pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
+        let style = Style { size: Size { width: auto(), height: length(metrics.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(metrics.pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(self.kit.menu.gap) };
         let at = self.keyed(hit, style, Kind::Hit { id: hit, look: if refused { Look::Refused } else { Look::Field }, live: Live::default() });
         let font = self.kit.font(c.field_font);
         let ink = self.kit.ink(c.overlay_ink);
@@ -765,11 +766,12 @@ impl Menu<'_> {
     }
 
     pub fn grip(&mut self, id: Id, label: &str, availability: Availability<'_>) -> Response {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let size = self.kit.icon_button();
         let (response, ()) = self.hit(id, Look::Ghost { danger: false }, sense(availability, Sense::click_and_drag()), centred(fixed(size.hit, size.hit)), |m, response| {
             let ink = if response.hovered() || focus::ring(response) { c.overlay_ink } else { c.overlay_quiet_ink };
-            m.icon(Icon::Grip, c.menu_icon_size, ink, !availability.open());
+            m.icon(Icon::Grip, spacing.icon, ink, !availability.open());
         });
         access::button(&response, label, availability);
         response

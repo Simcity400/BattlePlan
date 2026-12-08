@@ -293,6 +293,7 @@ dependencies = [
  "viewer-scene-base",
  "views",
  "wgpu",
+ "widget-core",
  "widget-data",
  "widget-models",
  "windows",
@@ -841,6 +842,7 @@ dependencies = [
  "replay-capture-spool",
  "replay-files",
  "replay-identity",
+ "scene-controls",
  "scene-marks",
  "scene-render",
  "scene-style",
@@ -1429,6 +1431,7 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot",
+ "scene-controls",
  "scene-marks",
  "scene-style",
  "smallvec",
@@ -13188,6 +13191,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scene-controls"
+version = "0.1.0"
+dependencies = [
+ "scene-marks",
+ "scene-style",
+ "test-unify",
+ "widget-core",
+]
+
+[[package]]
 name = "scene-marks"
 version = "0.1.0"
 dependencies = [
@@ -16800,6 +16813,7 @@ name = "widget-frame"
 version = "0.1.0"
 dependencies = [
  "game-base",
+ "scene-controls",
  "scene-marks",
  "scene-style",
  "test-unify",

@@ -1,5 +1,5 @@
 use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role, Tween};
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
@@ -273,7 +273,7 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         return;
     }
     if let Some((r, a)) = &p.art {
-        art(out, k("art"), *r, a, st.flag_radius, cx);
+        flag(out, k("art"), *r, a, cx);
     }
     if let Some((x, band, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);

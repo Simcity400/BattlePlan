@@ -160,15 +160,15 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
     let c = m.kit.c;
     let id = row_id(picker, entry.key);
     let style = match entry.note {
-        Some(_) => Style { min_size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..build::row(c.picker_row_gap) },
-        None => Style { size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
+        Some(_) => Style { min_size: Size { width: auto(), height: length(m.kit.menu.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, m.kit.menu.pad_y), ..build::row(c.picker_row_gap) },
+        None => Style { size: Size { width: auto(), height: length(m.kit.menu.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
     };
     let state = crate::menu::build::RowState { selected: entry.selected, check: true, ..Default::default() };
     let (response, ()) = m.menu_row(id, &state, style, |m, response| {
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
             let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
-            m.art(art, c.picker_row_flag_width, c.picker_row_flag_height, c.flag_radius);
+            m.flag(art, c.picker_row_flag_width, c.picker_row_flag_height);
         } else if let Some(icon) = entry.leading_icon {
             m.boxed(Style { size: build::sq(c.picker_row_flag_width, c.picker_row_flag_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| {
                 m.icon(icon, c.picker_icon_size, if entry.selected || highlighted { c.overlay_ink } else { c.overlay_quiet_ink }, false);
@@ -211,7 +211,7 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
 pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry<'_>]) -> Option<PickerAction> {
     let c = m.kit.c;
     let ctx = m.ctx();
-    let row_height = c.picker_row_height;
+    let row_height = m.kit.menu.picker_row_height;
     let frame_nr = ctx.cumulative_frame_nr();
     let session_key = config.id.with("picker session");
     let search_id = config.id.with("search");
@@ -398,7 +398,7 @@ pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> 
             let state = crate::menu::build::RowState { availability: crate::components::Availability::Held(""), ..Default::default() };
             m.menu_row(Id::new(("chosen row", salt, item.tag)), &state, style, |m, _| {
                 let art = if item.present { flag_art(item.art, item.tag) } else { Art::missing(item.tag, item.subtitle.unwrap_or_default()) };
-                m.art(art, c.picker_chosen_flag_width, c.picker_chosen_flag_height, c.flag_radius);
+                m.flag(art, c.picker_chosen_flag_width, c.picker_chosen_flag_height);
                 m.boxed(build::grow(build::column(0.0)), |m| {
                     m.label(shown, TypeRole::Body, c.row_ink, false);
                     m.label(item.subtitle.unwrap_or(item.tag), TypeRole::Micro, c.overlay_quiet_ink, false);
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(move_index(egui::Key::PageUp, Some(5), 20, 9), Some(0));
         assert_eq!(move_index(egui::Key::ArrowDown, Some(0), 0, 9), None);
 
-        let row_height = test_kit().c.picker_row_height;
+        let row_height = test_kit().menu.picker_row_height;
         assert_eq!(reveal_scroll(0, 100.0, 340.0, row_height), 0.0);
         assert_eq!(reveal_scroll(12, 0.0, 340.0, row_height), 12.0 * row_height + row_height - 340.0);
         assert_eq!(reveal_scroll(3, 0.0, 340.0, row_height), 0.0);
@@ -619,7 +619,7 @@ mod tests {
         let sheets = crate::menu::sheets(&ctx);
         let items: Vec<&crate::menu::Placed> = sheets.iter().flat_map(|sheet| sheet.laid.items.iter()).collect();
         let rows = items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Hit { look: crate::menu::Look::Row { .. }, .. })).count();
-        let shown_rows = (kit.c.picker_list_max_height / kit.c.picker_row_height).ceil() as usize;
+        let shown_rows = (kit.c.picker_list_max_height / kit.menu.picker_row_height).ceil() as usize;
         assert!(rows > 0 && rows <= shown_rows + 2, "only the rows in view are laid out: {rows} of 1500");
         let arts: Vec<&Art> = items
             .iter()

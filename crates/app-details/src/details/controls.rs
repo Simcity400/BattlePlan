@@ -100,3 +100,13 @@ pub fn glyph(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, icon: 
 pub fn ring(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect) {
     scene::ring(b, &look.paint(), key, rect, look.tokens.radius.get(look.styles.chrome.chip_radius), false);
 }
+
+pub fn flag(b: &mut SceneBuilder, look: &widget_core::flag::Look<'_>, key: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str) -> widget_core::flag::Wanted {
+    let missing = widget_core::flag::missing(fallback);
+    widget_core::flag::flag(b, look, key, rect, art.unwrap_or(&missing))
+}
+
+pub fn picture(b: &mut SceneBuilder, look: &widget_core::flag::Look<'_>, key: Key, rect: Rect, art: Option<&widget_data::art::Art>, fallback: &str, radius: f32) -> widget_core::flag::Wanted {
+    let missing = widget_data::art::Art::missing(fallback, widget_data::art::ART_UNSHOWN);
+    widget_core::flag::art_in(b, look, key, rect, art.unwrap_or(&missing), radius)
+}

@@ -7,14 +7,7 @@ use crate::state::Availability;
 use crate::text::{colour, font_id, radius, rich_text};
 use crate::{access, focus};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Primary,
-    Secondary,
-    Quiet,
-    Danger,
-    Link,
-}
+pub use scene_controls::{Kind, ink};
 
 pub type Size = ButtonSize;
 
@@ -48,16 +41,6 @@ impl<'a> Button<'a> {
 
     pub const fn held(self, availability: Availability<'a>) -> Self {
         Self { availability, ..self }
-    }
-}
-
-pub fn ink(c: &ChromeStyle, kind: Kind) -> ColourRole {
-    match kind {
-        Kind::Primary => c.primary_ink,
-        Kind::Secondary => c.button_ink,
-        Kind::Quiet => c.quiet_ink,
-        Kind::Danger => c.danger_ink,
-        Kind::Link => ColourRole::AccentInk,
     }
 }
 
