@@ -41,6 +41,9 @@ pub fn key(key: egui::Key) -> Key {
     if key == egui::Key::Slash {
         return Key::Char('/');
     }
+    if key == egui::Key::Space {
+        return Key::Char(' ');
+    }
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {
         (Some(one), None) => Key::Char(one.to_ascii_lowercase()),

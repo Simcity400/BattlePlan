@@ -188,10 +188,19 @@ pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recordi
 }
 
 fn open_native(path: &Path, id: RecordingId, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
+    let crate::native::Opened { native, mut recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
+    recording.map_levels = Box::new(map_levels(&native, &recording));
     let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), unheld: Arc::default(), native };
     Ok((recording, reader))
 }
+
+pub fn map_levels(native: &crate::native::Native, recording: &Recording) -> app_state::speeds::MapLevels {
+    use app_state::speeds::{GAME_SPEEDS, MapLevels};
+    let Some(branch) = app_state::session::default_branch(&recording.branches) else { return MapLevels::Missing(NO_HISTORY.to_owned()) };
+    MapLevels::from_define(native.facts(branch.id).and_then(|facts| facts.definitions.define_numbers(GAME_SPEEDS.0, GAME_SPEEDS.1)))
+}
+
+pub const NO_HISTORY: &str = "The recording holds no history to read its speed levels from";
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
     off_frame();

@@ -21,6 +21,7 @@ use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, PopOut, PopOu
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
+use crate::speeds::{Chosen, Scale, SpeedEvent, SurfaceSpeeds};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
 use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
@@ -137,6 +138,7 @@ pub enum AppEvent {
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
     Playback(PlaybackEvent),
+    Speeds(SpeedEvent),
     Pages(PagesEvent),
     LayoutsWrite(SaveEvent<PagesDocument>),
     Frames(FramesEvent),
@@ -212,7 +214,7 @@ impl AppEvent {
             AppEvent::Files(_) => "appearance files",
             AppEvent::Library(_) | AppEvent::Edits(_) => "library",
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
-            AppEvent::Playback(_) => "playback",
+            AppEvent::Playback(_) | AppEvent::Speeds(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
             AppEvent::Frames(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
@@ -249,6 +251,7 @@ pub struct App {
     edits: Edits,
     notes: Persisted<CampaignNotes>,
     playback: Playback,
+    speeds: SurfaceSpeeds,
     pages: Pages,
     layouts: Persisted<PagesDocument>,
     frames: Frames,
@@ -324,6 +327,7 @@ impl App {
             edits: Edits::default(),
             notes: Persisted::loaded(notes),
             playback: Playback::default(),
+            speeds: SurfaceSpeeds::default(),
             layouts: Persisted::loaded(pages.document().clone()),
             pages,
             frames: Frames::new(on),
@@ -413,6 +417,48 @@ impl App {
 
     pub fn playback(&self) -> &Playback {
         &self.playback
+    }
+
+    pub fn speed_surface(&self) -> crate::speeds::Surface {
+        if self.page() == Location::Map { crate::speeds::Surface::Map } else { crate::speeds::Surface::Pages }
+    }
+
+    pub fn speed_scale(&self) -> Scale {
+        let levels = self.campaigns.shown().map(|(recording, _)| (*recording.map_levels).clone()).unwrap_or_default();
+        Scale::of(self.speed_surface(), &levels)
+    }
+
+    pub fn chosen_speed(&self) -> Chosen {
+        self.speeds.of(self.speed_surface())
+    }
+
+    pub fn surface_speeds(&self) -> SurfaceSpeeds {
+        self.speeds
+    }
+
+    fn speeds(&mut self, event: SpeedEvent) -> Outcome<AppEffect> {
+        let (scale, chosen) = (self.speed_scale(), self.chosen_speed());
+        let next = match event {
+            SpeedEvent::Level(n) if (1..=crate::speeds::LEVELS as u8).contains(&n) => Some(Chosen::Level(n)),
+            SpeedEvent::Level(_) => None,
+            SpeedEvent::Up => scale.stepped(chosen, true),
+            SpeedEvent::Down => scale.stepped(chosen, false),
+        };
+        match next {
+            Some(next) if next != chosen => {
+                self.speeds.set(scale.surface(), next);
+                Outcome::none()
+            }
+            Some(_) => Outcome::Ignored(Ignored::Unchanged),
+            None => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn follow_speed(&mut self) {
+        let speed = self.speed_scale().speed(self.chosen_speed());
+        if speed != self.playback.speed() {
+            let _ = self.playback.step(PlaybackEvent::Speed(speed));
+        }
     }
 
     pub fn sample(&self) -> Option<Sample> {
@@ -720,6 +766,7 @@ impl App {
         self.follow_header(at, effects);
         self.follow_maps(effects);
         self.follow_grab(effects);
+        self.follow_speed();
     }
 
     fn follow_details(&mut self, effects: &mut Vec<AppEffect>) {
@@ -1065,7 +1112,12 @@ impl App {
             AppEvent::LayoutsWrite(event) => self.layouts.step(event).map(AppEffect::Layouts),
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Speeds(event) => self.speeds(event),
             AppEvent::Playback(event) => {
+                if let PlaybackEvent::Speed(speed) = event {
+                    let scale = self.speed_scale();
+                    self.speeds.set(scale.surface(), scale.choose(speed));
+                }
                 if matches!(event, PlaybackEvent::Play | PlaybackEvent::Pause | PlaybackEvent::Toggle) {
                     let _ = self.details.step(DetailsEvent::Transport);
                 }
@@ -1498,6 +1550,13 @@ impl App {
     fn shortcut(&mut self, shortcut: Shortcut) -> Vec<AppEffect> {
         let mut next = self.settings.value().clone();
         match shortcut {
+            Shortcut::SpeedLevel(n) => return self.speeds(SpeedEvent::Level(n)).effects(),
+            Shortcut::SpeedUp => return self.speeds(SpeedEvent::Up).effects(),
+            Shortcut::SpeedDown => return self.speeds(SpeedEvent::Down).effects(),
+            Shortcut::PlayPause => {
+                let _ = self.details.step(DetailsEvent::Transport);
+                return self.playback.step(PlaybackEvent::Toggle).map(|never| match never {}).effects();
+            }
             Shortcut::ToggleSidebar => next.sidebar.shown = !next.sidebar.shown,
             Shortcut::ToggleDiagnostics => next.map.diagnostics = !next.map.diagnostics,
             Shortcut::FindCampaign => return Vec::new(),

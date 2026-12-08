@@ -26,7 +26,7 @@ fn input_routing_keeps_every_capture_owned_and_never_sticks() {
         decode: |input, choice, pick| {
             let pointer = PointerId(u64::from(pick % 2));
             let button = [Button::Primary, Button::Secondary, Button::Middle][pick as usize / 2 % 3];
-            let key = [Key::Char('b'), Key::Char('/'), Key::F(3), Key::Char('x'), Key::Escape][pick as usize / 6 % 5];
+            let key = [Key::Char('b'), Key::Char('/'), Key::F(3), Key::Char('x'), Key::Escape, Key::Char('3'), Key::Char(' ')][pick as usize / 6 % 7];
             let mods = Mods { ctrl: pick % 2 == 0, ..Mods::default() };
             match choice % 16 {
                 13 => InputEvent::PointerCancel { pointer },
@@ -39,6 +39,7 @@ fn input_routing_keeps_every_capture_owned_and_never_sticks() {
                 8 => InputEvent::KeyUp { code: pick % 3 },
                 9 => [InputEvent::Text("é".into()), InputEvent::Paste(String::new()), InputEvent::Compose("か".into()), InputEvent::Paste("GER".into())][pick as usize % 4].clone(),
                 10 | 11 => InputEvent::Focus(surface(pick / 11)),
+                _ if pick % 3 == 0 => InputEvent::SpeedKeys(pick % 2 == 0),
                 _ => InputEvent::FocusLost,
             }
         },

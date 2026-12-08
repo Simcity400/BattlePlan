@@ -77,6 +77,8 @@ pub struct Recording {
     pub player_slot: Option<u32>,
     pub branches: Vec<Branch>,
     pub notices: Vec<Notice>,
+    #[serde(default)]
+    pub map_levels: Box<crate::speeds::MapLevels>,
 }
 
 impl Recording {

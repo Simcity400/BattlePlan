@@ -35,6 +35,7 @@ pub enum Ctl {
     Collapse,
     Country,
     Play,
+    Steps,
     Speed,
     History,
     Edit,
@@ -175,6 +176,22 @@ pub struct Transport {
     pub speed_open: bool,
     pub paused_by: f32,
     pub speed_was: Option<(String, f32)>,
+    pub steps: Steps,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Steps {
+    pub level: Option<u8>,
+    pub filled: f32,
+    pub hovers: [String; app_state::speeds::LEVELS],
+    pub missing: Option<String>,
+    pub spoken: String,
+}
+
+pub const STEPS: u8 = app_state::speeds::LEVELS as u8;
+
+pub fn speed_parts(label: &str) -> (&str, &str) {
+    label.split_once(' ').unwrap_or((label, ""))
 }
 
 pub use app_base::chrome_host::{AircraftChip, Dot};
@@ -199,6 +216,7 @@ pub struct Bar {
     pub map_loading: bool,
     pub tools: Option<Tools>,
     pub notices: Option<(crate::components::Severity, usize)>,
+    pub actions_shown: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +308,7 @@ pub struct Model {
     pub narrow: bool,
     pub bar: Bar,
     pub timeline: Option<Timeline>,
+    pub page_veil: f32,
     pub maximised: bool,
     pub brand: Option<scene_marks::ArtId>,
 }
@@ -302,6 +321,7 @@ pub struct Look {
     pub glow: Vec<(Ctl, f32)>,
     pub line_hover: Option<f32>,
     pub scrubbing: bool,
+    pub step_hover: Option<u8>,
 }
 
 impl Look {
