@@ -26,6 +26,15 @@ checked widget code.
 a widget draws a colour by reading its family's binding (a field such as `st.rank_ink`), so each
 path is a colour the gate does not see. It is not enforced yet; the count falls to zero as the
 widgets move to their bindings.
+
+Controls come from one kit: chrome-controls, whose retained adapter is crates/app-ui/src/menu/
+controls.rs (KIT names it, its painter and the module that declares its marks). In the app's UI
+crates (CONTROL_CRATES), outside tests and outside the kit, the gate counts per file: an egui
+control constructor (checkbox, radio, slider, combo box, selectable label), a retained control
+look or mark (`Look::Row`, `Look::Segment`, `Kind::Switch {`...), and a read of a control's own
+size token (`field_height`, `switch_width`, `popover_action_size`...), which is how an ad-hoc
+row or control sizes itself. tools/controls-ratchet.json lists the files still holding them with
+their count and only falls, as the literal ratchet does; `--write` lowers both.
 """
 import argparse
 import json
@@ -33,6 +42,7 @@ import re
 import sys
 from pathlib import Path
 
+from check_support import mask_rust
 from dev_visual import visual_crates
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +71,79 @@ NON_VISUAL = {
     "crates/widget-data/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
     "crates/widget-data/src/value.rs": "value semantics: known, partial, missing and their comparisons",
 }
+
+KIT = {
+    "crates/app-ui/src/menu/controls.rs": "the kit's retained adapter: every control builder",
+    "crates/app-ui/src/menu/paint.rs": "the kit's retained painter, which hands each look to chrome-controls",
+    "crates/app-ui/src/menu/mod.rs": "declares the looks and marks the kit draws",
+}
+CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
+CONTROLS_RATCHET = Path("tools") / "controls-ratchet.json"
+CONTROL_HELP = "draw it with the controls kit (chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
+CONTROL_CALL = re.compile(r"\bui\.(?:checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\(|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b|\begui::Button::selectable\b")
+CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
+CONTROL_SIZE = re.compile(
+    r"\.(?:field_height|field_pad_x|button_small_height|button_small_pad_x|switch_width|switch_height|switch_knob_size|switch_knob_inset"
+    r"|segment_height|segment_track_pad|settings_row_min_height|settings_row_tight_height|widget_settings_row_height"
+    r"|popover_action_size|widget_action_size|slider_thumb_size|settings_slider_width|widget_slider_width|settings_readout_width)\b"
+)
+
+
+def control_findings(text):
+    """(line, what) for each control drawn outside the kit, outside test items."""
+    code = mask_rust(text)
+    skip = test_spans(code)
+    found = []
+    for pattern, kind in ((CONTROL_CALL, "egui control"), (CONTROL_LOOK, "control look"), (CONTROL_SIZE, "control size")):
+        for m in pattern.finditer(code):
+            if any(a <= m.start() < b for a, b in skip):
+                continue
+            found.append((code.count("\n", 0, m.start()) + 1, f"{kind} {m[0].strip().rstrip('({').strip()}"))
+    return sorted(found)
+
+
+def control_checked(relative):
+    parts = relative.parts
+    if relative.suffix != ".rs" or len(parts) < 3 or parts[0] != "crates" or relative.as_posix() in KIT:
+        return False
+    if parts[1] not in CONTROL_CRATES and not parts[1].startswith("widget-"):
+        return False
+    if parts[2] != "src" or "tests" in parts[3:-1]:
+        return False
+    return not (relative.name == "tests.rs" or relative.name.endswith("_tests.rs"))
+
+
+def control_scan(root, problems=None):
+    problems = [] if problems is None else problems
+    for name in KIT:
+        if (root / Path(*Path(name).parts[:2])).is_dir() and not (root / name).is_file():
+            problems.append(f"{name}: listed in KIT but missing; remove it from the list")
+    counts, lines = {}, []
+    crates = root / "crates"
+    if not crates.is_dir():
+        return counts, lines
+    directories = set(crates.glob("widget-*")) | {crates / name for name in CONTROL_CRATES}
+    for path in sorted(path for directory in directories for path in (directory / "src").rglob("*.rs")):
+        relative = path.relative_to(root)
+        if not control_checked(relative):
+            continue
+        found = control_findings(path.read_text(encoding="utf-8"))
+        if found:
+            name = relative.as_posix()
+            counts[name] = len(found)
+            lines += [f"{name}:{line}: {what}" for line, what in found]
+    return counts, lines
+
+
+def ratchet_errors(counts, lines, listed, help_text, write_hint):
+    errors = []
+    for name in sorted(name for name, count in counts.items() if count > listed.get(name, 0)):
+        errors += [line for line in lines if line.startswith(name + ":")]
+        errors.append(f"{name}: {counts[name]} found, the ratchet allows {listed.get(name, 0)}: {help_text}")
+    for name, count in sorted(listed.items()):
+        if counts.get(name, 0) < count:
+            errors.append(f"{name}: {counts.get(name, 0)} now, below the ratchet's {count}; {write_hint}")
+    return errors
 
 
 def tokens(text):
@@ -266,22 +349,31 @@ def main(argv=None):
         return 0
     ratchet_path = root / RATCHET
     listed = json.loads(ratchet_path.read_text(encoding="utf-8")) if ratchet_path.is_file() else {}
+    controls_path = root / CONTROLS_RATCHET
+    controls_listed = json.loads(controls_path.read_text(encoding="utf-8")) if controls_path.is_file() else {}
     problems = []
     counts, lines = scan(root, problems)
+    control_counts, control_lines = control_scan(root, problems)
     raised = sorted(name for name, count in counts.items() if count > listed.get(name, 0))
+    controls_raised = sorted(name for name, count in control_counts.items() if count > controls_listed.get(name, 0))
     if args.write:
         if problems:
             for problem in problems:
                 print(problem)
             return 1
-        if raised:
+        if raised or controls_raised:
             for name in raised:
                 print(f"{name}: {counts[name]} literal(s), above the ratchet's {listed.get(name, 0)}; it only falls")
+            for name in controls_raised:
+                print(f"{name}: {control_counts[name]} control(s) outside the kit, above the ratchet's {controls_listed.get(name, 0)}; it only falls")
             return 1
         ratchet_path.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
-        print(f"widget-literals: wrote {len(counts)} file(s)")
+        if control_counts or controls_path.is_file():
+            controls_path.write_text(json.dumps(dict(sorted(control_counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"widget-literals: wrote {len(counts)} file(s); controls: wrote {len(control_counts)} file(s)")
         return 0
     errors = list(problems)
+    errors += ratchet_errors(control_counts, control_lines, controls_listed, CONTROL_HELP, "run python tools/check-widget-literals.py --write")
     for name in raised:
         errors += [line for line in lines if line.startswith(name + ":")]
         errors.append(f"{name}: {counts[name]} literal(s), the ratchet allows {listed.get(name, 0)}: {HELP}")
@@ -292,7 +384,7 @@ def main(argv=None):
         print(error)
     if errors:
         return 1
-    print(f"widget-literals: OK ({sum(counts.values())} literal(s) left in {len(counts)} file(s))")
+    print(f"widget-literals: OK ({sum(counts.values())} literal(s) left in {len(counts)} file(s); {sum(control_counts.values())} control(s) outside the kit in {len(control_counts)} file(s))")
     return 0
 
 

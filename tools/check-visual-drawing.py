@@ -93,8 +93,6 @@ def candidates(root):
     paths = [Path(name) for name in result.stdout.decode("utf-8").split("\0") if name]
     if fast:
         return paths
-    # Git lists the same tracked and untracked sources. Without ripgrep, narrow the
-    # scan cheaply before masking Rust strings, comments and test items.
     compact = re.compile("|".join(SIGNALS.values()).replace(r"\b", "").replace(r"\s*", "").replace(r"\s+", ""))
     return [path for path in paths if production_source(path) and (root / path).is_file()
             and compact.search("".join((root / path).read_text(encoding="utf-8").split()))]
