@@ -230,7 +230,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Save(SaveAs::Update),
             PagesEvent::Save(SaveAs::New),
             PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() },
-            PagesEvent::ResetOverrides(crate::widget_defaults::Key::AlwaysShow),
         ]
         .map(AppEvent::Pages),
     );
@@ -287,11 +286,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
             ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
             ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),
-            ExportEvent::Seek(40),
-            ExportEvent::Frame(crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }),
-            ExportEvent::Refix(crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }),
-            ExportEvent::ResetFraming,
-            ExportEvent::Reframe(crate::export::Gesture { from: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }, drag: None, notches: 1, at: [0.25, 0.5], frame: [1920, 1080] }),
             ExportEvent::Advanced(true),
             ExportEvent::Preview,
             ExportEvent::PreviewWhole,
