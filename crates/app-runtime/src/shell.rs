@@ -3825,6 +3825,7 @@ impl Shell {
         };
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
+            self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
                 self.app.details(),
                 view,
@@ -3844,6 +3845,7 @@ impl Shell {
                 let shown = self.app.campaigns().shown();
                 let pages = self.app.pages();
                 let window_shown = self.app.details().shown();
+                self.leaders.set_columns(self.app.settings().value().windows.dossier_columns);
                 self.leaders.sync(
                     self.app.details(),
                     view,
@@ -3854,6 +3856,7 @@ impl Shell {
                     &self.art,
                     self.pixels_per_point,
                     self.revision,
+                    &|tag: &str| countries.as_deref()?.iter().find(|country| country.tag == tag).map(|country| country.display_name().unwrap_or(&country.tag).to_owned()),
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
             })
@@ -3861,6 +3864,10 @@ impl Shell {
             .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
+        }
+        for (id, rect) in self.leaders.take_resizes() {
+            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
+            self.redraw = true;
         }
     }
 
@@ -4159,31 +4166,43 @@ impl Shell {
     }
 
     fn press_leader(&mut self, id: app_state::details::DetailId, hit: crate::details::leaders::Hit) {
-        use crate::details::leaders::Hit;
+        use crate::details::leaders::{Hit, Menu};
+        if !matches!(hit, Hit::Time | Hit::Gear | Hit::Columns(_)) {
+            self.leaders.close_menu(id);
+        }
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Follow => {
-                let playhead = self.app.sample().map(|sample| sample.hour());
-                self.leaders.toggle_follow(id, playhead);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            Hit::Time => self.leaders.toggle_menu(id, Menu::Time),
+            Hit::Gear => self.leaders.toggle_menu(id, Menu::Gear),
+            Hit::Live | Hit::PinHere => {
+                let following = self.leaders.get(id).is_some_and(|held| held.following);
+                if following != (hit == Hit::Live) {
+                    let playhead = self.app.sample().map(|sample| sample.hour());
+                    self.leaders.toggle_follow(id, playhead);
+                }
             }
-            Hit::Pin => {
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                self.pin_leader(id);
+            Hit::Columns(columns) => {
+                self.leaders.close_menu(id);
+                if self.app.settings().value().windows.dossier_columns != columns {
+                    let mut next = self.app.settings().value().clone();
+                    next.windows.dossier_columns = columns;
+                    self.act(AppEvent::Settings(next));
+                }
+                self.leaders.set_columns(columns);
             }
+            Hit::Fold(fold) => self.leaders.toggle_fold(id, fold),
+            Hit::Pin => self.pin_leader(id),
             Hit::Prev => {
                 self.leaders.step_commander(id, -1);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
             }
             Hit::Next => {
                 self.leaders.step_commander(id, 1);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
             }
-            Hit::Retry => {
-                self.leaders.retry(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+            Hit::Retry => self.leaders.retry(id),
+            Hit::Title | Hit::Body => {}
+        }
+        if hit != Hit::Close {
+            self.act(AppEvent::Details(DetailsEvent::Raise(id)));
         }
         self.redraw = true;
     }
@@ -4203,6 +4222,9 @@ impl Shell {
                 }
                 self.act(AppEvent::Details(DetailsEvent::Raise(id)));
                 let hit = self.leader_hit(id, px(*pos));
+                if hit.is_none_or(|hit| !hit.presses()) && self.leaders.close_menu(id) {
+                    self.redraw = true;
+                }
                 self.leader_pressed = hit.map(|hit| (id, hit));
                 if hit == Some(Hit::Title) {
                     self.routing.drag = Some((id, *pos));
@@ -4214,12 +4236,15 @@ impl Shell {
                 if let Some((pressed, at)) = self.leader_pressed.take()
                     && pressed == id
                     && hit == Some(at)
-                    && matches!(at, Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)
+                    && at.presses()
                 {
                     self.press_leader(id, at);
                 }
             }
             egui::Event::PointerMoved(at) => {
+                if self.leaders.hover(id, Some(px(*at))) {
+                    self.redraw = true;
+                }
                 if let Some((dragged, from)) = self.routing.drag
                     && dragged == id
                 {
@@ -4239,19 +4264,27 @@ impl Shell {
                 self.leaders.scroll_by(id, by);
                 self.redraw = true;
             }
+            egui::Event::PointerGone => {
+                if self.leaders.hover(id, None) {
+                    self.redraw = true;
+                }
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } => self.leader_key(id, *key, *modifiers),
             _ => {}
         }
     }
 
     fn leader_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
-        use crate::details::leaders::Hit;
         use egui::Key;
         let nudge = app_state::details::NUDGE;
         let step = self.styles.chrome.dossier_scroll_step;
         let focus = self.leaders.get(id).and_then(|held| held.focus);
         match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Escape => {
+                if !self.leaders.close_menu(id) {
+                    self.act(AppEvent::Details(DetailsEvent::Escape));
+                }
+            }
             Key::Tab => {
                 let inside = self.leaders.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
                 if !inside {
@@ -4283,7 +4316,7 @@ impl Shell {
                 self.leaders.scroll_by(id, f32::MAX / 4.0);
             }
             Key::Enter | Key::Space => {
-                if let Some(hit @ (Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)) = focus {
+                if let Some(hit) = focus.filter(|hit| hit.presses()) {
                     self.press_leader(id, hit);
                 }
             }

@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use app_state::details::{DetailId, Details, Fit, Origin, Owner, Read, ReadKey, Reads, Shown, Ticket, Window};
+use app_state::details::{Area, DetailId, Details, Fit, Origin, Owner, Read, ReadKey, Reads, Shown, Ticket, Window};
+use app_state::settings::DossierColumns;
+use game_model::leader_career::KIND_NAVY;
 use app_state::layout::{Countries, OptionValue, Placement, PlacementId, Reads as LayoutReads, TimeMode, ViewRef};
 use app_state::pages::Pages;
 use app_state::session::{Branch, Recording};
@@ -14,6 +16,7 @@ use native_land::leader_career::LEADER_CAREER;
 use native_land::leader_choices::LEADER_CHOICES;
 use native_land::leader_commands::{LEADER_COMMAND_NAMES, LEADER_COMMANDS};
 use scene_marks::{Build, ClipId, Color, Fades, Key, Point, Rect, RectStyle, Scene, SceneBuilder, TextMeasure};
+use widget_core::icons::{self, Icon};
 use scene_render::{Layer, Placement as RenderPlacement, Renderer, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 use widget_data::art::ArtAtlas;
@@ -24,24 +27,54 @@ use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
+use super::plate;
 use super::{Census, Spec};
 use app_base::draw_pass::PixelClip;
 
 pub const DETAIL: &str = native_land::detail::leaders::DETAIL;
 pub const TITLE: &str = "General Career";
-pub const SIZE: (f32, f32) = (440.0, 560.0);
+pub const NAVY_TITLE: &str = "Admiral Career";
+pub const SIZE: (f32, f32) = (560.0, 820.0);
+pub const TWO_SIZE: (f32, f32) = (900.0, 640.0);
 pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false };
 
 pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
-pub const FOLLOW_LABEL: &str = "Follow";
-pub const FOLLOW_NAME: &str = "Follow Playback";
-pub const PIN_LABEL: &str = "Pin";
-pub const PIN_NAME: &str = "Pin as Widget";
+pub const LIVE: &str = "Live";
+pub const PIN_HERE: &str = "Pin To This Date";
+pub const PINNED_AT: &str = "Pinned To";
+pub const TIME_NAME: &str = "Time";
+pub const SETTINGS_NAME: &str = "Window Settings";
+pub const PIN_NAME: &str = "Add Widget";
 pub const CLOSE_NAME: &str = "Close";
 pub const PREV_NAME: &str = "Previous Commander";
 pub const NEXT_NAME: &str = "Next Commander";
 pub const TRY_AGAIN: &str = "Try Again";
+pub const COLUMNS: &str = "Columns";
+pub const ONE: &str = "One";
+pub const TWO: &str = "Two";
+pub const TRAITS: &str = "Traits";
+pub const TRAIT_EXPERIENCE: &str = "Trait Experience";
+pub const SERVICE: &str = "Service";
+pub const IN_SERVICE: &str = "In Service";
+pub const COMMAND: &str = "Command";
+pub const COMMANDING_SINCE: &str = "Commanding Since";
+pub const EARLIER_COMMAND: &str = "Earlier Command";
+pub const NO_COMMAND: &str = "None";
+pub const NO_TRAITS: &str = "None";
+pub const NO_TRAINING: &str = "None";
+pub const EXPERIENCE: &str = "Experience";
+pub const BATTLES: &str = "Battles";
+pub const WON: &str = "Won";
+pub const LOST: &str = "Lost";
+pub const SKILL: &str = "Skill";
+pub const COMMANDER: &str = "Commander";
+pub const RANK: &str = "Rank";
+pub const COUNTRY: &str = "Country";
+pub const STATUS: &str = "Status";
+pub const PORTRAIT: &str = "Portrait";
+const SKILL_SPRITE: &str = "GFX_trait_";
+const SKILL_BADGE: &str = "GFX_land_battle_leader_skill_bg";
 
 pub const READING_DOSSIER: &str = BUSY;
 pub const OUTSIDE_BRANCH: &str = "This date is outside the shown history.";
@@ -61,32 +94,77 @@ const CAREER_VIEW: &str = "timeline";
 const LEADER_OPTION_NAME: &str = "leader";
 const DESCRIPTOR_NAME: &str = "land.leader-dossier";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Fold {
+    Traits,
+    Training,
+    Service,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Menu {
+    Time,
+    Gear,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hit {
     Title,
-    Follow,
-    Pin,
-    Close,
     Prev,
     Next,
+    Time,
+    Live,
+    PinHere,
+    Pin,
+    Gear,
+    Columns(DossierColumns),
+    Fold(Fold),
+    Close,
     Retry,
     Body,
+}
+
+impl Hit {
+    pub fn presses(self) -> bool {
+        !matches!(self, Hit::Title | Hit::Body)
+    }
 }
 
 pub fn key(hit: Hit) -> Key {
     match hit {
         Hit::Title => Key::of("leader dossier title"),
-        Hit::Follow => Key::of("leader dossier follow"),
-        Hit::Pin => Key::of("leader dossier pin"),
-        Hit::Close => Key::of("leader dossier close"),
         Hit::Prev => Key::of("leader dossier prev"),
         Hit::Next => Key::of("leader dossier next"),
+        Hit::Time => Key::of("leader dossier time"),
+        Hit::Live => Key::of("leader dossier live"),
+        Hit::PinHere => Key::of("leader dossier pin here"),
+        Hit::Pin => Key::of("leader dossier pin"),
+        Hit::Gear => Key::of("leader dossier gear"),
+        Hit::Columns(columns) => Key::of(("leader dossier columns", columns as u8)),
+        Hit::Fold(fold) => Key::of(("leader dossier fold", fold as u8)),
+        Hit::Close => Key::of("leader dossier close"),
         Hit::Retry => Key::of("leader dossier retry"),
         Hit::Body => Key::of("leader dossier body"),
     }
 }
 
-const FOCUS_ORDER: [Hit; 6] = [Hit::Close, Hit::Follow, Hit::Pin, Hit::Prev, Hit::Next, Hit::Retry];
+const FOCUS_ORDER: [Hit; 15] = [
+    Hit::Prev,
+    Hit::Next,
+    Hit::Time,
+    Hit::Live,
+    Hit::PinHere,
+    Hit::Pin,
+    Hit::Gear,
+    Hit::Columns(DossierColumns::One),
+    Hit::Columns(DossierColumns::Two),
+    Hit::Close,
+    Hit::Retry,
+    Hit::Fold(Fold::Traits),
+    Hit::Fold(Fold::Training),
+    Hit::Fold(Fold::Service),
+    Hit::Title,
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinPlan {
@@ -271,6 +349,10 @@ pub struct Held {
     pub focus: Option<Hit>,
     pub scroll: f32,
     pub pin_notice: Option<String>,
+    pub menu: Option<Menu>,
+    pub shut: BTreeSet<Fold>,
+    pub pointer: Option<[f32; 2]>,
+    laid_columns: Option<DossierColumns>,
     asked: Option<ReadKey>,
     retry: bool,
     widget: Option<WidgetId>,
@@ -290,6 +372,10 @@ impl Held {
             focus: None,
             scroll: 0.0,
             pin_notice: None,
+            menu: None,
+            shut: BTreeSet::new(),
+            pointer: None,
+            laid_columns: None,
             asked: None,
             retry: false,
             widget: None,
@@ -315,7 +401,7 @@ impl Held {
     }
 
     pub fn focus_next(&mut self, reverse: bool) -> bool {
-        let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| self.has_hit(*h)).collect();
+        let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| *h != Hit::Title && self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
             return false;
@@ -337,6 +423,8 @@ pub struct Leaders {
     reads: Reads<CommanderDossier>,
     initial_follow: BTreeMap<DetailId, bool>,
     viewport: Option<Rect>,
+    columns: DossierColumns,
+    resizes: Vec<(DetailId, Area)>,
 }
 
 fn clip_of(rect: Rect, size: [u32; 2]) -> Option<PixelClip> {
@@ -461,6 +549,60 @@ impl Leaders {
         }
     }
 
+    pub fn toggle_menu(&mut self, id: DetailId, menu: Menu) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.menu = if held.menu == Some(menu) { None } else { Some(menu) };
+            held.drawn = None;
+        }
+    }
+
+    pub fn close_menu(&mut self, id: DetailId) -> bool {
+        let Some(held) = self.held.get_mut(&id) else { return false };
+        let open = held.menu.take().is_some();
+        if open {
+            held.drawn = None;
+        }
+        open
+    }
+
+    pub fn toggle_fold(&mut self, id: DetailId, fold: Fold) {
+        if let Some(held) = self.held.get_mut(&id) {
+            if !held.shut.remove(&fold) {
+                held.shut.insert(fold);
+            }
+            held.drawn = None;
+        }
+    }
+
+    pub fn hover(&mut self, id: DetailId, pointer: Option<[f32; 2]>) -> bool {
+        let Some(held) = self.held.get_mut(&id) else { return false };
+        let local = pointer.map(|[x, y]| [x - held.rect.x0, y - held.rect.y0]);
+        let before = held.laid.as_ref().and_then(|laid| held.pointer.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
+        let after = held.laid.as_ref().and_then(|laid| local.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
+        held.pointer = local;
+        if before != after {
+            held.drawn = None;
+        }
+        before != after
+    }
+
+    pub fn columns(&self) -> DossierColumns {
+        self.columns
+    }
+
+    pub fn set_columns(&mut self, columns: DossierColumns) {
+        if self.columns != columns {
+            self.columns = columns;
+            for held in self.held.values_mut() {
+                held.drawn = None;
+            }
+        }
+    }
+
+    pub fn take_resizes(&mut self) -> Vec<(DetailId, Area)> {
+        std::mem::take(&mut self.resizes)
+    }
+
     pub fn forget(&mut self) {
         for held in self.held.values_mut() {
             held.widget = None;
@@ -539,6 +681,7 @@ impl Leaders {
         art: &dyn ArtAtlas,
         ppp: f32,
         revision: u64,
+        country_name: &dyn Fn(&str) -> Option<String>,
         pin_state: impl Fn(&Window, &Held) -> Result<PinPlan, String>,
     ) -> Result<(), String> {
         self.viewport = Some(viewport);
@@ -562,20 +705,31 @@ impl Leaders {
                 }
             };
 
+            if held.laid_columns != Some(self.columns) {
+                let (w, h) = if self.columns == DossierColumns::Two { TWO_SIZE } else { SIZE };
+                if held.laid_columns.is_some() || (w, h) != (window.rect.w, window.rect.h) {
+                    self.resizes.push((window.id, Area::new(window.rect.x, window.rect.y, w, h)));
+                }
+                held.laid_columns = Some(self.columns);
+            }
             let read_key = held.read_key(window.id);
             let read = self.reads.get(&read_key);
             let pin_result = pin_state(window, held);
             let pin_refused = pin_result.err();
             let size = (rect.width(), rect.height());
+            let country = match read {
+                Some(Read::Ready(dossier)) => dossier.country.text().and_then(|tag| country_name(tag.as_str())),
+                _ => None,
+            };
 
-            let stamp = stamp_of(size, held, read, pin_refused.as_deref(), revision, art.revision());
+            let stamp = stamp_of(size, held, read, pin_refused.as_deref(), country.as_deref(), self.columns, revision, art.revision());
             if held.drawn != Some(stamp) {
-                let mut laid = lay(held, read, pin_refused.as_deref(), size, tokens, styles, text, art, ppp);
+                let mut laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
                 let max_scroll = (laid.content_height - laid.body.height()).max(0.0);
                 let clamped = held.scroll.clamp(0.0, max_scroll);
                 if (clamped - held.scroll).abs() > 0.5 {
                     held.scroll = clamped;
-                    laid = lay(held, read, pin_refused.as_deref(), size, tokens, styles, text, art, ppp);
+                    laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
                 }
                 held.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
@@ -628,8 +782,9 @@ impl Leaders {
 
     pub fn hit_of(&self, id: DetailId, k: Key) -> Option<Hit> {
         let held = self.held.get(&id)?;
-        [Hit::Title, Hit::Follow, Hit::Pin, Hit::Close, Hit::Prev, Hit::Next, Hit::Retry, Hit::Body]
+        FOCUS_ORDER
             .into_iter()
+            .chain([Hit::Body])
             .find(|hit| key(*hit) == k && held.has_hit(*hit))
     }
 
@@ -704,6 +859,8 @@ fn stamp_of(
     held: &Held,
     read: Option<&Read<CommanderDossier>>,
     pin_refused: Option<&str>,
+    country_name: Option<&str>,
+    columns: DossierColumns,
     revision: u64,
     art_revision: u64,
 ) -> u64 {
@@ -716,6 +873,11 @@ fn stamp_of(
     held.focus.hash(&mut h);
     held.scroll.to_bits().hash(&mut h);
     held.pin_notice.hash(&mut h);
+    held.menu.hash(&mut h);
+    held.shut.hash(&mut h);
+    held.laid.as_ref().and_then(|laid| held.pointer.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit))).hash(&mut h);
+    columns.hash(&mut h);
+    country_name.hash(&mut h);
     pin_refused.hash(&mut h);
     revision.hash(&mut h);
     art_revision.hash(&mut h);
@@ -848,125 +1010,6 @@ fn draw_art(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "draws a header or action button with focus ring and label")]
-fn draw_button(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    label: &str,
-    selected: bool,
-    disabled: bool,
-    focused: bool,
-    radius: f32,
-    tokens: &Tokens,
-    styles: &FamilyStyles,
-    text: &dyn TextMeasure,
-) {
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let fill = if selected {
-        ink(ColourRole::FillControlSelected)
-    } else if disabled {
-        ink(ColourRole::GlassPanelFlat)
-    } else {
-        ink(ColourRole::FillControl)
-    };
-    let border = if focused {
-        ink(ColourRole::FocusRing)
-    } else if selected {
-        ink(ColourRole::Accent)
-    } else {
-        ink(ColourRole::HairlineStrong)
-    };
-    let stroke = if focused { styles.chrome.focus_stroke } else { styles.chrome.control_stroke };
-    b.rect(k.child("bg"), rect, &RectStyle::fill(fill).radius(radius).stroke(stroke, border));
-    let style = tokens.type_scale.get(TypeRole::Label);
-    let shaped = text.shape(label, &style, Some(rect.width()));
-    let x = rect.x0 + half(rect.width() - shaped.width).max(0.0);
-    let label_ink = if disabled {
-        ink(ColourRole::TextTertiary)
-    } else if selected {
-        ink(ColourRole::AccentInk)
-    } else {
-        ink(ColourRole::TextPrimary)
-    };
-    b.text(k, Point::new(x, baseline(rect.y0, rect.height(), &shaped)), &shaped, label_ink);
-}
-
-#[expect(clippy::too_many_arguments, reason = "draws a labelled experience meter row with progress fill and accessible text")]
-fn draw_xp_meter(
-    b: &mut SceneBuilder,
-    nodes: &mut Vec<crate::access::Node>,
-    k: Key,
-    label: &str,
-    exp: &ExperienceRead,
-    x: f32,
-    w: f32,
-    y: &mut f32,
-    row_h: f32,
-    meter_h: f32,
-    pad: f32,
-    radius: f32,
-    tokens: &Tokens,
-    text: &dyn TextMeasure,
-) {
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let body_style = tokens.type_scale.get(TypeRole::Body);
-    let fig_style = tokens.type_scale.get(TypeRole::Figure);
-
-    let (fig_text, missing) = match (exp.whole, exp.required_whole, exp.at_max) {
-        (Some(cur), _, true) => (format!("{} · Max skill", format_int(cur)), false),
-        (Some(cur), Some(req), false) => (format!("{} / {}", format_int(cur), format_int(req)), false),
-        (Some(cur), None, false) => (format_int(cur), false),
-        (None, _, _) => {
-            if let Some(why) = exp.raw.reason() {
-                crate::missing::met(label, why.as_str(), None);
-            }
-            (DASH.to_owned(), true)
-        }
-    };
-
-    let shaped_fig = text.shape(&fig_text, &fig_style, None);
-    let fig_x = (x + w - shaped_fig.width).max(x);
-    let label_w = (fig_x - x - pad).max(0.0);
-    let shaped_label = text.shape(label, &body_style, Some(label_w));
-    b.text(k.child("label"), Point::new(x, baseline(*y, row_h, &shaped_label)), &shaped_label, ink(ColourRole::TextPrimary));
-    b.text(
-        k.child("fig"),
-        Point::new(fig_x, baseline(*y, row_h, &shaped_fig)),
-        &shaped_fig,
-        ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-    );
-    let start_y = *y;
-    *y += row_h;
-
-    let track = Rect::new(x, *y, x + w, *y + meter_h);
-    b.rect(k.child("track"), track, &RectStyle::fill(ink(ColourRole::BarTrack)).radius(radius));
-    if let Some(progress) = exp.progress {
-        let fill_w = (w * progress as f32).clamp(0.0, w);
-        if fill_w > 0.0 {
-            let fill_ink = if exp.at_max { ink(ColourRole::Positive) } else { ink(ColourRole::Accent) };
-            b.rect(k.child("fill"), Rect::new(x, *y, x + fill_w, *y + meter_h), &RectStyle::fill(fill_ink).radius(radius));
-        }
-    }
-    *y += meter_h + pad;
-
-    let spoken = match (&exp.exact_text, &exp.required_exact_text, exp.at_max) {
-        (Some(cur), _, true) => format!("{cur} XP, at the highest skill level"),
-        (Some(cur), Some(req), false) => format!("{cur} / {req} XP"),
-        (Some(cur), None, false) => format!("{cur} XP"),
-        _ => fig_text,
-    };
-    nodes.push(crate::access::Node {
-        key: k,
-        parent: None,
-        role: egui::accesskit::Role::ListItem,
-        actionable: false,
-        name: label.to_owned(),
-        value: Some(spoken),
-        bounds: Rect::new(x, start_y, x + w, *y),
-    });
-}
-
 fn assignment_dates(entry: &AssignmentEntry) -> String {
     let start = format_day(entry.start);
     match entry.end {
@@ -988,758 +1031,697 @@ fn assignment_dates(entry: &AssignmentEntry) -> String {
     }
 }
 
+fn service_start(start: &ServiceStartRead) -> (String, bool) {
+    match start {
+        ServiceStartRead::Since(hour) => (format_day(*hour), false),
+        ServiceStartRead::Before(hour) => (format!("Before {}", format_day(*hour)), false),
+        ServiceStartRead::Unknown(why) => {
+            crate::missing::met(IN_SERVICE, why.as_str(), None);
+            (NOT_RECORDED.to_owned(), true)
+        }
+    }
+}
+
+fn experience_figure(label: &str, exp: &ExperienceRead) -> (String, bool) {
+    match (exp.whole, exp.required_whole, exp.at_max) {
+        (Some(cur), _, true) => (format_int(cur), false),
+        (Some(cur), Some(req), false) => (format!("{} / {}", format_int(cur), format_int(req)), false),
+        (Some(cur), None, false) => (format_int(cur), false),
+        (None, _, _) => {
+            if let Some(why) = exp.raw.reason() {
+                crate::missing::met(label, why.as_str(), None);
+            }
+            (NOT_RECORDED.to_owned(), true)
+        }
+    }
+}
+
+fn spoken_experience(exp: &ExperienceRead, figure: &str) -> String {
+    match (&exp.exact_text, &exp.required_exact_text, exp.at_max) {
+        (Some(cur), _, true) => format!("{cur} XP, at the highest skill level"),
+        (Some(cur), Some(req), false) => format!("{cur} / {req} XP"),
+        (Some(cur), None, false) => format!("{cur} XP"),
+        _ => figure.to_owned(),
+    }
+}
+
+struct Pen<'a> {
+    b: SceneBuilder,
+    hits: Vec<(Rect, Hit)>,
+    nodes: Vec<crate::access::Node>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
+    tokens: &'a Tokens,
+    text: &'a dyn TextMeasure,
+    art: &'a dyn ArtAtlas,
+}
+
+impl Pen<'_> {
+    fn ink(&self, role: ColourRole) -> Color {
+        self.tokens.colour(role).into()
+    }
+
+    fn shape(&self, s: &str, role: TypeRole, room: Option<f32>) -> scene_marks::ShapedText {
+        self.text.shape(s, &self.tokens.type_scale.get(role), room)
+    }
+
+    fn line(&mut self, k: Key, s: &str, role: TypeRole, ink: ColourRole, x: f32, y: f32, h: f32, room: Option<f32>) -> f32 {
+        let shaped = self.shape(s, role, room);
+        let colour = self.ink(ink);
+        self.b.text(k, Point::new(x, baseline(y, h, &shaped)), &shaped, colour);
+        shaped.width
+    }
+
+    fn right(&mut self, k: Key, s: &str, role: TypeRole, ink: ColourRole, x1: f32, y: f32, h: f32) -> f32 {
+        let shaped = self.shape(s, role, None);
+        let colour = self.ink(ink);
+        self.b.text(k, Point::new(x1 - shaped.width, baseline(y, h, &shaped)), &shaped, colour);
+        shaped.width
+    }
+
+    fn rule(&mut self, k: Key, x0: f32, x1: f32, y: f32) {
+        let hair = self.tokens.space.get(SpaceRole::Hair);
+        let colour = self.ink(ColourRole::Hairline);
+        self.b.rect(k, Rect::new(x0, y, x1, y + hair), &RectStyle::fill(colour));
+    }
+
+    fn picture(&mut self, k: Key, rect: Rect, art: Option<&Art>, fallback: &str) {
+        let radius = self.tokens.space.get(SpaceRole::Hair);
+        self.wants.extend(draw_art(&mut self.b, k, rect, art, fallback, radius, self.art, self.tokens, self.text));
+    }
+
+    fn bar(&mut self, k: Key, rect: Rect, share: Option<f64>) {
+        let radius = rect.height() / 2.0;
+        let track = self.ink(ColourRole::BarTrack);
+        self.b.rect(k.child("track"), rect, &RectStyle::fill(track).radius(radius));
+        if let Some(share) = share {
+            let w = (rect.width() * share as f32).clamp(0.0, rect.width());
+            if w > 0.0 {
+                let fill = self.ink(ColourRole::Accent);
+                self.b.rect(k.child("fill"), Rect::new(rect.x0, rect.y0, rect.x0 + w, rect.y1), &RectStyle::fill(fill).radius(radius));
+            }
+        }
+    }
+
+    fn node(&mut self, k: Key, role: egui::accesskit::Role, actionable: bool, name: &str, value: Option<String>, bounds: Rect) {
+        self.nodes.push(crate::access::Node { key: k, parent: None, role, actionable, name: name.to_owned(), value, bounds });
+    }
+}
+
+struct Frame {
+    focus: Option<Hit>,
+    pointer: Option<[f32; 2]>,
+}
+
+impl Frame {
+    fn hovered(&self, rect: Rect) -> bool {
+        self.pointer.is_some_and(|p| contains(rect, p))
+    }
+}
+
+fn icon_button(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, hit: Hit, rect: Rect, icon: Icon, on: bool, disabled: bool) {
+    let c = &styles.chrome;
+    let radius = pen.tokens.radius.get(c.control_radius);
+    let band = if on { Some(c.button_press_band) } else if frame.hovered(rect) && !disabled { Some(c.button_hover_band) } else { None };
+    if let Some(band) = band {
+        let colour = pen.ink(band);
+        pen.b.rect(key(hit).child("band"), rect, &RectStyle::fill(colour).radius(radius));
+    }
+    let glyph = styles.frame.icon_size;
+    let inner = Rect::new(rect.x0 + (rect.width() - glyph) / 2.0, rect.y0 + (rect.height() - glyph) / 2.0, rect.x0 + (rect.width() + glyph) / 2.0, rect.y0 + (rect.height() + glyph) / 2.0);
+    let mut colour = pen.ink(ColourRole::TextSecondary);
+    if disabled {
+        colour = colour.with_alpha(c.disabled_opacity);
+    }
+    icons::paint(&mut pen.b, key(hit), inner, icon, colour);
+    focus_ring(pen, frame, styles, hit, rect);
+}
+
+fn focus_ring(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, hit: Hit, rect: Rect) {
+    if frame.focus == Some(hit) {
+        let c = &styles.chrome;
+        let colour = pen.ink(c.focus_line);
+        let radius = pen.tokens.radius.get(c.control_radius);
+        pen.b.rect(key(hit).child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(c.focus_stroke, colour));
+    }
+}
+
+fn career_of(read: Option<&Read<CommanderDossier>>) -> &'static str {
+    match read {
+        Some(Read::Ready(dossier)) if dossier.kind == Some(KIND_NAVY) => NAVY_TITLE,
+        _ => TITLE,
+    }
+}
+
+struct Header {
+    height: f32,
+}
+
+#[expect(clippy::too_many_arguments, reason = "draws the dossier header from the held window, its read and the pin state")]
+fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, read: Option<&Read<CommanderDossier>>, pin_refused: Option<&str>, w: f32) -> Header {
+    let f = &styles.frame;
+    let c = &styles.chrome;
+    let height = f.header_height;
+    let control = f.control_height;
+    let cy = (height - control) / 2.0;
+    pen.rule(Key::of("leader dossier header rule"), 0.0, w, height - pen.tokens.space.get(SpaceRole::Hair));
+    pen.hits.push((Rect::new(0.0, 0.0, w, height), Hit::Title));
+    let mut right = w - f.header_pad_right;
+    let place = |right: &mut f32| {
+        let rect = Rect::new(*right - control, cy, *right, cy + control);
+        *right = rect.x0 - f.control_gap;
+        rect
+    };
+    let close = place(&mut right);
+    icon_button(pen, frame, styles, Hit::Close, close, Icon::Close, false, false);
+    pen.hits.push((close, Hit::Close));
+    pen.node(key(Hit::Close), egui::accesskit::Role::Button, true, CLOSE_NAME, None, close);
+    let gear = place(&mut right);
+    icon_button(pen, frame, styles, Hit::Gear, gear, Icon::Settings, held.menu == Some(Menu::Gear), false);
+    pen.hits.push((gear, Hit::Gear));
+    pen.node(key(Hit::Gear), egui::accesskit::Role::Button, true, SETTINGS_NAME, None, gear);
+    let pin = place(&mut right);
+    icon_button(pen, frame, styles, Hit::Pin, pin, Icon::Plus, false, pin_refused.is_some());
+    pen.hits.push((pin, Hit::Pin));
+    let pin_name = pin_refused.map_or_else(|| PIN_NAME.to_owned(), |why| format!("Can’t pin: {why}"));
+    pen.node(key(Hit::Pin), egui::accesskit::Role::Button, pin_refused.is_none(), &pin_name, pin_refused.map(str::to_owned), pin);
+    right -= f.title_gap;
+
+    let chip_label = if held.following { LIVE.to_owned() } else { format_day(held.hour) };
+    let shaped = pen.shape(&chip_label, TypeRole::Ui, None);
+    let dot = f.live_dot_size;
+    let chevron = f.chevron_size;
+    let chip_w = c.tab_pad_x + dot + c.tab_gap + shaped.width + c.tab_gap + chevron + c.tab_pad_x;
+    let chip = Rect::new(right - chip_w, cy, right, cy + control);
+    let pill = pen.tokens.radius.get(c.round_radius);
+    let open = held.menu == Some(Menu::Time);
+    let band = if open { c.button_press_band } else if frame.hovered(chip) { c.button_hover_band } else { c.button_band };
+    let (band, line) = (pen.ink(band), pen.ink(c.control_line));
+    pen.b.rect(key(Hit::Time).child("band"), chip, &RectStyle::fill(band).radius(pill).stroke(c.control_stroke, line));
+    let dx = chip.x0 + c.tab_pad_x;
+    let dot_rect = Rect::new(dx, chip.y0 + (control - dot) / 2.0, dx + dot, chip.y0 + (control + dot) / 2.0);
+    let accent = pen.ink(ColourRole::Accent);
+    if held.following {
+        pen.b.rect(key(Hit::Time).child("dot"), dot_rect, &RectStyle::fill(accent).radius(dot / 2.0));
+    } else {
+        pen.b.rect(key(Hit::Time).child("dot"), dot_rect, &RectStyle::fill(Color::TRANSPARENT).radius(dot / 2.0).stroke(c.control_stroke, accent));
+    }
+    let primary = pen.ink(ColourRole::TextPrimary);
+    pen.b.text(key(Hit::Time), Point::new(dot_rect.x1 + c.tab_gap, baseline(chip.y0, control, &shaped)), &shaped, primary);
+    let cx = chip.x1 - c.tab_pad_x - chevron;
+    let tertiary = pen.ink(ColourRole::TextTertiary);
+    icons::paint(&mut pen.b, key(Hit::Time).child("chevron"), Rect::new(cx, chip.y0 + (control - chevron) / 2.0, cx + chevron, chip.y0 + (control + chevron) / 2.0), Icon::ChevronDown, tertiary);
+    focus_ring(pen, frame, styles, Hit::Time, chip);
+    pen.hits.push((chip, Hit::Time));
+    pen.node(key(Hit::Time), egui::accesskit::Role::ComboBox, true, TIME_NAME, Some(chip_label), chip);
+    right = chip.x0 - f.title_gap;
+
+    if matches!(read, Some(Read::Ready(d)) if d.choices.len() > 1) {
+        let next = place(&mut right);
+        let prev = place(&mut right);
+        icon_button(pen, frame, styles, Hit::Prev, prev, Icon::ChevronLeft, false, false);
+        icon_button(pen, frame, styles, Hit::Next, next, Icon::ChevronRight, false, false);
+        pen.hits.push((prev, Hit::Prev));
+        pen.hits.push((next, Hit::Next));
+        pen.node(key(Hit::Prev), egui::accesskit::Role::Button, true, PREV_NAME, None, prev);
+        pen.node(key(Hit::Next), egui::accesskit::Role::Button, true, NEXT_NAME, None, next);
+        right = prev.x0 - f.title_gap;
+    }
+
+    let glyph = f.icon_size;
+    let mut x = f.header_pad_left;
+    let secondary = pen.ink(ColourRole::TextSecondary);
+    icons::paint(&mut pen.b, Key::of("leader dossier header icon"), Rect::new(x, (height - glyph) / 2.0, x + glyph, (height + glyph) / 2.0), Icon::Medal, secondary);
+    x += glyph + f.title_gap;
+    let title = window_title(read);
+    let career = career_of(read);
+    let room = (right - x).max(0.0);
+    let used = pen.line(key(Hit::Title), &title, f.title_font, ColourRole::TextPrimary, x, 0.0, height, Some(room));
+    if title != career {
+        let after = x + used + f.title_gap;
+        pen.line(Key::of("leader dossier career"), career, f.summary_font, f.summary_ink, after, 0.0, height, Some((right - after).max(0.0)));
+    }
+    pen.node(key(Hit::Title), egui::accesskit::Role::Label, false, &title, Some(format_date_time(held.hour)), Rect::new(0.0, 0.0, right, height));
+    Header { height }
+}
+
+#[expect(clippy::too_many_arguments, reason = "draws the open header menu over the window from its held state")]
+fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, columns: DossierColumns, career: &'static str, w: f32, top: f32) {
+    let Some(which) = held.menu else { return };
+    let c = &styles.chrome;
+    let pad = c.widget_menu_pad;
+    let row = c.widget_menu_row_height;
+    let width = c.dossier_menu_width;
+    let x1 = w - styles.frame.header_pad_right;
+    let x0 = (x1 - width).max(0.0);
+    let (heading, rows) = match which {
+        Menu::Time => (TIME_NAME, 2.0),
+        Menu::Gear => (career, 1.0),
+    };
+    let rect = Rect::new(x0, top, x1, top + pad * 2.0 + row * (rows + 1.0));
+    plate(&mut pen.b, Key::of("leader dossier menu"), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
+    pen.hits.push((rect, Hit::Body));
+    let inner_x = x0 + pad + c.widget_menu_row_pad_x;
+    let inner_x1 = x1 - pad - c.widget_menu_row_pad_x;
+    let mut y = top + pad;
+    pen.line(Key::of("leader dossier menu heading"), heading, c.group_font, c.group_ink, inner_x, y, row, Some(inner_x1 - inner_x));
+    y += row;
+    let radius = pen.tokens.radius.get(c.control_radius);
+    match which {
+        Menu::Time => {
+            for (hit, label, on) in [(Hit::Live, LIVE, held.following), (Hit::PinHere, PIN_HERE, !held.following)] {
+                let r = Rect::new(x0 + pad, y, x1 - pad, y + row);
+                if on || frame.hovered(r) {
+                    let band = pen.ink(if on { c.menu_selected_band } else { c.row_hover_band });
+                    pen.b.rect(key(hit).child("band"), r, &RectStyle::fill(band).radius(radius));
+                }
+                let shown = if hit == Hit::PinHere && !held.following { format!("{PINNED_AT} {}", format_day(held.hour)) } else { label.to_owned() };
+                pen.line(key(hit), &shown, c.button_font, c.row_ink, inner_x, y, row, Some(inner_x1 - inner_x));
+                if on {
+                    let glyph = c.widget_menu_icon_size;
+                    let accent = pen.ink(ColourRole::Accent);
+                    icons::paint(&mut pen.b, key(hit).child("check"), Rect::new(inner_x1 - glyph, y + (row - glyph) / 2.0, inner_x1, y + (row + glyph) / 2.0), Icon::Check, accent);
+                }
+                focus_ring(pen, frame, styles, hit, r);
+                pen.hits.push((r, hit));
+                pen.node(key(hit), egui::accesskit::Role::MenuItemRadio, true, &shown, on.then(|| "selected".to_owned()), r);
+                y += row;
+            }
+        }
+        Menu::Gear => {
+            pen.line(Key::of("leader dossier columns label"), COLUMNS, c.button_font, c.row_ink, inner_x, y, row, None);
+            let labels = [(DossierColumns::One, ONE), (DossierColumns::Two, TWO)];
+            let widths: Vec<f32> = labels.iter().map(|(_, label)| pen.shape(label, c.tab_font, None).width + c.tab_pad_x * 2.0).collect();
+            let total = widths.iter().sum::<f32>() + c.tab_gap + c.tab_track_pad * 2.0;
+            let seg = row - c.tab_track_pad * 2.0;
+            let track = Rect::new(inner_x1 - total, y, inner_x1, y + row);
+            let chip = pen.tokens.radius.get(c.chip_radius);
+            let band = pen.ink(c.tab_track_band);
+            pen.b.rect(Key::of("leader dossier columns track"), track, &RectStyle::fill(band).radius(chip));
+            let mut x = track.x0 + c.tab_track_pad;
+            for ((which, label), width) in labels.into_iter().zip(widths) {
+                let r = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg);
+                let hit = Hit::Columns(which);
+                let on = columns == which;
+                if on || frame.hovered(r) {
+                    let band = pen.ink(if on { c.tab_selected_band } else { c.row_hover_band });
+                    pen.b.rect(key(hit).child("band"), r, &RectStyle::fill(band).radius(chip));
+                }
+                let shaped = pen.shape(label, c.tab_font, None);
+                let colour = pen.ink(if on { c.tab_selected_ink } else { c.tab_ink });
+                pen.b.text(key(hit), Point::new(r.x0 + (r.width() - shaped.width) / 2.0, baseline(r.y0, r.height(), &shaped)), &shaped, colour);
+                focus_ring(pen, frame, styles, hit, r);
+                pen.hits.push((r, hit));
+                pen.node(key(hit), egui::accesskit::Role::RadioButton, true, label, on.then(|| "selected".to_owned()), r);
+                x += width + c.tab_gap;
+            }
+        }
+    }
+}
+
+struct Column {
+    x0: f32,
+    x1: f32,
+    y: f32,
+}
+
+impl Column {
+    fn w(&self) -> f32 {
+        (self.x1 - self.x0).max(0.0)
+    }
+}
+
+fn fold_head(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, col: &mut Column, which: Fold, title: &str, count: Option<usize>) -> bool {
+    let c = &styles.chrome;
+    let h = c.dossier_fold_height;
+    pen.rule(Key::of(("leader dossier fold rule", which as u8)), col.x0, col.x1, col.y);
+    let rect = Rect::new(col.x0, col.y, col.x1, col.y + h);
+    let hit = Hit::Fold(which);
+    let open = !held.shut.contains(&which);
+    if frame.hovered(rect) {
+        let band = pen.ink(c.row_hover_band);
+        pen.b.rect(key(hit).child("band"), rect, &RectStyle::fill(band).radius(pen.tokens.radius.get(c.control_radius)));
+    }
+    pen.line(key(hit), title, TypeRole::LabelStrong, ColourRole::TextPrimary, col.x0, col.y, h, Some(col.w()));
+    let chevron = styles.frame.chevron_size;
+    let cx = col.x1 - chevron;
+    let tertiary = pen.ink(ColourRole::TextTertiary);
+    icons::paint(&mut pen.b, key(hit).child("chevron"), Rect::new(cx, col.y + (h - chevron) / 2.0, col.x1, col.y + (h + chevron) / 2.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, tertiary);
+    if let Some(count) = count {
+        pen.right(key(hit).child("count"), &format_int(count as i64), TypeRole::Label, ColourRole::TextTertiary, cx - styles.frame.title_gap, col.y, h);
+    }
+    focus_ring(pen, frame, styles, hit, rect);
+    pen.hits.push((rect, hit));
+    pen.node(key(hit), egui::accesskit::Role::Button, true, title, Some(if open { "expanded" } else { "collapsed" }.to_owned()), rect);
+    col.y += h;
+    open
+}
+
+fn missing_line(pen: &mut Pen<'_>, styles: &FamilyStyles, col: &mut Column, k: Key, name: &str, why: &str) {
+    crate::missing::met(name, why, None);
+    let h = styles.chrome.dossier_fact_height;
+    pen.line(k, NOT_RECORDED, TypeRole::Label, ColourRole::TextTertiary, col.x0, col.y, h, Some(col.w()));
+    pen.node(k, egui::accesskit::Role::ListItem, false, name, Some(NOT_RECORDED.to_owned()), Rect::new(col.x0, col.y, col.x1, col.y + h));
+    col.y += h + styles.chrome.dossier_tile_row_gap;
+}
+
+fn traits(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, dossier: &CommanderDossier, col: &mut Column) {
+    let c = &styles.chrome;
+    let count = match &dossier.traits {
+        TraitsRead::Available(items) => Some(items.len()),
+        TraitsRead::Missing(_) => None,
+    };
+    if !fold_head(pen, frame, styles, held, col, Fold::Traits, TRAITS, count) {
+        return;
+    }
+    match &dossier.traits {
+        TraitsRead::Missing(why) => missing_line(pen, styles, col, Key::of("leader dossier traits missing"), TRAITS, why.as_str()),
+        TraitsRead::Available(items) if items.is_empty() => {
+            let h = c.dossier_fact_height;
+            pen.line(Key::of("leader dossier no traits"), NO_TRAITS, TypeRole::Label, ColourRole::TextSecondary, col.x0, col.y, h, None);
+            pen.node(Key::of("leader dossier no traits"), egui::accesskit::Role::ListItem, false, TRAITS, Some(NO_TRAITS.to_owned()), Rect::new(col.x0, col.y, col.x1, col.y + h));
+            col.y += h + c.dossier_tile_row_gap;
+        }
+        TraitsRead::Available(items) => {
+            let gap = c.dossier_column_gap / 2.0;
+            let per_row = (((col.w() + gap) / (c.dossier_tile_width + gap)).floor() as usize).max(1);
+            let tile_w = (col.w() - gap * (per_row as f32 - 1.0)) / per_row as f32;
+            let h = c.dossier_tile_height;
+            for (i, item) in items.iter().enumerate() {
+                let x = col.x0 + (tile_w + gap) * (i % per_row) as f32;
+                let y = col.y + (h + c.dossier_tile_row_gap) * (i / per_row) as f32;
+                let icon = Rect::new(x, y, x + c.dossier_trait_icon_width, y + c.dossier_trait_icon_height);
+                pen.picture(Key::of(("leader dossier trait art", i)), icon, item.art.as_ref(), "");
+                let (name, missing) = text_shown(TRAITS, &item.name);
+                let tx = icon.x1 + c.dossier_icon_gap;
+                pen.line(Key::of(("leader dossier trait", i)), &name, TypeRole::Label, if missing { ColourRole::TextTertiary } else { ColourRole::TextSecondary }, tx, y, h, Some((x + tile_w - tx).max(0.0)));
+                pen.node(Key::of(("leader dossier trait", i)), egui::accesskit::Role::ListItem, false, &name, Some(item.date.detail_label()), Rect::new(x, y, x + tile_w, y + h));
+            }
+            let rows = items.len().div_ceil(per_row) as f32;
+            col.y += rows * h + (rows - 1.0).max(0.0) * c.dossier_tile_row_gap + c.dossier_fold_pad;
+        }
+    }
+}
+
+fn training(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, dossier: &CommanderDossier, col: &mut Column) {
+    let c = &styles.chrome;
+    let count = match &dossier.training {
+        TrainingRead::Available(items) => Some(items.len()),
+        TrainingRead::Missing(_) => None,
+    };
+    if !fold_head(pen, frame, styles, held, col, Fold::Training, TRAIT_EXPERIENCE, count) {
+        return;
+    }
+    match &dossier.training {
+        TrainingRead::Missing(why) => missing_line(pen, styles, col, Key::of("leader dossier training missing"), TRAIT_EXPERIENCE, why.as_str()),
+        TrainingRead::Available(items) if items.is_empty() => {
+            let h = c.dossier_fact_height;
+            pen.line(Key::of("leader dossier no training"), NO_TRAINING, TypeRole::Label, ColourRole::TextSecondary, col.x0, col.y, h, None);
+            pen.node(Key::of("leader dossier no training"), egui::accesskit::Role::ListItem, false, TRAIT_EXPERIENCE, Some(NO_TRAINING.to_owned()), Rect::new(col.x0, col.y, col.x1, col.y + h));
+            col.y += h + c.dossier_tile_row_gap;
+        }
+        TrainingRead::Available(items) => {
+            let h = c.dossier_band_height;
+            let figure_w = c.dossier_figure_width;
+            let gap = c.dossier_icon_gap;
+            let icon_w = c.dossier_trait_icon_width;
+            let flexible = (col.w() - icon_w - figure_w - gap * 3.0).max(0.0);
+            let name_w = flexible * c.dossier_name_ratio;
+            for (i, item) in items.iter().enumerate() {
+                let y = col.y;
+                let icon = Rect::new(col.x0, y + (h - c.dossier_trait_icon_height) / 2.0, col.x0 + icon_w, y + (h + c.dossier_trait_icon_height) / 2.0);
+                pen.picture(Key::of(("leader dossier training art", i)), icon, item.art.as_ref(), "");
+                let (name, missing) = text_shown(TRAIT_EXPERIENCE, &item.name);
+                let nx = icon.x1 + gap;
+                pen.line(Key::of(("leader dossier training", i)), &name, TypeRole::Label, if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, nx, y, h, Some(name_w));
+                let bar_x = nx + name_w + gap;
+                let bar_x1 = col.x1 - figure_w - gap;
+                let bar_h = c.dossier_bar_height;
+                pen.bar(Key::of(("leader dossier training bar", i)), Rect::new(bar_x, y + (h - bar_h) / 2.0, bar_x1.max(bar_x), y + (h + bar_h) / 2.0), item.experience.progress);
+                let (figure, fig_missing) = experience_figure(&name, &item.experience);
+                pen.right(Key::of(("leader dossier training figure", i)), &figure, TypeRole::FigureStrong, if fig_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, col.x1, y, h);
+                let spoken = spoken_experience(&item.experience, &figure);
+                pen.node(Key::of(("leader dossier training", i)), egui::accesskit::Role::ListItem, false, &name, Some(spoken), Rect::new(col.x0, y, col.x1, y + h));
+                col.y += h;
+            }
+            col.y += c.dossier_fold_pad / 2.0;
+        }
+    }
+}
+
+fn service(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &Held, dossier: &CommanderDossier, col: &mut Column) {
+    let c = &styles.chrome;
+    if !fold_head(pen, frame, styles, held, col, Fold::Service, SERVICE, None) {
+        return;
+    }
+    let mut facts: Vec<(String, String, bool)> = Vec::new();
+    let (start, start_missing) = service_start(&dossier.service_start);
+    facts.push((IN_SERVICE.to_owned(), start, start_missing));
+    match &dossier.assignments.current_missing {
+        Some(why) => {
+            crate::missing::met(COMMAND, why.as_str(), None);
+            facts.push((COMMAND.to_owned(), NOT_RECORDED.to_owned(), true));
+        }
+        None if dossier.assignments.current.is_empty() => facts.push((COMMAND.to_owned(), NO_COMMAND.to_owned(), false)),
+        None => {
+            for entry in &dossier.assignments.current {
+                let (name, missing) = text_shown(COMMAND, &entry.name);
+                facts.push((COMMAND.to_owned(), name, missing));
+                facts.push((COMMANDING_SINCE.to_owned(), format_day(entry.start), false));
+            }
+        }
+    }
+    for entry in &dossier.assignments.past {
+        let (name, missing) = text_shown(EARLIER_COMMAND, &entry.name);
+        facts.push((name, assignment_dates(entry), missing));
+    }
+    let h = c.dossier_fact_height;
+    let last = facts.len().saturating_sub(1);
+    for (i, (label, value, missing)) in facts.into_iter().enumerate() {
+        let y = col.y;
+        let value_w = pen.right(Key::of(("leader dossier fact value", i)), &value, TypeRole::FigureStrong, if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, col.x1, y, h);
+        let label_x1 = col.x1 - value_w - c.dossier_column_gap / 2.0;
+        pen.line(Key::of(("leader dossier fact", i)), &label, TypeRole::Label, ColourRole::TextSecondary, col.x0, y, h, Some((label_x1 - col.x0).max(0.0)));
+        if i != last {
+            pen.rule(Key::of(("leader dossier fact rule", i)), col.x0, label_x1, y + h);
+            pen.rule(Key::of(("leader dossier fact value rule", i)), col.x1 - value_w, col.x1, y + h);
+        }
+        pen.node(Key::of(("leader dossier fact", i)), egui::accesskit::Role::ListItem, false, &label, Some(value), Rect::new(col.x0, y, col.x1, y + h));
+        col.y += h;
+    }
+    col.y += c.dossier_fold_pad;
+}
+
+#[expect(clippy::too_many_arguments, reason = "lays the dossier hero from the dossier, the country's shown name and its column")]
+fn hero(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, country_name: Option<&str>, x0: f32, x1: f32, top: f32) -> f32 {
+    let c = &styles.chrome;
+    let f = &styles.frame;
+    let portrait = Rect::new(x0, top, x0 + c.dossier_portrait_width, top + c.dossier_portrait_height);
+    let radius = pen.tokens.radius.get(c.control_radius);
+    pen.wants.extend(draw_art(&mut pen.b, Key::of("leader dossier portrait"), portrait, dossier.portrait.as_ref(), "", radius, pen.art, pen.tokens, pen.text));
+    let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
+    pen.node(Key::of("leader dossier portrait"), egui::accesskit::Role::Image, false, PORTRAIT, portrait_value, portrait);
+
+    let gap = c.dossier_skill_gap;
+    let line_h = c.dossier_row_height;
+    let name_h = c.dossier_name_height;
+    let skills_y = top + (c.dossier_portrait_height / 2.0 - name_h) / 2.0;
+    let battles_y = top + c.dossier_portrait_height / 2.0;
+    let mut right = x1;
+    let fought = whole_of(&dossier.combat.fought);
+    let won = whole_of(&dossier.combat.won);
+    let lost = whole_of(&dossier.combat.lost);
+    if fought.is_none()
+        && let Some(why) = dossier.combat.fought.reason()
+    {
+        crate::missing::met(BATTLES, why.as_str(), None);
+    }
+    let mut battles_left = x1;
+    for (i, (value, label)) in [(lost, LOST), (won, WON), (fought, BATTLES)].into_iter().enumerate() {
+        let k = Key::of(("leader dossier record", i));
+        let lw = pen.right(k.child("label"), label, TypeRole::Label, ColourRole::TextTertiary, battles_left, battles_y, line_h);
+        let shown = value.map_or_else(|| NOT_RECORDED.to_owned(), format_int);
+        let vw = pen.right(k, &shown, TypeRole::LabelStrong, if value.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }, battles_left - lw - c.dossier_word_gap, battles_y, line_h);
+        let left = battles_left - lw - c.dossier_word_gap - vw;
+        pen.node(k, egui::accesskit::Role::ListItem, false, label, Some(shown), Rect::new(left, battles_y, battles_left, battles_y + line_h));
+        battles_left = left - gap;
+    }
+    let mut skills_left = x1;
+    for (i, comp) in dossier.components.iter().enumerate().rev() {
+        let k = Key::of(("leader dossier skill", i));
+        let (shown, missing) = match whole_of(&comp.value) {
+            Some(n) => (format_int(n), false),
+            None => {
+                if let Some(why) = comp.value.reason() {
+                    crate::missing::met(comp.label, why.as_str(), None);
+                }
+                (NOT_RECORDED.to_owned(), true)
+            }
+        };
+        let vw = pen.right(k, &shown, TypeRole::FigureStrong, if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, skills_left, skills_y, name_h);
+        let ix1 = skills_left - vw - c.dossier_word_gap;
+        let icon = Rect::new(ix1 - c.dossier_skill_icon_width, skills_y + (name_h - c.dossier_skill_icon_height) / 2.0, ix1, skills_y + (name_h + c.dossier_skill_icon_height) / 2.0);
+        let sprite = dataset::art::sprite(&format!("{SKILL_SPRITE}{}", comp.label.to_ascii_lowercase()), comp.label);
+        pen.picture(k.child("icon"), icon, Some(&sprite), comp.label);
+        pen.node(k, egui::accesskit::Role::ListItem, false, comp.label, Some(shown), Rect::new(icon.x0, skills_y, skills_left, skills_y + name_h));
+        skills_left = icon.x0 - gap;
+    }
+    right = right.min(skills_left.min(battles_left) + gap);
+    if let Some(skill) = whole_of(&dossier.skill) {
+        let level = Rect::new(right - gap - c.dossier_level_width, top, right - gap, top + c.dossier_level_height);
+        let badge = dataset::art::sprite(SKILL_BADGE, "");
+        pen.picture(Key::of("leader dossier level"), level, Some(&badge), "");
+        let face = Rect::new(level.x0, level.y0, level.x1, level.y0 + level.height() * c.dossier_level_face_ratio);
+        let shaped = pen.shape(&skill.to_string(), TypeRole::FigureStrong, None);
+        let on_badge = pen.ink(ColourRole::FillInkLight);
+        pen.b.text(Key::of("leader dossier level value"), Point::new(face.x0 + (face.width() - shaped.width) / 2.0, baseline(face.y0, face.height(), &shaped)), &shaped, on_badge);
+        let spoken = whole_of(&dossier.max_skill).map_or_else(|| skill.to_string(), |max| format!("{skill} / {max}"));
+        pen.node(Key::of("leader dossier level"), egui::accesskit::Role::ListItem, false, SKILL, Some(spoken), level);
+        right = level.x0;
+    } else if let Some(why) = dossier.skill.reason() {
+        crate::missing::met(SKILL, why.as_str(), None);
+    }
+
+    let id_x = portrait.x1 + gap;
+    let id_w = (right - gap - id_x).max(0.0);
+    let mut y = top;
+    let (name, name_missing) = text_shown(COMMANDER, &dossier.name);
+    pen.line(Key::of("leader dossier name"), &name, f.title_font, if name_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, id_x, y, name_h, Some(id_w));
+    pen.node(Key::of("leader dossier name"), egui::accesskit::Role::ListItem, false, COMMANDER, Some(name), Rect::new(id_x, y, id_x + id_w, y + name_h));
+    y += name_h;
+    let (rank, rank_missing) = text_shown(RANK, &dossier.rank);
+    let (country, country_missing) = match country_name {
+        Some(name) => (name.to_owned(), false),
+        None => text_shown(COUNTRY, &dossier.country),
+    };
+    let mut x = id_x;
+    let rank_shown = format!("{rank} ·");
+    let rw = pen.line(Key::of("leader dossier rank"), &rank_shown, TypeRole::Label, if rank_missing { ColourRole::Missing } else { ColourRole::TextTertiary }, x, y, line_h, Some(id_w));
+    x += rw + c.dossier_word_gap;
+    if let Some(flag) = &dossier.flag {
+        let fy = y + (line_h - c.dossier_flag_height) / 2.0;
+        let rect = Rect::new(x, fy, x + c.dossier_flag_width, fy + c.dossier_flag_height);
+        pen.picture(Key::of("leader dossier flag"), rect, Some(flag), &flag.short);
+        x = rect.x1 + c.dossier_word_gap;
+    }
+    pen.line(Key::of("leader dossier country"), &country, TypeRole::Label, if country_missing { ColourRole::Missing } else { ColourRole::TextTertiary }, x, y, line_h, Some((id_x + id_w - x).max(0.0)));
+    pen.node(Key::of("leader dossier rank"), egui::accesskit::Role::ListItem, false, RANK, Some(rank), Rect::new(id_x, y, id_x + id_w, y + line_h));
+    pen.node(Key::of("leader dossier country"), egui::accesskit::Role::ListItem, false, COUNTRY, Some(country), Rect::new(id_x, y, id_x + id_w, y + line_h));
+    y += line_h;
+    if let Some(status) = &dossier.status {
+        let dot = f.live_dot_size;
+        let dy = y + (line_h - dot) / 2.0;
+        let accent = pen.ink(ColourRole::Accent);
+        pen.b.rect(Key::of("leader dossier status dot"), Rect::new(id_x, dy, id_x + dot, dy + dot), &RectStyle::fill(accent).radius(dot / 2.0));
+        pen.line(Key::of("leader dossier status"), status, TypeRole::Label, ColourRole::TextSecondary, id_x + dot + c.dossier_word_gap, y, line_h, Some(id_w));
+        pen.node(Key::of("leader dossier status"), egui::accesskit::Role::Label, false, STATUS, Some(status.clone()), Rect::new(id_x, y, id_x + id_w, y + line_h));
+        y += line_h;
+    }
+    y.max(portrait.y1).max(top + c.dossier_level_height)
+}
+
+fn experience(pen: &mut Pen<'_>, styles: &FamilyStyles, dossier: &CommanderDossier, x0: f32, x1: f32, y: f32) -> f32 {
+    let c = &styles.chrome;
+    let h = c.dossier_band_height;
+    pen.rule(Key::of("leader dossier experience rule"), x0, x1, y);
+    let k = Key::of("leader dossier experience");
+    let lw = pen.line(k.child("label"), EXPERIENCE, TypeRole::Label, ColourRole::TextSecondary, x0, y, h, None);
+    let (figure, missing) = experience_figure(EXPERIENCE, &dossier.experience);
+    let fw = pen.right(k, &figure, TypeRole::FigureStrong, if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }, x1, y, h);
+    let gap = c.dossier_column_gap / 2.0;
+    let bar_h = c.dossier_bar_height;
+    pen.bar(k.child("bar"), Rect::new(x0 + lw + gap, y + (h - bar_h) / 2.0, (x1 - fw - gap).max(x0 + lw + gap), y + (h + bar_h) / 2.0), dossier.experience.progress);
+    let spoken = spoken_experience(&dossier.experience, &figure);
+    pen.node(k, egui::accesskit::Role::ListItem, false, EXPERIENCE, Some(spoken), Rect::new(x0, y, x1, y + h));
+    y + h
+}
+
 #[expect(clippy::too_many_arguments, reason = "lays out the entire commander dossier window into one scene, hit list and accessibility list")]
 fn lay(
     held: &Held,
     read: Option<&Read<CommanderDossier>>,
     pin_refused: Option<&str>,
+    country_name: Option<&str>,
+    columns: DossierColumns,
     size: (f32, f32),
     tokens: &Tokens,
     styles: &FamilyStyles,
     text: &dyn TextMeasure,
     art: &dyn ArtAtlas,
-    ppp: f32,
 ) -> Laid {
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let c = &styles.chrome;
-    let mut wants: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
     let (w, h) = size;
-    let pad = tokens.space.get(SpaceRole::Sm);
-    let gap = tokens.space.get(SpaceRole::Xs);
-    let section_gap = c.dossier_section_gap;
-    let radius = tokens.space.get(SpaceRole::Xs);
-    let panel_radius = pad;
-    let header_h = app_state::details::HEADER * ppp;
-    let btn_gap = c.dossier_header_button_gap;
-    let btn_w = c.dossier_header_button_width;
-    let btn_h = (header_h - gap - gap).max(1.0);
-    let close_w = header_h;
-
-    let mut b = SceneBuilder::new();
-    let frame = Rect::new(0.0, 0.0, w, h);
-    super::panel(&mut b, Key::of("leader dossier panel"), frame, panel_radius, c.control_stroke, tokens);
-    b.rect(Key::of("leader dossier header"), Rect::new(0.0, 0.0, w, header_h), &RectStyle::fill(ink(ColourRole::FillControl)).radius(panel_radius));
-
-    let close_rect = Rect::new((w - close_w).max(0.0), 0.0, w, header_h);
-    let pin_rect = Rect::new((close_rect.x0 - btn_gap - btn_w).max(0.0), gap, (close_rect.x0 - btn_gap).max(0.0), gap + btn_h);
-    let follow_rect = Rect::new((pin_rect.x0 - btn_gap - btn_w).max(0.0), gap, (pin_rect.x0 - btn_gap).max(0.0), gap + btn_h);
-    let title_rect = Rect::new(0.0, 0.0, (follow_rect.x0 - btn_gap).max(0.0), header_h);
-
-    let title = window_title(read);
-    let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
-    let shaped_title = text.shape(&title, &title_style, Some((title_rect.width() - pad - pad).max(0.0)));
-    b.text(key(Hit::Title), Point::new(pad, baseline(0.0, header_h, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
-
-    draw_button(&mut b, key(Hit::Follow), follow_rect, FOLLOW_LABEL, held.following, false, held.focus == Some(Hit::Follow), radius, tokens, styles, text);
-    draw_button(&mut b, key(Hit::Pin), pin_rect, PIN_LABEL, false, pin_refused.is_some(), held.focus == Some(Hit::Pin), radius, tokens, styles, text);
-
-    if held.focus == Some(Hit::Close) {
-        b.rect(
-            Key::of("leader dossier close focus"),
-            close_rect,
-            &RectStyle::fill(ink(ColourRole::FillControlHover)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)),
-        );
-    }
-    let cross = text.shape("×", &title_style, None);
-    b.text(
-        key(Hit::Close),
-        Point::new(close_rect.x0 + half(close_rect.width() - cross.width), baseline(0.0, header_h, &cross)),
-        &cross,
-        ink(ColourRole::TextSecondary),
-    );
-
-    let pin_access_name = match pin_refused {
-        Some(why) => format!("Can’t pin: {why}"),
-        None => PIN_NAME.to_owned(),
-    };
-    let mut nodes = vec![
-        crate::access::Node {
-            key: key(Hit::Title),
-            parent: None,
-            role: egui::accesskit::Role::Label,
-            actionable: false,
-            name: title,
-            value: Some(format_date_time(held.hour)),
-            bounds: title_rect,
-        },
-        crate::access::Node {
-            key: key(Hit::Follow),
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: true,
-            name: FOLLOW_NAME.to_owned(),
-            value: Some(if held.following { "pressed".to_owned() } else { "paused".to_owned() }),
-            bounds: follow_rect,
-        },
-        crate::access::Node {
-            key: key(Hit::Pin),
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: pin_refused.is_none(),
-            name: pin_access_name,
-            value: pin_refused.map(str::to_owned),
-            bounds: pin_rect,
-        },
-        crate::access::Node {
-            key: key(Hit::Close),
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: true,
-            name: CLOSE_NAME.to_owned(),
-            value: None,
-            bounds: close_rect,
-        },
-    ];
-    let mut hits = vec![(title_rect, Hit::Title), (follow_rect, Hit::Follow), (pin_rect, Hit::Pin), (close_rect, Hit::Close)];
-
-    let subbar_h = c.dossier_subbar_height;
-    let subbar_y = header_h;
-    let date_text = format!(
-        "{} · {}",
-        format_date_time(held.hour),
-        if held.following { "Following" } else { "Pinned" }
-    );
-    let label_style = tokens.type_scale.get(TypeRole::Label);
-    let has_switch = matches!(read, Some(Read::Ready(d)) if d.choices.len() > 1);
-    let switch_w = c.dossier_switch_button_width;
-    let switch_h = (subbar_h - gap - gap).max(1.0);
-    let date_right = if has_switch {
-        let next_rect = Rect::new((w - pad - switch_w).max(0.0), subbar_y + gap, (w - pad).max(0.0), subbar_y + gap + switch_h);
-        let prev_rect = Rect::new((next_rect.x0 - btn_gap - switch_w).max(0.0), subbar_y + gap, (next_rect.x0 - btn_gap).max(0.0), subbar_y + gap + switch_h);
-        draw_button(&mut b, key(Hit::Prev), prev_rect, "‹", false, false, held.focus == Some(Hit::Prev), radius, tokens, styles, text);
-        draw_button(&mut b, key(Hit::Next), next_rect, "›", false, false, held.focus == Some(Hit::Next), radius, tokens, styles, text);
-        hits.push((prev_rect, Hit::Prev));
-        hits.push((next_rect, Hit::Next));
-        nodes.push(crate::access::Node {
-            key: key(Hit::Prev),
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: true,
-            name: PREV_NAME.to_owned(),
-            value: None,
-            bounds: prev_rect,
-        });
-        nodes.push(crate::access::Node {
-            key: key(Hit::Next),
-            parent: None,
-            role: egui::accesskit::Role::Button,
-            actionable: true,
-            name: NEXT_NAME.to_owned(),
-            value: None,
-            bounds: next_rect,
-        });
-        (prev_rect.x0 - pad).max(pad)
-    } else {
-        (w - pad).max(pad)
-    };
-    let shaped_date = text.shape(&date_text, &label_style, Some((date_right - pad).max(0.0)));
-    b.text(
-        Key::of("leader dossier date"),
-        Point::new(pad, baseline(subbar_y, subbar_h, &shaped_date)),
-        &shaped_date,
-        ink(ColourRole::TextSecondary),
-    );
-    b.rect(
-        Key::of("leader dossier subbar rule"),
-        Rect::new(pad, subbar_y + subbar_h - tokens.space.get(SpaceRole::Hair), (w - pad).max(pad), subbar_y + subbar_h),
-        &RectStyle::fill(ink(ColourRole::Hairline)),
-    );
-
-    let body_top = subbar_y + subbar_h;
-    let body = Rect::new(0.0, body_top, w, (h - pad).max(body_top));
-    hits.push((body, Hit::Body));
-
-    let clip = b.clip(body);
-    b.set_clip(clip);
-
-    let row_h = c.dossier_row_height;
-    let card_pad = c.dossier_card_pad;
-    let inner_x = pad;
-    let inner_w = (w - pad - pad).max(0.0);
-    let mut y = body_top + pad - held.scroll;
-    let content_start = y;
-
-    let body_style = tokens.type_scale.get(TypeRole::Body);
-    let strong_style = tokens.type_scale.get(TypeRole::BodyStrong);
-    let fig_style = tokens.type_scale.get(TypeRole::Figure);
-    let fig_strong = tokens.type_scale.get(TypeRole::FigureStrong);
-    let section_style = tokens.type_scale.get(TypeRole::LabelStrong);
-
-    if let Some(notice) = &held.pin_notice {
-        let notice_rect = Rect::new(inner_x, y, inner_x + inner_w, y + row_h + gap);
-        b.rect(
-            Key::of("leader dossier pin notice bg"),
-            notice_rect,
-            &RectStyle::fill(ink(ColourRole::FillControl)).radius(radius).stroke(c.control_stroke, ink(ColourRole::Hairline)),
-        );
-        let shaped = text.shape(notice, &label_style, Some((inner_w - card_pad - card_pad).max(0.0)));
-        b.text(
-            Key::of("leader dossier pin notice"),
-            Point::new(inner_x + card_pad, baseline(y, row_h + gap, &shaped)),
-            &shaped,
-            ink(ColourRole::TextSecondary),
-        );
-        nodes.push(crate::access::Node {
-            key: Key::of("leader dossier pin notice"),
-            parent: None,
-            role: egui::accesskit::Role::Label,
-            actionable: false,
-            name: notice.clone(),
-            value: None,
-            bounds: notice_rect,
-        });
-        y += row_h + gap + pad;
-    }
-
+    let mut pen = Pen { b: SceneBuilder::new(), hits: Vec::new(), nodes: Vec::new(), wants: Vec::new(), tokens, text, art };
+    let frame = Frame { focus: held.focus, pointer: held.pointer };
+    plate(&mut pen.b, Key::of("leader dossier plate"), Rect::new(0.0, 0.0, w, h), tokens, tokens.radius.get(c.overlay_radius), true);
+    let head = header(&mut pen, &frame, styles, held, read, pin_refused, w);
+    let body = Rect::new(0.0, head.height, w, h);
+    pen.hits.push((body, Hit::Body));
+    let clip = pen.b.clip(body);
+    pen.b.set_clip(clip);
+    let pad = c.dossier_pad;
+    let x0 = pad;
+    let x1 = (w - pad).max(x0);
+    let top = head.height + c.dossier_pad_top - held.scroll;
+    let mut y = top;
     match read {
         None | Some(Read::Loading) => {
-            let shaped = text.shape(READING_DOSSIER, &body_style, Some(inner_w));
-            b.text(Key::of("leader dossier loading"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier loading"),
-                parent: None,
-                role: egui::accesskit::Role::Label,
-                actionable: false,
-                name: BUSY.to_owned(),
-                value: None,
-                bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-            });
-            y += row_h;
+            pen.line(Key::of("leader dossier loading"), READING_DOSSIER, TypeRole::Body, ColourRole::TextSecondary, x0, y, c.dossier_fact_height, Some(x1 - x0));
+            pen.node(Key::of("leader dossier loading"), egui::accesskit::Role::Label, false, BUSY, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
+            y += c.dossier_fact_height;
         }
         Some(Read::Missing(why) | Read::Unsupported(why)) => {
             crate::missing::met("Commander Dossier", why, None);
-            let shaped = text.shape(NOT_RECORDED, &body_style, Some(inner_w));
-            b.text(Key::of("leader dossier missing"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier missing"),
-                parent: None,
-                role: egui::accesskit::Role::Label,
-                actionable: false,
-                name: NOT_RECORDED.to_owned(),
-                value: None,
-                bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-            });
-            y += row_h;
+            pen.line(Key::of("leader dossier missing"), NOT_RECORDED, TypeRole::Body, ColourRole::TextSecondary, x0, y, c.dossier_fact_height, Some(x1 - x0));
+            pen.node(Key::of("leader dossier missing"), egui::accesskit::Role::Label, false, NOT_RECORDED, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
+            y += c.dossier_fact_height;
         }
         Some(Read::Empty) => {
-            let shaped = text.shape(native_land::detail::leaders::NOT_SERVING, &body_style, Some(inner_w));
-            b.text(Key::of("leader dossier empty"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-            y += row_h;
+            pen.line(Key::of("leader dossier empty"), native_land::detail::leaders::NOT_SERVING, TypeRole::Body, ColourRole::TextSecondary, x0, y, c.dossier_fact_height, Some(x1 - x0));
+            y += c.dossier_fact_height;
         }
         Some(Read::Failed(why)) => {
-            let shaped = text.shape(why, &body_style, Some(inner_w));
-            b.text(Key::of("leader dossier failed"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextNegative));
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier failed"),
-                parent: None,
-                role: egui::accesskit::Role::Label,
-                actionable: false,
-                name: why.clone(),
-                value: None,
-                bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-            });
-            y += row_h + pad;
-            let retry_rect = Rect::new(inner_x, y, (inner_x + c.dossier_retry_width).min(inner_x + inner_w), y + c.dossier_retry_height);
-            draw_button(&mut b, key(Hit::Retry), retry_rect, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), radius, tokens, styles, text);
-            hits.push((retry_rect, Hit::Retry));
-            nodes.push(crate::access::Node {
-                key: key(Hit::Retry),
-                parent: None,
-                role: egui::accesskit::Role::Button,
-                actionable: true,
-                name: TRY_AGAIN.to_owned(),
-                value: None,
-                bounds: retry_rect,
-            });
+            pen.line(Key::of("leader dossier failed"), why, TypeRole::Body, ColourRole::TextNegative, x0, y, c.dossier_fact_height, Some(x1 - x0));
+            pen.node(Key::of("leader dossier failed"), egui::accesskit::Role::Label, false, why, None, Rect::new(x0, y, x1, y + c.dossier_fact_height));
+            y += c.dossier_fact_height + c.dossier_tile_row_gap;
+            let retry = Rect::new(x0, y, (x0 + c.dossier_retry_width).min(x1), y + c.dossier_retry_height);
+            let radius = tokens.radius.get(c.control_radius);
+            let band = pen.ink(if frame.hovered(retry) { c.button_hover_band } else { c.button_band });
+            let line = pen.ink(c.control_line);
+            pen.b.rect(key(Hit::Retry).child("band"), retry, &RectStyle::fill(band).radius(radius).stroke(c.control_stroke, line));
+            let shaped = pen.shape(TRY_AGAIN, c.button_font, None);
+            let ink = pen.ink(c.button_ink);
+            pen.b.text(key(Hit::Retry), Point::new(retry.x0 + (retry.width() - shaped.width) / 2.0, baseline(retry.y0, retry.height(), &shaped)), &shaped, ink);
+            focus_ring(&mut pen, &frame, styles, Hit::Retry, retry);
+            pen.hits.push((retry, Hit::Retry));
+            pen.node(key(Hit::Retry), egui::accesskit::Role::Button, true, TRY_AGAIN, None, retry);
             y += c.dossier_retry_height;
         }
         Some(Read::Ready(dossier)) => {
-            let portrait_w = c.dossier_portrait_width;
-            let portrait_h = c.dossier_portrait_height;
-            let portrait_rect = Rect::new(inner_x, y, inner_x + portrait_w, y + portrait_h);
-            wants.extend(draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text));
-            let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier portrait"),
-                parent: None,
-                role: egui::accesskit::Role::Image,
-                actionable: false,
-                name: "Portrait".to_owned(),
-                value: portrait_value,
-                bounds: portrait_rect,
-            });
-
-            let meta_x = portrait_rect.x1 + pad;
-            let meta_w = (inner_x + inner_w - meta_x).max(0.0);
-            let mut my = y;
-            let (name_text, name_missing) = text_shown("Commander Name", &dossier.name);
-            let shaped_name = text.shape(&name_text, &strong_style, Some(meta_w));
-            b.text(
-                Key::of("leader dossier name"),
-                Point::new(meta_x, baseline(my, row_h, &shaped_name)),
-                &shaped_name,
-                ink(if name_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-            );
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier name"),
-                parent: None,
-                role: egui::accesskit::Role::ListItem,
-                actionable: false,
-                name: "Commander".to_owned(),
-                value: Some(name_text),
-                bounds: Rect::new(meta_x, my, meta_x + meta_w, my + row_h),
-            });
-            my += row_h;
-
-            let (rank_text, rank_missing) = text_shown("Commander Rank", &dossier.rank);
-            let skill_text = match (whole_of(&dossier.skill), whole_of(&dossier.max_skill)) {
-                (Some(s), Some(m)) => format!("★ {s} / {m}"),
-                (Some(s), None) => format!("★ {s}"),
-                (None, _) => format!("★ {DASH}"),
-            };
-            let rank_line = format!("{rank_text} · {skill_text}");
-            let shaped_rank = text.shape(&rank_line, &body_style, Some(meta_w));
-            b.text(
-                Key::of("leader dossier rank"),
-                Point::new(meta_x, baseline(my, row_h, &shaped_rank)),
-                &shaped_rank,
-                ink(if rank_missing { ColourRole::TextTertiary } else { ColourRole::TextSecondary }),
-            );
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier rank"),
-                parent: None,
-                role: egui::accesskit::Role::ListItem,
-                actionable: false,
-                name: "Rank and Skill".to_owned(),
-                value: Some(rank_line),
-                bounds: Rect::new(meta_x, my, meta_x + meta_w, my + row_h),
-            });
-            my += row_h;
-
-            let flag_w = c.dossier_flag_width;
-            let flag_h = c.dossier_flag_height;
-            let mut country_x = meta_x;
-            if let Some(flag) = &dossier.flag {
-                let flag_y = my + half((row_h - flag_h).max(0.0));
-                let flag_rect = Rect::new(meta_x, flag_y, meta_x + flag_w, flag_y + flag_h);
-                wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
-                country_x = flag_rect.x1 + gap;
-            }
-            let (country_text, country_missing) = text_shown("Commander Country", &dossier.country);
-            let shaped_country = text.shape(&country_text, &body_style, Some((meta_x + meta_w - country_x).max(0.0)));
-            b.text(
-                Key::of("leader dossier country"),
-                Point::new(country_x, baseline(my, row_h, &shaped_country)),
-                &shaped_country,
-                ink(if country_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-            );
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier country"),
-                parent: None,
-                role: egui::accesskit::Role::ListItem,
-                actionable: false,
-                name: "Country".to_owned(),
-                value: Some(country_text),
-                bounds: Rect::new(meta_x, my, meta_x + meta_w, my + row_h),
-            });
-            my += row_h;
-
-
-            y = y.max(portrait_rect.y1).max(my) + section_gap;
-
-            if let Some(status) = &dossier.status {
-                let status_rect = Rect::new(inner_x, y, inner_x + inner_w, y + row_h + gap);
-                b.rect(
-                    Key::of("leader dossier status bg"),
-                    status_rect,
-                    &RectStyle::fill(ink(ColourRole::FillControl)).radius(radius).stroke(c.control_stroke, ink(ColourRole::HairlineStrong)),
-                );
-                let shaped = text.shape(status, &body_style, Some((inner_w - card_pad - card_pad).max(0.0)));
-                b.text(Key::of("leader dossier status"), Point::new(inner_x + card_pad, baseline(y, row_h + gap, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-                nodes.push(crate::access::Node {
-                    key: Key::of("leader dossier status"),
-                    parent: None,
-                    role: egui::accesskit::Role::Label,
-                    actionable: false,
-                    name: "Status".to_owned(),
-                    value: Some(status.clone()),
-                    bounds: status_rect,
-                });
-                y += row_h + gap + section_gap;
-            }
-
-            let tile_count = dossier.components.len() as f32;
-            let tile_w = ((inner_w - gap * (tile_count - 1.0)) / tile_count).max(0.0);
-            let tile_h = c.dossier_skill_tile_height;
-            for (i, comp) in dossier.components.iter().enumerate() {
-                let tx = inner_x + (tile_w + gap) * (i as f32);
-                let tile = Rect::new(tx, y, tx + tile_w, y + tile_h);
-                b.rect(
-                    Key::of(("leader dossier skill bg", i)),
-                    tile,
-                    &RectStyle::fill(ink(ColourRole::FillControl)).radius(radius),
-                );
-                let lbl = text.shape(comp.label, &label_style, Some((tile_w - gap - gap).max(0.0)));
-                b.text(
-                    Key::of(("leader dossier skill lbl", i)),
-                    Point::new(tx + half(tile_w - lbl.width).max(0.0), baseline(y, half(tile_h), &lbl)),
-                    &lbl,
-                    ink(ColourRole::TextSecondary),
-                );
-                let (val_str, val_missing) = match whole_of(&comp.value) {
-                    Some(n) => (format_int(n), false),
-                    None => {
-                        if let Some(why) = comp.value.reason() {
-                            crate::missing::met(comp.label, why.as_str(), None);
-                        }
-                        (DASH.to_owned(), true)
-                    }
-                };
-                let fig = text.shape(&val_str, &fig_strong, Some((tile_w - gap - gap).max(0.0)));
-                b.text(
-                    Key::of(("leader dossier skill val", i)),
-                    Point::new(tx + half(tile_w - fig.width).max(0.0), baseline(y + half(tile_h), half(tile_h), &fig)),
-                    &fig,
-                    ink(if val_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-                );
-                nodes.push(crate::access::Node {
-                    key: Key::of(("leader dossier skill", i)),
-                    parent: None,
-                    role: egui::accesskit::Role::ListItem,
-                    actionable: false,
-                    name: comp.label.to_owned(),
-                    value: Some(val_str),
-                    bounds: tile,
-                });
-            }
-            y += tile_h + section_gap;
-
-            let (svc_value, svc_missing) = match &dossier.service_start {
-                ServiceStartRead::Since(hour) | ServiceStartRead::Before(hour) => (format!("Serving since {}", format_day(*hour)), false),
-                ServiceStartRead::Unknown(why) => {
-                    crate::missing::met("Service", why.as_str(), None);
-                    (DASH.to_owned(), true)
+            y = hero(&mut pen, styles, dossier, country_name, x0, x1, y) + c.dossier_pad_top;
+            y = experience(&mut pen, styles, dossier, x0, x1, y);
+            match columns {
+                DossierColumns::One => {
+                    let mut col = Column { x0, x1, y };
+                    traits(&mut pen, &frame, styles, held, dossier, &mut col);
+                    training(&mut pen, &frame, styles, held, dossier, &mut col);
+                    service(&mut pen, &frame, styles, held, dossier, &mut col);
+                    y = col.y;
                 }
-            };
-            let svc_start = y;
-            let shaped_svc_lbl = text.shape("Service", &section_style, Some(inner_w));
-            let shaped_svc_val = text.shape(&svc_value, &body_style, None);
-            b.text(Key::of("leader dossier service lbl"), Point::new(inner_x, baseline(y, row_h, &shaped_svc_lbl)), &shaped_svc_lbl, ink(ColourRole::TextSecondary));
-            b.text(
-                Key::of("leader dossier service val"),
-                Point::new((inner_x + inner_w - shaped_svc_val.width).max(inner_x), baseline(y, row_h, &shaped_svc_val)),
-                &shaped_svc_val,
-                ink(if svc_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-            );
-            y += row_h;
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier service"),
-                parent: None,
-                role: egui::accesskit::Role::ListItem,
-                actionable: false,
-                name: "Service".to_owned(),
-                value: Some(svc_value),
-                bounds: Rect::new(inner_x, svc_start, inner_x + inner_w, y),
-            });
-            y += section_gap;
-
-            let combat_start = y;
-            let shaped_cb_lbl = text.shape("Combat Record", &section_style, Some(inner_w));
-            let (cb_summary, cb_sub, cb_missing) = match (whole_of(&dossier.combat.fought), whole_of(&dossier.combat.won), whole_of(&dossier.combat.lost)) {
-                (Some(f), Some(w_cnt), Some(l_cnt)) => {
-                    let decided = w_cnt.saturating_add(l_cnt);
-                    let rate = if let Some(share) = dossier.combat.win_share {
-                        format!("{}%", (share * 100.0).round() as i64)
-                    } else {
-                        "no results".to_owned()
-                    };
-                    let summary = format!("{} won · {} lost · {rate}", format_int(w_cnt), format_int(l_cnt));
-                    let sub = if decided > 0 {
-                        format!("{} fought · {} unresolved", format_int(f), format_int(dossier.combat.unresolved.unwrap_or(0)))
-                    } else if f > 0 {
-                        format!("{} fought, none with a result yet", format_int(f))
-                    } else {
-                        "No battles yet".to_owned()
-                    };
-                    (summary, Some(sub), false)
-                }
-                _ => {
-                    if let Some(why) = dossier.combat.fought.reason().or_else(|| dossier.combat.won.reason()).or_else(|| dossier.combat.lost.reason()) {
-                        crate::missing::met("Combat Record", why.as_str(), None);
-                    }
-                    (DASH.to_owned(), None, true)
-                }
-            };
-            let shaped_cb_val = text.shape(&cb_summary, &fig_style, None);
-            b.text(Key::of("leader dossier combat lbl"), Point::new(inner_x, baseline(y, row_h, &shaped_cb_lbl)), &shaped_cb_lbl, ink(ColourRole::TextSecondary));
-            b.text(
-                Key::of("leader dossier combat val"),
-                Point::new((inner_x + inner_w - shaped_cb_val.width).max(inner_x), baseline(y, row_h, &shaped_cb_val)),
-                &shaped_cb_val,
-                ink(if cb_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-            );
-            y += row_h;
-            if let Some(share) = dossier.combat.win_share {
-                let meter_h = c.dossier_meter_height;
-                let bar = Rect::new(inner_x, y, inner_x + inner_w, y + meter_h);
-                b.rect(Key::of("leader dossier combat lost"), bar, &RectStyle::fill(ink(ColourRole::Negative)).radius(radius));
-                let won_w = (inner_w * share as f32).clamp(0.0, inner_w);
-                if won_w > 0.0 {
-                    b.rect(Key::of("leader dossier combat won"), Rect::new(inner_x, y, inner_x + won_w, y + meter_h), &RectStyle::fill(ink(ColourRole::Positive)).radius(radius));
-                }
-                y += meter_h + gap;
-            }
-            if let Some(sub) = &cb_sub {
-                let shaped = text.shape(sub, &label_style, Some(inner_w));
-                b.text(Key::of("leader dossier combat sub"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-                y += row_h;
-            }
-            nodes.push(crate::access::Node {
-                key: Key::of("leader dossier combat"),
-                parent: None,
-                role: egui::accesskit::Role::ListItem,
-                actionable: false,
-                name: "Combat Record".to_owned(),
-                value: Some(match cb_sub.as_deref() {
-                    Some(sub) => format!("{cb_summary}, {sub}"),
-                    None => cb_summary,
-                }),
-                bounds: Rect::new(inner_x, combat_start, inner_x + inner_w, y),
-            });
-            y += section_gap;
-
-            draw_xp_meter(
-                &mut b,
-                &mut nodes,
-                Key::of("leader dossier xp"),
-                "XP",
-                &dossier.experience,
-                inner_x,
-                inner_w,
-                &mut y,
-                row_h,
-                c.dossier_meter_height,
-                gap,
-                radius,
-                tokens,
-                text,
-            );
-            y += section_gap;
-
-            let shaped_asg = text.shape("Assignments", &section_style, Some(inner_w));
-            b.text(Key::of("leader dossier assignments head"), Point::new(inner_x, baseline(y, row_h, &shaped_asg)), &shaped_asg, ink(ColourRole::TextSecondary));
-            y += row_h;
-            if let Some(why) = &dossier.assignments.current_missing {
-                crate::missing::met("Current Assignment", why.as_str(), None);
-                let miss_start = y;
-                let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
-                b.text(Key::of("leader dossier assignments miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
-                y += row_h;
-                nodes.push(crate::access::Node {
-                    key: Key::of("leader dossier assignments miss"),
-                    parent: None,
-                    role: egui::accesskit::Role::ListItem,
-                    actionable: false,
-                    name: "Current Assignment".to_owned(),
-                    value: Some(DASH.to_owned()),
-                    bounds: Rect::new(inner_x, miss_start, inner_x + inner_w, y),
-                });
-            } else if dossier.assignments.current.is_empty() {
-                let shaped_none = text.shape("Unassigned", &body_style, Some(inner_w));
-                b.text(Key::of("leader dossier unassigned"), Point::new(inner_x, baseline(y, row_h, &shaped_none)), &shaped_none, ink(ColourRole::TextSecondary));
-                nodes.push(crate::access::Node {
-                    key: Key::of("leader dossier unassigned"),
-                    parent: None,
-                    role: egui::accesskit::Role::ListItem,
-                    actionable: false,
-                    name: "Current Assignment".to_owned(),
-                    value: Some("Unassigned".to_owned()),
-                    bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-                });
-                y += row_h;
-            } else {
-                for (i, entry) in dossier.assignments.current.iter().enumerate() {
-                    let row_start = y;
-                    let (aname, _) = text_shown("Assignments", &entry.name);
-                    let dates = assignment_dates(entry);
-                    let line = format!("{aname} · {}", entry.kind_label);
-                    let shaped_dates = text.shape(&dates, &label_style, None);
-                    let dates_x = (inner_x + inner_w - shaped_dates.width).max(inner_x);
-                    let shaped_line = text.shape(&line, &body_style, Some((dates_x - inner_x - gap).max(0.0)));
-                    b.text(Key::of(("leader dossier cur asg", i)), Point::new(inner_x, baseline(y, row_h, &shaped_line)), &shaped_line, ink(ColourRole::TextPrimary));
-                    b.text(Key::of(("leader dossier cur asg dt", i)), Point::new(dates_x, baseline(y, row_h, &shaped_dates)), &shaped_dates, ink(ColourRole::TextSecondary));
-                    y += row_h;
-                    nodes.push(crate::access::Node {
-                        key: Key::of(("leader dossier cur asg", i)),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: line,
-                        value: Some(dates),
-                        bounds: Rect::new(inner_x, row_start, inner_x + inner_w, y),
-                    });
-                }
-            }
-            if !dossier.assignments.past.is_empty() {
-                let shaped_past = text.shape("Earlier Assignments", &label_style, Some(inner_w));
-                b.text(Key::of("leader dossier past asg head"), Point::new(inner_x, baseline(y, row_h, &shaped_past)), &shaped_past, ink(ColourRole::TextTertiary));
-                y += row_h;
-                for (i, entry) in dossier.assignments.past.iter().enumerate() {
-                    let row_start = y;
-                    let (aname, _) = text_shown("Assignments", &entry.name);
-                    let dates = assignment_dates(entry);
-                    let line = format!("{aname} · {}", entry.kind_label);
-                    let shaped_dates = text.shape(&dates, &label_style, None);
-                    let dates_x = (inner_x + inner_w - shaped_dates.width).max(inner_x);
-                    let shaped_line = text.shape(&line, &label_style, Some((dates_x - inner_x - gap).max(0.0)));
-                    b.text(Key::of(("leader dossier past asg", i)), Point::new(inner_x, baseline(y, row_h, &shaped_line)), &shaped_line, ink(ColourRole::TextSecondary));
-                    b.text(Key::of(("leader dossier past asg dt", i)), Point::new(dates_x, baseline(y, row_h, &shaped_dates)), &shaped_dates, ink(ColourRole::TextTertiary));
-                    y += row_h;
-                    nodes.push(crate::access::Node {
-                        key: Key::of(("leader dossier past asg", i)),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: line,
-                        value: Some(dates),
-                        bounds: Rect::new(inner_x, row_start, inner_x + inner_w, y),
-                    });
-                }
-            }
-            y += section_gap;
-
-            let shaped_tr = text.shape("Traits", &section_style, Some(inner_w));
-            b.text(Key::of("leader dossier traits head"), Point::new(inner_x, baseline(y, row_h, &shaped_tr)), &shaped_tr, ink(ColourRole::TextSecondary));
-            y += row_h;
-            match &dossier.traits {
-                TraitsRead::Missing(why) => {
-                    crate::missing::met("Traits", why.as_str(), None);
-                    let start = y;
-                    let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
-                    b.text(Key::of("leader dossier traits miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
-                    y += row_h;
-                    nodes.push(crate::access::Node {
-                        key: Key::of("leader dossier traits miss"),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: "Traits".to_owned(),
-                        value: Some(DASH.to_owned()),
-                        bounds: Rect::new(inner_x, start, inner_x + inner_w, y),
-                    });
-                }
-                TraitsRead::Available(traits) if traits.is_empty() => {
-                    let shaped = text.shape("No traits", &body_style, Some(inner_w));
-                    b.text(Key::of("leader dossier no traits"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-                    nodes.push(crate::access::Node {
-                        key: Key::of("leader dossier no traits"),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: "Traits".to_owned(),
-                        value: Some("No traits".to_owned()),
-                        bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-                    });
-                    y += row_h;
-                }
-                TraitsRead::Available(traits) => {
-                    let icon_size = c.dossier_trait_icon_size;
-                    for (i, item) in traits.iter().enumerate() {
-                        let (tname, tmissing) = text_shown("Traits", &item.name);
-                        let date_short = item.date.short_label();
-                        let shaped_date = text.shape(&date_short, &label_style, None);
-                        let date_x = (inner_x + inner_w - shaped_date.width).max(inner_x);
-                        let mut text_x = inner_x;
-                        if let Some(tart) = &item.art {
-                            let iy = y + half((row_h - icon_size).max(0.0));
-                            let irect = Rect::new(inner_x, iy, inner_x + icon_size, iy + icon_size);
-                            wants.extend(draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
-                            text_x = irect.x1 + gap;
-                        }
-                        let shaped_name = text.shape(&tname, &body_style, Some((date_x - text_x - gap).max(0.0)));
-                        b.text(
-                            Key::of(("leader dossier trait", i)),
-                            Point::new(text_x, baseline(y, row_h, &shaped_name)),
-                            &shaped_name,
-                            ink(if tmissing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
-                        );
-                        b.text(Key::of(("leader dossier trait dt", i)), Point::new(date_x, baseline(y, row_h, &shaped_date)), &shaped_date, ink(ColourRole::TextSecondary));
-                        let detail = item.date.detail_label();
-                        nodes.push(crate::access::Node {
-                            key: Key::of(("leader dossier trait", i)),
-                            parent: None,
-                            role: egui::accesskit::Role::ListItem,
-                            actionable: false,
-                            name: tname,
-                            value: Some(detail),
-                            bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-                        });
-                        y += row_h;
-                    }
-                }
-            }
-            y += section_gap;
-
-            let shaped_tn = text.shape("Traits in Training", &section_style, Some(inner_w));
-            b.text(Key::of("leader dossier training head"), Point::new(inner_x, baseline(y, row_h, &shaped_tn)), &shaped_tn, ink(ColourRole::TextSecondary));
-            y += row_h;
-            match &dossier.training {
-                TrainingRead::Missing(why) => {
-                    crate::missing::met("Traits in Training", why.as_str(), None);
-                    let start = y;
-                    let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
-                    b.text(Key::of("leader dossier training miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
-                    y += row_h;
-                    nodes.push(crate::access::Node {
-                        key: Key::of("leader dossier training miss"),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: "Traits in Training".to_owned(),
-                        value: Some(DASH.to_owned()),
-                        bounds: Rect::new(inner_x, start, inner_x + inner_w, y),
-                    });
-                }
-                TrainingRead::Available(items) if items.is_empty() => {
-                    let shaped = text.shape("No traits in training", &body_style, Some(inner_w));
-                    b.text(Key::of("leader dossier no training"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-                    nodes.push(crate::access::Node {
-                        key: Key::of("leader dossier no training"),
-                        parent: None,
-                        role: egui::accesskit::Role::ListItem,
-                        actionable: false,
-                        name: "Traits in Training".to_owned(),
-                        value: Some("No traits in training".to_owned()),
-                        bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
-                    });
-                    y += row_h;
-                }
-                TrainingRead::Available(items) => {
-                    for (i, item) in items.iter().enumerate() {
-                        let (tname, _) = text_shown("Traits in Training", &item.name);
-                        draw_xp_meter(
-                            &mut b,
-                            &mut nodes,
-                            Key::of(("leader dossier training", i)),
-                            &tname,
-                            &item.experience,
-                            inner_x,
-                            inner_w,
-                            &mut y,
-                            row_h,
-                            c.dossier_meter_height,
-                            gap,
-                            radius,
-                            tokens,
-                            text,
-                        );
-                    }
+                DossierColumns::Two => {
+                    let mid = (x0 + x1) / 2.0;
+                    let half_gap = c.dossier_column_gap / 2.0;
+                    let mut left = Column { x0, x1: mid - half_gap, y };
+                    let mut right = Column { x0: mid + half_gap, x1, y };
+                    traits(&mut pen, &frame, styles, held, dossier, &mut left);
+                    training(&mut pen, &frame, styles, held, dossier, &mut right);
+                    service(&mut pen, &frame, styles, held, dossier, &mut right);
+                    y = left.y.max(right.y);
                 }
             }
         }
     }
-
-    let content_height = (y - content_start + pad + pad).max(0.0);
-    b.set_clip(ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
+    let content_height = (y - top + c.dossier_pad_top).max(0.0);
+    pen.b.set_clip(ClipId::WIDGET);
+    menu(&mut pen, &frame, styles, held, columns, career_of(read), w, head.height - c.widget_menu_pad);
+    Laid { build: pen.b.finish(), hits: pen.hits, nodes: pen.nodes, body, content_height, wants: pen.wants }
 }

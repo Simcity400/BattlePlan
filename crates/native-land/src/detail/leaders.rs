@@ -133,6 +133,7 @@ pub enum TraitsRead {
 pub struct TrainingTraitEntry {
     pub key: String,
     pub name: TextValue,
+    pub art: Option<Art>,
     pub experience: ExperienceRead,
 }
 
@@ -651,6 +652,10 @@ pub fn build_dossier(
                 training_rows.push(TrainingTraitEntry {
                     key: t.rows()[r].key.as_str().to_owned(),
                     name: tname,
+                    art: match t.cell(r, art_c) {
+                        Cell::Art(art) => Some(art.clone()),
+                        _ => None,
+                    },
                     experience: read_experience(txp, treq),
                 });
             }

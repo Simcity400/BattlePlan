@@ -6,6 +6,7 @@ use app_shell::details::leaders::{
     PIN_UNRECORDED_TIME, configure_pinned, opens_following, plan_pin,
 };
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Read, Shown};
+use app_state::settings::DossierColumns;
 use app_state::layout::{Change, OptionValue, PageId, PlacementId, TimeMode, ViewRef, fresh_placement};
 use app_state::pages::{Pages, PagesEffect, PagesEvent};
 use app_state::session::{Branch, Recording, RecordingId};
@@ -124,6 +125,7 @@ fn sample_dossier(reference: &str, name: &str, navy: bool, hour: i32) -> Arc<Com
         training: TrainingRead::Available(vec![TrainingTraitEntry {
             key: format!("{reference}/x/0"),
             name: known_text("Beta Grasp"),
+            art: None,
             experience: ExperienceRead {
                 raw: known_int(15_000_000),
                 required_raw: known_int(50_000_000),
@@ -203,6 +205,7 @@ impl Bench {
                 &NoArt,
                 self.ppp,
                 1,
+                &|_: &str| None,
                 |window, held| plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, active, pages),
             )
             .expect("commander dossier draws");
@@ -250,6 +253,49 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
     assert_eq!(windows[0].title, "Varo Quill");
     let node_names: Vec<&str> = windows[0].nodes.iter().map(|n| n.name.as_str()).collect();
     assert!(node_names.contains(&"Planning") && node_names.contains(&"Logistics"), "switching back to a general restores army skill labels: {node_names:?}");
+    assert!(node_names.contains(&"Korr Alpha Knack"), "an open Traits fold lists the held traits: {node_names:?}");
+
+    bench.leaders.toggle_fold(id, leaders::Fold::Traits);
+    bench.sync(Some(&rec), &pages);
+    let windows = bench.leaders.access(&bench.details, 1.0);
+    let node_names: Vec<&str> = windows[0].nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(!node_names.contains(&"Korr Alpha Knack"), "a shut Traits fold hides its traits: {node_names:?}");
+    assert!(node_names.contains(&"Beta Grasp"), "shutting one fold leaves the others open: {node_names:?}");
+}
+
+#[test]
+fn the_columns_setting_resizes_each_dossier_once_and_lays_traits_beside_trait_experience() {
+    let rec = recording_with_gap();
+    let (pages, generals_id) = army_pages();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1600.0, 960.0), 1.0);
+    let id = bench.open("101", 25, generals_id, false);
+    let wanted = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    bench.leaders.loaded(id, wanted[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25)));
+    bench.sync(Some(&rec), &pages);
+    assert!(bench.leaders.take_resizes().is_empty(), "a dossier opened at the One size keeps it");
+    let one = bench.leaders.access(&bench.details, 1.0);
+    let trait_one = one[0].nodes.iter().find(|n| n.name == "Korr Alpha Knack").expect("trait listed").bounds;
+    let training_one = one[0].nodes.iter().find(|n| n.name == "Beta Grasp").expect("trait experience listed").bounds;
+    assert!(training_one.y0 >= trait_one.y1, "One column stacks Trait Experience under Traits");
+
+    bench.leaders.set_columns(DossierColumns::Two);
+    bench.sync(Some(&rec), &pages);
+    let resized = bench.leaders.take_resizes();
+    assert_eq!(resized.len(), 1);
+    assert_eq!((resized[0].1.w, resized[0].1.h), leaders::TWO_SIZE, "Two columns widens the dossier to its two-column size");
+    bench.details.step(DetailsEvent::Resize { id, rect: resized[0].1 });
+    bench.sync(Some(&rec), &pages);
+    assert!(bench.leaders.take_resizes().is_empty(), "a laid column count asks for its size once");
+    let two = bench.leaders.access(&bench.details, 1.0);
+    let trait_two = two[0].nodes.iter().find(|n| n.name == "Korr Alpha Knack").expect("trait listed").bounds;
+    let training_two = two[0].nodes.iter().find(|n| n.name == "Beta Grasp").expect("trait experience listed").bounds;
+    assert!(training_two.x0 >= trait_two.x1, "Two columns put Trait Experience beside Traits");
+
+    bench.leaders.toggle_menu(id, leaders::Menu::Gear);
+    bench.sync(Some(&rec), &pages);
+    let menu = bench.leaders.access(&bench.details, 1.0);
+    let two_choice = menu[0].nodes.iter().find(|n| n.key == leaders::key(Hit::Columns(DossierColumns::Two))).expect("the gear menu offers Two");
+    assert_eq!(two_choice.value.as_deref(), Some("selected"));
 }
 
 #[test]
