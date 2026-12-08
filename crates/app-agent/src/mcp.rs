@@ -12,7 +12,42 @@ use crate::request::{self, Request};
 
 pub const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const BUDGET_BYTES: usize = 28 * 1024;
-pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Tools that write a file, record, or change the user's window need confirm: true; ask the user before setting it. Values that weren't recorded are objects naming why, never 0.";
+pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with the battleplan-cli JSON envelope. Values that weren't recorded are objects naming why, never 0.
+Arguments many tools share: confirm (true only after the user agreed to the tool's effect: writing a file, recording, or changing the user's window); session (window, or a headless session id; app tools default to the window when open, else the session default); recording (a .battleplan path); hour, from, to (a game hour or date YEAR.MONTH.DAY[.HOUR]); branch and join (history numbers and CHILD:PARENT runs from recording_branches); limit and after (page size, 0 = all, and the next cursor of a cut reply); target (an exact accessible name, ref:eN from app_ui, at:X,Y or map:X,Z), narrowed by role and within; timeout, noSettle, state, ui, shot (how long a change may take to be pictured, reply at once, and add the state, UI tree or a screenshot to the reply).
+`schema` gives any tool's full contract.";
+
+const SHARED: [&str; 18] = ["confirm", "session", "recording", "hour", "from", "to", "branch", "join", "limit", "after", "target", "role", "within", "timeout", "noSettle", "state", "ui", "shot"];
+
+fn effect(command: &Command) -> &'static str {
+    match command.effect {
+        Effect::Read => "Read-only.",
+        Effect::WritesFile => "Writes the out file; needs confirm, so ask the user first.",
+        Effect::Records => "Records the game; needs confirm, so ask the user first.",
+        Effect::Sessions => "Starts or stops headless sessions.",
+        Effect::DrivesApp if command.actions.is_empty() => "Changes the app; on the user's window it needs confirm, so ask first.",
+        Effect::DrivesApp => "Changes the app when an action is given; on the user's window that needs confirm, so ask first.",
+    }
+}
+
+fn input_schema(command: &Command) -> Value {
+    let mut schema = request::args_schema(command);
+    if let Some(object) = schema.as_object_mut() {
+        object.remove("additionalProperties");
+        if object.get("required").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            object.remove("required");
+        }
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            for (name, property) in properties.iter_mut() {
+                if SHARED.contains(&name.as_str())
+                    && let Some(property) = property.as_object_mut()
+                {
+                    property.remove("description");
+                }
+            }
+        }
+    }
+    schema
+}
 
 pub trait Executor: Send + Sync {
     fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> Reply;
@@ -28,8 +63,8 @@ pub fn tool(command: &Command) -> Value {
     let destructive = matches!(command.effect, Effect::WritesFile) || command.name == "record stop";
     json!({
         "name": command.tool(),
-        "description": format!("{} {}", command.summary, command.effect_line()),
-        "inputSchema": request::args_schema(command),
+        "description": format!("{} {}", command.summary, effect(command)),
+        "inputSchema": input_schema(command),
         "annotations": { "title": command.name, "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
     })
 }
