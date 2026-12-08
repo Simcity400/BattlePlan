@@ -34,6 +34,18 @@ impl Srgb8 {
         Ok(Self { r, g, b })
     }
 
+    pub fn mixed(self, other: Self, amount: f32) -> Self {
+        quantise(self.oklab().mix(other.oklab(), f64::from(amount.clamp(0.0, 1.0))).linear().map(|v| v.clamp(0.0, 1.0)))
+    }
+
+    pub fn with_hue_of(self, other: Self) -> Self {
+        let (own, hue) = (self.oklch(), other.oklch());
+        if hue.c < crate::generated::NEUTRAL_CHROMA_MIN {
+            return self;
+        }
+        Oklch { h: hue.h, ..own }.srgb()
+    }
+
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }

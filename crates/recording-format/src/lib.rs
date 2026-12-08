@@ -45,4 +45,5 @@ pub use log::{Amendments, LogRows};
 pub use read_at::{FileSink, ReadAt, Sink, SinkRead};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
-pub use writer::{FileWriter, FormRegistry, LogTable, RunWriter, StateTable};
+pub use header::{CUTOVER_FORMAT, FORMAT, LEGACY_CONVERT_FORMAT};
+pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, StateTable};
