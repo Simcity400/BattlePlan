@@ -3,6 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 exclude = ["crates/test-unify/host-linux", "crates/test-unify/host-windows", "vendor/cc", "vendor/eframe"]
 
+[workspace.metadata.dev-app]
+visual = [
+    "app-details-ui", "app-ui", "dashboard-host", "viewer-tooltip", "widget-bars",
+    "widget-card", "widget-flow", "widget-frame", "widget-heat", "widget-table",
+    "widget-time-chart", "widget-timeline",
+]
+separate = ["recorder-app"]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
@@ -81,6 +89,7 @@ app-shell = { path = "crates/app-shell" }
 app-capture = { path = "crates/app-capture" }
 chrome-controls = { path = "crates/chrome-controls" }
 video-export = { path = "crates/video-export" }
+scene-controls = { path = "crates/scene-controls" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
 scene-text = { path = "crates/scene-text" }
@@ -548,9 +557,6 @@ opt-level = 0
 [profile.dev-app.package.widget-bars]
 opt-level = 0
 
-[profile.dev-app.package.widget-breakdown]
-opt-level = 0
-
 [profile.dev-app.package.widget-card]
 opt-level = 0
 
@@ -558,9 +564,6 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev-app.package.widget-heat]
-opt-level = 0
-
-[profile.dev-app.package.widget-meter]
 opt-level = 0
 
 [profile.dev-app.package.widget-table]

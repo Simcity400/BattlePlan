@@ -3,7 +3,7 @@ use app_state::{
     settings::{Motion, Scheme, Settings},
 };
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2};
-use scene_style::{ChromeStyle, ColourRole, FrameStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, FrameStyle, MissingStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
 use std::sync::Arc;
 
 pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
@@ -65,6 +65,7 @@ pub fn reduced(settings: &Settings) -> bool {
 pub struct Kit {
     pub c: ChromeStyle,
     pub frame: FrameStyle,
+    pub missing: MissingStyle,
     pub tokens: Tokens,
     pub reduced: bool,
 }
@@ -76,7 +77,7 @@ impl Kit {
         let unit = Scale::new(1.0).expect("one is a usable scale");
         let tokens = Tokens::resolve(theme, unit);
         let styles = tokens.styles();
-        Self { c: styles.chrome.floating(), frame: styles.frame, tokens, reduced }
+        Self { c: styles.chrome.floating(), frame: styles.frame, missing: styles.missing, tokens, reduced }
     }
 
     pub fn status_theme(&self) -> chrome_controls::status::Theme<'_> {
@@ -101,10 +102,6 @@ impl Kit {
 
     pub fn strong(&self, text: impl Into<String>, font: TypeRole, ink: ColourRole) -> RichText {
         RichText::new(text).font(self.font(font)).color(self.ink(ink)).variation(b"wght", 600.0)
-    }
-
-    pub fn space(&self, role: SpaceRole) -> f32 {
-        self.tokens.space.get(role)
     }
 
     pub fn style(&self) -> egui::Style {
@@ -162,7 +159,7 @@ impl Kit {
         spacing.item_spacing = egui::vec2(c.button_gap, tokens.space.get(SpaceRole::Sm));
         spacing.button_padding = egui::vec2(c.button_pad_x, tokens.space.get(SpaceRole::Xs));
         spacing.window_margin = margin(tokens.space.get(SpaceRole::Lg), tokens.space.get(SpaceRole::Lg));
-        spacing.interact_size = egui::vec2(c.button_height, c.button_small_height);
+        spacing.interact_size = egui::vec2(c.button_height, chrome_controls::metrics::button(c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height);
         let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
         spacing.scroll = bar;
         style.animation_time = if self.reduced { 0.0 } else { tokens.motion.hover.seconds() };
@@ -176,7 +173,7 @@ impl Kit {
         egui::Frame::new()
             .fill(self.ink(self.c.overlay_plate))
             .stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.overlay_edge)))
-            .inner_margin(margin(self.space(SpaceRole::Lg), self.space(SpaceRole::Md)))
+            .inner_margin(Margin::ZERO)
     }
 
     pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect) {
@@ -187,13 +184,11 @@ impl Kit {
         }
     }
 
-    pub fn track(&self) -> egui::Frame {
-        egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(margin(self.c.tab_track_pad, self.c.tab_track_pad))
-    }
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) -> Response {
-    ui.add_enabled_ui(enabled, |ui| chrome_controls::button(ui, &kit.c, &kit.tokens, kind, chrome_controls::Size::Small, label)).inner
+    let button = chrome_controls::Button::new(kind, chrome_controls::Size::Small, label).held(chrome_controls::Availability::held_if(!enabled, ""));
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
 pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
@@ -204,47 +199,80 @@ pub fn heading(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.heading_font, kit.c.overlay_ink))
 }
 
-pub fn quiet(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
-    ui.add(egui::Label::new(kit.text(text, TypeRole::Label, kit.c.quiet_ink)).wrap())
-}
-
 pub fn body(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.overlay_ink)).wrap())
 }
 
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, kit: &Kit, name: &str, current: T, options: &[(T, &str)], enabled: bool) -> Option<T> {
-    let c = &kit.c;
-    let mut chosen = None;
-    kit.track().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = c.tab_gap;
-        ui.horizontal(|ui| {
-            for (value, label) in options {
-                let selected = current == *value;
-                let ink = if selected { c.tab_selected_ink } else { c.tab_ink };
-                let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
-                let response = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
-                        ui.add_enabled(
-                            enabled,
-                            egui::Button::new(RichText::new(*label).font(kit.font(c.tab_font)).color(kit.ink(ink))).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(c.tab_height, c.tab_height)),
-                        )
-                    })
-                    .inner;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, format!("{name}: {label}")));
-                if response.clicked() && !selected {
-                    chosen = Some(*value);
-                }
-            }
-        });
-    });
-    chosen
+    let choices = chrome_controls::segmented::Choices { name, current, options, availability: chrome_controls::Availability::held_if(!enabled, "") };
+    chrome_controls::segmented::segmented(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &choices)
 }
 
 pub fn divider(ui: &mut Ui, kit: &Kit) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, kit.c.control_stroke), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(kit.c.divider_line));
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(ColourRole::Hairline));
+}
+
+pub use chrome_controls::glyph::Icon;
+
+fn icon_size(kit: &Kit) -> chrome_controls::metrics::IconButton {
+    chrome_controls::metrics::icon_button(&kit.c, chrome_controls::Density::Regular)
+}
+
+pub fn icon_side(kit: &Kit) -> f32 {
+    icon_size(kit).hit
+}
+
+pub fn caption_width(kit: &Kit) -> f32 {
+    chrome_controls::metrics::caption(&kit.c).hit
+}
+
+pub fn caption(ui: &Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str, close: bool) -> Response {
+    chrome_controls::caption(ui, &kit.c, &kit.tokens, rect, icon, label, close).on_hover_text(label)
+}
+
+pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enabled: bool, badge: Option<usize>) -> Response {
+    let response = chrome_controls::icon_button(ui, &kit.c, &kit.tokens, icon_size(kit), icon, label, chrome_controls::Availability::held_if(!enabled, ""));
+    if let Some(count) = badge {
+        chrome_controls::badge(ui, &kit.tokens, response.rect, count);
+    }
+    response.on_hover_text(label)
+}
+
+pub fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str) -> Response {
+    ui.put(rect, |ui: &mut Ui| icon_button(ui, kit, icon, label, true, None))
+}
+
+pub fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Response {
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, label).leading(icon);
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
+}
+
+pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "Record").dot(ColourRole::TextNegative);
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
+}
+
+pub fn chip(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
+    egui::Frame::new()
+        .fill(kit.ink(ColourRole::FillControl))
+        .corner_radius(kit.radius(kit.c.chip_radius))
+        .inner_margin(Margin::symmetric(6, 2))
+        .show(ui, |ui| ui.label(kit.text(text, TypeRole::Label, ColourRole::TextSecondary)))
+        .inner
+}
+
+pub fn switch_row(ui: &mut Ui, kit: &Kit, label: &str, on: bool, hover: Option<&str>) -> Option<bool> {
+    let (response, to) = chrome_controls::switch::switch_row(ui, &kit.c, &kit.tokens, label, chrome_controls::Toggle::from(on), chrome_controls::Availability::Open);
+    if let Some(hover) = hover {
+        response.on_hover_text(hover);
+    }
+    to
+}
+
+pub fn menu(ui: &Ui, kit: &Kit, id: egui::Id, anchor: egui::Rect, items: &[&str]) -> Option<usize> {
+    chrome_controls::menu::choices(ui.ctx(), &kit.c, &kit.tokens, id, anchor, items)
 }
 
 #[cfg(test)]

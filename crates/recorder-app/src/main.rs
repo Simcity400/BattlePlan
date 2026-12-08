@@ -77,7 +77,6 @@ fn tell(title: &str, recovery: Option<&str>, details: &dyn std::fmt::Display) {
 }
 
 struct Shown {
-    window: window::PanelWindow,
     model: Model,
     drawn_revision: u64,
 }
@@ -86,12 +85,24 @@ struct App {
     host: Host,
     proxy: EventLoopProxy<AppEvent>,
     tray: Option<tray::NotifyIcon>,
+    window: Option<window::PanelWindow>,
     panel: Option<Shown>,
     kept: Option<Model>,
     state: panel::State,
     service: Arc<app_update::Service>,
     started: bool,
     clock: Instant,
+    launch: panel::Launch,
+    latest: snapshot::Snapshot,
+    alerts: panel::Alerts,
+    clicked: Option<u32>,
+}
+
+const FULLSCREEN_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn ticks() -> u32 {
+    // SAFETY: reads the system tick count; no arguments.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
 }
 
 impl App {
@@ -101,90 +112,145 @@ impl App {
     }
 
     fn place(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(shown) = &self.panel else { return };
-        let placed = self.placement(event_loop, shown.window.height());
+        let Some(window) = self.window.as_ref().filter(|_| self.panel.is_some()) else { return };
+        let placed = self.placement(event_loop, window.height());
         self.state.placed = placed.map(|placed| (placed.x, placed.y));
-        shown.window.place(placed);
+        window.place(placed);
     }
 
-    fn toggle(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>) {
-        let exists = self.panel.is_some() && !self.state.closing;
+    fn visible(&self) -> bool {
+        self.panel.is_some() && self.window.as_ref().is_some_and(window::PanelWindow::visible)
+    }
+
+    fn built(&mut self, event_loop: &ActiveEventLoop) -> Result<&mut window::PanelWindow, String> {
+        if self.window.is_none() {
+            let began = Instant::now();
+            self.window = Some(window::PanelWindow::open(event_loop, &self.proxy, self.state.instance)?);
+            eprintln!("The recorder panel’s window was built in {} ms.", began.elapsed().as_millis());
+        }
+        self.window.as_mut().ok_or_else(|| "The recorder panel’s window wasn’t built.".to_owned())
+    }
+
+    fn toggle(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>, clicked: u32) {
+        let exists = self.visible() && !self.state.closing;
         match panel::click(exists, self.state.closed_recently(self.clock.elapsed())) {
             Click::Close => {
                 self.state.dismissed = true;
                 self.dismiss();
             }
-            Click::Open => self.open(event_loop, anchor, false),
+            Click::Open => {
+                self.clicked = Some(clicked);
+                self.open(event_loop, anchor, false, true);
+            }
             Click::Ignore => {}
         }
     }
 
-    fn open(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>, prompted: bool) {
-        let visible = self.panel.as_ref().is_some_and(|shown| shown.window.window.is_visible().unwrap_or(false));
-        match panel::reopen(self.panel.is_some(), visible) {
+    fn open(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>, prompted: bool, activate: bool) {
+        match panel::reopen(self.panel.is_some(), self.visible()) {
             Reopen::Focus => {
-                if let Some(shown) = &self.panel {
-                    shown.window.window.focus_window();
+                if activate && let Some(window) = &self.window {
+                    window.focus();
                 }
                 return;
             }
             Reopen::Show => {
                 self.state.closing = false;
-                if let Some(shown) = &self.panel {
-                    shown.window.show();
-                    self.state.shown = true;
-                }
+                self.reveal(event_loop, activate);
                 return;
             }
             Reopen::Build => {}
         }
         let instance = self.state.opened(anchor.or_else(|| self.tray.as_ref().and_then(tray::NotifyIcon::anchor)), prompted);
-        let made = window::PanelWindow::open(event_loop, &self.proxy, instance);
-        let window = match made {
-            Ok(window) => window,
+        match self.built(event_loop) {
+            Ok(window) => window.instance = instance,
             Err(error) => {
                 eprintln!("The recorder panel could not open: {error}");
                 self.state.retire(self.clock.elapsed());
                 tell("Panel Couldn’t Open", Some("The tray icon opens it again."), &error);
                 return;
             }
-        };
-        let snapshot = self.host.recorder().snapshot();
+        }
         let update = self.host.updates().map(|updates| updates.map(|updates| updates.state()));
-        let model = match self.kept.take() {
-            Some(model) => model,
-            None => Model::new(model::panel_name(instance), snapshot, prompted, update),
+        let mut model = match self.kept.take() {
+            Some(mut model) => {
+                model.status(self.latest.clone());
+                model
+            }
+            None => Model::new(model::panel_name(instance), self.latest.clone(), prompted, update),
         };
+        model.updating = self.host.updating();
         self.host.library().register_panel(&model.panel);
         let first = model.first();
-        self.panel = Some(Shown { window, model, drawn_revision: 0 });
-        self.place(event_loop);
+        self.panel = Some(Shown { model, drawn_revision: 0 });
+        self.reveal(event_loop, activate);
         self.effects(first);
-        if let Some(shown) = &self.panel {
-            shown.window.show();
-            self.state.shown = true;
-        }
         self.host.recorder().panel_opened(&self.host);
         self.list();
     }
 
+    fn alert_open(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.visible() {
+            self.open(event_loop, None, false, false);
+            self.alerts.opened_by_alert();
+        }
+    }
+
+    fn reveal(&mut self, event_loop: &ActiveEventLoop, activate: bool) {
+        self.place(event_loop);
+        self.frame(event_loop);
+        if let Some(window) = &self.window {
+            window.show(activate);
+            self.state.shown = true;
+        }
+        self.frame(event_loop);
+        if let Some(clicked) = self.clicked.take() {
+            eprintln!("The recorder panel was on screen {} ms after the tray click.", ticks().wrapping_sub(clicked));
+        }
+    }
+
+    fn off_thread(&self, name: &str, work: impl FnOnce() + Send + 'static) {
+        if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(work) {
+            eprintln!("BattlePlan Recorder couldn’t start {name}: {error}");
+        }
+    }
+
     fn dismiss(&mut self) {
         if self.state.dismissing() {
-            if let Some(shown) = &self.panel {
-                shown.window.window.set_visible(false);
+            if let Some(window) = &self.window {
+                window.hide();
             }
             return;
         }
         self.destroy();
     }
 
+    fn hide(&mut self, keep: bool) {
+        self.state.dismissed = true;
+        if keep
+            && self.state.requests == 0
+            && let Some(shown) = self.panel.take()
+        {
+            self.retire(shown, true);
+            return;
+        }
+        self.dismiss();
+    }
+
     fn destroy(&mut self) {
         let Some(shown) = self.panel.take() else { return };
+        let keep = self.state.requests > 0;
+        self.retire(shown, keep);
+    }
+
+    fn retire(&mut self, shown: Shown, keep: bool) {
+        let instance = self.state.instance;
         let dismissed = self.state.retire(self.clock.elapsed());
-        let instance = shown.window.instance;
-        drop(shown.window);
+        if let Some(window) = &self.window {
+            window.hide();
+        }
         self.host.library().close(&shown.model.panel);
-        if self.state.requests > 0 {
+        if keep {
             self.kept = Some(shown.model);
         }
         self.host.recorder().panel_closed(&self.host, instance, dismissed);
@@ -192,14 +258,13 @@ impl App {
 
     fn close_self(&mut self) {
         let Some(shown) = &self.panel else { return };
-        let instance = shown.window.instance;
-        if self.host.recorder().dismiss(instance, shown.model.snapshot.revision) {
+        if self.host.recorder().dismiss(self.state.instance, shown.model.snapshot.revision) {
             self.destroy();
         }
     }
 
     fn picker(&self) -> Option<Arc<winit::window::Window>> {
-        self.panel.as_ref().map(|shown| Arc::clone(&shown.window.window))
+        self.window.as_ref().filter(|_| self.panel.is_some()).map(|window| Arc::clone(&window.window))
     }
 
     fn run(&mut self, work: Work) {
@@ -244,9 +309,10 @@ impl App {
             match effect {
                 Effect::Run(work) => self.run(work),
                 Effect::Close => self.close_self(),
+                Effect::Hide { keep } => self.hide(keep),
                 Effect::PromptSeen(prompt) => {
-                    if let Some(shown) = &self.panel {
-                        self.host.recorder().prompt_seen(shown.window.instance, prompt);
+                    if self.panel.is_some() {
+                        self.host.recorder().prompt_seen(self.state.instance, prompt);
                     }
                 }
             }
@@ -254,6 +320,9 @@ impl App {
     }
 
     fn list(&mut self) {
+        if !self.state.shown {
+            return;
+        }
         let work = self.panel.as_mut().and_then(|shown| shown.model.take_listing());
         if let Some(work) = work {
             self.run(work);
@@ -268,27 +337,28 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        if let Some(shown) = &self.panel {
-            shown.window.window.request_redraw();
+        if let Some(window) = self.window.as_ref().filter(|_| self.panel.is_some()) {
+            window.window.request_redraw();
         }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(shown) = &mut self.panel else { return };
-        let (out, resized, delay) = shown.window.redraw(&shown.model, now_ms());
+        let (Some(shown), Some(window)) = (&mut self.panel, &mut self.window) else { return };
+        let (out, resized, delay) = window.redraw(&shown.model, now_ms());
         shown.drawn_revision = shown.model.snapshot.revision;
         let revision = shown.drawn_revision;
-        let escape = shown.window.escape_pressed();
-        let acted = shown.window.acted();
+        let escape = window.escape_pressed();
+        let acted = window.acted();
         if out.focused {
             shown.model.focus = None;
         }
         if out.drag {
-            let _ = shown.window.window.drag_window();
+            let _ = window.window.drag_window();
         }
         let mut effects = Vec::new();
         if acted {
             effects.extend(shown.model.act(model::Act::PromptSeen, revision));
+            self.alerts.touched();
         }
         for act in out.acts {
             effects.extend(shown.model.act(act, revision));
@@ -320,11 +390,19 @@ impl App {
 }
 
 impl ApplicationHandler<AppEvent> for App {
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.started {
             return;
         }
         self.started = true;
+        match self.launch {
+            panel::Launch::Shown => self.open(event_loop, None, false, true),
+            panel::Launch::Quiet => {
+                if let Err(error) = self.built(event_loop) {
+                    eprintln!("The recorder panel’s window will be built when it first opens: {error}");
+                }
+            }
+        }
         let (service, host) = (Arc::clone(&self.service), self.host.clone());
         let spawned = std::thread::Builder::new().name("update start".into()).spawn(move || {
             let publisher = host.clone();
@@ -343,9 +421,25 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Status(snapshot) => {
+                let alert = self.alerts.raise(&snapshot, panel::exclusive_fullscreen());
+                self.latest.clone_from(&snapshot);
                 if let Some(model) = self.model() {
                     let effects = model.status(*snapshot);
                     self.effects(effects);
+                }
+                match alert {
+                    Some(panel::Alert::Panel) => self.alert_open(event_loop),
+                    Some(panel::Alert::Notification(problem)) => {
+                        if let Some(tray) = &self.tray {
+                            tray.notify(&match &problem.reason {
+                                Some(reason) => format!("{}. {reason}", problem.title),
+                                None => problem.title.clone(),
+                            });
+                        }
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FULLSCREEN_CHECK));
+                    }
+                    None if self.alerts.resolved(&self.latest) && self.visible() => self.destroy(),
+                    None => {}
                 }
                 self.list();
                 self.redraw();
@@ -368,21 +462,33 @@ impl ApplicationHandler<AppEvent> for App {
                     tray.follow(&wanted);
                 }
             }
-            AppEvent::Open { prompted } => self.open(event_loop, None, prompted),
-            AppEvent::Toggle(anchor) => self.toggle(event_loop, anchor),
+            AppEvent::Open { prompted } => self.open(event_loop, None, prompted, true),
+            AppEvent::Toggle(anchor, clicked) => self.toggle(event_loop, anchor, clicked),
+            AppEvent::Menu(tray::Item::Show) => self.open(event_loop, None, false, true),
             AppEvent::Menu(item) => {
                 let (recorder, host) = (Arc::clone(self.host.recorder()), self.host.clone());
-                match item {
-                    tray::Item::Open => self.open(event_loop, None, false),
+                self.off_thread("recorder-tray-menu", move || match item {
                     tray::Item::Start => recorder.record(),
                     tray::Item::Save => recorder.save(&host),
                     tray::Item::Discard => recorder.ask_discard(&host),
                     tray::Item::Quit => recorder.quit(&host),
-                }
+                    tray::Item::OpenBattlePlan => {
+                        if let Err(fault) = commands::open_replay(None) {
+                            eprintln!("BattlePlan couldn’t open: {:?}", fault.details);
+                        }
+                    }
+                    tray::Item::Show => {}
+                });
             }
             AppEvent::Update(state) => {
                 if let Some(model) = self.model() {
                     model.updated(*state);
+                }
+                self.redraw();
+            }
+            AppEvent::Updating(updating) => {
+                if let Some(model) = self.model() {
+                    model.updating = updating;
                 }
                 self.redraw();
             }
@@ -391,8 +497,8 @@ impl ApplicationHandler<AppEvent> for App {
                 let picked = matches!(&*reply, model::Reply::Saved { save, .. } if save.picks());
                 if picked {
                     self.state.dialog = false;
-                    if let Some(shown) = &self.panel {
-                        shown.window.window.focus_window();
+                    if let Some(window) = self.window.as_ref().filter(|_| self.panel.is_some()) {
+                        window.focus();
                     }
                 }
                 if let Some(model) = self.model().filter(|model| model.panel == owner) {
@@ -409,29 +515,38 @@ impl ApplicationHandler<AppEvent> for App {
                 self.redraw();
             }
             AppEvent::Access(event) => {
-                if let Some(shown) = &mut self.panel
-                    && shown.window.window.id() == event.window_id
+                if let Some(window) = &mut self.window
+                    && window.window.id() == event.window_id
                 {
-                    shown.window.access(event.window_event);
+                    window.access(event.window_event);
                 }
             }
-            AppEvent::Exit => event_loop.exit(),
+            AppEvent::Exit => {
+                self.host.cancel_updates();
+                event_loop.exit();
+            }
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let Some(shown) = &mut self.panel else { return };
-        if shown.window.window.id() != id {
+        let Some(window) = &mut self.window else { return };
+        if window.window.id() != id {
             return;
         }
-        shown.window.event(&event);
+        window.event(&event);
+        if self.panel.is_none() {
+            return;
+        }
         match event {
             WindowEvent::RedrawRequested => self.frame(event_loop),
             WindowEvent::CloseRequested => {
                 self.state.dismissed = true;
                 self.dismiss();
             }
-            WindowEvent::Focused(true) => self.state.focused = true,
+            WindowEvent::Focused(true) => {
+                self.state.focused = true;
+                self.alerts.touched();
+            }
             WindowEvent::Focused(false) => {
                 if self.state.focus_lost() {
                     self.dismiss();
@@ -446,6 +561,9 @@ impl ApplicationHandler<AppEvent> for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);
+            if self.alerts.waiting() && self.alerts.released(panel::exclusive_fullscreen()) {
+                self.alert_open(event_loop);
+            }
             self.redraw();
         }
     }
@@ -454,20 +572,37 @@ impl ApplicationHandler<AppEvent> for App {
         if self.panel.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+        if self.alerts.waiting() {
+            let check = Instant::now() + FULLSCREEN_CHECK;
+            match event_loop.control_flow() {
+                ControlFlow::WaitUntil(at) if at <= check => {}
+                _ => event_loop.set_control_flow(ControlFlow::WaitUntil(check)),
+            }
+        }
     }
 }
 
 fn main() {
     let first = std::env::args_os().nth(1);
-    if first.is_some_and(|arg| arg == replay_settings::recorder_settings::STARTED_WITH_REPLAY) && startup::held_by_a_job() {
+    if first.as_ref().is_some_and(|arg| arg == replay_settings::recorder_settings::STARTED_WITH_REPLAY) && startup::held_by_a_job() {
         return;
     }
+    let launch = panel::launch(first.as_deref());
     if app_update::refused_during_setup(app_update::recorder_name()) {
         return;
     }
     let Some(_instance) = startup::single_instance() else {
+        if launch == panel::Launch::Shown && !tray::show_running() {
+            eprintln!("BattlePlan Recorder is already running, but its tray icon didn’t answer.");
+        }
         return;
     };
+    startup::mark_start_with_windows();
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: raises only this thread, which owns the tray icon and the panel and otherwise sleeps.
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
+        eprintln!("The tray’s thread keeps normal priority: {}", std::io::Error::last_os_error());
+    }
     let exiting = match start_exit_worker() {
         Ok(exiting) => exiting,
         Err(error) => {
@@ -504,11 +639,27 @@ fn main() {
         tell("Recording Couldn’t Start", None, &error);
         std::process::exit(2);
     }
-    let mut app = App { host: host.clone(), proxy, tray: Some(tray), panel: None, kept: None, state: panel::State::default(), service, started: false, clock: Instant::now() };
+    let mut app = App {
+        host: host.clone(),
+        proxy,
+        tray: Some(tray),
+        window: None,
+        panel: None,
+        kept: None,
+        state: panel::State::default(),
+        service,
+        started: false,
+        clock: Instant::now(),
+        launch,
+        latest: recorder.snapshot(),
+        alerts: panel::Alerts::default(),
+        clicked: None,
+    };
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("BattlePlan Recorder’s window loop stopped: {error}");
     }
     app.panel = None;
+    app.window = None;
     app.tray = None;
     recorder.exit_requested(&host);
     exiting.done.wait_serving_sent_messages();

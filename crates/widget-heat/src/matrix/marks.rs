@@ -1,5 +1,5 @@
 use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role};
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide};
@@ -127,7 +127,7 @@ fn cell_radius(cx: &Ctx<'_>) -> f32 {
 
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     if let Some(d) = &l.drilled {
-        widget_breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| widget_breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
+        crate::breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| crate::breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
         return;
     }
     let m = l.model(model);
@@ -187,7 +187,7 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-matrix", "legend-entry", &**id));
         out.area(MatrixTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
     }
 }
@@ -199,7 +199,7 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
         enter_slot(out, column_slot(&p.key), c.cols);
         let k = Key::of(("heat-matrix", "col", &*p.key));
         if let Some((r, a)) = &p.art {
-            art(out, k.child("art"), *r, a, st.flag_radius, cx);
+            flag(out, k.child("art"), *r, a, cx);
         }
         if let Some((x, t, ink)) = &p.code {
             out.b.text(k.child("code"), Point::new(*x, baseline(g.top, st.column_head_height, t)), t, *ink);
@@ -232,7 +232,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     let row_band = (p.y, g.ch);
     enter_slot(out, row_slot(rk), c.heads);
     if let Some((r, a)) = &p.art {
-        art(out, k("art"), *r, a, st.flag_radius, cx);
+        flag(out, k("art"), *r, a, cx);
     }
     if let Some((x, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, *ink);

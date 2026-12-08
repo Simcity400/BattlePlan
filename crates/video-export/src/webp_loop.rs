@@ -5,6 +5,8 @@ use webp_animation::{AnimParams, ColorMode, Encoder, EncoderOptions, EncodingCon
 use crate::Quality;
 use crate::loops::milliseconds;
 
+pub const TARGET_PASSES: usize = 6;
+
 pub fn quality(quality: Quality) -> f32 {
     match quality {
         Quality::Standard => 60.0,
@@ -27,7 +29,7 @@ fn webp_error(error: webp_animation::Error) -> io::Error {
 
 impl WebpLoop {
     pub fn new(size: [u32; 2], fps: u32, quality: f32, frame_bytes: Option<usize>) -> io::Result<Self> {
-        let lossy = LossyEncodingConfig { target_size: frame_bytes.unwrap_or(0), ..LossyEncodingConfig::default() };
+        let lossy = LossyEncodingConfig { target_size: frame_bytes.unwrap_or(0), pass: if frame_bytes.is_some() { TARGET_PASSES } else { 1 }, ..LossyEncodingConfig::default() };
         let encoding = EncodingConfig { encoding_type: EncodingType::Lossy(lossy), quality, method: 4 };
         let options = EncoderOptions { anim_params: AnimParams { loop_count: 0 }, color_mode: ColorMode::Rgba, encoding_config: Some(encoding), ..EncoderOptions::default() };
         let encoder = Encoder::new_with_options((size[0], size[1]), options).map_err(webp_error)?;
@@ -60,7 +62,8 @@ mod tests {
     use super::*;
 
     fn frame(width: u32, height: u32, shift: u32) -> Vec<u8> {
-        (0..width * height).flat_map(|at| [((at % width + shift) * 255 / width) as u8, ((at / width) * 255 / height) as u8, (shift * 30) as u8, 255]).collect()
+        let noise = |at: u32| (at.wrapping_add(shift.wrapping_mul(7919)).wrapping_mul(2_654_435_761) >> 24) as u8;
+        (0..width * height).flat_map(|at| [((at % width + shift) * 255 / width) as u8 ^ noise(at), ((at / width) * 255 / height) as u8 ^ noise(at.wrapping_add(1)), noise(at.wrapping_add(2)), 255]).collect()
     }
 
     fn encoded(frames: u32, fps: u32, frame_bytes: Option<usize>) -> Vec<u8> {
@@ -83,9 +86,10 @@ mod tests {
 
     #[test]
     fn a_webp_loop_keeps_its_per_frame_byte_budget() {
-        let budget = 600;
+        let unbounded = encoded(4, 15, None).len();
+        let budget = unbounded / 4 / 3;
         let bytes = encoded(4, 15, Some(budget));
-        assert!(bytes.len() <= 4 * budget + 400, "four frames at {budget} bytes each, plus the container: {}", bytes.len());
-        assert!(encoded(4, 15, Some(budget)).len() < encoded(4, 15, Some(budget * 8)).len(), "a smaller budget is a smaller file");
+        assert!(bytes.len() <= 4 * budget * 11 / 10 + 400, "four frames at {budget} bytes each, plus the container: {} (unbounded {unbounded})", bytes.len());
+        assert!(bytes.len() < encoded(4, 15, Some(budget * 2)).len(), "a smaller budget is a smaller file");
     }
 }

@@ -24,11 +24,11 @@ fn configure(n: u32) -> ExportEvent {
 fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
     Explore::<Export> {
         seed: 0xe4b0_2700,
-        cases: 8192,
+        cases: 32768,
         start: Export::default,
         decode: |export, choice, pick| {
             let t = token(&export.awaiting(), pick);
-            match choice % 19 {
+            match choice % 20 {
                 0 => configure(pick),
                 1 => ExportEvent::Edit(ExportConfig { from: (pick % 3) as i32 * 200, width: [1920, 1921][pick as usize / 3 % 2], ..ExportConfig::new(EXTENT) }),
                 2 if pick % 4 == 3 => ExportEvent::PreviewWhole,
@@ -49,11 +49,18 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 15 => ExportEvent::Picked { token: t, path: [None, Some(PathBuf::from("picked")), Some(PathBuf::from("picked.mp4"))][pick as usize % 3].clone() },
                 16 => ExportEvent::SavePartial,
                 17 => ExportEvent::Reveal,
-                18 if pick % 8 == 5 => ExportEvent::Camera(CameraSpec { mode: [CameraMode::Fixed, CameraMode::Scripted, CameraMode::Follow][pick as usize / 8 % 3], ..CameraSpec::default() }),
+                18 if pick % 8 == 5 => ExportEvent::Camera(CameraSpec { mode: [CameraMode::Fixed, CameraMode::Scripted, CameraMode::Follow][pick as usize / 8 % 3], country: Some("SPR".into()), ..CameraSpec::default() }),
                 18 if pick % 8 == 6 => ExportEvent::Layout(LayoutSpec { template: Template::ALL[pick as usize / 8 % 5], ..LayoutSpec::default() }),
                 18 if pick % 8 == 7 && pick % 3 == 0 => ExportEvent::Widgets((0..pick % 5).map(PlacementId).collect()),
                 18 if pick % 8 == 7 => ExportEvent::Advanced(pick / 8 % 2 == 0),
                 18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture, Output::Loop(crate::export::LoopFormat::Gif)][pick as usize % 3], ..ExportConfig::new(EXTENT) }),
+                19 => match pick % 5 {
+                    0 => ExportEvent::Seek((pick % 7) as i32 * 80),
+                    1 => ExportEvent::Frame(Place { x: 10.0, z: 20.0, height: (pick % 3 + 1) as f32 * 100.0 }),
+                    2 => ExportEvent::Refix(Place { x: 10.0, z: 20.0, height: (pick % 3 + 1) as f32 * 100.0 }),
+                    3 => ExportEvent::ResetFraming,
+                    _ => ExportEvent::Reframe(Gesture { from: Place { x: 1.0, z: 1.0, height: 300.0 }, drag: None, notches: (pick % 3) as i32 - 1, at: [0.0, 0.0], frame: [1920, 1080] }),
+                },
                 13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200 },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
@@ -451,4 +458,43 @@ fn a_fixed_camera_resets_to_the_largest_frame_at_the_preset_s_aspect_in_the_view
     let Exporting::Configuring { job, .. } = export.state() else { panic!("configuring") };
     assert_eq!(job.config.crop, Crop::fit([1600, 1000], [1920, 1080]));
     assert!(!job.framing_changed(), "Reset Framing hides once the default framing is reached");
+}
+
+#[test]
+fn a_fixed_framing_zooms_out_past_the_opened_view_and_resets_to_it() {
+    let opened = Place { x: 2775.0, z: 1240.0, height: 400.0 };
+    let mut export = Export::default();
+    let framed = crate::export::Framed { place: Some(opened), viewport: Some([1600, 900]), ..crate::export::Framed::default() };
+    export.step(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent: EXTENT, target: Target::Map, framed });
+    let job = |export: &Export| match export.state() {
+        Exporting::Configuring { job, .. } => job.clone(),
+        _ => panic!("configuring"),
+    };
+    let fit = job(&export).default_crop();
+    let wider = Place { height: 900.0, ..opened };
+    let inside = Crop { x: 0.1, y: 0.1, width: 0.5, height: 0.5 };
+    assert!(matches!(job(&export).fixed_framing(inside, wider, fit.height), ExportEvent::Edit(config) if config.crop == inside), "a framing inside the opened view stays its crop");
+    let past = Crop { x: -0.2, y: -0.2, width: 1.4, height: 1.4 };
+    let refix = job(&export).fixed_framing(past, wider, fit.height);
+    assert_eq!(refix, ExportEvent::Refix(Place { height: 900.0 / fit.height, ..opened }), "zooming out past the view moves the framing's own camera");
+    export.step(refix);
+    assert_eq!((job(&export).framed.place.map(|place| place.height), job(&export).config.crop), (Some(900.0 / fit.height), fit));
+    assert!(job(&export).framing_changed());
+    export.step(ExportEvent::ResetFraming);
+    assert_eq!((job(&export).framed.place, job(&export).config.crop), (Some(opened), fit), "Reset Framing returns to the opened view");
+    assert!(!job(&export).framing_changed());
+}
+
+#[test]
+fn a_framing_s_thumbnail_is_a_still_of_that_camera_at_its_date() {
+    let place = Place { x: 2775.0, z: 1240.0, height: 380.0 };
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Camera(CameraSpec { mode: CameraMode::Scripted, framings: vec![KeyFraming { hour: 120, place }], ..CameraSpec::default() }));
+    let Exporting::Configuring { job, .. } = export.state() else { panic!("configuring") };
+    let still = job.thumb(&job.framed.camera.framings[0]);
+    assert_eq!((still.config.output, still.config.at, [still.config.width, still.config.height]), (Output::Picture, 120.0, crate::export::THUMB_SIZE));
+    assert_eq!((still.framed.camera.mode, still.framed.place, still.config.date_stamp), (CameraMode::Fixed, Some(place), false), "the row shows the framing's own camera, with no chrome");
+    assert_eq!(still.framed.layout.template, Template::MapOnly);
+    assert_eq!(still.config.check(still.extent), Ok(()));
 }

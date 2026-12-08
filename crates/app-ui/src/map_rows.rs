@@ -6,8 +6,9 @@ use scene_style::TypeRole;
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Size};
+use crate::components::{self as kit_ui, Availability, Kind, Size};
 use crate::icons::Icon;
+use crate::menu::build::{Height, Steps};
 use crate::menu::{Menu, build};
 
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
@@ -188,10 +189,7 @@ pub fn failure_text(write: &MapWrite) -> Option<String> {
     } else {
         format!("Couldn’t save your {} to {}.", if labels.len() == 1 { "change" } else { "changes" }, named(&labels))
     };
-    Some(match &write.why {
-        Some(why) => format!("{text} {why}"),
-        None => text,
-    })
+    Some(text)
 }
 
 pub fn samples_label(samples: u32) -> String {
@@ -237,29 +235,28 @@ pub fn switch_value(global: &Global, switch: Switch) -> Option<bool> {
 }
 
 fn reset_button(m: &mut Menu<'_>, label: &str) -> bool {
-    let c = m.kit.c;
     let text = format!("Reset {} To Game Settings", label);
-    m.ghost(egui::Id::new(("map reset", label.to_owned())), Icon::Refresh, &text, false, c.popover_action_size, c.popover_small_icon_size).clicked()
+    m.icon_button(egui::Id::new(("map reset", label.to_owned())), Icon::Refresh, &text, false, Availability::Open).clicked()
 }
 
-pub fn switch_control(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, acts: &mut Vec<Act>) -> egui::Response {
-    let id = egui::Id::new(("map switch", switch));
-    if global.own.switches.contains_key(&switch) && reset_button(m, label) {
+fn availability(global: &Global, switch: Switch, held: Option<&str>) -> Option<String> {
+    held.map(str::to_owned).or_else(|| global.shown(switch).is_none().then(|| GAME_UNREAD.to_owned()))
+}
+
+pub fn switch_control(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, held: Option<&str>, acts: &mut Vec<Act>) -> egui::Response {
+    switch_control_as(m, global, switch, label, egui::Id::new(("map switch", switch)), held, acts)
+}
+
+fn switch_control_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, held: Option<&str>, acts: &mut Vec<Act>) -> egui::Response {
+    if held.is_none() && global.own.switches.contains_key(&switch) && reset_button(m, label) {
         acts.push(set(MapChange::Switch(switch, None)));
     }
-    match global.shown(switch) {
-        Some(mut on) => {
-            let response = m.switch(id, &mut on, label);
-            if response.changed() {
-                acts.push(set(MapChange::Switch(switch, Some(on))));
-            }
-            response
-        }
-        None => {
-            let held = m.switch_held(id, label);
-            kit_ui::on_hover_tooltip(held, &m.kit, GAME_UNREAD, false)
-        }
+    let reason = availability(global, switch, held);
+    let flip = m.switch(id, global.shown(switch), label, reason.as_deref().map_or(Availability::Open, Availability::Held));
+    if let Some(on) = flip.to {
+        acts.push(set(MapChange::Switch(switch, Some(on))));
     }
+    flip.response
 }
 
 pub fn samples_options(global: &Global, supported: Option<&[u32]>) -> Vec<(Option<u8>, String)> {
@@ -276,8 +273,11 @@ pub fn texture_options(global: &Global) -> Vec<(Option<Texture>, String)> {
     options
 }
 
+pub fn volume_text(value: f64) -> String {
+    crate::settings_page::percent_readout(value / f64::from(app_state::map_settings::LOUDEST) * chrome_controls::access::PERCENT)
+}
+
 pub fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &str, acts: &mut Vec<Act>) {
-    let c = m.kit.c;
     let value = global.own.volumes.get(&sound).copied().map_or_else(|| crate::map_settings::volume(&global.parent.audio, sound), f32::from);
     let id = egui::Id::new(("map volume", sound));
     let ctx = m.ctx();
@@ -286,8 +286,7 @@ pub fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &s
         acts.push(set(MapChange::Volume(sound, None)));
     }
     let loudest = f64::from(app_state::map_settings::LOUDEST);
-    let response = m.slider(id.with("slider"), &mut moving, 0.0..=loudest, 1.0, c.settings_slider_width, label);
-    crate::settings_page::readout(m, &crate::settings_page::percent_readout(moving / loudest * 100.0));
+    let response = m.range(id.with("slider"), &mut moving, &Steps { low: 0.0, high: loudest, step: 1.0, text: &volume_text }, label, Availability::Open);
     if response.dragged() {
         ctx.data_mut(|data| data.insert_temp(id, moving as f32));
     } else {
@@ -299,30 +298,37 @@ pub fn volume_control(m: &mut Menu<'_>, global: &Global, sound: Sound, label: &s
     }
 }
 
-pub fn line<R>(m: &mut Menu<'_>, label: &str, role: TypeRole, trailing: impl FnOnce(&mut Menu<'_>) -> R) -> R {
-    let c = m.kit.c;
-    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.widget_settings_row_height) }, ..build::row(c.menu_row_gap) }, |m| {
-        m.label(label, role, c.overlay_ink, false);
-        m.row(c.button_gap, trailing)
-    })
+pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, acts: &mut Vec<Act>) -> egui::Response {
+    m.setting_row(&global.label(label, Choice::Switch(switch)), Height::Row, |m| switch_control_as(m, global, switch, label, id, None, acts))
 }
 
-pub fn switch_row_as(m: &mut Menu<'_>, global: &Global, switch: Switch, label: &str, id: egui::Id, acts: &mut Vec<Act>) {
-    line(m, &global.label(label, Choice::Switch(switch)), TypeRole::Body, |m| match global.shown(switch) {
-        Some(mut on) => {
-            if m.switch(id, &mut on, label).changed() {
-                acts.push(set(MapChange::Switch(switch, Some(on))));
-            }
-        }
-        None => {
-            let held = m.switch_held(id, label);
-            let _ = kit_ui::on_hover_tooltip(held, &m.kit, GAME_UNREAD, false);
-        }
-    });
+pub const MAP_SETTINGS_NOT_SAVED: &str = "Map Settings Not Saved";
+pub const MODS_UNAVAILABLE: &str = "Mods Unavailable";
+pub const FOLDERS_UNSET: &str = "Folders Not Set";
+pub const GAME_SETTINGS_UNREADABLE: &str = "Game Settings Unreadable";
+
+pub fn failure(m: &mut Menu<'_>, id: egui::Id, shown: &kit_ui::Status<'_>, recover: Act, acts: &mut Vec<Act>) {
+    let press = m.status(id, shown);
+    acts.extend(kit_ui::status_act(press, shown, || Some(recover)));
 }
 
-pub fn failure(m: &mut Menu<'_>, text: &str) -> bool {
-    m.notice(kit_ui::Severity::Error, text, Some(crate::chrome::TRY_AGAIN))
+pub fn unsaved_status<'a>(write: &'a MapWrite, reason: &'a str) -> kit_ui::Status<'a> {
+    kit_ui::Status::failed(MAP_SETTINGS_NOT_SAVED).action(crate::chrome::TRY_AGAIN).reason(reason).details(write.why.as_deref().unwrap_or_default())
+}
+
+pub fn unsaved_line(m: &mut Menu<'_>, write: &MapWrite, acts: &mut Vec<Act>) {
+    if let Some(reason) = failure_text(write) {
+        failure(m, egui::Id::new("map settings not saved"), &unsaved_status(write, &reason), Act::app(retry()), acts);
+    }
+}
+
+pub fn mods_failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
+    failure(m, egui::Id::new("visual mods failed"), &chrome_controls::status::failure(MODS_UNAVAILABLE, crate::chrome::TRY_AGAIN, why), Act::RefreshVisualMods, acts);
+}
+
+pub fn folders_unset(m: &mut Menu<'_>, acts: &mut Vec<Act>) {
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, FOLDERS_UNSET).action(crate::chrome::OPEN_FOLDER_SETTINGS).reason(crate::map_mods::NO_FOLDERS);
+    failure(m, egui::Id::new("visual mods folders unset"), &shown, Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))), acts);
 }
 
 pub struct Ask<'a> {
@@ -348,7 +354,7 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
         return pressed.then_some(Asked::Pressed);
     };
     let mut chosen = None;
-    m.column(c.popover_compact_pad, |m| {
+    m.column(m.kit.menu.compact_pad, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
         m.note(detail);
         m.row(c.button_gap, |m| {

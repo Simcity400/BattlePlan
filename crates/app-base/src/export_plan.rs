@@ -54,6 +54,13 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
+pub fn loop_frames(sources: u64, seam: app_state::export::Seam) -> u64 {
+    match seam {
+        app_state::export::Seam::StartEqualsEnd => sources,
+        app_state::export::Seam::PingPong => (2 * sources).saturating_sub(2).max(sources),
+    }
+}
+
 pub fn loop_sizes(config: &ExportConfig) -> Vec<[u32; 2]> {
     if config.auto_size { shape(config).loop_sizes() } else { vec![[config.width, config.height]] }
 }

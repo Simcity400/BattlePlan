@@ -7,10 +7,18 @@ dependencies are checked for layer violations but excluded from --impact.
 
 import argparse
 from collections import deque
+from fnmatch import fnmatchcase
 import functools
 from pathlib import Path
 import re
+import sys
 import tomllib
+
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+from dev_visual import separate_crates, visual_crates
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,9 +46,10 @@ def workspace_graph(root):
     all_targets = {name: set() for name in manifests}
     for name, manifest in manifests.items():
         targets = manifest.get("target", {})
-        scopes = [manifest, *(scope for cfg, scope in targets.items() if cfg not in GENERATED_TABLES)]
-        for scope in scopes:
+        for cfg, scope in [(None, manifest), *targets.items()]:
             for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+                if cfg in GENERATED_TABLES and kind == "dev-dependencies":
+                    continue
                 for alias, spec in scope.get(kind, {}).items():
                     if isinstance(spec, dict) and spec.get("workspace"):
                         spec = shared[alias]
@@ -145,12 +154,33 @@ def depth(normal):
 
 def visitors(root, crates):
     counts = {}
+    snapshot = check_support.load_ci_snapshot(ROOT) if Path(root).resolve() == ROOT.resolve() else None
+    if snapshot and "tree" in snapshot:
+        crate_set = set(crates)
+        for rel in snapshot["tree"]:
+            if not rel.startswith("crates/") or not rel.endswith(".rs"):
+                continue
+            parts = rel.split("/")
+            if len(parts) < 4 or parts[2] != "src" or parts[1] not in crate_set:
+                continue
+            if parts[-1].endswith("tests.rs") or "tests" in parts[3:-1]:
+                continue
+            data = (root / rel).read_bytes()
+            if b"RowsVisit" not in data and b"RowsPairVisit" not in data:
+                continue
+            found = len(VISITOR.findall(data.decode("utf-8")))
+            if found:
+                counts[parts[1]] = counts.get(parts[1], 0) + found
+        return counts
     for name in crates:
         source = root / "crates" / name / "src"
         for path in source.rglob("*.rs") if source.is_dir() else []:
             if path.name.endswith("tests.rs") or "tests" in path.relative_to(source).parts[:-1]:
                 continue
-            found = len(VISITOR.findall(path.read_text(encoding="utf-8")))
+            data = path.read_bytes()
+            if b"RowsVisit" not in data and b"RowsPairVisit" not in data:
+                continue
+            found = len(VISITOR.findall(data.decode("utf-8")))
             if found:
                 counts[name] = counts.get(name, 0) + found
     return counts
@@ -211,12 +241,102 @@ def affected(graph, changed):
     return sorted(seen)
 
 
+def dependencies(graph, roots):
+    pending = list(roots)
+    found = set()
+    while pending:
+        name = pending.pop()
+        if name not in found:
+            found.add(name)
+            pending.extend(graph[name])
+    return found
+
+
+def visual_boundaries(normal, visual, profile, separate=frozenset()):
+    failures = []
+    binary = "app-dev"
+    groups = {name for name in normal if name.startswith("dev-dylib-")}
+    dev = dependencies(normal, [binary])
+    grouped = dependencies(normal, groups)
+    for leaf in sorted(visual):
+        if profile.get(leaf, {}).get("opt-level") != 0:
+            failures.append(f"{leaf}: set [profile.dev-app.package.{leaf}] opt-level = 0 in Cargo.toml")
+        if leaf not in normal[binary]:
+            failures.append(f"{leaf}: link the registered visual crate directly from {binary}")
+        if leaf in grouped:
+            paths = [path for group in groups if (path := path_to(normal, group, {leaf}))]
+            path = min(paths, key=lambda p: (len(p), p)) if paths else [leaf]
+            failures.append(f"{' -> '.join(path)}: keep visual crate {leaf} outside every dev dylib; wire it at app startup")
+        for parent in sorted(dev):
+            if parent != binary and leaf in normal[parent]:
+                failures.append(f"{parent} -> {leaf}: a {leaf} edit rebuilds {parent}; move this dependency to {binary}")
+    for name in sorted(dev - grouped - visual - {binary}):
+        failures.append(f"{name}: register this editable crate in workspace.metadata.dev-app.visual or link the heavy crate through a dev dylib")
+    for group in sorted(groups - dev):
+        failures.append(f"{group}: connect the dev dylib to {binary}'s link feature")
+    for name in sorted(separate):
+        if name not in normal:
+            failures.append(f"{name}: workspace.metadata.dev-app.separate names no workspace crate")
+        elif name in dev:
+            failures.append(f"{' -> '.join(path_to(normal, binary, {name}))}: {binary} links {name}; remove it from workspace.metadata.dev-app.separate")
+    for name in sorted(normal.keys() - dev - {"app-shell"}):
+        if any(fnmatchcase(name, pattern) for pattern in DEPTH):
+            path = path_to(normal, name, visual)
+            if path:
+                failures.append(f"{' -> '.join(path)}: keep visual leaves out of heavy crates; wire the painter at app startup")
+    return failures
+
+
+def dylib_links(root, normal, visual):
+    failures = []
+    shared = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"].get("dependencies", {})
+    for name in sorted(n for n in normal if n == "app-dev" or n.startswith("dev-dylib-")):
+        manifest = tomllib.loads((root / "crates" / name / "Cargo.toml").read_text(encoding="utf-8"))
+        if name != "app-dev" and "dylib" not in manifest.get("lib", {}).get("crate-type", []):
+            failures.append(f"{name}: build the dev group as a dylib")
+        features = manifest.get("features", {})
+        pending = ["link", "default"]
+        active = set()
+        while pending:
+            entry = pending.pop()
+            if entry not in active:
+                active.add(entry)
+                pending.extend(features.get(entry, ()))
+        linked = set()
+        for scope in (manifest, *manifest.get("target", {}).values()):
+            for alias, spec in scope.get("dependencies", {}).items():
+                if not isinstance(spec, dict):
+                    linked.add(alias)
+                    continue
+                if spec.get("workspace") and isinstance(shared.get(alias), dict):
+                    spec = {**shared[alias], **spec}
+                package = spec.get("package", alias)
+                linked.add(package)
+                if package.startswith("dev-dylib-") and not (
+                    {f"{alias}/link", f"{alias}?/link"} & active or "link" in spec.get("features", ())
+                ):
+                    failures.append(f"{name}: enable {alias}/link so the dev build links the {package} group")
+                required = name != "app-dev" or package in visual or package.startswith("dev-dylib-")
+                if required and spec.get("optional") and not (
+                    alias in active or f"dep:{alias}" in active or any(f.startswith(alias + "/") for f in active)
+                ):
+                    failures.append(f"{name}: enable dep:{alias} in the link feature so the dev build links {package}")
+        if name == "app-dev":
+            for leaf in sorted(set(visual) - linked):
+                failures.append(f"{leaf}: declare a normal dependency in {name} so the dev binary links this visual crate")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--impact", metavar="PACKAGE", help="list possible normal-build dependents")
     args = parser.parse_args()
     normal, all_targets = workspace_graph(ROOT)
     failures = check(normal, all_targets)
+    profile = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8")).get("profile", {}).get("dev-app", {}).get("package", {})
+    visual = visual_crates(ROOT)
+    failures += visual_boundaries(normal, visual, profile, separate_crates(ROOT))
+    failures += dylib_links(ROOT, normal, visual)
     ratcheted, notes = ratchets(normal, all_targets, ROOT)
     failures += ratcheted
     for note in notes:
@@ -230,6 +350,9 @@ def main():
         impacted = affected(normal, args.impact)
         print(f"{len(impacted)} possible rebuilds, including {args.impact}:")
         print("\n".join(impacted))
+        if args.impact in visual:
+            dev = sorted(set(impacted) & dependencies(normal, ["app-dev"]))
+            print(f"dev-app rebuilds {len(dev)} crates: {', '.join(dev)}")
 
 
 if __name__ == "__main__":

@@ -331,7 +331,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     hidden.sort_unstable();
     assert_eq!(*hidden.last().unwrap(), 7, "the lowest priority hides first");
     let cx = kit.cx();
-    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx.styles.table).0;
+    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx).0;
     let room = natural + natural;
     let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
     assert!(wide.layout.fit.hidden.is_empty());
@@ -2727,6 +2727,29 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     assert_eq!(d.layout.panes[0].ghost.map(|g| o.lines[g].key.as_str()), Some("c"), "the next row waits unseen below");
     let rows: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).map(|n| n.name).collect();
     assert_eq!(rows, ["a", "b", "d"]);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(10).follow("r38");
+    for n in 0..40i64 {
+        let k = format!("r{n:02}");
+        t.row(&k).who(who, Who::named(&k)).value(s, known(1000 - n));
+    }
+    let m = t.build().unwrap().into_model();
+    for height in (120..=480).step_by(5) {
+        let at_top = draw(&kit, &m, None, &TableState::default(), body(700.0, height as f32)).layout;
+        for scrolled in [0, 2] {
+            let mut state = TableState::default();
+            state.list.scroll = widget_core::list::Scroll::new(at_top.span(scrolled).0);
+            let l = draw(&kit, &m, None, &state, body(700.0, height as f32)).layout;
+            let in_sight: Vec<&str> = l.placed.iter().filter(|p| !p.ghost && p.kind == PlacedKind::Row && p.top + p.height > l.scroll && p.top < l.scroll + l.whole).map(|p| p.key.as_str()).collect();
+            assert_eq!(in_sight.last(), Some(&"r38"), "at {height} px, {scrolled} rows scrolled: the Always Show row is drawn below the rows in sight: {in_sight:?}");
+            let kept = l.placed(&RowKey::from("r38")).unwrap();
+            assert!(kept.top >= l.scroll && kept.top + kept.height <= l.scroll + l.whole + 0.01, "at {height} px, {scrolled} rows scrolled: the followed row is wholly in the window");
+            assert_eq!(l.placed.iter().filter(|p| p.key.as_str() == "r38").count(), 1, "at {height} px: drawn once");
+        }
+    }
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();

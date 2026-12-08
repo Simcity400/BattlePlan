@@ -21,7 +21,7 @@ use widget_data::ctx::baseline;
 use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
 use crate::missing::{BUSY, DASH, NOT_RECORDED};
-use widget_data::{Art, Fixed, Format, TextValue, Value};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
 use super::{Census, Spec};
@@ -259,6 +259,7 @@ struct Laid {
     build: Build,
     hits: Vec<(Rect, Hit)>,
     nodes: Vec<crate::access::Node>,
+    states: Vec<crate::access::Control>,
     body: Rect,
     content_height: f32,
     wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
@@ -269,6 +270,7 @@ pub struct Held {
     pub hour: i32,
     pub following: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scroll: f32,
     pub pin_notice: Option<String>,
     asked: Option<ReadKey>,
@@ -288,6 +290,7 @@ impl Held {
             hour,
             following,
             focus: None,
+            keys: false,
             scroll: 0.0,
             pin_notice: None,
             asked: None,
@@ -314,7 +317,12 @@ impl Held {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, reverse: bool) -> bool {
+        self.keys = true;
         let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
@@ -672,7 +680,7 @@ impl Leaders {
                     .filter(|node| node.bounds.y1 <= laid.body.y0 || (node.bounds.y1 > laid.body.y0 && node.bounds.y0 < laid.body.y1))
                     .map(|node| crate::access::Node { key: node.key, parent: node.parent, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes, controls: laid.states.clone() })
             })
             .collect()
     }
@@ -802,94 +810,6 @@ fn text_shown(data: &str, tv: &TextValue) -> (String, bool) {
 
 fn half(v: f32) -> f32 {
     f32::midpoint(v, 0.0)
-}
-
-#[expect(clippy::too_many_arguments, reason = "draws a framed art sprite or named placeholder in one helper")]
-fn draw_art(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    art: Option<&Art>,
-    fallback: &str,
-    radius: f32,
-    atlas: &dyn ArtAtlas,
-    tokens: &Tokens,
-    text: &dyn TextMeasure,
-) -> Option<(Arc<str>, scene_marks::ArtSize)> {
-    let size = widget_data::art::pixels(rect);
-    let rect = widget_data::art::snapped(rect);
-    let wanted = art.filter(|a| a.why_missing().is_none());
-    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
-        Some(id) => {
-            b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-            None
-        }
-        None => {
-            let stroke = tokens.space.get(SpaceRole::Hair);
-            b.rect(
-                k,
-                rect,
-                &RectStyle::fill(tokens.colour(ColourRole::FillControl).into())
-                    .radius(radius)
-                    .stroke(stroke, tokens.colour(ColourRole::Hairline).into()),
-            );
-            let label_text = art.map_or(fallback, |a| &*a.short);
-            let style = tokens.type_scale.get(TypeRole::Micro);
-            let shaped = text.shape(label_text, &style, Some(rect.width()));
-            let x = (rect.x0 + half(rect.width() - shaped.width)).max(rect.x0);
-            b.text(
-                k.child("short"),
-                Point::new(x, baseline(rect.y0, rect.height(), &shaped)),
-                &shaped,
-                tokens.colour(ColourRole::TextSecondary).into(),
-            );
-            wanted.map(|a| (Arc::clone(&a.handle), size))
-        }
-    }
-}
-
-#[expect(clippy::too_many_arguments, reason = "draws a header or action button with focus ring and label")]
-fn draw_button(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    label: &str,
-    selected: bool,
-    disabled: bool,
-    focused: bool,
-    radius: f32,
-    tokens: &Tokens,
-    styles: &FamilyStyles,
-    text: &dyn TextMeasure,
-) {
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let fill = if selected {
-        ink(ColourRole::FillControlSelected)
-    } else if disabled {
-        ink(ColourRole::GlassPanelFlat)
-    } else {
-        ink(ColourRole::FillControl)
-    };
-    let border = if focused {
-        ink(ColourRole::FocusRing)
-    } else if selected {
-        ink(ColourRole::Accent)
-    } else {
-        ink(ColourRole::HairlineStrong)
-    };
-    let stroke = if focused { styles.chrome.focus_stroke } else { styles.chrome.control_stroke };
-    b.rect(k.child("bg"), rect, &RectStyle::fill(fill).radius(radius).stroke(stroke, border));
-    let style = tokens.type_scale.get(TypeRole::Label);
-    let shaped = text.shape(label, &style, Some(rect.width()));
-    let x = rect.x0 + half(rect.width() - shaped.width).max(0.0);
-    let label_ink = if disabled {
-        ink(ColourRole::TextTertiary)
-    } else if selected {
-        ink(ColourRole::AccentInk)
-    } else {
-        ink(ColourRole::TextPrimary)
-    };
-    b.text(k, Point::new(x, baseline(rect.y0, rect.height(), &shaped)), &shaped, label_ink);
 }
 
 #[expect(clippy::too_many_arguments, reason = "draws a labelled experience meter row with progress fill and accessible text")]
@@ -1030,23 +950,11 @@ fn lay(
     let shaped_title = text.shape(&title, &title_style, Some((title_rect.width() - pad - pad).max(0.0)));
     b.text(key(Hit::Title), Point::new(pad, baseline(0.0, header_h, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
 
-    draw_button(&mut b, key(Hit::Follow), follow_rect, FOLLOW_LABEL, held.following, false, held.focus == Some(Hit::Follow), radius, tokens, styles, text);
-    draw_button(&mut b, key(Hit::Pin), pin_rect, PIN_LABEL, false, pin_refused.is_some(), held.focus == Some(Hit::Pin), radius, tokens, styles, text);
-
-    if held.focus == Some(Hit::Close) {
-        b.rect(
-            Key::of("leader dossier close focus"),
-            close_rect,
-            &RectStyle::fill(ink(ColourRole::FillControlHover)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)),
-        );
-    }
-    let cross = text.shape("×", &title_style, None);
-    b.text(
-        key(Hit::Close),
-        Point::new(close_rect.x0 + half(close_rect.width() - cross.width), baseline(0.0, header_h, &cross)),
-        &cross,
-        ink(ColourRole::TextSecondary),
-    );
+    let kit = super::controls::Look { tokens, styles, text };
+    let (_, follow_state) = super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Follow), rect: follow_rect, label: FOLLOW_LABEL, name: FOLLOW_NAME, face: super::controls::Face::Toggle { pressed: held.following }, enabled: true, focused: held.ring(Hit::Follow) });
+    super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Pin), rect: pin_rect, label: PIN_LABEL, name: PIN_NAME, face: super::controls::Face::Action, enabled: pin_refused.is_none(), focused: held.ring(Hit::Pin) });
+    super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Close), rect: close_rect, icon: super::controls::Icon::Close, name: CLOSE_NAME, enabled: true, focused: held.ring(Hit::Close) });
+    let states: Vec<crate::access::Control> = follow_state.into_iter().collect();
 
     let pin_access_name = match pin_refused {
         Some(why) => format!("Can’t pin: {why}"),
@@ -1068,7 +976,7 @@ fn lay(
             role: egui::accesskit::Role::Button,
             actionable: true,
             name: FOLLOW_NAME.to_owned(),
-            value: Some(if held.following { "pressed".to_owned() } else { "paused".to_owned() }),
+            value: None,
             bounds: follow_rect,
         },
         crate::access::Node {
@@ -1106,8 +1014,8 @@ fn lay(
     let date_right = if has_switch {
         let next_rect = Rect::new((w - pad - switch_w).max(0.0), subbar_y + gap, (w - pad).max(0.0), subbar_y + gap + switch_h);
         let prev_rect = Rect::new((next_rect.x0 - btn_gap - switch_w).max(0.0), subbar_y + gap, (next_rect.x0 - btn_gap).max(0.0), subbar_y + gap + switch_h);
-        draw_button(&mut b, key(Hit::Prev), prev_rect, "‹", false, false, held.focus == Some(Hit::Prev), radius, tokens, styles, text);
-        draw_button(&mut b, key(Hit::Next), next_rect, "›", false, false, held.focus == Some(Hit::Next), radius, tokens, styles, text);
+        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Prev), rect: prev_rect, icon: super::controls::Icon::ChevronLeft, name: PREV_NAME, enabled: true, focused: held.ring(Hit::Prev) });
+        super::controls::icon_button(&mut b, &kit, &super::controls::IconButton { key: key(Hit::Next), rect: next_rect, icon: super::controls::Icon::ChevronRight, name: NEXT_NAME, enabled: true, focused: held.ring(Hit::Next) });
         hits.push((prev_rect, Hit::Prev));
         hits.push((next_rect, Hit::Next));
         nodes.push(crate::access::Node {
@@ -1240,7 +1148,7 @@ fn lay(
             });
             y += row_h + pad;
             let retry_rect = Rect::new(inner_x, y, (inner_x + c.dossier_retry_width).min(inner_x + inner_w), y + c.dossier_retry_height);
-            draw_button(&mut b, key(Hit::Retry), retry_rect, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), radius, tokens, styles, text);
+            super::controls::button(&mut b, &kit, &super::controls::Button { key: key(Hit::Retry), rect: retry_rect, label: TRY_AGAIN, name: TRY_AGAIN, face: super::controls::Face::Action, enabled: true, focused: held.ring(Hit::Retry) });
             hits.push((retry_rect, Hit::Retry));
             nodes.push(crate::access::Node {
                 key: key(Hit::Retry),
@@ -1257,7 +1165,7 @@ fn lay(
             let portrait_w = c.dossier_portrait_width;
             let portrait_h = c.dossier_portrait_height;
             let portrait_rect = Rect::new(inner_x, y, inner_x + portrait_w, y + portrait_h);
-            wants.extend(draw_art(&mut b, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius, art, tokens, text));
+            wants.extend(super::controls::picture(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of("leader dossier portrait"), portrait_rect, dossier.portrait.as_ref(), "LD", radius));
             let portrait_value = dossier.portrait.as_ref().filter(|_| dossier.portrait_missing.is_none()).map(|a| a.short.to_string());
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier portrait"),
@@ -1322,7 +1230,7 @@ fn lay(
             if let Some(flag) = &dossier.flag {
                 let flag_y = my + half((row_h - flag_h).max(0.0));
                 let flag_rect = Rect::new(meta_x, flag_y, meta_x + flag_w, flag_y + flag_h);
-                wants.extend(draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
+                wants.extend(super::controls::flag(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short));
                 country_x = flag_rect.x1 + gap;
             }
             let (country_text, country_missing) = text_shown("Commander Country", &dossier.country);
@@ -1653,7 +1561,7 @@ fn lay(
                         if let Some(tart) = &item.art {
                             let iy = y + half((row_h - icon_size).max(0.0));
                             let irect = Rect::new(inner_x, iy, inner_x + icon_size, iy + icon_size);
-                            wants.extend(draw_art(&mut b, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair), art, tokens, text));
+                            wants.extend(super::controls::picture(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of(("leader dossier trait art", i)), irect, Some(tart), &tart.short, tokens.space.get(SpaceRole::Hair)));
                             text_x = irect.x1 + gap;
                         }
                         let shaped_name = text.shape(&tname, &body_style, Some((date_x - text_x - gap).max(0.0)));
@@ -1741,5 +1649,5 @@ fn lay(
 
     let content_height = (y - content_start + pad + pad).max(0.0);
     b.set_clip(ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
+    Laid { build: b.finish(), hits, nodes, states, body, content_height, wants }
 }

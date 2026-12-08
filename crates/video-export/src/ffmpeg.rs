@@ -385,4 +385,20 @@ mod rate_tests {
         assert_eq!(rate_args("h264_qsv", &config(Rate::Constant)).unwrap_err().to_string(), crate::NO_CONSTANT_QUALITY);
         assert!(rate_args("libx264", &config(Rate::Quality)).unwrap().windows(2).any(|run| run == ["-crf", "18"]), "no limit is unchanged");
     }
+
+    #[test]
+    fn the_size_limit_retry_runs_on_a_software_encoder_at_the_bounded_rate() {
+        use crate::size_plan;
+        let first = config(Rate::Capped(2_000_000));
+        let (limit, seconds, overshoot) = (20.0, 60.0, 1.3);
+        let again = size_plan::retry_rate(f64::from(first.mean_bitrate()), limit, limit * size_plan::MB * overshoot, seconds, 0.0, 40_000.0);
+        let retry = VideoConfig { rate: Rate::Capped(again.round() as u32), software: true, ..first };
+        assert!(retry.takes("libx264") && retry.takes("libopenh264"), "the retry keeps FFmpeg's software encoders");
+        assert!(!retry.takes("h264_nvenc") && !retry.takes("h264_qsv") && !retry.takes("h264_amf"), "and never a hardware one");
+        let bps = (again.round() as u32).to_string();
+        let buffer = VideoConfig::buffer_bits(again.round() as u32).to_string();
+        let args = rate_args("libx264", &retry).unwrap();
+        assert!(args.windows(6).any(|run| run == ["-b:v", bps.as_str(), "-maxrate", bps.as_str(), "-bufsize", buffer.as_str()]), "{args:?}");
+        assert!(size_plan::bounded_bytes(again, seconds, 0.0, 40_000.0) <= limit * size_plan::MB + 1e-6, "the retry's worst case fits the limit");
+    }
 }

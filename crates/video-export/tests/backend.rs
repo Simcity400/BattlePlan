@@ -265,7 +265,14 @@ fn ffmpeg_encodes_one_second_clips_with_exact_counts_colour_and_fast_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn encode_pattern(request: &EncodeRequest, dir: &Path, name: &str, noisy: bool) -> u64 {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pattern {
+    Flat,
+    Noisy,
+    Moving,
+}
+
+fn encode_pattern(request: &EncodeRequest, dir: &Path, name: &str, pattern: Pattern) -> u64 {
     let control = EncoderControl::new();
     let selection = video_export::probe_encoders(request, &dir.join(format!("{name}.probe")), &control).unwrap_or_else(|refusal| panic!("{refusal}"));
     let stage = dir.join(format!("{name}.mp4.stage"));
@@ -275,14 +282,19 @@ fn encode_pattern(request: &EncodeRequest, dir: &Path, name: &str, noisy: bool) 
     let (w, h) = (cfg.width as usize, cfg.height as usize);
     let mut seed = 0x9e37_79b9_u32;
     let mut nv12 = Vec::new();
-    for _ in 0..cfg.fps {
+    for index in 0..cfg.fps as usize {
         let rgba: Vec<u8> = (0..w * h)
-            .flat_map(|_| {
+            .flat_map(|at| {
                 seed ^= seed << 13;
                 seed ^= seed >> 17;
                 seed ^= seed << 5;
                 let [r, g, b, _] = seed.to_le_bytes();
-                if noisy { [r, g, b, 255] } else { [40, 90, 160, 255] }
+                let (x, y) = ((at % w + index * 3) % w, at / w);
+                match pattern {
+                    Pattern::Flat => [40, 90, 160, 255],
+                    Pattern::Noisy => [r, g, b, 255],
+                    Pattern::Moving => [(x * 255 / w) as u8 ^ (r & 15), (y * 255 / h) as u8 ^ (g & 15), ((x + y) % 64 * 4) as u8, 255],
+                }
             })
             .collect();
         color::rgba_to_nv12_bt709_strided(&rgba, w, h, w, &mut nv12);
@@ -315,12 +327,12 @@ fn a_capped_software_encode_lands_under_its_limit_and_the_probe_s_constant_quali
     assert!(size_plan::bounded_bytes(rate, seconds, 0.0, 4096.0) <= limit * size_plan::MB + 1e-6);
     for (at, (backend, worker)) in backends.into_iter().enumerate() {
         let capped = VideoConfig { rate: Rate::Capped(rate as u32), software: true, ..config(30, backend) };
-        let bytes = encode_pattern(&EncodeRequest { video: capped, audio: None, worker: worker.clone() }, &dir, &format!("capped{at}"), true);
+        let bytes = encode_pattern(&EncodeRequest { video: capped, audio: None, worker: worker.clone() }, &dir, &format!("capped{at}"), Pattern::Moving);
         assert!(bytes as f64 <= limit * size_plan::MB, "{backend:?}: {bytes} bytes is over the {limit} MB limit at {rate} bps");
         let constant = VideoConfig { rate: Rate::Constant, software: true, ..config(30, backend) };
         let request = EncodeRequest { video: constant, audio: None, worker };
-        let flat = encode_pattern(&request, &dir, &format!("flat{at}"), false);
-        let noisy = encode_pattern(&request, &dir, &format!("noisy{at}"), true);
+        let flat = encode_pattern(&request, &dir, &format!("flat{at}"), Pattern::Flat);
+        let noisy = encode_pattern(&request, &dir, &format!("noisy{at}"), Pattern::Noisy);
         assert!(noisy > flat * 10, "{backend:?}: constant quality spends on content ({flat} flat, {noisy} noisy bytes), so it is not a fixed rate");
     }
     let _ = std::fs::remove_dir_all(&dir);

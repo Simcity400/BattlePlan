@@ -1,6 +1,8 @@
 pub mod art;
+pub mod date_axis;
 pub use widget_data::ctx;
 pub mod family;
+pub mod flag;
 pub mod fit;
 pub mod frame;
 pub mod icons;

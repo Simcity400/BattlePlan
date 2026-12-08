@@ -320,10 +320,11 @@ Section "BattlePlan" SecMain
   CreateShortcut "$SMPROGRAMS\${BP_RECORDER_NAME}.lnk" "$INSTDIR\${BP_RECORDER_EXE}" "" "$INSTDIR\${BP_RECORDER_EXE}" 0
 
   ${If} $BpStartRecorder == 1
-    WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}"'
+    WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
   ${ElseIf} $BpStartRecorder == 0
     ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-    ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
+    ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
+    ${OrIf} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
     ${OrIf} $0 == '$INSTDIR\${BP_RECORDER_EXE}'
       DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
     ${EndIf}
@@ -380,7 +381,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${BP_OTHER_RECORDER_NAME}.lnk"
 
   ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-  ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
+  ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
+  ${OrIf} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
   ${OrIf} $0 == '$INSTDIR\${BP_RECORDER_EXE}'
     DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
   ${EndIf}

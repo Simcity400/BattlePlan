@@ -149,6 +149,56 @@ fn a_new_campaign_s_hours_wait_unseen_in_one_file_until_a_save_names_it() {
     assert_eq!(live.unsaved(campaign()), None);
 }
 
+fn file_stem(path: &Path) -> String {
+    path.file_stem().unwrap().to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_live_recording_keeps_its_temporary_name_while_played_and_takes_its_final_name_when_the_game_saves() {
+    let root = Root::new("session-named-at-game-save");
+    let (target, settings) = (root.target(), root.settings());
+    let naming = Naming {
+        localisation: None,
+        settings: &settings,
+        report: None,
+    };
+    let session = root.first_session();
+    let mut live = Live::default();
+    let recording = || recording_files::recording_of(&target, ALLOCATION_CAMPAIGN).unwrap();
+    live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
+    let placed = live.save(&session, &target, campaign(), naming).unwrap().expect("a recording");
+    assert_eq!(file_stem(&placed), "Campaign (Recording)");
+    live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
+    live.save(&session, &target, campaign(), naming).unwrap();
+    assert_eq!(recording(), Some(placed.clone()), "saving the recording while playing keeps its name");
+    live.game_saved(campaign(), 4);
+    live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
+    let named = recording().expect("still one recording");
+    assert_eq!(file_stem(&named), "Campaign");
+    assert!(!placed.exists());
+    assert_eq!(recorded_frames(&named), FIRST);
+    live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
+    assert_eq!(recording(), Some(named), "one game save renames once");
+}
+
+#[test]
+fn a_session_that_ends_before_any_game_save_leaves_no_temporary_name_behind() {
+    let root = Root::new("session-ends-before-game-save");
+    let (target, settings) = (root.target(), root.settings());
+    let naming = Naming {
+        localisation: None,
+        settings: &settings,
+        report: None,
+    };
+    let session = root.first_session();
+    let mut live = Live::default();
+    live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
+    let placed = live.save(&session, &target, campaign(), naming).unwrap().expect("a recording");
+    assert_eq!(file_stem(&placed), "Campaign (Recording)");
+    let ended = root.end_with(&session, live, Destination::Recording);
+    assert_eq!(ended.replays.iter().map(|path| file_stem(path)).collect::<Vec<_>>(), ["Campaign"]);
+}
+
 #[test]
 fn discarding_a_session_that_continued_a_saved_recording_cuts_it_back_to_what_it_held() {
     let root = Root::new("session-discard-continued");

@@ -26,12 +26,28 @@ pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
 pub const BESIDE_SHARE: f32 = 1.0 / 3.0;
 pub const BELOW_SHARE: f32 = 0.42;
 pub const STAMP_SHARE: f32 = 0.12;
+pub const FRAMING_SLACK: f32 = 1e-3;
 pub const CORNER_SHARE: f32 = 0.3;
 pub const TALL_WIDGETS: &str = "A 9:16 frame holds three widgets";
 pub const SQUARE_WIDGETS: &str = "A 1:1 frame holds four widgets";
 pub const CHOOSE_A_UNIT: &str = "Choose a unit to follow";
 pub const CHOOSE_A_COUNTRY: &str = "Choose a country to follow";
 pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25];
+pub const SIZE_LIMITS: [f64; 2] = [20.0, 50.0];
+pub const WHEEL_PIXELS_PER_LINE: f32 = 50.0;
+pub type PixelSize = [u32; 2];
+pub type FramePoint = [f32; 2];
+pub const THUMB_SIZE: PixelSize = [120, 68];
+
+impl Job {
+    pub fn thumb(&self, framing: &KeyFraming) -> Job {
+        let [width, height] = THUMB_SIZE;
+        let config = ExportConfig { output: Output::Picture, at: f64::from(framing.hour), width, height, crop: Crop::FULL, date_stamp: false, size_limit: None, ..self.config };
+        let camera = CameraSpec { mode: CameraMode::Fixed, ..(*self.framed.camera).clone() };
+        let framed = Framed { place: Some(framing.place), camera: Box::new(camera), layout: Box::default(), preview: None, pending: None, ..self.framed.clone() };
+        Job { config, framed, ..self.clone() }
+    }
+}
 pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
 pub const DEFAULT_LOOP_SECONDS: f64 = 6.0;
 pub const DEFAULT_LOOP_SIZE: [u32; 2] = [480, 480];
@@ -488,6 +504,8 @@ pub struct Framed {
     pub preview: Option<i32>,
     #[serde(skip)]
     pub pending: Option<Place>,
+    #[serde(skip)]
+    pub opened: Option<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,13 +815,22 @@ impl Job {
         self.framed.preview.unwrap_or_else(|| self.config.first_hour())
     }
 
+    pub fn fixed_framing(&self, crop: Crop, to: Place, fit_height: f32) -> ExportEvent {
+        let inside = crop.x >= -FRAMING_SLACK && crop.y >= -FRAMING_SLACK && crop.x + crop.width <= 1.0 + FRAMING_SLACK && crop.y + crop.height <= 1.0 + FRAMING_SLACK;
+        if inside {
+            ExportEvent::Edit(ExportConfig { crop: crop.normalized(), ..self.config })
+        } else {
+            ExportEvent::Refix(Place { height: to.height / fit_height.max(f32::MIN_POSITIVE), ..to })
+        }
+    }
+
     pub fn default_crop(&self) -> Crop {
         Crop::fit(self.source(), [self.config.width, self.config.height])
     }
 
     pub fn framing_changed(&self) -> bool {
         match self.framed.camera.mode {
-            CameraMode::Fixed => self.config.crop.normalized() != self.default_crop() && !self.config.crop.is_full(),
+            CameraMode::Fixed => (self.config.crop.normalized() != self.default_crop() && !self.config.crop.is_full()) || self.framed.place != self.framed.opened.or(self.framed.place),
             CameraMode::Scripted => self.framed.pending.is_some() || self.framed.place.is_some_and(|opened| self.framed.camera.framings.iter().any(|framing| framing.hour == self.preview_hour() && framing.place != opened)),
             CameraMode::Follow => (self.framed.camera.zoom - 1.0).abs() > 1e-4,
         }
@@ -883,6 +910,7 @@ pub enum ExportEvent {
     Widgets(Vec<PlacementId>),
     Seek(i32),
     Frame(Place),
+    Refix(Place),
     ResetFraming,
     Reframe(Gesture),
     Advanced(bool),
@@ -910,11 +938,11 @@ pub enum ExportEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportEffect {
-    RenderPreview { token: Token, job: Job },
+    RenderPreview { token: Token, job: Box<Job> },
     Pick { token: Token, name: String, output: Output },
-    Start { token: Token, job: Job },
+    Start { token: Token, job: Box<Job> },
     Cancel { token: Token },
-    SavePartial { token: Token, job: Job },
+    SavePartial { token: Token, job: Box<Job> },
     Forget { token: Token },
     Reveal { path: PathBuf },
     Reframe { gesture: Box<Gesture>, job: Box<Job> },
@@ -932,6 +960,7 @@ impl Kind for ExportEvent {
             ExportEvent::Widgets(_) => "widgets",
             ExportEvent::Seek(_) => "seek",
             ExportEvent::Frame(_) => "frame",
+            ExportEvent::Refix(_) => "refix",
             ExportEvent::ResetFraming => "reset-framing",
             ExportEvent::Reframe(_) => "reframe",
             ExportEvent::Advanced(_) => "advanced",
@@ -1014,7 +1043,7 @@ impl Export {
         let job = Job { framed: Framed { preview: None, pending: None, ..job.framed }, ..job };
         let token = self.mint.next();
         self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.first_hour(), ..Progress::default() } };
-        Outcome::one(ExportEffect::Start { token, job })
+        Outcome::one(ExportEffect::Start { token, job: Box::new(job) })
     }
 
     fn set_behind(&mut self, behind: bool) -> Outcome<ExportEffect> {
@@ -1053,6 +1082,7 @@ impl Machine for Export {
         "configuring", "widgets" => "configuring";
         "configuring", "seek" => "configuring";
         "configuring", "frame" => "configuring";
+        "configuring", "refix" => "configuring";
         "configuring", "reset-framing" => "configuring";
         "configuring", "reframe" => "configuring" ["reframe"];
         "configuring", "advanced" => "configuring";
@@ -1102,6 +1132,7 @@ impl Machine for Export {
             (Exporting::Running { .. } | Exporting::Saving { .. }, ExportEvent::Configure { .. }) => Outcome::refuse(BUSY),
             (_, ExportEvent::Configure { recording, branch, extent, target, framed }) => {
                 self.behind = false;
+                let framed = Framed { opened: framed.opened.or(framed.place), ..framed };
                 let job = Job { recording, branch, extent, target, config: ExportConfig::opening(extent, framed.hour, framed.span), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
@@ -1194,14 +1225,29 @@ impl Machine for Export {
                 *preview = Preview::Stale;
                 Outcome::none()
             }
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Refix(place)) => {
+                if job.framed.camera.mode != CameraMode::Fixed {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                let crop = job.default_crop();
+                if job.framed.place == Some(place) && job.config.crop == crop {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                (job.framed.place, job.config.crop) = (Some(place), crop);
+                *preview = Preview::Stale;
+                Outcome::none()
+            }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::ResetFraming) => {
                 let before = job.clone();
                 match job.framed.camera.mode {
-                    CameraMode::Fixed => job.config.crop = job.default_crop(),
+                    CameraMode::Fixed => {
+                        job.config.crop = job.default_crop();
+                        job.framed.place = job.framed.opened.or(job.framed.place);
+                    }
                     CameraMode::Scripted => {
                         let hour = job.preview_hour();
                         if job.framed.pending.take().is_none()
-                            && let Some(opened) = job.framed.place
+                            && let Some(opened) = job.framed.opened.or(job.framed.place)
                         {
                             job.framed.camera.reframe(hour, opened);
                         }
@@ -1248,12 +1294,12 @@ impl Machine for Export {
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Preview) => {
                 let token = self.mint.next();
                 *preview = Preview::Rendering(token);
-                Outcome::one(ExportEffect::RenderPreview { token, job: job.clone() })
+                Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) })
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewWhole) => {
                 let token = self.mint.next();
                 *preview = Preview::RenderingWhole(token);
-                Outcome::one(ExportEffect::RenderPreview { token, job: job.whole() })
+                Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.whole()) })
             }
             (Exporting::Configuring { preview, .. }, ExportEvent::PreviewShown { token } | ExportEvent::PreviewFailed { token, .. })
                 if preview.rendering() != Some(token) =>
@@ -1327,7 +1373,7 @@ impl Machine for Export {
             (Exporting::Failed { job, partial: Some(_), token, .. }, ExportEvent::SavePartial) => {
                 let (job, token) = (job.clone(), *token);
                 self.state = Exporting::Saving { job: job.clone(), token };
-                Outcome::one(ExportEffect::SavePartial { token, job })
+                Outcome::one(ExportEffect::SavePartial { token, job: Box::new(job) })
             }
             (Exporting::Done { output, .. }, ExportEvent::Reveal) => Outcome::one(ExportEffect::Reveal { path: output.clone() }),
             (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } | Exporting::Saving { .. }, ExportEvent::Dismiss) => {

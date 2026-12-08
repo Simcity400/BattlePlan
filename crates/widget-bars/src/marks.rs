@@ -1,7 +1,7 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::out::{TickLabel, Ticks};
 use scene_style::TypeRole;
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
@@ -122,7 +122,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
         if let Some(keys) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
-            let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
+            let x = l.geo.rank_x + cx.styles.ranked_row.rank_width + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
             rank_cues(out, keys.marks, (keys.up, keys.down), mark, cx);
         }
@@ -242,7 +242,7 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
-        Mark::Art { rect, art: a } => art(out, next_key("art"), *rect, a, cx.styles.bars.flag_radius, cx),
+        Mark::Art { rect, art: a } => flag(out, next_key("art"), *rect, a, cx),
         Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
         _ => {}
     }

@@ -502,7 +502,7 @@ pub struct BarsLayout {
 
 impl BarsLayout {
     pub fn row_rect(&self, i: usize) -> Rect {
-        let (top, h) = self.tops.get(i).copied().unwrap_or_default();
+        let (top, h) = self.visible.iter().find(|p| p.slot == i).map_or_else(|| self.tops.get(i).copied().unwrap_or_default(), |p| (p.top, p.height));
         let y = self.rows_top + top - self.scroll;
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
@@ -951,13 +951,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Vec::new()
     };
     let note = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
-    let fold_lines = if side {
-        ((h - st.pad_top - st.pad_bottom) / cx.styles.legend.row_height).floor() as usize
-    } else if h >= cx.styles.legend.wrap_min_height {
-        1 + 1
-    } else {
-        1
-    };
+    let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
     let band_w = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
@@ -1189,16 +1183,22 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         }
     }
     let first = tops.partition_point(|(top, rh)| top + rh <= scroll);
-    let mut i = first;
-    while i < shown && tops[i].0 < scroll + window {
-        let at = (order.get(i).copied().unwrap_or(i), i, i + 1 == shown);
-        let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, tops[i]));
+    let end = first + tops[first..shown].partition_point(|(top, _)| *top < scroll + window);
+    let slot_of = |key: &RowKey| t.position(key).filter(|&m| m < shown && !is_section(t, &cols, m)).map(|m| slots.get(m).copied().unwrap_or(m));
+    let focused = state.list.focus.as_ref().filter(|_| state.list.keyboard).and_then(BarTarget::row).and_then(slot_of);
+    let kept = spec.followed.as_ref().and_then(slot_of).and_then(|f| widget_core::list::kept_in_sight(f, tops[f].1, first..end, |i| tops[i], (scroll, window)).filter(|&(at, _)| Some(at) != focused).map(|(at, top)| (at, f, top)));
+    for i in first..end {
+        let (slot, span) = match kept {
+            Some((at, f, top)) if at == i => (f, (top, tops[f].1)),
+            _ => (i, tops[i]),
+        };
+        let at = (order.get(slot).copied().unwrap_or(slot), slot, slot + 1 == shown);
+        let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, span));
         visible.push(match taken {
             Taken::Whole(p) => p,
-            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
-            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, None),
+            Taken::Head(p) => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, None),
         });
-        i += 1;
     }
     let mut spare = reuse.map(|r| r.rows).unwrap_or_default();
     spare.clear();
@@ -1504,7 +1504,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let right = body.x1 - inset;
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| (0..shown).any(|i| t.cell(i, c).int().is_some()));
     let ranked = spec.ranks && !withheld;
-    let rank_w = if ranked { st.rank_width + st.rank_cue_width + st.flag_gap } else { 0.0 };
+    let slots = &cx.styles.ranked_row;
+    let rank_w = if ranked { slots.rank_width + slots.rank_cue_width + slots.flag_gap } else { 0.0 };
     let media_w = match (media, spec.form) {
         (false, _) => 0.0,
         (true, Form::Net) => st.net_art_size,
@@ -1847,12 +1848,12 @@ fn place(
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(rank) = cell(t, i, cols.rank).int() {
                 let text = cx.shape(&rank.to_string(), st.rank_font, None);
-                r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+                r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
                 r.shows_as(Field::Rank, Shown::Exact);
             } else if spec.ranks && spec.unranked.is_some() {
                 if g.ranked {
                     let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
-                    r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+                    r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
                 }
                 r.shows_as(Field::Rank, Shown::Withheld);
             }

@@ -2071,3 +2071,101 @@ fn partial_rebuild_rebuilds_only_stale_forms_and_preserves_fresh_forms() {
     assert!(crate::cache::stale_forms(&rebuilt).is_empty(), "partially rebuilt file has 0 stale forms");
     compare_form_tables(&orig, &rebuilt);
 }
+
+#[test]
+fn rebuild_reports_progress_through_channel_and_formats_title_case_quantity() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+    ];
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let recorded = record_with(&facts, &plan, &covering(4242), None, Some(true));
+    let orig = RecordingFile::open(Arc::new(recorded.bytes)).expect("orig opens");
+
+    let two: BTreeSet<String> = ["production.lines".to_owned(), engagement_fold::form::NAME.to_owned()].into_iter().collect();
+    let (tx, rx) = mpsc::channel();
+    let opts = crate::rebuild::RebuildOptions {
+        chunk_hours: 4,
+        force_stale: two,
+        progress: Some(Arc::new(move |update| {
+            let _ = tx.send(update);
+        })),
+        ..crate::rebuild::RebuildOptions::default()
+    };
+    let (_, report) = crate::rebuild::rebuild_to_memory(&orig, &facts, &opts).expect("rebuild succeeds");
+    assert_eq!(report.rebuilt_groups, 2);
+
+    drop(opts);
+    let updates: Vec<_> = rx.try_iter().collect();
+    assert!(updates.len() >= 2, "expected multiple progress updates, got {}", updates.len());
+    assert_eq!(updates[0].hours_done, 0);
+    assert_eq!(updates[0].hours_total, 16);
+    assert_eq!(updates[0].forms_total, 2);
+    assert!(!updates[0].stale_names.is_empty());
+    let hover = updates[0].hover_stale_names().expect("stale names on hover");
+    assert!(hover.contains("production.lines"), "hover names stale form: {hover}");
+    for pair in updates.windows(2) {
+        assert!(pair[1].hours_done >= pair[0].hours_done, "hours_done monotonic: {pair:?}");
+    }
+    let last = updates.last().expect("final progress update");
+    assert_eq!(last.hours_done, 16);
+    assert_eq!(last.forms_done, 2);
+    assert!(!last.quantity().ends_with('.'), "quantity has no trailing sentence punctuation: {}", last.quantity());
+
+    let mid = crate::rebuild::RebuildProgress {
+        forms_done: 1,
+        forms_total: 4,
+        hours_done: 12_345,
+        hours_total: 65_107,
+        elapsed: Duration::from_secs(10),
+        stale_names: vec!["production.lines".to_owned()],
+    };
+    let qty = mid.quantity();
+    assert!(qty.starts_with("12,345 / 65,107 Hours · ~"), "unexpected quantity format: {qty}");
+    assert!(!qty.ends_with('.'), "quantity is not a sentence: {qty}");
+}
+
+#[test]
+fn rebuild_to_path_cancel_aborts_cleans_destination_and_keeps_source_intact() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+    ];
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let recorded = record_with(&facts, &plan, &covering(9090), None, Some(true));
+
+    let tag = format!("battleplan-rebuild-cancel-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+    let dir = std::env::temp_dir().join(tag);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src_path = dir.join("source.battleplan");
+    let dst_path = dir.join("rebuilt.tmp");
+    std::fs::write(&src_path, &recorded.bytes).expect("write source");
+    let before = std::fs::read(&src_path).expect("read source");
+
+    let orig = RecordingFile::open(Arc::new(recorded.bytes)).expect("orig opens");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = Arc::clone(&cancel);
+    let all_groups: BTreeSet<String> = crate::cache::expected_groups().into_iter().map(|g| g.name).collect();
+    let opts = crate::rebuild::RebuildOptions {
+        chunk_hours: 2,
+        force_stale: all_groups,
+        cancel: Some(cancel),
+        progress: Some(Arc::new(move |_| {
+            trigger.store(true, Ordering::Release);
+        })),
+        ..crate::rebuild::RebuildOptions::default()
+    };
+    let err = crate::rebuild::rebuild_to_path(&orig, &dst_path, &facts, &opts).expect_err("cancelled rebuild fails");
+    assert!(crate::rebuild::is_cancelled(&err), "expected cancellation error, got: {err}");
+    assert!(!dst_path.exists(), "cancelled rebuild must remove partial destination file");
+    assert_eq!(std::fs::read(&src_path).expect("read source after"), before, "source file must remain untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}

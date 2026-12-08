@@ -91,11 +91,9 @@ impl Config {
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {
-        let library = match replay_settings::recorder_settings::RecorderSettings::load()?.save_folder {
-            Some(folder) => folder,
-            None => platform::captures_dir()?,
-        };
-        library.canonicalize()
+        let store = replay_settings::shared_folders::Store::process()?;
+        let shared = store.read()?;
+        store.effective_recordings(&shared.folders).canonicalize()
     }
 }
 

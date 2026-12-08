@@ -197,11 +197,11 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
     let config = kit_ui::PopoverConfig::new(id, anchor, CAMPAIGN_FLAG)
         .align(kit_ui::PopoverAlign::Start)
         .min_width(kit.c.country_menu_width)
-        .padding(egui::Vec2::splat(kit.c.picker_pad))
+        .padding(egui::Vec2::splat(kit.menu.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(CAMPAIGN_FLAG));
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.picker_row_pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(CAMPAIGN_FLAG));
         let picked = picker::picker(
             m,
             PickerConfig {
@@ -212,8 +212,8 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
                 multi: false,
                 loading: false,
                 error: None,
-                empty_message: "No countries at this date.",
-                no_match: &|query| format!("{query} isn’t in this recording at this date."),
+                empty_message: crate::popovers::NO_COUNTRIES_HERE,
+                no_match: picker::NO_MATCHING_COUNTRIES,
                 gone: &[],
                 autofocus_search: true,
                 head: None,
@@ -243,7 +243,7 @@ pub fn edit_line(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
         if let Some(detail) = detail {
             ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.quiet_ink)).wrap());
         }
-        ui.add_space(c.popover_compact_pad);
+        ui.add_space(kit.menu.compact_pad);
         ui.horizontal(|ui| {
             if retry && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::chrome::TRY_AGAIN).clicked() {
                 acts.push(Act::app(AppEvent::Edits(EditsEvent::Retry)));

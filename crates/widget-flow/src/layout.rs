@@ -402,7 +402,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
     let picture = |pen: &mut Pen<'_, '_>, x: f32| {
         if let Some(a) = l.art {
-            pen.marks.push(Mark::Art { rect: Rect::from_size(x, flag_y, st.flag_w, st.flag_h), art: a.clone(), radius: st.flag_radius });
+            pen.marks.push(Mark::Art { rect: Rect::from_size(x, flag_y, st.flag_w, st.flag_h), art: a.clone(), radius: widget_core::art::flag_radius(pen.cx) });
             if let Some(n) = unshown(a, cx) {
                 pen.unshown.push(n);
                 pen.shows("art", Shown::Missing);
@@ -956,7 +956,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let wide = widget_core::paint::wide(body, cx);
     let at = model.spec.0.legend.unwrap_or_default().shown(wide);
-    let lines = if at == LegendAt::Side { ((body.height() / cx.styles.legend.row_height).floor() as usize).max(1) } else if body.height() >= cx.styles.legend.wrap_min_height { 1 + 1 } else { 1 };
+    let lines = widget_core::paint::legend_lines(at, body.height(), cx);
     let gap = st.body_gap;
     let pass = |strip: (f32, f32)| {
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });

@@ -6,7 +6,7 @@ use widget_core::date::format_date_time;
 use crate::icons::Icon;
 use crate::menu::{Kind, Menu, build};
 use crate::missing::RECORDING_GAP;
-use crate::settings_page::{Height, HISTORY_SHOWN, lined, row_label, settings_row};
+use crate::settings_page::{Height, HISTORY_SHOWN, lined, settings_row};
 
 pub const COMPLETE: &str = "Complete";
 pub const DAMAGED: &str = "Damaged";
@@ -176,7 +176,8 @@ fn tag(m: &mut Menu<'_>, text: &str, good: bool) {
     let c = m.kit.c;
     let (ink, icon) = if good { (c.positive_ink, Icon::Check) } else { (c.warning_ink, Icon::Alert) };
     let radius = m.kit.tokens.radius.get(c.chip_radius);
-    let style = Style { size: taffy::Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), flex_shrink: 0.0, ..build::centred(build::row(c.edit_button_gap)) };
+    let button = m.kit.button(crate::components::Size::Small);
+    let style = Style { size: taffy::Size { width: auto(), height: length(button.height) }, padding: build::pad(button.pad_x, 0.0), flex_shrink: 0.0, ..build::centred(build::row(c.edit_button_gap)) };
     let at = m.add(style, Kind::Fill { role: ink, radius, opacity: c.notice_opacity });
     m.inside(at, |m| {
         m.icon(icon, c.popover_small_icon_size, ink, false);
@@ -189,8 +190,8 @@ pub fn rows(m: &mut Menu<'_>, recording: &Recording, shown: u64) {
     let title = recording.path.file_stem().map_or_else(|| recording.name.clone(), |stem| stem.to_string_lossy().into_owned());
     let status = status(recording);
     settings_row(m, "diagnostics.recording", true, Height::Row, |m| {
-        m.row(c.menu_row_gap, |m| {
-            m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) }, |m| {
+        m.row(m.kit.menu.gap, |m| {
+            m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(m.kit.menu.compact_pad)) }, |m| {
                 m.label(&title, TypeRole::BodyStrong, c.overlay_ink, false);
                 m.label(&span(recording), TypeRole::Label, c.quiet_ink, false);
             });
@@ -200,8 +201,7 @@ pub fn rows(m: &mut Menu<'_>, recording: &Recording, shown: u64) {
     let (builds, lost) = (build_notes(recording), losses(recording));
     for (label, detail) in notes(recording) {
         settings_row(m, "diagnostics.recording_note", false, Height::Row, |m| {
-            m.row(c.menu_row_gap, |m| {
-                row_label(m, label);
+            m.labelled(label, |m| {
                 m.boxed(Style { max_size: taffy::Size { width: length(c.settings_hint_max_width), height: auto() }, min_size: taffy::Size { width: length(0.0), height: auto() }, flex_shrink: 1.0, ..build::column(0.0) }, |m| m.wrapped(&detail, TypeRole::Body, c.quiet_ink));
             });
             match label {
@@ -219,10 +219,7 @@ pub fn rows(m: &mut Menu<'_>, recording: &Recording, shown: u64) {
         let history = &histories[at];
         if !history.gaps.is_empty() {
             settings_row(m, "diagnostics.coverage", false, Height::Row, |m| {
-                m.row(c.menu_row_gap, |m| {
-                    row_label(m, COVERAGE);
-                    m.text(&history.summary, TypeRole::Body, c.quiet_ink);
-                });
+                m.labelled(COVERAGE, |m| m.text(&history.summary, TypeRole::Body, c.quiet_ink));
                 list(m, crate::chrome::RECORDING_GAPS, &history.gaps);
             });
         }
