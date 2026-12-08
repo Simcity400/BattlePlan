@@ -680,10 +680,10 @@ fn head(m: &mut Menu<'_>, crumbs: &[String]) -> bool {
 
 fn summary(job: &Job, shown: &Shown<'_>) -> String {
     match (job.config.output, shown.summary) {
-        (Output::Video, Some(summary)) => format!("{} frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
+        (Output::Video, Some(summary)) => format!("{} Frames · {}", grouped(summary.total_frames), clock(summary.output_seconds)),
         (Output::Picture, _) => format!("{PICTURE} · {} × {}", job.config.width, job.config.height),
         (Output::Video, None) => match shown.counts {
-            Some((frames, seconds)) => format!("{} frames · {}", grouped(frames), clock(seconds)),
+            Some((frames, seconds)) => format!("{} Frames · {}", grouped(frames), clock(seconds)),
             None => MISSING.to_owned(),
         },
     }
