@@ -11,8 +11,13 @@ from fnmatch import fnmatchcase
 import functools
 from pathlib import Path
 import re
+import sys
 import tomllib
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
 from dev_visual import visual_crates
 
 
@@ -149,12 +154,33 @@ def depth(normal):
 
 def visitors(root, crates):
     counts = {}
+    snapshot = check_support.load_ci_snapshot(ROOT) if Path(root).resolve() == ROOT.resolve() else None
+    if snapshot and "tree" in snapshot:
+        crate_set = set(crates)
+        for rel in snapshot["tree"]:
+            if not rel.startswith("crates/") or not rel.endswith(".rs"):
+                continue
+            parts = rel.split("/")
+            if len(parts) < 4 or parts[2] != "src" or parts[1] not in crate_set:
+                continue
+            if parts[-1].endswith("tests.rs") or "tests" in parts[3:-1]:
+                continue
+            data = (root / rel).read_bytes()
+            if b"RowsVisit" not in data and b"RowsPairVisit" not in data:
+                continue
+            found = len(VISITOR.findall(data.decode("utf-8")))
+            if found:
+                counts[parts[1]] = counts.get(parts[1], 0) + found
+        return counts
     for name in crates:
         source = root / "crates" / name / "src"
         for path in source.rglob("*.rs") if source.is_dir() else []:
             if path.name.endswith("tests.rs") or "tests" in path.relative_to(source).parts[:-1]:
                 continue
-            found = len(VISITOR.findall(path.read_text(encoding="utf-8")))
+            data = path.read_bytes()
+            if b"RowsVisit" not in data and b"RowsPairVisit" not in data:
+                continue
+            found = len(VISITOR.findall(data.decode("utf-8")))
             if found:
                 counts[name] = counts.get(name, 0) + found
     return counts
