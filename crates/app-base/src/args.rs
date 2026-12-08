@@ -133,7 +133,8 @@ OPTIONS: --data DIR (the profile whose saved pages and settings are used), --siz
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
          and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
          or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25,
-         --preset view|16:9|9:16|1:1, --interface-scale auto|PERCENT (of Auto: 75, 125, 150 or 200), --size-limit MB,
+         --preset view|16:9|9:16|1:1, --interface-scale auto|PERCENT (of Auto: 75, 125, 150 or 200), --size-limit MB (a size and frame rate left out are chosen to fit;
+         the estimate and the final size are printed),
          and for the map --framing HOUR:X,Z,HEIGHT (repeated for a Scripted Move), --follow front|territory|unit:ID|unit:army:ID
          with --country TAG, and --follow-zoom FACTOR";
 
@@ -165,6 +166,8 @@ pub struct Export {
     pub preset: Option<app_state::export::Shape>,
     pub interface: app_state::export::InterfaceScale,
     pub size_limit: Option<f64>,
+    pub auto_size: bool,
+    pub auto_fps: bool,
     pub framings: Vec<app_state::export::KeyFraming>,
     pub follow: Option<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>)>,
     pub country: Option<String>,
@@ -343,6 +346,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         return Err(needs("--format with --seam"));
     }
     let looped = format.map(|format| (format, seam.unwrap_or_default()));
+    let (auto_size, auto_fps) = (chosen_size.is_none(), fps.is_none() && looped.is_none());
     let fps = match (fps, looped) {
         (Some(fps), Some(_)) if !app_state::export::LOOP_FPS.contains(&fps) => return Err(format!("--fps takes {}", app_state::export::LOOP_FPS_CHOICES)),
         (Some(fps), None) if app_state::export::Fps::of(fps).is_none() => return Err(format!("--fps takes {}", app_state::export::FPS_CHOICES)),
@@ -370,6 +374,8 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         preset: shape,
         interface: scale,
         size_limit: limit,
+        auto_size,
+        auto_fps,
         framings,
         follow: followed,
         country,

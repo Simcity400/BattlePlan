@@ -67,7 +67,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn config(fps: u32, backend: BackendChoice) -> VideoConfig {
-    VideoConfig { width: 256, height: 144, fps, quality: Quality::High, backend, ffmpeg_path: None }
+    VideoConfig::new([256, 144], fps, Quality::High, backend, None)
 }
 
 fn colour_at(index: u64, fps: u32) -> [u8; 3] {
@@ -261,6 +261,67 @@ fn ffmpeg_encodes_one_second_clips_with_exact_counts_colour_and_fast_start() {
         assert_eq!(selection.backend, Backend::Ffmpeg);
         assert!(info.encoders.contains(&selection.ffmpeg.as_ref().unwrap().1));
         check_clip(&finished, &request);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn encode_pattern(request: &EncodeRequest, dir: &Path, name: &str, noisy: bool) -> u64 {
+    let control = EncoderControl::new();
+    let selection = video_export::probe_encoders(request, &dir.join(format!("{name}.probe")), &control).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let stage = dir.join(format!("{name}.mp4.stage"));
+    std::fs::File::create_new(&stage).unwrap();
+    let mut sink = video_export::open_selected(request, &selection, &stage, &control).unwrap();
+    let cfg = &request.video;
+    let (w, h) = (cfg.width as usize, cfg.height as usize);
+    let mut seed = 0x9e37_79b9_u32;
+    let mut nv12 = Vec::new();
+    for _ in 0..cfg.fps {
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let [r, g, b, _] = seed.to_le_bytes();
+                if noisy { [r, g, b, 255] } else { [40, 90, 160, 255] }
+            })
+            .collect();
+        color::rgba_to_nv12_bt709_strided(&rgba, w, h, w, &mut nv12);
+        sink.push_video_nv12(&Nv12Frame { width: cfg.width, height: cfg.height, stride: cfg.width, data: &nv12, color: ColorSignal::BT709_LIMITED }).unwrap();
+    }
+    let finished = sink.finish().unwrap();
+    std::fs::metadata(&finished.path).unwrap().len()
+}
+
+#[test]
+fn a_capped_software_encode_lands_under_its_limit_and_the_probe_s_constant_quality_follows_the_content() {
+    use video_export::{Rate, size_plan};
+    let mut backends = Vec::new();
+    #[cfg(windows)]
+    {
+        if video_export::mf::probe().is_ok() {
+            backends.push((BackendChoice::MediaFoundation, Some(worker("mf-worker"))));
+        } else {
+            assert!(!required("mf"), "Windows Media Foundation is required on this runner");
+        }
+    }
+    if ffmpeg::probe(None).is_ok_and(|info| info.encoders.iter().any(|encoder| encoder == "libx264")) {
+        backends.push((BackendChoice::Ffmpeg, None));
+    } else {
+        assert!(!required("ffmpeg"), "FFmpeg with libx264 is required on this runner");
+    }
+    let dir = scratch("capped");
+    let (limit, seconds) = (0.08, 1.0);
+    let rate = (limit * size_plan::MB * 8.0 - 4096.0 * 8.0) / (seconds + size_plan::VBV_SECONDS);
+    assert!(size_plan::bounded_bytes(rate, seconds, 0.0, 4096.0) <= limit * size_plan::MB + 1e-6);
+    for (at, (backend, worker)) in backends.into_iter().enumerate() {
+        let capped = VideoConfig { rate: Rate::Capped(rate as u32), software: true, ..config(30, backend) };
+        let bytes = encode_pattern(&EncodeRequest { video: capped, audio: None, worker: worker.clone() }, &dir, &format!("capped{at}"), true);
+        assert!(bytes as f64 <= limit * size_plan::MB, "{backend:?}: {bytes} bytes is over the {limit} MB limit at {rate} bps");
+        let constant = VideoConfig { rate: Rate::Constant, software: true, ..config(30, backend) };
+        let request = EncodeRequest { video: constant, audio: None, worker };
+        let flat = encode_pattern(&request, &dir, &format!("flat{at}"), false);
+        let noisy = encode_pattern(&request, &dir, &format!("noisy{at}"), true);
+        assert!(noisy > flat * 10, "{backend:?}: constant quality spends on content ({flat} flat, {noisy} noisy bytes), so it is not a fixed rate");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
