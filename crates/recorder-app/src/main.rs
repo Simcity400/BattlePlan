@@ -98,6 +98,8 @@ struct App {
     clicked: Option<u32>,
 }
 
+const FULLSCREEN_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn ticks() -> u32 {
     // SAFETY: reads the system tick count; no arguments.
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
@@ -408,22 +410,24 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Status(snapshot) => {
-                let alert = self.alerts.raise(&snapshot).cloned();
+                let alert = self.alerts.raise(&snapshot, panel::exclusive_fullscreen());
                 self.latest.clone_from(&snapshot);
                 if let Some(model) = self.model() {
                     let effects = model.status(*snapshot);
                     self.effects(effects);
                 }
-                if let Some(problem) = alert {
-                    if let Some(tray) = &self.tray {
-                        tray.notify(&match &problem.reason {
-                            Some(reason) => format!("{}. {reason}", problem.title),
-                            None => problem.title.clone(),
-                        });
+                match alert {
+                    Some(panel::Alert::Panel) if !self.visible() => self.open(event_loop, None, false, false),
+                    Some(panel::Alert::Notification(problem)) => {
+                        if let Some(tray) = &self.tray {
+                            tray.notify(&match &problem.reason {
+                                Some(reason) => format!("{}. {reason}", problem.title),
+                                None => problem.title.clone(),
+                            });
+                        }
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FULLSCREEN_CHECK));
                     }
-                    if !self.visible() {
-                        self.open(event_loop, None, false, false);
-                    }
+                    _ => {}
                 }
                 self.list();
                 self.redraw();
@@ -537,6 +541,9 @@ impl ApplicationHandler<AppEvent> for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);
+            if self.alerts.waiting() && self.alerts.released(panel::exclusive_fullscreen()) && !self.visible() {
+                self.open(event_loop, None, false, false);
+            }
             self.redraw();
         }
     }
@@ -544,6 +551,13 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.panel.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
+        }
+        if self.alerts.waiting() {
+            let check = Instant::now() + FULLSCREEN_CHECK;
+            match event_loop.control_flow() {
+                ControlFlow::WaitUntil(at) if at <= check => {}
+                _ => event_loop.set_control_flow(ControlFlow::WaitUntil(check)),
+            }
         }
     }
 }
