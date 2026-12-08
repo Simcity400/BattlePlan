@@ -412,10 +412,10 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
     let wide = size == Size::Wide;
-    let max_lines = if wide { st.legend_lines.max(1.0) as usize } else { 1 };
+    let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let at = spec.legend.shown(wide);
     let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), max_lines, st.legend_step_width, cx) };
-    let band = st.legend_height * lines as f32;
+    let band = cx.styles.legend.row_height * lines as f32;
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
@@ -843,9 +843,9 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let chips: Vec<Rect> = playhead_chip.iter().map(|c| c.rect).chain(hover_chip.iter().map(|c| c.rect)).collect();
     let (ticks, grid) = ticks(&geo, &chips, cx);
     let legend_marks = match geo.legend {
-        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, st.legend_height, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
         Some((r, _)) => {
-            let max_lines = if Size::of(body, cx) == Size::Wide { st.legend_lines.max(1.0) as usize } else { 1 };
+            let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
             legend::place(&legend, r, max_lines, st.legend_step_width, st.legend_ramp_radius, cx)
         }
         None => legend::Placed::default(),

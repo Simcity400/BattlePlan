@@ -2960,6 +2960,7 @@ pub struct LegendStyle {
     pub swatch_radius: RadiusRole,
     pub swatch_radius_max: f32,
     pub wrap_min_height: f32,
+    pub fold_row_count: u32,
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
@@ -2980,6 +2981,7 @@ impl LegendStyle {
         swatch_radius: RadiusRole::Mark,
         swatch_radius_max: 2.0,
         wrap_min_height: 240.0,
+        fold_row_count: 2,
         unit_max_ratio: 0.3,
         font: TypeRole::Label,
         ink: ColourRole::TextSecondary,
@@ -3000,6 +3002,7 @@ impl LegendStyle {
             swatch_radius: d.swatch_radius,
             swatch_radius_max: scale.px(d.swatch_radius_max),
             wrap_min_height: scale.px(d.wrap_min_height),
+            fold_row_count: d.fold_row_count,
             unit_max_ratio: d.unit_max_ratio,
             font: d.font,
             ink: d.ink,
@@ -3013,7 +3016,7 @@ impl LegendStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -3022,6 +3025,7 @@ impl LegendStyle {
             swatch_radius: t.role("swatchRadius", &RadiusRole::ALL, RadiusRole::name)?,
             swatch_radius_max: t.real("swatchRadiusMax")?,
             wrap_min_height: t.real("wrapMinHeight")?,
+            fold_row_count: t.whole("foldRowCount")?,
             unit_max_ratio: t.real("unitMaxRatio")?,
             font: t.role("font", &TypeRole::ALL, TypeRole::name)?,
             ink: t.colour("ink")?,
@@ -3558,7 +3562,6 @@ pub struct TimeChartStyle {
     pub fixed_tick_count: u32,
     pub fixed_small_tick_count: u32,
     pub y_axis_min_width: f32,
-    pub legend_height: f32,
     pub marker_lane: f32,
     pub marker_lane_small: f32,
     pub marker_icon: f32,
@@ -3711,7 +3714,6 @@ impl TimeChartStyle {
         fixed_tick_count: 4,
         fixed_small_tick_count: 2,
         y_axis_min_width: 20.0,
-        legend_height: 22.0,
         marker_lane: 20.0,
         marker_lane_small: 12.0,
         marker_icon: 18.0,
@@ -3864,7 +3866,6 @@ impl TimeChartStyle {
             fixed_tick_count: d.fixed_tick_count,
             fixed_small_tick_count: d.fixed_small_tick_count,
             y_axis_min_width: scale.px(d.y_axis_min_width),
-            legend_height: scale.px(d.legend_height),
             marker_lane: scale.px(d.marker_lane),
             marker_lane_small: scale.px(d.marker_lane_small),
             marker_icon: scale.px(d.marker_icon),
@@ -3992,7 +3993,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "legendHeight", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "dayLabelSpacing", "yearLabelSpacing", "minMarkSpacing", "dayAxisCount", "monthAxisCount", "quarterCount", "dayStepRatios", "yearStepRatios", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "secondaryOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "darkLiftRatio", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "dayLabelSpacing", "yearLabelSpacing", "minMarkSpacing", "dayAxisCount", "monthAxisCount", "quarterCount", "dayStepRatios", "yearStepRatios", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "secondaryOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "darkLiftRatio", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4019,7 +4020,6 @@ impl TimeChartStyle {
             fixed_tick_count: t.whole("fixedTickCount")?,
             fixed_small_tick_count: t.whole("fixedSmallTickCount")?,
             y_axis_min_width: t.real("yAxisMinWidth")?,
-            legend_height: t.real("legendHeight")?,
             marker_lane: t.real("markerLane")?,
             marker_lane_small: t.real("markerLaneSmall")?,
             marker_icon: t.real("markerIcon")?,
@@ -5288,9 +5288,6 @@ pub struct HeatMatrixStyle {
     pub cell_radius: RadiusRole,
     pub column_head_height: f32,
     pub flag_min_width: f32,
-    pub legend_height: f32,
-    pub legend_lines: f32,
-    pub legend_side_width: f32,
     pub legend_ramp_radius: f32,
     pub legend_step_width: f32,
     pub pad: f32,
@@ -5343,9 +5340,6 @@ impl HeatMatrixStyle {
         cell_radius: RadiusRole::Mark,
         column_head_height: 18.0,
         flag_min_width: 10.0,
-        legend_height: 24.0,
-        legend_lines: 2.0,
-        legend_side_width: 132.0,
         legend_ramp_radius: 2.0,
         legend_step_width: 14.0,
         pad: 8.0,
@@ -5398,9 +5392,6 @@ impl HeatMatrixStyle {
             cell_radius: d.cell_radius,
             column_head_height: scale.px(d.column_head_height),
             flag_min_width: scale.px(d.flag_min_width),
-            legend_height: scale.px(d.legend_height),
-            legend_lines: scale.px(d.legend_lines),
-            legend_side_width: scale.px(d.legend_side_width),
             legend_ramp_radius: scale.px(d.legend_ramp_radius),
             legend_step_width: scale.px(d.legend_step_width),
             pad: scale.px(d.pad),
@@ -5438,7 +5429,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendHeight", "legendLines", "legendSideWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "flagRadius", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "flagRadius", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5455,9 +5446,6 @@ impl HeatMatrixStyle {
             cell_radius: t.role("cellRadius", &RadiusRole::ALL, RadiusRole::name)?,
             column_head_height: t.real("columnHeadHeight")?,
             flag_min_width: t.real("flagMinWidth")?,
-            legend_height: t.real("legendHeight")?,
-            legend_lines: t.real("legendLines")?,
-            legend_side_width: t.real("legendSideWidth")?,
             legend_ramp_radius: t.real("legendRampRadius")?,
             legend_step_width: t.real("legendStepWidth")?,
             pad: t.real("pad")?,
@@ -5505,7 +5493,6 @@ pub struct HeatLanesStyle {
     pub label_height: f32,
     pub remove_size: f32,
     pub add_height: f32,
-    pub legend_lines: f32,
     pub lead_floor_opacity: f32,
     pub status_warn_ratio: f32,
     pub quarter_months_count: u32,
@@ -5517,7 +5504,6 @@ pub struct HeatLanesStyle {
     pub tile_radius: f32,
     pub row_band_radius: f32,
     pub axis_height: f32,
-    pub legend_height: f32,
     pub legend_ramp_radius: f32,
     pub pad: f32,
     pub plot_top_pad: f32,
@@ -5571,7 +5557,6 @@ impl HeatLanesStyle {
         label_height: 16.0,
         remove_size: 16.0,
         add_height: 24.0,
-        legend_lines: 2.0,
         lead_floor_opacity: 0.25,
         status_warn_ratio: 0.6,
         quarter_months_count: 3,
@@ -5583,7 +5568,6 @@ impl HeatLanesStyle {
         tile_radius: 3.0,
         row_band_radius: 4.0,
         axis_height: 22.0,
-        legend_height: 24.0,
         legend_ramp_radius: 2.0,
         pad: 8.0,
         plot_top_pad: 4.0,
@@ -5637,7 +5621,6 @@ impl HeatLanesStyle {
             label_height: scale.px(d.label_height),
             remove_size: scale.px(d.remove_size),
             add_height: scale.px(d.add_height),
-            legend_lines: scale.px(d.legend_lines),
             lead_floor_opacity: d.lead_floor_opacity,
             status_warn_ratio: d.status_warn_ratio,
             quarter_months_count: d.quarter_months_count,
@@ -5649,7 +5632,6 @@ impl HeatLanesStyle {
             tile_radius: scale.px(d.tile_radius),
             row_band_radius: scale.px(d.row_band_radius),
             axis_height: scale.px(d.axis_height),
-            legend_height: scale.px(d.legend_height),
             legend_ramp_radius: scale.px(d.legend_ramp_radius),
             pad: scale.px(d.pad),
             plot_top_pad: scale.px(d.plot_top_pad),
@@ -5695,7 +5677,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
@@ -5705,7 +5687,6 @@ impl HeatLanesStyle {
             label_height: t.real("labelHeight")?,
             remove_size: t.real("removeSize")?,
             add_height: t.real("addHeight")?,
-            legend_lines: t.real("legendLines")?,
             lead_floor_opacity: t.real("leadFloorOpacity")?,
             status_warn_ratio: t.real("statusWarnRatio")?,
             quarter_months_count: t.whole("quarterMonthsCount")?,
@@ -5717,7 +5698,6 @@ impl HeatLanesStyle {
             tile_radius: t.real("tileRadius")?,
             row_band_radius: t.real("rowBandRadius")?,
             axis_height: t.real("axisHeight")?,
-            legend_height: t.real("legendHeight")?,
             legend_ramp_radius: t.real("legendRampRadius")?,
             pad: t.real("pad")?,
             plot_top_pad: t.real("plotTopPad")?,
