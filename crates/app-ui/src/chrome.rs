@@ -235,7 +235,13 @@ impl Chrome {
 
     pub fn refont(&mut self, families: &scene_text::Families) {
         self.kept = None;
-        let catalogue = families.iter().any(Option::is_some).then(scene_text::Catalogue::system);
+        let catalogue = if families.iter().any(Option::is_some) {
+            let bundled = scene_text::Catalogue::bundled_shared();
+            let all_bundled = families.iter().flatten().all(|name| bundled.family(name).is_some());
+            Some(if all_bundled { bundled } else { scene_text::Catalogue::system() })
+        } else {
+            None
+        };
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
     }
 

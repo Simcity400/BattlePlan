@@ -2336,3 +2336,69 @@ fn a_recorded_facts_query_picks_the_pool_the_game_would_for_ideology_culture_fac
         "a capital continent neither recorded nor in the content is named, never guessed: {unknown:?}"
     );
 }
+
+#[test]
+fn recorded_pictures_defers_stack_resolution_until_first_variant_icon_query() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use dataset::definitions::{
+        Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation,
+        Picture, RecordedIcon, TokenOf, VariantIconQuery,
+    };
+
+    struct CountingSource {
+        stack_calls: Arc<AtomicUsize>,
+        variant_calls: Arc<AtomicUsize>,
+    }
+
+    impl DefinitionSource for CountingSource {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn digest(&self, _: &mut blake3::Hasher) {}
+
+        fn recorded_stack(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+            self.stack_calls.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+
+        fn variant_icon(&self, _: &VariantIconQuery) -> Result<Option<Picture>, String> {
+            self.variant_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(Picture::Sprite("GFX_stub".into())))
+        }
+    }
+
+    let stack_calls = Arc::new(AtomicUsize::new(0));
+    let variant_calls = Arc::new(AtomicUsize::new(0));
+    let source = Arc::new(CountingSource {
+        stack_calls: Arc::clone(&stack_calls),
+        variant_calls: Arc::clone(&variant_calls),
+    });
+    let facts = dataset::Facts {
+        definitions: Arc::new(Definitions::with_source(source)),
+        ..dataset::Facts::default()
+    };
+
+    let wrapped = super::recorded_pictures(facts);
+    assert_eq!(stack_calls.load(Ordering::SeqCst), 0, "recorded_pictures must not touch recorded_stack during open");
+
+    let query = VariantIconQuery {
+        equipment: "infantry_equipment_1".to_owned(),
+        entry: RecordedIcon::Pool,
+        capital: false,
+        designer: Ok(None),
+        owner: Ok(None),
+    };
+    assert_eq!(wrapped.definitions.variant_icon(&query), Ok(Some(Picture::Sprite("GFX_stub".into()))));
+    assert_eq!(stack_calls.load(Ordering::SeqCst), 1, "first query resolves recorded_stack lazily");
+    assert_eq!(variant_calls.load(Ordering::SeqCst), 1);
+
+    assert_eq!(wrapped.definitions.variant_icon(&query), Ok(Some(Picture::Sprite("GFX_stub".into()))));
+    assert_eq!(stack_calls.load(Ordering::SeqCst), 1, "subsequent queries reuse cached result");
+    assert_eq!(variant_calls.load(Ordering::SeqCst), 1);
+}

@@ -159,8 +159,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, format: Option<wgpu::TextureFormat>) -> Result<Self, String> {
-        let map = embed::Gpu::new(instance, surface)?;
+    fn from_embed(map: embed::Gpu, surface: Option<&wgpu::Surface<'_>>, format: Option<wgpu::TextureFormat>) -> Result<Self, String> {
         let format = match (format, surface) {
             (Some(format), _) => format,
             (None, Some(surface)) => map.surface_format(surface)?,
@@ -172,6 +171,31 @@ impl Gpu {
             *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{reason:?}: {message}"));
         });
         Ok(Self { map, format, lost })
+    }
+
+    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, format: Option<wgpu::TextureFormat>) -> Result<Self, String> {
+        let map = embed::Gpu::new(instance, surface)?;
+        Self::from_embed(map, surface, format)
+    }
+
+    pub fn open_headless() -> Result<Self, String> {
+        let (map, _) = embed::Gpu::open_with(|_| Ok(None))?;
+        Self::from_embed(map, None, None)
+    }
+
+    pub fn open_for_window(window: Arc<winit::window::Window>) -> Result<(Self, wgpu::Surface<'static>), String> {
+        let (map, surface) = embed::Gpu::open_with(|instance| {
+            dashboard_base::stamps::span("window: surface", || {
+                instance.create_surface(Arc::clone(&window)).map(Some).map_err(|error| error.to_string())
+            })
+        })?;
+        let surface = surface.ok_or_else(|| "No window surface was created.".to_owned())?;
+        let gpu = Self::from_embed(map, Some(&surface), None)?;
+        Ok((gpu, surface))
+    }
+
+    pub fn instance(&self) -> &wgpu::Instance {
+        &self.map.instance
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -588,6 +612,7 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     army: crate::details::army::Army,
     army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
+    cache_writer: Option<std::thread::JoinHandle<()>>,
     exit: bool,
 }
 
@@ -705,8 +730,58 @@ fn unit_grid() -> Result<app_state::layout::GridMetrics, String> {
     Ok(app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap })
 }
 
+fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningProgress, replay::campaign::recorded::OpenControl) {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake = Arc::clone(wake);
+    let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+        let _ = tx.send(update);
+        (wake)();
+    });
+    (
+        OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None },
+        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) },
+    )
+}
+
+pub struct PreparedShell {
+    app: App,
+    remaining_effects: Vec<AppEffect>,
+    folders: Folders,
+    updates: crate::update_host::UpdateHost,
+    shared_known: SharedKnown,
+    shared_notice: Option<String>,
+    auto_detected: crate::detect::Detected,
+    resumed_location: Option<Location>,
+    dev: Option<crate::dev_styles::DevStyles>,
+    dev_session: Option<crate::dev_session::DevSession>,
+    run_diagnostics: bool,
+    grid: app_state::layout::GridMetrics,
+    unavailable: BTreeMap<app_state::layout::ViewRef, String>,
+    system_reduced: bool,
+    window_ppp: f32,
+    ppp: f32,
+    look: crate::style::Look,
+    styled: crate::style::Styled,
+    refused: Option<String>,
+    text: Arc<TextSystem>,
+    dashboard: Dashboard,
+    pool: Pool<Done>,
+    opening: BTreeMap<Role, OpeningProgress>,
+    lists: u64,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    pipeline_cache_bytes: Option<Vec<u8>>,
+}
+
 impl Shell {
-    pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+    pub fn prepare(
+        folders: Folders,
+        overrides: &Overrides,
+        pixels_per_point: f32,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<PreparedShell, String> {
+        dashboard_base::stamps::span("startup: rayon pool", viewer_runtime::parallel::name_shared_pool);
+        let settings_began = dashboard_base::stamps::began();
         let documents = &folders.documents;
         let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
         let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
@@ -745,7 +820,7 @@ impl Shell {
             && matches!(&settings_restored, Restored::Missing | Restored::Read(_))
             && (effective_folders.game.is_none() || effective_folders.user.is_none())
         {
-            let found = safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders);
+            let found = dashboard_base::stamps::span("startup: detect folders", || safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders));
             crate::detect::Detected {
                 game: found.game.filter(|_| effective_folders.game.is_none()),
                 user: found.user.filter(|_| effective_folders.user.is_none()),
@@ -764,7 +839,7 @@ impl Shell {
         let content_ready = (effective_folders.game.is_some() || auto_detected.game.is_some())
             && (effective_folders.user.is_some() || auto_detected.user.is_some());
         let start = Start {
-            catalogue: crate::catalogue::build(),
+            catalogue: dashboard_base::stamps::span("startup: catalogue", crate::catalogue::build),
             pages: restored(&documents.layouts),
             settings: settings_restored,
             session: session_folders,
@@ -778,6 +853,7 @@ impl Shell {
         };
         let grid = start.grid;
         let (app, effects) = App::new(start);
+        dashboard_base::stamps::ended("startup: settings & pages", settings_began);
         let settings = app.settings().value();
         let system_reduced = crate::style::system_reduced_motion();
         let look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
@@ -788,29 +864,201 @@ impl Shell {
             crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
-        let reduced = look.reduced;
-        let mut chrome = crate::chrome::new_chrome(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
-        let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
-        let text = Arc::new(TextSystem::new());
+        let text = Arc::new(dashboard_base::stamps::span("fonts: text system", TextSystem::new));
         if look.families.iter().any(Option::is_some) {
-            chrome.refont(&look.families);
             text.choose(look.families.clone());
         }
-        let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| unstarted(&error))?;
-        chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
-        let map_wake = Arc::clone(&wake);
-        let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
-        map.restyle(&styled.logical, &styled.logical_styles, reduced);
+        let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
+        let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
+            let projector = dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?;
+            let pool = Pool::new(threads, wake_pool).map_err(|error| error.to_string())?;
+            Ok::<_, String>((projector, pool))
+        })?;
+        let mut opening = BTreeMap::new();
+        let mut lists = 0u64;
+        let mut remaining_effects = Vec::with_capacity(effects.len());
+        for effect in effects {
+            match effect {
+                AppEffect::Library(LibraryEffect::List { token, folder }) => {
+                    lists += 1;
+                    let cache_dir = folders.data.clone();
+                    pool.run(
+                        move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, &cache_dir) },
+                        move |why| Done::Listed { token, born: None, result: Err(why) },
+                    );
+                }
+                AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
+                    let (entry, control) = make_opening(token, &wake);
+                    if let Some(previous) = opening.insert(role, entry) {
+                        previous.cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    pool.run(
+                        move || {
+                            let result = io::open_watched_with(&path, &joins, &control, || Ok(())).and_then(|opened| match revision {
+                                Some(revision) if opened.0.revision != revision => Err(format!("{} {}", crate::revision::ANOTHER_REVISION, path.display())),
+                                _ => Ok(opened),
+                            });
+                            Done::Opened { role, token, result: result.map(Box::new) }
+                        },
+                        move |why| Done::Opened { role, token, result: Err(why) },
+                    );
+                }
+                other => remaining_effects.push(other),
+            }
+        }
+        let recorder_settings = folders.recorder_settings.clone();
+        pool.run(move || Done::Flags(crate::library_controls::flags(&recorder_settings)), |why| Done::Flags(Err(why)));
+        let pipeline_cache_bytes = std::fs::read(folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE)).ok();
+        let dev = match (&overrides.dev_styles, &overrides.dev_theme) {
+            (None, None) => None,
+            (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
+        };
+        let dev_session = overrides.dev_session.clone().map(|path| crate::dev_session::DevSession::new(path, resumed.as_ref().map(|(_, held)| crate::dev_session::Restoring::new(held.clone()))));
+        let resumed_location = resumed.and_then(|(_, held)| held.location);
+        let dashboard = Dashboard::detached(projector, measuring);
+        Ok(PreparedShell {
+            app,
+            remaining_effects,
+            folders,
+            updates,
+            shared_known,
+            shared_notice,
+            auto_detected,
+            resumed_location,
+            dev,
+            dev_session,
+            run_diagnostics: overrides.diagnostics,
+            grid,
+            unavailable: crate::catalogue::unavailable(),
+            system_reduced,
+            window_ppp: pixels_per_point,
+            ppp,
+            look,
+            styled,
+            refused,
+            text,
+            dashboard,
+            pool,
+            opening,
+            lists,
+            wake,
+            pipeline_cache_bytes,
+        })
+    }
+
+    pub fn assemble(
+        prepared: PreparedShell,
+        gpu: Gpu,
+        prepared_gpu: Option<crate::gpu_startup::PreparedGpu>,
+        size: [u32; 2],
+        pixels_per_point: f32,
+    ) -> Result<Self, String> {
+        let PreparedShell {
+            app,
+            remaining_effects,
+            folders,
+            updates,
+            shared_known,
+            shared_notice,
+            auto_detected,
+            resumed_location,
+            dev,
+            dev_session,
+            run_diagnostics,
+            grid,
+            unavailable,
+            system_reduced,
+            window_ppp,
+            mut ppp,
+            mut look,
+            mut styled,
+            mut refused,
+            text,
+            dashboard,
+            pool,
+            opening,
+            lists,
+            wake,
+            pipeline_cache_bytes,
+        } = prepared;
+        if (pixels_per_point - window_ppp).abs() > f32::EPSILON {
+            let settings = app.settings().value();
+            look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
+            ppp = pixels_per_point * zoom(settings);
+            refused = None;
+            let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
+                refused = Some(why);
+                crate::style::built_in(settings, look.mode)
+            });
+            styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
+        }
+        let reduced = look.reduced;
+        let map_wake = Arc::clone(&wake);
+        let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
+        map.restyle(&styled.logical, &styled.logical_styles, reduced);
+        let mut chrome = dashboard_base::stamps::span("startup: chrome", || crate::chrome::new_chrome(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced));
+        let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
+        if look.families.iter().any(Option::is_some) {
+            dashboard_base::stamps::span("fonts: refont", || {
+                chrome.refont(&look.families);
+            });
+        }
+        let adapter_info = gpu.map.adapter.get_info();
+        let shader_digest = crate::gpu_startup::shader_digest(&scene_render::SHADER_SOURCES);
+        let pipeline_key = crate::gpu_startup::pipeline_cache_key(&adapter_info, gpu.format, shader_digest);
+        let cached_pipeline_data = pipeline_cache_bytes.as_deref().and_then(|bytes| crate::gpu_startup::decode_pipeline_cache(bytes, &pipeline_key));
+        let pipeline_cache_hit = cached_pipeline_data.is_some();
+        let pipeline_cache = if gpu.device().features().contains(wgpu::Features::PIPELINE_CACHE) {
+            // SAFETY: wgpu validates or ignores driver cache data via fallback: true, and decode_pipeline_cache verified the adapter, format, and shader digest match.
+            Some(unsafe {
+                gpu.device().create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("battleplan scene pipeline cache"),
+                    data: cached_pipeline_data,
+                    fallback: true,
+                })
+            })
+        } else {
+            None
+        };
+        let renderer = dashboard_base::stamps::span("shaders: scene renderer", || {
+            Renderer::new_with_cache(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text), pipeline_cache.as_ref())
+        })
+        .map_err(|error| unstarted(&error))?;
+        let pipeline_to_save = if !pipeline_cache_hit {
+            pipeline_cache.as_ref().and_then(wgpu::PipelineCache::get_data).filter(|data| !data.is_empty())
+        } else {
+            None
+        };
+        let gpu_to_record = prepared_gpu.filter(|prep| crate::gpu_startup::needs_record(prep, &adapter_info));
+        let cache_writer = if pipeline_to_save.is_some() || gpu_to_record.is_some() {
+            let cache_dir = folders.data.clone();
+            let format = gpu.format;
+            let info = adapter_info;
+            std::thread::Builder::new()
+                .name("battleplan cache".into())
+                .spawn(move || {
+                    if let Some(prep) = gpu_to_record {
+                        crate::gpu_startup::record_after_open(&prep, &info);
+                    }
+                    if let Some(data) = pipeline_to_save {
+                        crate::gpu_startup::save_pipeline_cache(&cache_dir, &info, format, shader_digest, &data);
+                    }
+                })
+                .ok()
+        } else {
+            None
+        };
+        chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
         let mut shell = Self {
             app,
             text,
             revision: app_capture::ctx_revision(mode, ppp),
             look,
             grid,
-            unavailable: crate::catalogue::unavailable(),
+            unavailable,
             window_ppp: pixels_per_point,
             tokens,
             styles,
@@ -818,8 +1066,8 @@ impl Shell {
             chrome,
             seen: crate::seen::Seen::default(),
             map,
-            dashboard: Dashboard::detached(dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?, measuring),
-            pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
+            dashboard,
+            pool,
             held: Vec::new(),
             readers: BTreeMap::new(),
             folders,
@@ -844,20 +1092,17 @@ impl Shell {
             display_rate: None,
             watcher: None,
             shared_known,
-            dev: match (&overrides.dev_styles, &overrides.dev_theme) {
-                (None, None) => None,
-                (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
-            },
+            dev,
             dev_theme: None,
-            dev_session: overrides.dev_session.clone().map(|path| crate::dev_session::DevSession::new(path, resumed.as_ref().map(|(_, held)| crate::dev_session::Restoring::new(held.clone())))),
+            dev_session,
             watching: None,
             refreshes: 0,
             watched: 0,
-            lists: 0,
-            wake: Arc::clone(&wake),
+            lists,
+            wake,
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
-            opening: BTreeMap::new(),
+            opening,
             exporting: None,
             export_held: None,
             export_shot: None,
@@ -892,7 +1137,7 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
-            run_diagnostics: overrides.diagnostics,
+            run_diagnostics,
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -961,6 +1206,7 @@ impl Shell {
             army: crate::details::army::Army::default(),
             army_pressed: None,
             leader_pressed: None,
+            cache_writer,
             exit: false,
             gpu,
         };
@@ -969,11 +1215,11 @@ impl Shell {
             shell.post(About::Fact(THEME.into()), why, Dismissal::ByUser);
         }
         let mut queue = VecDeque::new();
-        for effect in effects {
+        for effect in remaining_effects {
             shell.execute(effect, &mut queue);
         }
         shell.drain(queue);
-        if let Some(location) = resumed.and_then(|(_, held)| held.location) {
+        if let Some(location) = resumed_location {
             shell.act(AppEvent::Go(location));
         }
         if !auto_detected.is_empty() {
@@ -993,9 +1239,12 @@ impl Shell {
         if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
             shell.check_backdrop(name.clone());
         }
-        let settings = shell.folders.recorder_settings.clone();
-        shell.pool.run(move || Done::Flags(crate::library_controls::flags(&settings)), |why| Done::Flags(Err(why)));
         Ok(shell)
+    }
+
+    pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+        let prepared = Self::prepare(folders, overrides, pixels_per_point, wake)?;
+        Self::assemble(prepared, gpu, None, size, pixels_per_point)
     }
 
     fn dress(&mut self) {
@@ -1140,6 +1389,9 @@ impl Shell {
 
     pub fn shutdown(&mut self) {
         self.updates.shutdown();
+        if let Some(writer) = self.cache_writer.take() {
+            let _ = writer.join();
+        }
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -1536,7 +1788,7 @@ impl Shell {
         }
         self.drain([AppEvent::Tick(input.dt)].into());
         self.passes.end(Pass::Intake);
-        let out = self.chrome_pass(dt, input.focused);
+        let out = dashboard_base::stamps::first_span("first paint: chrome", || self.chrome_pass(dt, input.focused));
         self.passes.end(Pass::Chrome);
         self.follow_resources();
         self.follow_game_settings();
@@ -1617,13 +1869,15 @@ impl Shell {
         }
         self.details_pass(location);
         self.passes.end(Pass::Details);
-        self.paint_frame(dt);
-        self.paint_menus();
+        dashboard_base::stamps::first_span("first paint: frame scenes", || {
+            self.paint_frame(dt);
+            self.paint_menus();
+        });
         self.usage_pass();
         self.dashboard.raise_previews(&mut self.renderer);
         if let Some(target) = target {
             let map_clip = self.map_clip();
-            self.draw(target, map_clip, analytics);
+            dashboard_base::stamps::first_span("first paint: draw", || self.draw(target, map_clip, analytics));
         }
         self.restyle(input.pixels_per_point);
         self.passes.end(Pass::Draw);
@@ -5130,7 +5384,11 @@ impl Shell {
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
         self.lists += 1;
-        self.pool.run(move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list(&folder) }, move |why| Done::Listed { token, born: None, result: Err(why) });
+        let cache_dir = self.folders.data.clone();
+        self.pool.run(
+            move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, &cache_dir) },
+            move |why| Done::Listed { token, born: None, result: Err(why) },
+        );
     }
 
     pub fn watched_folder(&self) -> Option<&Path> {
@@ -5506,18 +5764,11 @@ impl Shell {
     }
 
     fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
-        if let Some(previous) = self.opening.remove(&role) {
+        let (entry, control) = make_opening(token, &self.wake);
+        if let Some(previous) = self.opening.insert(role, entry) {
             previous.cancel.store(true, std::sync::atomic::Ordering::Release);
         }
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake = Arc::clone(&self.wake);
-        let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
-            let _ = tx.send(update);
-            (wake)();
-        });
-        self.opening.insert(role, OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None });
-        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) }
+        control
     }
 
     fn protect(&mut self) {
@@ -5974,6 +6225,7 @@ impl Shell {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
+                dashboard_base::stamps::first("open: ready");
                 if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
                     self.opening.remove(&role);
                 }
@@ -6006,6 +6258,7 @@ impl Shell {
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
             Done::Listed { token, born, result } => {
+                dashboard_base::stamps::first("library: ready");
                 if result.is_ok() {
                     self.watch_failed = None;
                     if self.watcher.as_ref().is_some_and(|watcher| watcher.born() != born)

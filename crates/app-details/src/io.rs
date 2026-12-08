@@ -210,7 +210,7 @@ fn open_native_with(
     control: &replay::campaign::recorded::OpenControl,
 ) -> Result<((Recording, Reader), bool), String> {
     let (crate::native::Opened { native, mut recording, identity, choices }, replaced_in_place) = crate::native::Native::open_with(path, id, joins, control)?;
-    recording.map_levels = Box::new(map_levels(&native, &recording));
+    recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
     let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), unheld: Arc::default(), native };
     Ok(((recording, reader), replaced_in_place))
 }
@@ -223,11 +223,70 @@ pub fn map_levels(native: &crate::native::Native, recording: &Recording) -> app_
 
 pub const NO_HISTORY: &str = "The recording holds no history to read its speed levels from";
 
+const LIBRARY_INDEX_VERSION: u32 = 1;
+const LIBRARY_INDEX_FILE: &str = "library-index.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct CachedRecording {
+    len: u64,
+    mtime_ns: u128,
+    id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LibraryIndexCache {
+    version: u32,
+    folder: PathBuf,
+    entries: std::collections::BTreeMap<PathBuf, CachedRecording>,
+}
+
+fn file_meta_stamp(entry: &std::fs::DirEntry) -> Option<(u64, u128)> {
+    let meta = entry.metadata().ok()?;
+    let mtime_ns = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), mtime_ns))
+}
+
+fn read_library_cache(path: &Path, folder: &Path) -> LibraryIndexCache {
+    let Ok(bytes) = std::fs::read(path) else {
+        return LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: Default::default() };
+    };
+    match serde_json::from_slice::<LibraryIndexCache>(&bytes) {
+        Ok(cache) if cache.version == LIBRARY_INDEX_VERSION && cache.folder == folder => cache,
+        _ => LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: Default::default() },
+    }
+}
+
+fn write_library_cache(path: &Path, cache: &LibraryIndexCache) {
+    let Ok(bytes) = serde_json::to_vec(cache) else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&temp, bytes).is_ok() {
+        let _ = std::fs::rename(&temp, path);
+    }
+}
+
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
     off_frame();
+    dashboard_base::stamps::span("library: list", || list_inner(folder, None, recording_id))
+}
+
+pub fn list_cached(folder: &Path, cache_dir: &Path) -> Result<Vec<Entry>, String> {
+    off_frame();
+    dashboard_base::stamps::span("library: list", || list_inner(folder, Some(&cache_dir.join(LIBRARY_INDEX_FILE)), recording_id))
+}
+
+fn list_inner(
+    folder: &Path,
+    cache_path: Option<&Path>,
+    mut read_id: impl FnMut(&Path) -> io::Result<RecordingId>,
+) -> Result<Vec<Entry>, String> {
     let unread = |error: io::Error| format!("{} {error}", app_state::library::UNREAD);
     let named = |path: &Path| path.file_stem().or(path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
     let skipped = |path: PathBuf, why: String| Entry { id: RecordingId(String::new()), name: named(&path), path, unread: Some(why) };
+    let previous = cache_path.map(|path| read_library_cache(path, folder));
+    let mut next_cache: std::collections::BTreeMap<PathBuf, CachedRecording> = Default::default();
     let mut pending = vec![folder.to_owned()];
     let mut entries = Vec::new();
     while let Some(directory) = pending.pop() {
@@ -261,14 +320,41 @@ pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && replay_files::recording_files::is_recording(&path) {
-                entries.push(match recording_id(&path) {
-                    Ok(id) => Entry { id, name: named(&path), path, unread: None },
-                    Err(error) => skipped(path, error.to_string()),
+                let stamp = cache_path.and_then(|_| file_meta_stamp(&entry));
+                let hit = stamp.and_then(|(len, mtime_ns)| {
+                    previous
+                        .as_ref()?
+                        .entries
+                        .get(&path)
+                        .filter(|held| held.len == len && held.mtime_ns == mtime_ns)
+                        .map(|held| RecordingId(held.id.clone()))
                 });
+                match hit {
+                    Some(id) => {
+                        if let Some((len, mtime_ns)) = stamp {
+                            next_cache.insert(path.clone(), CachedRecording { len, mtime_ns, id: id.0.clone() });
+                        }
+                        entries.push(Entry { id, name: named(&path), path, unread: None });
+                    }
+                    None => match read_id(&path) {
+                        Ok(id) => {
+                            if let Some((len, mtime_ns)) = stamp {
+                                next_cache.insert(path.clone(), CachedRecording { len, mtime_ns, id: id.0.clone() });
+                            }
+                            entries.push(Entry { id, name: named(&path), path, unread: None });
+                        }
+                        Err(error) => entries.push(skipped(path, error.to_string())),
+                    },
+                }
             }
         }
     }
     entries.sort_by_cached_key(|entry| entry.path.to_string_lossy().to_lowercase());
+    if let (Some(cache_path), Some(previous)) = (cache_path, previous)
+        && previous.entries != next_cache
+    {
+        write_library_cache(cache_path, &LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: next_cache });
+    }
     Ok(entries)
 }
 
@@ -390,6 +476,62 @@ mod scan_tests {
         let gone = folder.join("left behind.battleplan");
         let why = open(&gone, &Default::default()).err().expect("a missing file cannot open");
         assert!(why.contains(&gone.display().to_string()) && why.contains(GONE), "{why}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn library_index_cache_hits_unchanged_files_and_invalidates_on_change_deletion_or_corruption() {
+        let folder = folder("cache");
+        let cache_dir = folder.join(".cache");
+        let cache_file = cache_dir.join(LIBRARY_INDEX_FILE);
+        let one = folder.join("one.battleplan");
+        let bad = folder.join("bad.battleplan");
+        healthy(&one, b"campaign-one");
+        std::fs::write(&bad, b"not-a-recording").unwrap();
+
+        let mut reads = 0usize;
+        let first = list_inner(&folder, Some(&cache_file), |p| {
+            reads += 1;
+            recording_id(p)
+        })
+        .unwrap();
+        assert_eq!(reads, 2, "cold scan reads both files");
+        assert_eq!(first.iter().filter(|e| e.unread.is_none()).count(), 1);
+
+        reads = 0;
+        let second = list_inner(&folder, Some(&cache_file), |p| {
+            reads += 1;
+            recording_id(p)
+        })
+        .unwrap();
+        assert_eq!(reads, 1, "warm scan reuses healthy cached file and retries unreadable file");
+        assert_eq!(first[1].id, second[1].id);
+
+        std::fs::remove_file(&one).unwrap();
+        dashboard_base::test_fixtures::fixture_recording(&one, b"campaign-two", 5);
+        reads = 0;
+        let third = list_inner(&folder, Some(&cache_file), |p| {
+            reads += 1;
+            recording_id(p)
+        })
+        .unwrap();
+        assert_eq!(reads, 2, "changed file is re-read");
+        assert_ne!(first[1].id, third[1].id);
+
+        std::fs::write(&cache_file, b"{corrupt").unwrap();
+        reads = 0;
+        let fourth = list_inner(&folder, Some(&cache_file), |p| {
+            reads += 1;
+            recording_id(p)
+        })
+        .unwrap();
+        assert_eq!(reads, 2, "corrupt cache triggers clean full scan");
+        assert_eq!(fourth[1].id, third[1].id);
+
+        std::fs::remove_file(&one).unwrap();
+        let fifth = list_cached(&folder, &cache_dir).unwrap();
+        assert_eq!(fifth.iter().filter(|e| e.unread.is_none()).count(), 0);
+
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
