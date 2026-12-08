@@ -400,6 +400,16 @@ impl<F: Family> Panel<F> {
         self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
     }
 
+    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
+        let (held, pending, env) = (self.scene.clone(), self.dirty, self.env);
+        self.rebuild(probe, Fades::NONE);
+        let painted = self.scene.painted();
+        self.rebuild(live, Fades::NONE);
+        self.scene = held;
+        self.dirty = pending || env != self.env;
+        painted
+    }
+
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
         let env = Env { revision: cx.revision, art: cx.art.revision() };
         if !self.dirty && self.env == Some(env) {

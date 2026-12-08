@@ -401,10 +401,12 @@ impl Fold for EquipmentMonths {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.armies.settle();
         self.carried.take(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.armies.settle();
         self.carried.settle()
     }
 
@@ -421,18 +423,21 @@ impl Fold for EquipmentMonths {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export(out)
+        self.carried.export(out) && self.armies.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
+        self.armies.import(records)?;
         self.refused = self.carried.shown().missing.is_some();
         self.stale = true;
         Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed(out)
+        let carried = self.carried.changed(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn reach(&self) -> Option<u32> {
@@ -440,18 +445,21 @@ impl Fold for EquipmentMonths {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export_kept(out)
+        self.carried.export_kept(out) && self.armies.export(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import_kept(records)?;
+        self.armies.import(records)?;
         self.refused = false;
         self.stale = true;
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed_kept(out)
+        let carried = self.carried.changed_kept(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn keys(&self) -> Option<&Keyed> {
