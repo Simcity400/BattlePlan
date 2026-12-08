@@ -53,6 +53,10 @@ pub enum Shortcut {
     ToggleSidebar,
     ToggleDiagnostics,
     FindCampaign,
+    SpeedLevel(u8),
+    SpeedUp,
+    SpeedDown,
+    PlayPause,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,7 @@ pub struct Input {
     pointers: BTreeMap<PointerId, (Surface, BTreeSet<Button>)>,
     keys: BTreeMap<u32, Holder>,
     grab: Option<Surface>,
+    speed_keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +89,7 @@ pub enum InputEvent {
     Focus(Surface),
     FocusLost,
     Grab { surface: Surface, on: bool },
+    SpeedKeys(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +130,7 @@ impl Kind for InputEvent {
             InputEvent::Focus(_) => "focus",
             InputEvent::FocusLost => "focus-lost",
             InputEvent::Grab { .. } => "grab",
+            InputEvent::SpeedKeys(_) => "speed-keys",
         }
     }
 }
@@ -143,7 +150,7 @@ impl Kind for InputEffect {
 
 impl Default for Input {
     fn default() -> Self {
-        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new(), grab: None }
+        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new(), grab: None, speed_keys: false }
     }
 }
 
@@ -153,6 +160,19 @@ fn shortcut(key: Key, mods: Mods) -> Option<Shortcut> {
         Key::Char('b' | 'B') if mods.ctrl && !mods.alt && !mods.logo => Some(Shortcut::ToggleSidebar),
         Key::F(3) if mods.ctrl && !mods.alt && !mods.logo => Some(Shortcut::ToggleDiagnostics),
         Key::Char('/') if plain => Some(Shortcut::FindCampaign),
+        _ => None,
+    }
+}
+
+fn speed_shortcut(key: Key, mods: Mods) -> Option<Shortcut> {
+    if mods.ctrl || mods.alt || mods.logo {
+        return None;
+    }
+    match key {
+        Key::Char(digit @ '1'..='5') => digit.to_digit(10).map(|n| Shortcut::SpeedLevel(n as u8)),
+        Key::Char('+' | '=') => Some(Shortcut::SpeedUp),
+        Key::Char('-') => Some(Shortcut::SpeedDown),
+        Key::Char(' ') if !mods.shift => Some(Shortcut::PlayPause),
         _ => None,
     }
 }
@@ -168,6 +188,10 @@ impl Input {
 
     pub fn typing(&self) -> bool {
         matches!(self.focus, Surface::Text(_))
+    }
+
+    pub fn speed_keys(&self) -> bool {
+        self.speed_keys
     }
 
     pub fn grab(&self) -> Option<Surface> {
@@ -218,7 +242,7 @@ impl Machine for Input {
                 Some(Holder::Shortcut) => Outcome::Ignored(Ignored::Unchanged),
                 None => Outcome::Ignored(Ignored::NotNow),
             },
-            InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|found| *found == Shortcut::ToggleDiagnostics || !self.typing()) {
+            InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|found| *found == Shortcut::ToggleDiagnostics || !self.typing()).or_else(|| speed_shortcut(key, mods).filter(|_| self.speed_keys && !self.typing())) {
                 Some(found) => {
                     self.keys.insert(code, Holder::Shortcut);
                     let mut out = Vec::new();
@@ -288,6 +312,13 @@ impl Machine for Input {
                 self.grab = Some(surface);
                 Outcome::one(InputEffect::Grab(true))
             }
+            InputEvent::SpeedKeys(live) => {
+                if self.speed_keys == live {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.speed_keys = live;
+                Outcome::none()
+            }
             InputEvent::Grab { surface, on: false } => {
                 if self.grab != Some(surface) {
                     return Outcome::Ignored(Ignored::Unchanged);
@@ -325,6 +356,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "holding", "focus-lost" => "idle" ["released"];
     "holding", "grab" => "holding" ["grab"];
     "holding", "grab" => "idle" ["grab"];
+    "holding", "speed-keys" => "holding";
     "holding", "key-down" => "holding" ["deliver"];
     "holding", "key-down" => "holding" ["shortcut"];
     "holding", "key-down" => "typing-holding" ["grab", "shortcut"];
@@ -347,6 +379,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "idle", "focus" => "idle";
     "idle", "focus" => "typing";
     "idle", "grab" => "holding" ["grab"];
+    "idle", "speed-keys" => "idle";
     "idle", "key-down" => "holding" ["deliver"];
     "idle", "key-down" => "holding" ["shortcut"];
     "idle", "key-down" => "typing-holding" ["shortcut"];
@@ -361,6 +394,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing", "key-down" => "typing-holding" ["deliver"];
     "typing", "key-down" => "typing-holding" ["shortcut"];
     "typing", "paste" => "typing" ["deliver"];
+    "typing", "speed-keys" => "typing";
     "typing", "pointer-down" => "typing-holding" ["deliver"];
     "typing", "pointer-move" => "typing" ["deliver"];
     "typing", "text" => "typing" ["deliver"];
@@ -377,6 +411,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing-holding", "key-up" => "typing-holding" ["deliver"];
     "typing-holding", "key-up" => "typing-holding";
     "typing-holding", "paste" => "typing-holding" ["deliver"];
+    "typing-holding", "speed-keys" => "typing-holding";
     "typing-holding", "pointer-down" => "typing-holding" ["deliver"];
     "typing-holding", "pointer-move" => "typing-holding" ["deliver"];
     "typing-holding", "pointer-up" => "typing" ["deliver"];

@@ -564,6 +564,10 @@ impl Decoded {
         defines.int32(section, name).map_err(|error| error.to_string())
     }
 
+    pub fn define_numbers(&self, from: &dyn Holder, section: &str, name: &str) -> Result<Vec<f64>, String> {
+        self.defines(from)?.numbers(section, name).map_err(|error| error.to_string())
+    }
+
     pub fn define_fixed5_array(&self, from: &dyn Holder, section: &str, name: &str) -> Result<Vec<i64>, String> {
         self.defines(from)?.fixed5_array(section, name).map_err(|error| error.to_string())
     }
@@ -1709,6 +1713,10 @@ mod source {
 
         fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
             self.decoded.medal(&*self.content, ordinal, token)
+        }
+
+        fn define_numbers(&self, section: &str, name: &str) -> Result<Vec<f64>, String> {
+            self.decoded.define_numbers(&*self.content, section, name)
         }
 
         fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {

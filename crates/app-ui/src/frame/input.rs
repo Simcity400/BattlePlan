@@ -28,6 +28,7 @@ pub const TOP_BAR: &str = "Top Bar";
 pub const SHOW_PLAYHEAD: &str = "Go To Date";
 pub const SWITCH_CAMPAIGN: &str = "Recording Details";
 pub const SPEED: &str = "Playback Speed";
+pub const SPEED_LEVELS: &str = "Speed";
 pub const EXPORT_PAGE: &str = "Export Page";
 pub const EXPORT_MAP: &str = "Export Map";
 pub const SAVE_OPTIONS: &str = "Save Options";
@@ -198,6 +199,17 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.value = bar.history.clone();
         }),
         Ctl::Play => Named::button(if bar.transport.as_ref().is_some_and(|t| t.playing) { crate::chrome::PAUSE } else { crate::chrome::PLAY }),
+        Ctl::Steps => Named::button(SPEED_LEVELS).with(|n| {
+            n.role = Role::Slider;
+            if let Some(steps) = bar.transport.as_ref().map(|t| &t.steps) {
+                n.value = Some(steps.spoken.clone());
+                n.description = Some(match (&steps.missing, steps.level) {
+                    (Some(_), _) => app_state::speeds::NO_LEVELS.to_owned(),
+                    (None, Some(level)) => steps.hovers[usize::from(level.clamp(1, super::STEPS) - 1)].clone(),
+                    (None, None) => steps.hovers.join(" · "),
+                });
+            }
+        }),
         Ctl::Speed => Named::button(SPEED).with(|n| {
             n.role = Role::ComboBox;
             n.value = bar.transport.as_ref().map(|t| t.speed.clone());
@@ -420,6 +432,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if response.is_pointer_button_down_on() {
             look.pressed = Some(*ctl);
         }
+        if *ctl == Ctl::Steps {
+            look.step_hover = step_at(&ctx, c, response);
+        }
         if response.has_focus() && kit_ui::keyboard_led(&ctx) {
             look.focused = Some(*ctl);
         }
@@ -467,6 +482,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
+            Ctl::Steps => model.bar.transport.as_ref().zip(look.step_hover.filter(|_| response.hovered())).map(|(t, k)| match &t.steps.missing {
+                Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
+                None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
+            }),
             _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
         }
         .filter(|_| !opened);
@@ -681,6 +700,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Play if clicked => app(acts, AppEvent::Playback(PlaybackEvent::Toggle)),
+        Ctl::Steps => steps(ui, kit, response, acts),
         Ctl::Speed => {
             let transport = model.bar.transport.as_ref();
             if clicked {
@@ -742,6 +762,52 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         Ctl::Maximise if clicked => acts.push(Act::Window(if model.maximised { WindowAsk::Restore } else { WindowAsk::Maximise })),
         Ctl::CloseWindow if clicked => app(acts, AppEvent::Leave(app_state::leaving::Leave::Close)),
         _ => {}
+    }
+}
+
+fn steps(ui: &mut egui::Ui, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>) {
+    use app_state::speeds::SpeedEvent;
+    let c = &kit.c;
+    if response.clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        response.request_focus();
+        app(acts, AppEvent::Speeds(SpeedEvent::Level(step_column(c, response.rect, at.x))));
+    }
+    if response.has_focus() {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        for (key, _) in pressed_keys(ui) {
+            let event = match key {
+                egui::Key::ArrowRight => Some(SpeedEvent::Up),
+                egui::Key::ArrowLeft => Some(SpeedEvent::Down),
+                egui::Key::Home => Some(SpeedEvent::Level(1)),
+                egui::Key::End => Some(SpeedEvent::Level(super::STEPS)),
+                _ => None,
+            };
+            if let Some(event) = event {
+                app(acts, AppEvent::Speeds(event));
+            }
+        }
+    }
+    if let Some(by) = crate::access::stepped(ui, response.id) {
+        app(acts, AppEvent::Speeds(if by > 0 { SpeedEvent::Up } else { SpeedEvent::Down }));
+    }
+}
+
+fn step_column(c: &scene_style::ChromeStyle, group: egui::Rect, x: f32) -> u8 {
+    ((((x - group.left() - c.speed_group_pad_x) / c.speed_step_column).floor() as i32) + 1).clamp(1, i32::from(super::STEPS)) as u8
+}
+
+fn step_at(ctx: &egui::Context, c: &scene_style::ChromeStyle, response: &egui::Response) -> Option<u8> {
+    ctx.pointer_hover_pos().filter(|_| response.hovered() || response.is_pointer_button_down_on()).map(|at| step_column(c, response.rect, at.x))
+}
+
+pub fn speed_keys_live(ctx: &egui::Context, laid: &Laid) -> bool {
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else { return true };
+    match laid.controls().find(|(_, ctl, ..)| id_of(*ctl) == focused).map(|(_, ctl, ..)| ctl) {
+        Some(Ctl::Timeline | Ctl::Date | Ctl::Steps | Ctl::ZoomIn | Ctl::ZoomOut) => true,
+        Some(_) => false,
+        None => egui::text_edit::TextEditState::load(ctx, focused).is_none(),
     }
 }
 
