@@ -1129,7 +1129,7 @@ impl CountryIntelPart {
             return None;
         }
         let width = total.div_ceil(lanes as u32);
-        let mut shards = Vec::with_capacity(lanes);
+        let mut shards = engine_allocation::advisory(|| engine_allocation::vec(lanes)).ok()?;
         let mut start = 1_u32;
         let mut ordinal = 0_usize;
         while start < countries.count() {

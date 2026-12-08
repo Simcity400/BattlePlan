@@ -1034,21 +1034,28 @@ impl Dispatch {
             return Ok(parts);
         };
         let count = parts.len();
+        let prepared = engine_allocation::advisory(|| {
+            let tickets = engine_allocation::vec(count)?;
+            let ticket_indices = engine_allocation::vec(count)?;
+            let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)?;
+            let output = engine_allocation::vec(count)?;
+            for _ in 0..count {
+                slots.push(None);
+            }
+            Ok::<_, std::io::Error>((tickets, ticket_indices, slots, output))
+        });
+        let Ok((tickets, mut ticket_indices, mut slots, mut output)) = prepared else {
+            let mut parts = parts;
+            for part in &mut parts {
+                part.capture(memory, base);
+            }
+            return Ok(parts);
+        };
         let mut pending = Children {
             executor: &executor,
             calibration: self.calibration.as_deref().unwrap(),
-            tickets: engine_allocation::vec(count)
-                .map_err(|_| "variant worker ticket allocation failed")?,
+            tickets,
         };
-        let mut ticket_indices = engine_allocation::vec(count)
-            .map_err(|_| "variant worker ticket allocation failed")?;
-        let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)
-            .map_err(|_| "variant worker result allocation failed")?;
-        let mut output = engine_allocation::vec(count)
-            .map_err(|_| "variant worker result allocation failed")?;
-        for _ in 0..count {
-            slots.push(None);
-        }
         let mut parts = parts.into_iter().enumerate();
         let local = parts.next();
         let mut failure = None;

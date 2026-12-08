@@ -3970,61 +3970,55 @@ pub(super) fn copy_air_bases_parallel_inner(
         let completed: Vec<AirBasesShard> = allocation::vec(job.shards.len())?;
         Ok::<_, std::io::Error>((workers, completed))
     });
-    let Ok((mut workers, mut completed)) = prepared_vecs else {
-        return finish_aborted_parallel_vectors(
-            job,
-            memory,
-            ctx.base,
-            aces_active,
-            true,
-            &mut ticks,
-            total_started,
-        );
-    };
-
-    let mut pool = std::mem::take(&mut job.shards);
-    let mut drained = pool.drain(..shard_count);
-    let mut local = drained.next().unwrap();
-    workers.extend(drained);
-    let mut local_ran = false;
-    let returned = if workers.is_empty() {
-        local_ran = true;
-        local.capture(memory);
-        Some(Vec::new())
-    } else {
-        run_shards(workers, &mut || {
+    if let Ok((mut workers, mut completed)) = prepared_vecs {
+        let mut pool = std::mem::take(&mut job.shards);
+        let mut drained = pool.drain(..shard_count);
+        let mut local = drained.next().unwrap();
+        workers.extend(drained);
+        let mut local_ran = false;
+        let returned = if workers.is_empty() {
             local_ran = true;
             local.capture(memory);
-        })
-    };
-    completed.push(local);
-    let Some(worker_shards) = returned else {
-        if local_ran {
-            let local_shard = &completed[0];
-            if local_shard.log.overflowed || local_shard.ace_log.overflowed {
-                job.log.overflowed = true;
+            Some(Vec::new())
+        } else {
+            run_shards(workers, &mut || {
+                local_ran = true;
+                local.capture(memory);
+            })
+        };
+        completed.push(local);
+        let Some(worker_shards) = returned else {
+            if local_ran {
+                let local_shard = &completed[0];
+                if local_shard.log.overflowed || local_shard.ace_log.overflowed {
+                    job.log.overflowed = true;
+                }
+                let _ = job.log.append_log(&local_shard.log);
+                if aces_active {
+                    let _ = job.log.append_log(&local_shard.ace_log);
+                }
+                merge_carrier_demand(&mut job.carrier.demand, local_shard.carrier_demand);
             }
-            let _ = job.log.append_log(&local_shard.log);
-            if aces_active {
-                let _ = job.log.append_log(&local_shard.ace_log);
-            }
-            merge_carrier_demand(&mut job.carrier.demand, local_shard.carrier_demand);
-        }
+            completed.extend(pool);
+            job.shards = completed;
+            return finish_aborted_parallel_vectors(
+                job,
+                memory,
+                ctx.base,
+                aces_active,
+                !local_ran,
+                &mut ticks,
+                total_started,
+            );
+        };
+        completed.extend(worker_shards);
         completed.extend(pool);
         job.shards = completed;
-        return finish_aborted_parallel_vectors(
-            job,
-            memory,
-            ctx.base,
-            aces_active,
-            !local_ran,
-            &mut ticks,
-            total_started,
-        );
-    };
-    completed.extend(worker_shards);
-    completed.extend(pool);
-    job.shards = completed;
+    } else {
+        for shard in &mut job.shards[..shard_count] {
+            shard.capture(memory);
+        }
+    }
 
     let shard_failed = job.shards[..shard_count].iter().any(|shard| {
         !shard.ok
