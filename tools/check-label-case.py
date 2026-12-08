@@ -23,7 +23,11 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`, `app-ui`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
   buttons, menu items, picker entries, search fields and the placeholder of a menu field, the head
-  of a catalogue card's match line, a table's counted end note) and of every `.unit(...)`;
+  of a catalogue card's match line, a table's counted end note) and of every `.unit(...)`, and the
+  name a `WidgetInfo::labeled` gives a button; in the crates of TABLES also a status's `.action(...)`
+  and `.quantity(...)`;
+- in every crate, the status names of ALWAYS: the title of a `Status::new` or `Status::failed`, the
+  title and action of a `status::failure`, and the text of a map HUD `show_pill`;
 - in the crates of TABLES (the app's settings, map gear and menus), every label table: each
   string at the one `&str` place of a `const` typed as a list of tuples, such as
   `&[(Switch, &str)]` or `&[(&str, &[Item])]`, and of a tuple-list field of a struct literal
@@ -31,7 +35,8 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
   declaration marks those fields `pub`, as the map gear's switch, part, sound and quality tables
   and its `Item { label }` rows are. Elsewhere a `&str` in a tuple is as often a key.
 
-A label written as a string is read; one written as a constant is read when the same file defines
+A label written as a string (or as a string made owned with `.into()`, `.to_owned()` or
+`.to_string()`) is read; one written as a constant is read when the same file defines
 that constant as a string or a list of pairs, when its `crate::` path names the module of the same
 crate that defines it as a string, or when exactly one checked file defines a string constant of
 that name. A word is the text between spaces, slashes or hyphens, read from its first letter.
@@ -75,10 +80,19 @@ CALLS = {
     (".", "field"): (3,),
     (".", "field_with"): (3,),
 }
+STATUS_CALLS = {(".", "action"): (0,), (".", "quantity"): (0,)}
+ALWAYS = {
+    ("Status", "new"): (1,),
+    ("Status", "failed"): (0,),
+    ("status", "failure"): (0, 1),
+    (".", "show_pill"): (0,),
+}
+NAMED_WHEN = {("WidgetInfo", "labeled"): (2, "Button")}
 PENDING = {}
 TABLES = frozenset(("app-ui",))
 NAMED = frozenset(("label", "title"))
-SITE = re.compile(r"&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(")
+OWNED = ("into", "to_owned", "to_string")
+SITE = re.compile(r"\bStatus\s*::\s*(?:new|failed)\b|\bstatus\s*::\s*failure\b|\.(?:show_pill|action|quantity)\s*\(|\bWidgetInfo\s*::\s*labeled\b|&\s*\[\s*\(|\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(|\bMenuItem\s*::\s*new\b|\b(?:EmptyState|PickerConfig)\s*\{|\.field(?:_with)?\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/-]+")
@@ -273,6 +287,8 @@ def strings(tokens, span, consts, seen=()):
     a, b = span
     if b - a == 1 and tokens[a][0] == "string":
         return [tokens[a]]
+    if b - a == 5 and tokens[a][0] == "string" and [t[1] for t in tokens[a + 1:b]] in ([".", name, "(", ")"] for name in OWNED):
+        return [tokens[a]]
     path = tokens[a:b]
     if path and len(path) % 2 == 1 and all(t[0] == "ident" if k % 2 == 0 else t[1] == "::" for k, t in enumerate(path)):
         name = path[-1][1]
@@ -440,14 +456,21 @@ def sites(tokens, calls=True, tables_too=False):
                 end += 1
             out += [(t, value) for t in strings(tokens, (i + 2, end), consts)]
             continue
-        if calls and after == "(" and before != "fn":
+        if after == "(" and before != "fn":
             owner = tokens[i - 2][1] if before == "::" and i >= 2 else "." if before == "." else None
-            at = CALLS.get((owner, value)) or CALLS.get((None, value))
-            if at:
+            at = ALWAYS.get((owner, value), ())
+            if calls:
+                at = (*at, *(CALLS.get((owner, value)) or CALLS.get((None, value)) or ()))
+            if tables_too:
+                at = (*at, *STATUS_CALLS.get((owner, value), ()))
+            when = NAMED_WHEN.get((owner, value)) if calls else None
+            if at or when:
                 args = items(tokens, i + 2, closing(tokens, i + 1))
                 for index in at:
                     if index < len(args):
                         out += [(t, f"{value} label") for t in strings(tokens, args[index], consts)]
+                if when and args and when[0] < len(args) and any(t[1] == when[1] for t in tokens[args[0][0]:args[0][1]]):
+                    out += [(t, f"{value} name") for t in strings(tokens, args[when[0]], consts)]
         if after == "{" and before not in ("struct", "enum", "impl", "for", "union", "trait"):
             if value in FIELDS or value in structs:
                 for name, span in fields(tokens, i + 1).items():
