@@ -98,6 +98,8 @@ struct App {
     clicked: Option<u32>,
 }
 
+const FULLSCREEN_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn ticks() -> u32 {
     // SAFETY: reads the system tick count; no arguments.
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
@@ -181,10 +183,17 @@ impl App {
         self.host.library().register_panel(&model.panel);
         let first = model.first();
         self.panel = Some(Shown { model, drawn_revision: 0 });
-        self.effects(first);
         self.reveal(event_loop, activate);
+        self.effects(first);
         self.host.recorder().panel_opened(&self.host);
         self.list();
+    }
+
+    fn alert_open(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.visible() {
+            self.open(event_loop, None, false, false);
+            self.alerts.opened_by_alert();
+        }
     }
 
     fn reveal(&mut self, event_loop: &ActiveEventLoop, activate: bool) {
@@ -311,6 +320,9 @@ impl App {
     }
 
     fn list(&mut self) {
+        if !self.state.shown {
+            return;
+        }
         let work = self.panel.as_mut().and_then(|shown| shown.model.take_listing());
         if let Some(work) = work {
             self.run(work);
@@ -346,6 +358,7 @@ impl App {
         let mut effects = Vec::new();
         if acted {
             effects.extend(shown.model.act(model::Act::PromptSeen, revision));
+            self.alerts.touched();
         }
         for act in out.acts {
             effects.extend(shown.model.act(act, revision));
@@ -408,22 +421,25 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Status(snapshot) => {
-                let alert = self.alerts.raise(&snapshot).cloned();
+                let alert = self.alerts.raise(&snapshot, panel::exclusive_fullscreen());
                 self.latest.clone_from(&snapshot);
                 if let Some(model) = self.model() {
                     let effects = model.status(*snapshot);
                     self.effects(effects);
                 }
-                if let Some(problem) = alert {
-                    if let Some(tray) = &self.tray {
-                        tray.notify(&match &problem.reason {
-                            Some(reason) => format!("{}. {reason}", problem.title),
-                            None => problem.title.clone(),
-                        });
+                match alert {
+                    Some(panel::Alert::Panel) => self.alert_open(event_loop),
+                    Some(panel::Alert::Notification(problem)) => {
+                        if let Some(tray) = &self.tray {
+                            tray.notify(&match &problem.reason {
+                                Some(reason) => format!("{}. {reason}", problem.title),
+                                None => problem.title.clone(),
+                            });
+                        }
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FULLSCREEN_CHECK));
                     }
-                    if !self.visible() {
-                        self.open(event_loop, None, false, false);
-                    }
+                    None if self.alerts.resolved(&self.latest) && self.visible() => self.destroy(),
+                    None => {}
                 }
                 self.list();
                 self.redraw();
@@ -527,7 +543,10 @@ impl ApplicationHandler<AppEvent> for App {
                 self.state.dismissed = true;
                 self.dismiss();
             }
-            WindowEvent::Focused(true) => self.state.focused = true,
+            WindowEvent::Focused(true) => {
+                self.state.focused = true;
+                self.alerts.touched();
+            }
             WindowEvent::Focused(false) => {
                 if self.state.focus_lost() {
                     self.dismiss();
@@ -542,6 +561,9 @@ impl ApplicationHandler<AppEvent> for App {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);
+            if self.alerts.waiting() && self.alerts.released(panel::exclusive_fullscreen()) {
+                self.alert_open(event_loop);
+            }
             self.redraw();
         }
     }
@@ -549,6 +571,13 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.panel.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
+        }
+        if self.alerts.waiting() {
+            let check = Instant::now() + FULLSCREEN_CHECK;
+            match event_loop.control_flow() {
+                ControlFlow::WaitUntil(at) if at <= check => {}
+                _ => event_loop.set_control_flow(ControlFlow::WaitUntil(check)),
+            }
         }
     }
 }
