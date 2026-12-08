@@ -123,7 +123,15 @@ fn settings_version_3_with_a_counter_filter_reads_as_version_4_without_it_and_sa
     assert!(older.contains("counters"), "{older}");
     let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
     assert_eq!(read, value, "the counter filter is dropped, the other choices kept");
-    assert!(serde_json::to_string(&Stored(read)).unwrap().starts_with(&format!("{{\"version\":{},", Settings::VERSION)));
+    assert!(serde_json::to_string(&Stored(read.clone())).unwrap().starts_with(&format!("{{\"version\":{},", Settings::VERSION)));
+    assert_eq!(read.map.overlay, None, "a version 3 file has no full-screen plate place: the plate starts at its default");
+    let mut placed = value.clone();
+    placed.map.overlay = Some(crate::settings::OverlayPlace { x: 2_500, y: crate::settings::PLACE_WHOLE });
+    let back = serde_json::from_str::<Stored<Settings>>(&serde_json::to_string(&Stored(placed.clone())).unwrap()).unwrap().0;
+    assert_eq!(back, placed, "the remembered place round-trips");
+    let mut outside = placed;
+    outside.map.overlay = Some(crate::settings::OverlayPlace { x: crate::settings::PLACE_WHOLE + 1, y: 0 });
+    assert_eq!(Document::check(&outside), Err(crate::Refusal::new(crate::settings::BAD_OVERLAY_PLACE)), "a place outside the screen is refused by name");
     super::document::unknown_version_is_refused_by_name(value);
 }
 

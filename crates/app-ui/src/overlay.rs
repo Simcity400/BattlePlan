@@ -63,12 +63,18 @@ pub struct Sensed {
     pub escape: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reveal {
     shown: bool,
     left_at: Option<f64>,
     changed_at: f64,
     dismissed: bool,
+}
+
+impl Default for Reveal {
+    fn default() -> Self {
+        Self { shown: false, left_at: None, changed_at: f64::NEG_INFINITY, dismissed: false }
+    }
 }
 
 impl Reveal {
