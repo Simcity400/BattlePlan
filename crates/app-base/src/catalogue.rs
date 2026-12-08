@@ -575,7 +575,7 @@ pub fn build() -> Catalogue {
         };
         page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
     }
-    Catalogue { views, presets: crate::presets::static_presets(), pages }
+    Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
 }
 
 const RANGED: &[&str] = &[
