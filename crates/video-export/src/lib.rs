@@ -1,11 +1,15 @@
+pub mod camera;
 pub mod color;
 pub mod ffmpeg;
+pub mod follow;
+pub mod loops;
 #[cfg(windows)]
 pub mod mf;
 pub mod mf_worker;
 pub mod mp4_boxes;
 pub mod readiness;
 pub mod schedule;
+pub mod size_plan;
 pub mod transport;
 
 pub use color::ColorSignal;
