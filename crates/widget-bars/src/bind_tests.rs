@@ -210,6 +210,23 @@ fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_ha
             assert!(focused.placed(&covered).is_some(), "{form} at {height} px: the row the kept country covers shows while it has keyboard focus");
         }
     }
+    let race = Bind { ranks: true, top: Some(10), followed: Some(RowKey::from("C38")), ..Bind::race("battalions") };
+    let body = scene_marks::Rect::new(0.0, 0.0, 480.0, 420.0);
+    let laid = |bind: &Bind| <crate::Bars as widget_core::Family>::layout(&project(bind, &t, 0).unwrap(), None, &crate::BarsState::default(), body, &cx);
+    let banded = |layout: &crate::layout::BarsLayout| layout.visible.iter().filter(|p| p.selected.is_some()).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let shown = |layout: &crate::layout::BarsLayout| layout.visible.iter().map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    let lit = laid(&race);
+    assert_eq!(banded(&lit), ["C38"], "the highlight bands the followed row");
+    let plain_bind = Bind { emphasis: false, ..race.clone() };
+    let quiet = laid(&plain_bind);
+    assert!(banded(&quiet).is_empty(), "with the highlight off no row is banded");
+    assert_eq!(shown(&quiet), shown(&lit), "the followed row stays kept in sight");
+    let (model, plain) = (project(&race, &t, 0).unwrap(), project(&plain_bind, &t, 0).unwrap());
+    assert!(model.spec.0.emphasis && !plain.spec.0.emphasis);
+    let rank = |model: &crate::model::BarsModel| model.rows.position(&RowKey::from("C38")).and_then(|row| model.rows.cell(row, model.rows.column(col::RANK).unwrap()).int());
+    assert_eq!((rank(&plain), rank(&model)), (Some(39), Some(39)), "and keeps its true rank");
+    assert_eq!(value_at(&plain, "C38", col::VALUE), value_at(&model, "C38", col::VALUE), "and its value");
+    assert!(!project(&Bind { cues: false, ..race }, &t, 0).unwrap().spec.0.cues, "Rank Changes off reaches the race's model");
 }
 
 #[test]

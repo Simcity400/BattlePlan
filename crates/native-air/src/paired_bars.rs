@@ -278,6 +278,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());
     }
+    builder.emphasis(options.emphasis());
 
     let followed_who = views::common::followed_who(options, beside);
     for pick in picks {

@@ -360,6 +360,7 @@ pub struct Placed {
     pub ids: Ids,
     pub head_stamp: Stamp,
     pub stamp: Stamp,
+    pub selected: Option<Rect>,
 }
 
 impl PartialEq for Placed {
@@ -372,6 +373,7 @@ impl PartialEq for Placed {
             && self.entering == o.entering
             && self.spoken == o.spoken
             && self.ids == o.ids
+            && self.selected == o.selected
     }
 }
 
@@ -1816,7 +1818,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -1831,11 +1833,9 @@ fn place(
         }
         None => {
             let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key));
-            let followed = spec.followed.as_ref() == Some(&key);
+            let followed = spec.emphasis && spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == Some(&key));
-            if followed {
-                r.marks.push(Mark::Band { rect: band, role: st.selected_band });
-            } else if hovered {
+            if hovered && !followed {
                 r.marks.push(Mark::Band { rect: band, role: st.hover_band });
             }
             if focused {
@@ -2346,7 +2346,8 @@ fn place(
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
-    Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
+    let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
+    Placed { index: i, slot, last, key, top, height, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected }
 }
 
 #[derive(Clone, Debug)]

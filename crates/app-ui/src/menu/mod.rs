@@ -33,6 +33,7 @@ pub enum Look {
     Button(ButtonKind),
     Segment { selected: bool },
     Ghost { danger: bool },
+    Pill { open: bool },
     Field,
     Refused,
     Cell { selected: bool, ring: bool, band: bool, gap: bool },

@@ -20,6 +20,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             let shown = shell.dashboard.shown_rect(widget);
             json!({
                 "placement": widget.placement.0,
+                "resolved": shell.dashboard.shown().and_then(|content| content.effective_options.get(&widget.placement)).map(|options| json!({ "highlight": options.get(views::common::HIGHLIGHT.name), "top": options.get(views::common::TOP.name) })),
                 "title": widget.title,
                 "name": widget.name,
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],

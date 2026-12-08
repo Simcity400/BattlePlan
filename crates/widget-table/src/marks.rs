@@ -150,8 +150,16 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
             let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down });
             (up, down)
         });
-        out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
+        if let Some(rect) = p.selected.filter(|_| !p.ghost) {
+            let st = &cx.styles.table;
+            out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            let within = out.b.clip(fixed);
+            out.b.set_clip(within);
+            band(out, base.child("selected band"), rect, st.selected_band, cx);
+            out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.accent_mark)));
+        }
+        out.b.set_slot(slots[i]);
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;

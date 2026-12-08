@@ -44,6 +44,8 @@ pub struct Bind {
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
     pub followed_who: Option<Who>,
+    pub emphasis: bool,
+    pub cues: bool,
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
@@ -82,6 +84,8 @@ impl Bind {
             top: None,
             followed: None,
             followed_who: None,
+            emphasis: true,
+            cues: true,
             only: None,
             detail: None,
             facts: Vec::new(),
@@ -681,6 +685,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());
     }
+    builder.emphasis(bind.emphasis).cues(bind.cues);
     for key in &bind.facts {
         let c = column(key)?;
         let spec = &table.columns()[c];

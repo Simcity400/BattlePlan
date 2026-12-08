@@ -22,6 +22,7 @@ fn a_choice_from_the_recording_saves_its_rows_key_resolves_against_the_hours_row
         ],
         presets: Vec::new(),
         pages: Vec::new(),
+        widgets: Default::default(),
     };
 
     let placed = catalogue.placement(&goals, PlacementId(1), None).unwrap();

@@ -73,6 +73,7 @@ fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixe
         ],
         presets: Vec::new(),
         pages: Vec::new(),
+        widgets: Default::default(),
     };
 
     let card = catalogue.placement(&card_view, PlacementId(1), None).expect("card placement");
