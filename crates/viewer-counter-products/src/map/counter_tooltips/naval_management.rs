@@ -91,21 +91,21 @@ mod tests {
     #[test]
     fn naval_repair_lines_are_the_games_own_localised_text_with_no_english_of_ours() {
         let loc: Localisation = [
-            ("NAVY_REPAIR_POLICY_2", "Repair priority - Medium."),
-            ("NAVY_REPAIR_POLICY_SPLIT", "Automatic split off is now $ON_OFF|H$.\n"),
-            ("AUTOMATE_HOME_BASE", "Automate Home Base Selection: $VALUE$"),
-            ("ENABLED", "Enabled"),
-            ("DISABLED", "Disabled"),
+            ("NAVY_REPAIR_POLICY_2", "policy two"),
+            ("NAVY_REPAIR_POLICY_SPLIT", "split $ON_OFF|H$\n"),
+            ("AUTOMATE_HOME_BASE", "home $VALUE$"),
+            ("ENABLED", "yes"),
+            ("DISABLED", "no"),
         ]
         .into_iter()
         .map(|(key, text)| (key.to_owned(), text.to_owned()))
         .collect();
         let row = replay_data::rows::NavalRepairTaskForceRow { repair_mode: 2, repair_split: 1, auto_reinforcement: 1, repair_target: 9, ..Default::default() };
-        assert_eq!(policy_text(&row, &loc).unwrap(), "Repair priority - Medium.\n", "the priority is the game's own line, with no label of ours");
-        assert_eq!(split_text(&row, &loc).unwrap(), "Automatic split off is now \u{11}HEnabled\u{11}!.\n", "the state is the game's own ENABLED, in the highlight the key asks for");
-        assert_eq!(home_base_text(false, &loc).unwrap(), "Automate Home Base Selection: Disabled\n");
+        assert_eq!(policy_text(&row, &loc).unwrap(), "policy two\n", "the priority is the localised key alone, with no label of ours");
+        assert_eq!(split_text(&row, &loc).unwrap(), "split \u{11}Hyes\u{11}!\n", "the state is the localised ENABLED, in the highlight the key asks for");
+        assert_eq!(home_base_text(false, &loc).unwrap(), "home no\n");
         let unknown = replay_data::rows::NavalRepairTaskForceRow { repair_mode: 72, ..row };
-        assert!(policy_text(&unknown, &Localisation::default()).is_err(), "a policy the game has no label for is refused by name");
+        assert!(policy_text(&unknown, &Localisation::default()).is_err(), "a policy with no label is refused by name");
         assert!(split_text(&row, &Localisation::default()).is_ok_and(|text| text.contains("NAVY_REPAIR_POLICY_SPLIT")), "with no localisation the line reads as its raw key, as everywhere");
     }
 }

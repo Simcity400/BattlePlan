@@ -229,6 +229,7 @@ struct Held {
     textures: Deltas,
     painting: Option<Painting>,
     apart: Option<Painting>,
+    canvas: Option<egui::Color32>,
     loaded: Loaded,
 }
 
@@ -307,6 +308,7 @@ impl Map {
             textures: Deltas::default(),
             painting: None,
             apart: None,
+            canvas: None,
             loaded,
         }))
     }
@@ -463,7 +465,7 @@ impl Map {
             }
             answer.repaint = (root.repaint_delay < Duration::MAX).then_some(root.repaint_delay);
         }
-        let clear = held.viewer.clear_color(&held.ctx.style_of(egui::Theme::Dark).visuals);
+        let clear = held.canvas.map_or_else(|| held.viewer.clear_color(&held.ctx.style_of(egui::Theme::Dark).visuals), |canvas| canvas.to_normalized_gamma_f32());
         let mut shapes = output.shapes;
         shapes.insert(0, egui::epaint::ClippedShape {
             clip_rect: rect,
@@ -496,6 +498,10 @@ impl Map {
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         self.render_within(encoder, target, None);
+    }
+
+    pub fn canvas(&mut self, colour: egui::Color32) {
+        self.held().canvas = Some(colour);
     }
 
     pub fn has_apart(&self) -> bool {

@@ -6995,7 +6995,7 @@ impl Viewer {
             None => ui,
         };
         let diagnostics = self.diagnostics_shown();
-        if loading_art || diagnostics {
+        if (loading_art && !self.dashboard_map) || diagnostics {
             let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;
             map_overlay(
@@ -7005,7 +7005,7 @@ impl Viewer {
                 self.interface_points,
                 &overlay_style,
                 |ui, height| {
-                    if loading_art {
+                    if loading_art && !self.dashboard_map {
                         ui.spinner();
                     }
                     if diagnostics {
