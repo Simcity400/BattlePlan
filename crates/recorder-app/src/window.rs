@@ -242,32 +242,44 @@ impl PanelWindow {
     }
 
     pub fn show(&self, activate: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNOACTIVATE};
         if activate {
-            self.window.set_visible(true);
-            self.window.focus_window();
+            self.show_window(SW_SHOW);
+            self.focus();
         } else {
-            show_inactive(&self.window);
+            self.show_window(SW_SHOWNOACTIVATE);
         }
         self.window.request_redraw();
     }
 
     pub fn hide(&self) {
-        self.window.set_visible(false);
+        self.show_window(windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE);
+    }
+
+    pub fn focus(&self) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd) };
+        }
     }
 
     pub fn visible(&self) -> bool {
-        self.window.is_visible().unwrap_or(false)
-    }
-}
-
-fn show_inactive(window: &Window) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match window.window_handle().map(|handle| handle.as_raw()) {
         // SAFETY: the handle names this live window, owned by this thread.
-        Ok(RawWindowHandle::Win32(handle)) => unsafe {
-            ShowWindow(handle.hwnd.get() as _, SW_SHOWNOACTIVATE);
-        },
-        _ => window.set_visible(true),
+        self.hwnd().is_some_and(|hwnd| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) } != 0)
+    }
+
+    fn show_window(&self, how: windows_sys::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) {
+        if let Some(hwnd) = self.hwnd() {
+            // SAFETY: the handle names this live window, owned by this thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, how) };
+        }
+    }
+
+    fn hwnd(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match self.window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
+            _ => None,
+        }
     }
 }
