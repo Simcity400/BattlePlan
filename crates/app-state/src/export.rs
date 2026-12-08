@@ -25,10 +25,12 @@ pub const DEFAULT_WIDGETS: usize = 2;
 pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
 pub const BESIDE_SHARE: f32 = 1.0 / 3.0;
 pub const BELOW_SHARE: f32 = 0.42;
+pub const STAMP_SHARE: f32 = 0.12;
 pub const CORNER_SHARE: f32 = 0.3;
 pub const TALL_WIDGETS: &str = "A 9:16 frame holds three widgets";
 pub const SQUARE_WIDGETS: &str = "A 1:1 frame holds four widgets";
 pub const CHOOSE_A_UNIT: &str = "Choose a unit to follow";
+pub const CHOOSE_A_COUNTRY: &str = "Choose a country to follow";
 pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25];
 pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
 pub const DEFAULT_LOOP_SECONDS: f64 = 6.0;
@@ -283,7 +285,11 @@ impl CameraSpec {
     }
 
     pub fn refusal(&self) -> Option<&'static str> {
-        (self.mode == CameraMode::Follow && self.follow == FollowTarget::Unit && self.unit.is_none()).then_some(CHOOSE_A_UNIT)
+        match self.mode {
+            CameraMode::Follow if self.follow != FollowTarget::Unit && self.country.is_none() && self.country_slot.is_none() => Some(CHOOSE_A_COUNTRY),
+            CameraMode::Follow if self.follow == FollowTarget::Unit && self.unit.is_none() => Some(CHOOSE_A_UNIT),
+            _ => None,
+        }
     }
 }
 
@@ -330,13 +336,75 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSpec {
     pub template: Template,
     pub slots: Vec<Option<(PageId, PlacementId)>>,
     pub corner: Corner,
     #[serde(default)]
     pub widgets: Vec<PlacementId>,
+    #[serde(default)]
+    pub placed: Vec<Option<Placed>>,
+}
+
+pub const MIN_PLACED: f32 = 0.12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Placed {
+    pub fn of(rect: crate::layout::Rect, size: [u32; 2]) -> Self {
+        let [width, height] = [size[0].max(1) as f32, size[1].max(1) as f32];
+        Placed { x: rect.x / width, y: rect.y / height, w: rect.w / width, h: rect.h / height }
+    }
+
+    pub fn clamped(self) -> Self {
+        let (w, h) = (self.w.clamp(MIN_PLACED, 1.0), self.h.clamp(MIN_PLACED, 1.0));
+        Placed { x: self.x.clamp(0.0, 1.0 - w), y: self.y.clamp(0.0, 1.0 - h), w, h }
+    }
+
+    pub fn moved(self, by: [f32; 2]) -> Self {
+        Placed { x: self.x + by[0], y: self.y + by[1], ..self }.clamped()
+    }
+
+    pub fn resized(self, by: [f32; 2]) -> Self {
+        let (w, h) = ((self.w + by[0]).clamp(MIN_PLACED, 1.0 - self.x), (self.h + by[1]).clamp(MIN_PLACED, 1.0 - self.y));
+        Placed { w, h, ..self }.clamped()
+    }
+
+    pub fn rect(self, size: [u32; 2]) -> crate::layout::Rect {
+        let [width, height] = [size[0] as f32, size[1] as f32];
+        crate::layout::Rect { x: (self.x * width).round(), y: (self.y * height).round(), w: (self.w * width).round(), h: (self.h * height).round() }
+    }
+}
+
+impl LayoutSpec {
+    pub fn with_template(&self, template: Template) -> Self {
+        LayoutSpec { template, placed: Vec::new(), ..self.clone() }
+    }
+
+    pub fn place(&self, slot: usize, placed: Placed) -> Self {
+        let mut next = self.clone();
+        if next.placed.len() <= slot {
+            next.placed.resize(slot + 1, None);
+        }
+        next.placed[slot] = Some(placed.clamped());
+        next
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gesture {
+    pub from: Place,
+    pub drag: Option<([f32; 2], [f32; 2])>,
+    pub notches: i32,
+    pub at: [f32; 2],
+    pub frame: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -371,13 +439,22 @@ pub fn regions(layout: &LayoutSpec, shape: Shape, size: [u32; 2]) -> Regions {
         let y = if matches!(at, Corner::TopLeft | Corner::TopRight) { 0.0 } else { height - h };
         Rect { x, y, w, h }
     };
-    match layout.template {
+    let mut drawn = match layout.template {
         Template::MapOnly => Regions { map: whole, widgets: [None, None], stamp_left: false },
         Template::Beside => split(1),
         Template::TwoBeside => split(2),
         Template::Corner => Regions { map: whole, widgets: [Some(corner(layout.corner)), None], stamp_left: layout.corner == Corner::BottomRight },
         Template::TwoCorners => Regions { map: whole, widgets: [Some(corner(Corner::TopLeft)), Some(corner(Corner::TopRight))], stamp_left: false },
+    };
+    for (at, widget) in drawn.widgets.iter_mut().enumerate() {
+        if let (Some(rect), Some(Some(placed))) = (widget.as_mut(), layout.placed.get(at)) {
+            *rect = placed.rect(size);
+        }
     }
+    let stamp = Rect { x: width * (1.0 - STAMP_SHARE), y: height * (1.0 - STAMP_SHARE), w: width * STAMP_SHARE, h: height * STAMP_SHARE };
+    let overlaps = |rect: &Rect| rect.x < stamp.x + stamp.w && stamp.x < rect.x + rect.w && rect.y < stamp.y + stamp.h && stamp.y < rect.y + rect.h;
+    drawn.stamp_left = drawn.widgets.iter().flatten().any(overlaps);
+    drawn
 }
 
 pub fn toggle_widget(chosen: &[PlacementId], order: &[PlacementId], widget: PlacementId, shape: Shape) -> Result<Vec<PlacementId>, &'static str> {
@@ -407,6 +484,10 @@ pub struct Framed {
     pub camera: Box<CameraSpec>,
     #[serde(default)]
     pub layout: Box<LayoutSpec>,
+    #[serde(skip)]
+    pub preview: Option<i32>,
+    #[serde(skip)]
+    pub pending: Option<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -712,6 +793,22 @@ impl Job {
         self.framed.viewport.unwrap_or([self.config.width, self.config.height])
     }
 
+    pub fn preview_hour(&self) -> i32 {
+        self.framed.preview.unwrap_or_else(|| self.config.first_hour())
+    }
+
+    pub fn default_crop(&self) -> Crop {
+        Crop::fit(self.source(), [self.config.width, self.config.height])
+    }
+
+    pub fn framing_changed(&self) -> bool {
+        match self.framed.camera.mode {
+            CameraMode::Fixed => self.config.crop.normalized() != self.default_crop() && !self.config.crop.is_full(),
+            CameraMode::Scripted => self.framed.pending.is_some() || self.framed.place.is_some_and(|opened| self.framed.camera.framings.iter().any(|framing| framing.hour == self.preview_hour() && framing.place != opened)),
+            CameraMode::Follow => (self.framed.camera.zoom - 1.0).abs() > 1e-4,
+        }
+    }
+
     pub fn whole(&self) -> Job {
         let [width, height] = within(self.source(), PREVIEW_BOUND);
         Job { config: ExportConfig { crop: Crop::FULL, width, height, ..self.config }, ..self.clone() }
@@ -784,6 +881,10 @@ pub enum ExportEvent {
     Camera(CameraSpec),
     Layout(LayoutSpec),
     Widgets(Vec<PlacementId>),
+    Seek(i32),
+    Frame(Place),
+    ResetFraming,
+    Reframe(Gesture),
     Advanced(bool),
     Destination(PathBuf),
     Viewport([u32; 2]),
@@ -816,6 +917,7 @@ pub enum ExportEffect {
     SavePartial { token: Token, job: Job },
     Forget { token: Token },
     Reveal { path: PathBuf },
+    Reframe { gesture: Box<Gesture>, job: Box<Job> },
 }
 
 impl Kind for ExportEvent {
@@ -828,6 +930,10 @@ impl Kind for ExportEvent {
             ExportEvent::Camera(_) => "camera",
             ExportEvent::Layout(_) => "layout",
             ExportEvent::Widgets(_) => "widgets",
+            ExportEvent::Seek(_) => "seek",
+            ExportEvent::Frame(_) => "frame",
+            ExportEvent::ResetFraming => "reset-framing",
+            ExportEvent::Reframe(_) => "reframe",
             ExportEvent::Advanced(_) => "advanced",
             ExportEvent::Destination(_) => "destination",
             ExportEvent::Viewport(_) => "viewport",
@@ -876,6 +982,7 @@ impl Kind for ExportEffect {
             ExportEffect::SavePartial { .. } => "save-partial",
             ExportEffect::Forget { .. } => "forget",
             ExportEffect::Reveal { .. } => "reveal",
+            ExportEffect::Reframe { .. } => "reframe",
         }
     }
 }
@@ -904,6 +1011,7 @@ impl Export {
     }
 
     fn start(&mut self, job: Job) -> Outcome<ExportEffect> {
+        let job = Job { framed: Framed { preview: None, pending: None, ..job.framed }, ..job };
         let token = self.mint.next();
         self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.first_hour(), ..Progress::default() } };
         Outcome::one(ExportEffect::Start { token, job })
@@ -943,6 +1051,10 @@ impl Machine for Export {
         "configuring", "camera" => "configuring";
         "configuring", "layout" => "configuring";
         "configuring", "widgets" => "configuring";
+        "configuring", "seek" => "configuring";
+        "configuring", "frame" => "configuring";
+        "configuring", "reset-framing" => "configuring";
+        "configuring", "reframe" => "configuring" ["reframe"];
         "configuring", "advanced" => "configuring";
         "idle", "advanced" => "idle";
         "configuring", "destination" => "configuring";
@@ -1057,6 +1169,56 @@ impl Machine for Export {
                 job.framed.layout.widgets = widgets;
                 *preview = Preview::Stale;
                 Outcome::none()
+            }
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Seek(hour)) => {
+                let (first, last) = match job.config.output {
+                    Output::Picture => (job.extent.first, job.extent.last),
+                    Output::Video | Output::Loop(_) => (job.config.from, job.config.to),
+                };
+                let hour = hour.clamp(first, last);
+                if job.framed.preview == Some(hour) && job.framed.pending.is_none() {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                (job.framed.preview, job.framed.pending) = (Some(hour), None);
+                *preview = Preview::Stale;
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Frame(place)) => {
+                if job.framed.camera.mode != CameraMode::Scripted {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                let hour = job.preview_hour();
+                if !job.framed.camera.reframe(hour, place) {
+                    job.framed.pending = Some(place);
+                }
+                *preview = Preview::Stale;
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::ResetFraming) => {
+                let before = job.clone();
+                match job.framed.camera.mode {
+                    CameraMode::Fixed => job.config.crop = job.default_crop(),
+                    CameraMode::Scripted => {
+                        let hour = job.preview_hour();
+                        if job.framed.pending.take().is_none()
+                            && let Some(opened) = job.framed.place
+                        {
+                            job.framed.camera.reframe(hour, opened);
+                        }
+                    }
+                    CameraMode::Follow => job.framed.camera.zoom = 1.0,
+                }
+                if *job == before {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                *preview = Preview::Stale;
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, .. }, ExportEvent::Reframe(gesture)) => {
+                if !matches!(job.target, Target::Map) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                Outcome::one(ExportEffect::Reframe { gesture: Box::new(gesture), job: Box::new(job.clone()) })
             }
             (Exporting::Idle | Exporting::Configuring { .. }, ExportEvent::Advanced(open)) => {
                 if self.advanced == open {

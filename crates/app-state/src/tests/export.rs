@@ -6,7 +6,7 @@ use crate::check::{token, Explore};
 use crate::export::{
     advanced_summary, auto_scale, default_speed, interface_held, layout_width, map_interface_scale, parse_size_limit, regions, toggle_widget, widget_scale, CameraMode, CameraSpec, Corner, Crop, Export, ExportConfig, ExportEffect, ExportEvent,
     Exporting, FollowTarget, Fps, Framing, InterfaceScale, KeyFraming, LayoutSpec, Output, Preview, Progress, Quality, Shape, Target, Template, UnitRef, BAD_CROP, BUSY, CHOOSE_A_UNIT, MAP_INTERFACE_HELD, SIZE_LIMIT_INVALID,
-    TALL_WIDGETS, TOO_LARGE,
+    TALL_WIDGETS, TOO_LARGE, Placed, MIN_PLACED, Gesture,
 };
 use crate::map::Place;
 use crate::layout::{PageId, PlacementId};
@@ -354,6 +354,14 @@ fn a_beside_layout_gives_the_widget_a_third_and_at_9_16_lays_out_below() {
     let corner = regions(&LayoutSpec { template: Template::Corner, corner: Corner::BottomRight, ..LayoutSpec::default() }, Shape::Wide, [1920, 1080]);
     assert!(corner.stamp_left, "a corner widget at the bottom right moves the date stamp to the bottom left");
     assert_eq!(corner.map.w, 1920.0, "a corner widget sits over the whole map");
+    let dragged = LayoutSpec { template: Template::Corner, corner: Corner::BottomRight, ..LayoutSpec::default() }.place(0, Placed { x: 0.1, y: 0.05, w: 0.3, h: 0.4 });
+    let moved = regions(&dragged, Shape::Wide, [1920, 1080]);
+    assert_eq!(moved.widgets[0].map(|rect| (rect.x, rect.y, rect.w, rect.h)), Some((192.0, 54.0, 576.0, 432.0)), "a dragged widget sits where it was put");
+    assert!(!moved.stamp_left, "the date stamp returns to the bottom right once no widget covers it");
+    let pushed = Placed { x: 0.9, y: 0.9, w: 0.05, h: 0.5 }.clamped();
+    assert_eq!((pushed.w, pushed.h, pushed.x, pushed.y), (MIN_PLACED, 0.5, 1.0 - MIN_PLACED, 0.5), "a widget keeps a least size and stays inside the frame");
+    assert_eq!(Placed { x: 0.5, y: 0.5, w: 0.3, h: 0.3 }.resized([0.4, 0.1]).w, 0.5, "resizing stops at the frame's edge");
+    assert!(dragged.with_template(Template::Beside).placed.is_empty(), "choosing a template starts its widgets from the template's places");
 }
 
 #[test]
@@ -367,6 +375,7 @@ fn frame_this_date_is_held_where_a_framing_already_is_and_follow_unit_waits_for_
     assert!(camera.reframe(30, place(200.0)) && camera.framings[1].place.height == 200.0, "moving the map at a framing's date reframes it");
     let mut follow = CameraSpec { mode: CameraMode::Follow, follow: FollowTarget::Unit, unit: Some(UnitRef::Army(2)), country: Some("SPR".into()), country_slot: Some(365), ..CameraSpec::default() };
     assert_eq!(follow.refusal(), None);
+    assert_eq!(CameraSpec { mode: CameraMode::Follow, ..CameraSpec::default() }.refusal(), Some(crate::export::CHOOSE_A_COUNTRY), "Follow is held until a country is chosen");
     follow.choose_country(Some("SPB".into()), Some(366));
     assert_eq!((follow.unit, follow.refusal()), (None, Some(CHOOSE_A_UNIT)), "changing country empties the unit");
     let mut export = Export::default();
@@ -388,4 +397,58 @@ fn switching_to_loop_opens_a_six_second_square_gif_whose_camera_closes_the_loop(
     assert_eq!((webp.output.extension(), webp.check(Extent { first: 0, last: 600 })), ("webp", Ok(())), "a WebP loop is a .webp file");
     let odd = ExportConfig { loop_fps: 30, ..looped };
     assert!(odd.check(Extent { first: 0, last: 600 }).is_err(), "a loop runs at 10, 15, 20 or 25 frames a second");
+}
+
+#[test]
+fn the_preview_seeks_inside_the_range_and_moving_the_map_frames_a_date_or_holds_a_pending_framing() {
+    let place = |height| Place { x: 2775.0, z: 1240.0, height };
+    let mut export = Export::default();
+    let framed = crate::export::Framed { place: Some(place(500.0)), viewport: Some([1600, 900]), ..crate::export::Framed::default() };
+    export.step(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent: EXTENT, target: Target::Map, framed });
+    let job = |export: &Export| match export.state() {
+        Exporting::Configuring { job, .. } => job.clone(),
+        _ => panic!("configuring"),
+    };
+    export.step(ExportEvent::Seek(9_999));
+    assert_eq!(job(&export).preview_hour(), EXTENT.last, "a seek past To stops at To");
+    assert_eq!(export.step(ExportEvent::Frame(place(300.0))), Outcome::Ignored(crate::machine::Ignored::NotNow), "a Fixed camera is framed by its crop, not a framing");
+    let scripted = CameraSpec { mode: CameraMode::Scripted, framings: vec![KeyFraming { hour: 100, place: place(400.0) }], ..CameraSpec::default() };
+    export.step(ExportEvent::Camera(scripted));
+    export.step(ExportEvent::Seek(100));
+    export.step(ExportEvent::Frame(place(250.0)));
+    assert_eq!((job(&export).framed.camera.framings[0].place.height, job(&export).framed.pending), (250.0, None), "moving the map at a framing's date reframes it");
+    export.step(ExportEvent::Seek(200));
+    export.step(ExportEvent::Frame(place(150.0)));
+    assert_eq!(job(&export).framed.pending, Some(place(150.0)), "elsewhere the preview holds a pending framing");
+    assert!(job(&export).framing_changed());
+    export.step(ExportEvent::Seek(210));
+    assert_eq!(job(&export).framed.pending, None, "seeking drops a pending framing");
+    export.step(ExportEvent::Seek(100));
+    export.step(ExportEvent::ResetFraming);
+    assert_eq!(job(&export).framed.camera.framings[0].place, place(500.0), "Reset Framing returns the framing at the preview's date to the opened view");
+    let gesture = Gesture { from: place(500.0), drag: Some(([10.0, 10.0], [40.0, 20.0])), notches: 0, at: [40.0, 20.0], frame: [1920, 1080] };
+    assert!(matches!(export.step(ExportEvent::Reframe(gesture)).effects().as_slice(), [ExportEffect::Reframe { .. }]), "a gesture asks the map to solve the camera");
+    export.step(ExportEvent::Camera(CameraSpec { mode: CameraMode::Follow, zoom: 1.8, ..CameraSpec::default() }));
+    export.step(ExportEvent::ResetFraming);
+    assert_eq!(job(&export).framed.camera.zoom, 1.0, "Reset Framing returns Follow to its own framing");
+    export.step(ExportEvent::Destination(PathBuf::from("framed.mp4")));
+    export.step(ExportEvent::Camera(CameraSpec { mode: CameraMode::Scripted, ..CameraSpec::default() }));
+    export.step(ExportEvent::Seek(300));
+    export.step(ExportEvent::Frame(place(120.0)));
+    let started = export.step(ExportEvent::Start);
+    assert!(started.effects().iter().any(|effect| matches!(effect, ExportEffect::Start { job, .. } if job.framed.pending.is_none() && job.framed.preview.is_none())), "the export never carries the preview's own date or pending framing");
+}
+
+#[test]
+fn a_fixed_camera_resets_to_the_largest_frame_at_the_preset_s_aspect_in_the_view() {
+    let mut export = Export::default();
+    let framed = crate::export::Framed { place: Some(Place { x: 1.0, z: 1.0, height: 400.0 }), viewport: Some([1600, 1000]), ..crate::export::Framed::default() };
+    export.step(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent: EXTENT, target: Target::Map, framed });
+    let Exporting::Configuring { job, .. } = export.state() else { panic!("configuring") };
+    let zoomed = ExportConfig { crop: Crop { x: 0.3, y: 0.3, width: 0.2, height: 0.2 * 1600.0 / 1000.0 * 9.0 / 16.0 }, ..job.config };
+    export.step(ExportEvent::Edit(zoomed));
+    export.step(ExportEvent::ResetFraming);
+    let Exporting::Configuring { job, .. } = export.state() else { panic!("configuring") };
+    assert_eq!(job.config.crop, Crop::fit([1600, 1000], [1920, 1080]));
+    assert!(!job.framing_changed(), "Reset Framing hides once the default framing is reached");
 }

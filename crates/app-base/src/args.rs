@@ -137,7 +137,8 @@ OPTIONS: --data DIR (the profile whose saved pages and settings are used), --siz
          the estimate and the final size are printed),
          and for the map --framing HOUR:X,Z,HEIGHT (repeated for a Scripted Move), --follow front|territory|unit:ID|unit:army:ID
          with --country TAG, and --follow-zoom FACTOR,
-         --layout map-only|beside|two-beside|corner|two-corners with --slot PAGE/N for each widget and --corner for Corner,
+         --layout map-only|beside|two-beside|corner|two-corners with --slot PAGE/N[:X,Y,W,H] for each widget (placed by
+         fractions of the frame when given) and --corner for Corner,
          and for a page at 9:16 or 1:1 --slot PAGE/N for each widget it shows";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,7 +176,7 @@ pub struct Export {
     pub country: Option<String>,
     pub follow_zoom: f32,
     pub layout: app_state::export::Template,
-    pub slots: Vec<(app_state::layout::PageId, app_state::layout::PlacementId)>,
+    pub slots: Vec<(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>)>,
     pub corner: app_state::export::Corner,
 }
 
@@ -202,10 +203,12 @@ fn corner(text: &str) -> Result<app_state::export::Corner, String> {
     }
 }
 
-fn slot(text: &str) -> Result<(app_state::layout::PageId, app_state::layout::PlacementId), String> {
-    let (page, placement) = text.rsplit_once('/').filter(|(page, _)| !page.is_empty()).ok_or("--slot takes PAGE/N, a widget by its page and number")?;
+fn slot(text: &str) -> Result<(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>), String> {
+    let (widget, rect) = text.split_once(':').map_or((text, None), |(widget, rect)| (widget, Some(rect)));
+    let (page, placement) = widget.rsplit_once('/').filter(|(page, _)| !page.is_empty()).ok_or("--slot takes PAGE/N, a widget by its page and number, then :X,Y,W,H to place it")?;
     let placement = placement.parse().map_err(|_| format!("{placement} is not a widget number"))?;
-    Ok((app_state::layout::PageId(page.to_owned()), app_state::layout::PlacementId(placement)))
+    let placed = rect.map(|rect| numbers::<4>("--slot", rect, "PAGE/N:X,Y,W,H as fractions of the frame").map(|[x, y, w, h]| app_state::export::Placed { x, y, w, h }.clamped())).transpose()?;
+    Ok((app_state::layout::PageId(page.to_owned()), app_state::layout::PlacementId(placement), placed))
 }
 
 fn preset(text: &str) -> Result<app_state::export::Shape, String> {
@@ -531,9 +534,11 @@ mod tests {
         let scripted = run(&["--framing", "40:2775,1240,380", "--framing", "10:3000,1500,900", "--interface-scale", "150", "--size-limit", "7.5"]).unwrap();
         assert_eq!(scripted.framings.iter().map(|framing| framing.hour).collect::<Vec<_>>(), [40, 10]);
         assert_eq!((scripted.interface, scripted.size_limit), (InterfaceScale::Percent(150), Some(7.5)));
-        let laid = run(&["--layout", "below", "--slot", "army/1", "--slot", "army/3", "--corner", "bottom-left"]).unwrap();
+        let laid = run(&["--layout", "below", "--slot", "army/1", "--slot", "army/3:0.5,0.1,0.4,0.3", "--corner", "bottom-left"]).unwrap();
         assert_eq!((laid.layout, laid.corner), (app_state::export::Template::Beside, app_state::export::Corner::BottomLeft), "Below is Beside at 9:16");
-        assert_eq!(laid.slots, [(app_state::layout::PageId("army".into()), app_state::layout::PlacementId(1)), (app_state::layout::PageId("army".into()), app_state::layout::PlacementId(3))]);
+        let army = |id| (app_state::layout::PageId("army".into()), app_state::layout::PlacementId(id));
+        assert_eq!(laid.slots.iter().map(|(page, id, _)| (page.clone(), *id)).collect::<Vec<_>>(), [army(1), army(3)]);
+        assert_eq!(laid.slots[1].2, Some(app_state::export::Placed { x: 0.5, y: 0.1, w: 0.4, h: 0.3 }), "a slot can be placed anywhere in the frame");
         let followed = run(&["--follow", "unit:army:2", "--country", "spr", "--follow-zoom", "1.5"]).unwrap();
         assert_eq!((followed.follow, followed.country.as_deref(), followed.follow_zoom), (Some((FollowTarget::Unit, Some(UnitRef::Army(2)))), Some("SPR"), 1.5));
         for (extra, said) in [

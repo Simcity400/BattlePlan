@@ -55,7 +55,7 @@ fn loop_total(sources: u64, seam: video_export::loops::Seam) -> u64 {
     }
 }
 
-fn probe(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped> {
+pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped> {
     let config = run.recipe.inputs.job.config;
     let size = export_plan::probe_size(&config);
     let fps = export_plan::probe_fps(&config);
@@ -150,7 +150,7 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
     if config.size_limit.is_none() || config.output == Output::Picture {
         return Ok(None);
     }
-    let need = probe(run, watch)?;
+    let need = need(run, watch)?;
     let summary = plan(run.recipe, run.reader).map_err(Stopped::failed)?.summary().schedule.clone();
     let frames = match &run.recipe.media {
         Media::Loop { seam, .. } => loop_total(summary.total_frames, *seam),
