@@ -936,7 +936,8 @@ mod open_refresh_tests {
         let stale_name = write_stale_recording(&path);
         let original_bytes = std::fs::read(&path).expect("read original bytes");
 
-        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+        let original_perms = std::fs::metadata(&path).expect("metadata").permissions();
+        let mut perms = original_perms.clone();
         perms.set_readonly(true);
         std::fs::set_permissions(&path, perms).expect("set readonly");
 
@@ -950,9 +951,7 @@ mod open_refresh_tests {
         let opened = Recorded::open_path_reporting(&path, &control);
         drop(control);
 
-        let mut writable = std::fs::metadata(&path).expect("metadata").permissions();
-        writable.set_readonly(false);
-        let _ = std::fs::set_permissions(&path, writable);
+        let _ = std::fs::set_permissions(&path, original_perms);
 
         let (recorded, replaced) = opened.expect("readonly recording opens via temp fallback");
         assert!(!replaced, "readonly recording must use temp fallback rather than replacing in place");
