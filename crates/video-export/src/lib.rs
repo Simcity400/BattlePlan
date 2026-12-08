@@ -2,6 +2,7 @@ pub mod camera;
 pub mod color;
 pub mod ffmpeg;
 pub mod follow;
+pub mod gif_loop;
 pub mod loops;
 #[cfg(windows)]
 pub mod mf;
