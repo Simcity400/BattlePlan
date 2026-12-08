@@ -310,6 +310,7 @@ pub enum WindowAsk {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     App(Box<AppEvent>),
+    AgentStop,
     RetryMap,
     RetryCountries,
     PickFolder(Folder),

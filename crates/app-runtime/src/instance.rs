@@ -100,16 +100,22 @@ impl Shared {
     }
 }
 
+pub struct Control {
+    pub request: serde_json::Value,
+    pub back: Sender<serde_json::Value>,
+}
+
 pub struct Arrivals {
     queue: Receiver<Arrival>,
     shared: Arc<Shared>,
     _lock: Option<std::fs::File>,
+    controls: Option<Receiver<Control>>,
 }
 
 impl Arrivals {
     fn new(lock: Option<std::fs::File>) -> (Self, Arc<Mutex<Sender<Arrival>>>) {
         let (sender, queue) = mpsc::channel();
-        (Self { queue, shared: Arc::default(), _lock: lock }, Arc::new(Mutex::new(sender)))
+        (Self { queue, shared: Arc::default(), _lock: lock, controls: None }, Arc::new(Mutex::new(sender)))
     }
 
     pub fn wake_with(&self, wake: impl Fn() + Send + Sync + 'static) {
@@ -127,6 +133,50 @@ impl Arrivals {
     pub fn take(&self) -> Vec<Arrival> {
         self.queue.try_iter().collect()
     }
+
+    pub fn take_controls(&self) -> Vec<Control> {
+        self.controls.as_ref().map(|controls| controls.try_iter().collect()).unwrap_or_default()
+    }
+
+    pub fn serve_controls(&mut self, name: &str) -> Result<(), String> {
+        let mut listener = app_agent::channel::Listener::bind(name).map_err(|error| format!("BattlePlan can't take agent requests at {name}: {error}"))?;
+        let (sender, controls) = mpsc::channel::<Control>();
+        self.controls = Some(controls);
+        let shared = Arc::clone(&self.shared);
+        std::thread::Builder::new()
+            .name("battleplan control".into())
+            .spawn(move || {
+                while let Ok(stream) = listener.accept() {
+                    let (sender, shared) = (sender.clone(), Arc::clone(&shared));
+                    let _ = std::thread::Builder::new().name("battleplan control reply".into()).spawn(move || answer_control(stream, &sender, &shared));
+                }
+            })
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn answer_control(mut stream: app_agent::channel::Stream, sender: &Sender<Control>, shared: &Shared) {
+    while let Ok(Some(request)) = app_agent::channel::read_frame(&mut stream) {
+        if request["control"] == "ping" {
+            let _ = app_agent::channel::write_frame(&mut stream, &serde_json::json!({ "pong": true }));
+            continue;
+        }
+        let (back, answer) = mpsc::channel();
+        let closing = shared.closed.load(Ordering::Acquire) || sender.send(Control { request, back }).is_err();
+        if !closing && let Some(wake) = shared.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            wake();
+        }
+        let reply = if closing { None } else { answer.recv().ok() };
+        let reply = reply.unwrap_or_else(|| app_agent::Reply::failed(app_agent::Failure::unavailable("window.notOpen", CLOSING)).envelope("window"));
+        if app_agent::channel::write_frame(&mut stream, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+pub fn control_name(config: &Path) -> Result<String, String> {
+    Ok(Endpoint::for_profile(config)?.control())
 }
 
 fn reply(answer: &[u8]) -> Result<(), String> {
@@ -178,12 +228,10 @@ mod pipe {
     use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-    use windows_sys::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
-    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
     use super::{Arrival, Arrivals, Claimed, LONGEST_MESSAGE};
@@ -208,48 +256,7 @@ mod pipe {
         text.encode_utf16().chain([0]).collect()
     }
 
-    fn user_sid() -> Result<String, String> {
-        let failed = |what: &str| format!("Couldn’t read which user runs BattlePlan ({what}): {}", std::io::Error::last_os_error());
-        let mut token: HANDLE = std::ptr::null_mut();
-        // SAFETY: the pseudo handle of this process is always valid, and the token handle is written into `token`.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
-            return Err(failed("token"));
-        }
-        // SAFETY: the token was just opened by this process and is owned here.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        let mut length = 0_u32;
-        // SAFETY: a null buffer of zero bytes asks only for the length needed.
-        unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, std::ptr::null_mut(), 0, &raw mut length) };
-        let mut buffer = vec![0_u64; (length as usize).div_ceil(8)];
-        // SAFETY: the buffer holds at least `length` bytes and is aligned for TOKEN_USER.
-        if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, buffer.as_mut_ptr().cast(), length, &raw mut length) } == 0 {
-            return Err(failed("user"));
-        }
-        // SAFETY: GetTokenInformation filled the buffer with a TOKEN_USER whose SID points into the same buffer.
-        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: the SID is valid while the buffer lives, and the string is allocated by the call and freed below.
-        if unsafe { ConvertSidToStringSidW(sid, &raw mut text) } == 0 {
-            return Err(failed("SID"));
-        }
-        // SAFETY: the string is NUL-terminated and stays allocated until LocalFree.
-        let sid = unsafe {
-            let length = (0..).take_while(|&at| *text.add(at) != 0).count();
-            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-            LocalFree(text.cast());
-            sid
-        };
-        Ok(sid)
-    }
-
-    fn session() -> Result<u32, String> {
-        let mut session = 0_u32;
-        // SAFETY: both calls only write into `session`.
-        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &raw mut session) } == 0 {
-            return Err(format!("Couldn’t read which Windows session runs BattlePlan: {}", std::io::Error::last_os_error()));
-        }
-        Ok(session)
-    }
+    use app_agent::channel::{user_sid, windows_session as session};
 
     impl Endpoint {
         pub fn named(app: &str, profile: &[u8], user: &str, session: u32) -> Self {
@@ -262,6 +269,10 @@ mod pipe {
 
         pub fn name(&self) -> &str {
             &self.name
+        }
+
+        pub fn control(&self) -> String {
+            format!("{}.control", self.name.trim_end_matches(".open"))
         }
 
         fn create(&self, first: bool) -> std::io::Result<OwnedHandle> {
@@ -329,9 +340,12 @@ mod pipe {
 
     impl Owner {
         pub fn serve(self) -> Arrivals {
-            let (arrivals, queue) = Arrivals::new(self.lock);
+            let (mut arrivals, queue) = Arrivals::new(self.lock);
             let shared = Arc::clone(&arrivals.shared);
             let endpoint = self.endpoint;
+            if let Err(why) = arrivals.serve_controls(&endpoint.control()) {
+                eprintln!("{why}");
+            }
             let mut next = self.first;
             let serving = std::thread::Builder::new().name("battleplan handoff".into()).spawn(move || loop {
                 if connect(&next) {
@@ -422,6 +436,7 @@ mod socket {
     pub struct Owner {
         listener: UnixListener,
         lock: Option<std::fs::File>,
+        control: Option<String>,
     }
 
     pub struct Running {
@@ -468,6 +483,10 @@ mod socket {
             &self.path
         }
 
+        pub fn control(&self) -> String {
+            self.path.with_extension("control").display().to_string()
+        }
+
         pub fn claim(self, config: &Path) -> Result<Claimed, String> {
             match crate::io::lock_profile(config)? {
                 Some(lock) => self.own(Some(lock)).map(Claimed::Owner),
@@ -487,7 +506,7 @@ mod socket {
             }
             let listener = UnixListener::bind(&self.path).map_err(|error| format!("Couldn’t open the way a second BattlePlan hands this one its recordings at {}: {error}", self.path.display()))?;
             std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600)).map_err(|error| format!("Couldn’t make {} private: {error}", self.path.display()))?;
-            Ok(Owner { listener, lock })
+            Ok(Owner { listener, lock, control: Some(self.control()) })
         }
 
         fn running(&self) -> Option<Running> {
@@ -512,8 +531,13 @@ mod socket {
 
     impl Owner {
         pub fn serve(self) -> Arrivals {
-            let (arrivals, queue) = Arrivals::new(self.lock);
+            let (mut arrivals, queue) = Arrivals::new(self.lock);
             let shared = Arc::clone(&arrivals.shared);
+            if let Some(control) = self.control.as_deref()
+                && let Err(why) = arrivals.serve_controls(control)
+            {
+                eprintln!("{why}");
+            }
             let listener = self.listener;
             let serving = std::thread::Builder::new().name("battleplan handoff".into()).spawn(move || {
                 for stream in listener.incoming().flatten() {
