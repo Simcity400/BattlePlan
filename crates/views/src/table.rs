@@ -267,6 +267,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         if let Some(follow) = options.country(FOLLOW.name) {
             b.follow(follow);
         }
+        b.emphasis(options.emphasis());
         let found = contenders(options, t);
         (found.rows, found.missing)
     } else {

@@ -1182,7 +1182,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         next_rank,
         level: l.level,
         open: info.branch.then(|| order::is_open(&model.rows, row, &g.state.open)),
-        followed: model.spec().followed.as_ref() == Some(key),
+        followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         pinned: list.pinned.as_ref().and_then(TableTarget::row) == Some(key),
         focused,

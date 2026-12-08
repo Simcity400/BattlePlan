@@ -253,7 +253,7 @@ pub fn presented<'f, 'g>(
                 zoom: placement.zoom,
                 editing,
                 time_static,
-                table: Some(crate::table_choices::saved(&placement.table)),
+                table: Some(crate::table_choices::resolved(&placement.table, &catalogue.widgets)),
                 exported: None,
                 expand: None,
                 root: placement.root.clone(),
@@ -1073,7 +1073,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
     let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let mut job = job_of(args, &recording)?;
-    let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
+    let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
     job.framed.map.fog = settings.map.fog;
     let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
     let map = crate::map_settings::resolve(&game, &settings.map.choices);

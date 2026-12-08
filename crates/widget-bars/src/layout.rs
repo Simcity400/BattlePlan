@@ -1825,7 +1825,7 @@ fn place(
         }
         None => {
             let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key));
-            let followed = spec.followed.as_ref() == Some(&key);
+            let followed = spec.emphasis && spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == Some(&key));
             if followed {
                 r.marks.push(Mark::Band { rect: band, role: st.selected_band });

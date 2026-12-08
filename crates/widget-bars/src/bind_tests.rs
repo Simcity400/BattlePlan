@@ -178,9 +178,21 @@ fn an_always_shown_country_beyond_the_top_is_laid_out() {
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
     let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
-    let layout = <crate::Bars as widget_core::Family>::layout(&model, None, &crate::BarsState::default(), scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0), &cx);
+    let laid = |model: &crate::model::BarsModel| <crate::Bars as widget_core::Family>::layout(model, None, &crate::BarsState::default(), scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0), &cx);
+    let layout = laid(&model);
     let shown: Vec<&str> = layout.visible.iter().map(|p| p.key.as_str()).collect();
     assert_eq!(shown, ["GER", "FRA", "SOV"], "the followed row the binding kept must be drawn");
+    let banded = |layout: &crate::layout::BarsLayout| layout.visible.iter().filter(|p| p.marks.iter().any(|m| matches!(m, crate::layout::Mark::Band { role, .. } if *role == styles.bars.selected_band))).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(banded(&layout), ["SOV"], "the highlight bands the followed row");
+    let plain = project(&Bind { emphasis: false, ..bind.clone() }, &army(), 0).unwrap();
+    assert!(!plain.spec().emphasis && model.spec().emphasis);
+    let quiet = laid(&plain);
+    assert!(banded(&quiet).is_empty(), "with the highlight off no row is banded");
+    assert_eq!(quiet.visible.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), shown, "the followed row keeps its pin");
+    assert_eq!(value_at(&plain, "SOV", col::RANK), value_at(&model, "SOV", col::RANK), "and its true rank");
+    assert_eq!(value_at(&plain, "SOV", col::VALUE), value_at(&model, "SOV", col::VALUE), "and its value");
+    let uncued = project(&Bind { cues: false, ranks: true, ..bind }, &army(), 0).unwrap();
+    assert!(!uncued.spec().cues, "Rank Changes off reaches the race's model");
 }
 
 #[test]

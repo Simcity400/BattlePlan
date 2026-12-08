@@ -259,6 +259,14 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
         }
         assert!(d.layout.lines.iter().all(|l| !l.area), "lines are plain: even the followed country gets no fill under its line");
     }
+    let width_of = |m: &TimeChartModel, key: &str| draw(&kit, m, None, &ChartState::default(), 800.0, 320.0).layout.lines.iter().find(|l| l.key.as_str() == key).map(|l| l.width);
+    let mut quiet = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
+    quiet.line("ITA", who("Greater Italy", 0)).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
+    quiet.line("ENG", who("Protektorat Bohmen-Mahren", 1)).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    quiet.follow("ITA").emphasis(false);
+    let quiet = quiet.build().unwrap().into_model();
+    assert!(width_of(&m, "ITA") > width_of(&m, "ENG"), "the followed line is drawn with the focus stroke");
+    assert_eq!(width_of(&quiet, "ITA"), width_of(&quiet, "ENG"), "with the highlight off the followed line is drawn at the plain width");
     let cuts = (17..40).map(|step| draw(&kit, &m, None, &ChartState::default(), step as f32 * 20.0, 320.0)).filter(|d| d.layout.labels.iter().any(|e| e.name.as_ref().is_some_and(|n| glyphs(n) != e.full_name))).count();
     assert!(cuts > 0, "between the widths where a name fits whole and where none fits, it is cut after a whole word");
 
