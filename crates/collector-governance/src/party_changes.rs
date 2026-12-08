@@ -95,6 +95,10 @@ pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
 }
 
+pub fn demand(receivers: usize) {
+    RECEIVERS.fetch_max(receivers, Ordering::Relaxed);
+}
+
 pub fn presize() {
     let receivers = RECEIVERS.load(Ordering::Relaxed);
     if receivers != 0 {

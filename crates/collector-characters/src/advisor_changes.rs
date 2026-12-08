@@ -94,6 +94,7 @@ struct Mutation {
     revision: Option<&'static AtomicU64>,
     ticks: u64,
     _character: Option<collector_certificates::watch_registry::Notification<'static>>,
+    _identity: Option<collector_certificates::watch_registry::Notification<'static>>,
     _census: Option<collector_certificates::watch_registry::Notification<'static>>,
 }
 
@@ -117,6 +118,12 @@ impl Mutation {
         let address = address();
         let character = cfg!(feature = "character_changes")
             .then(|| collector_observers::character_changes::advisor_map(address));
+        let identity = (cfg!(feature = "character_changes")
+            && matches!(
+                MUTATIONS[site].name,
+                "merge_character" | "read_character" | "destroy_character"
+            ))
+        .then(|| collector_observers::character_changes::advisor_map_identity(address));
         let revision = watch(&WATCH, address, false);
         if let Some(revision) = revision {
             increment(revision);
@@ -129,6 +136,7 @@ impl Mutation {
                 .saturating_sub(begin)
                 .max(0) as u64,
             _character: character,
+            _identity: identity,
             _census: census,
         }
     }
@@ -319,6 +327,8 @@ macro_rules! role_callback {
             let timing = collector_timing::hook_timing::enter(collector_timing::hook_timing::Family::AdvisorChanges);
             let character = $character;
             let _notification = collector_observers::character_changes::notify(character, $site);
+            let _identity = ($site == roles::CHARACTER_NAME)
+                .then(|| collector_observers::character_changes::notify_identity(character));
             let _inputs = collector_observers::country_input_changes::forwarded_role($site, character);
             let _census = ($site == roles::COUNTRY_LEADER_MAP_INSERT)
                 .then(|| collector_observers::census_changes::forwarded(collector_observers::census_changes::Site::LeaderMapInsert))
@@ -349,6 +359,7 @@ unsafe extern "system" fn character_repair(character: usize) -> usize {
     let _roster = collector_observers::roster_changes::character_repaired();
     let _notification =
         collector_observers::character_changes::notify(Some(character), roles::CHARACTER_REPAIR);
+    let _identity = collector_observers::character_changes::notify_identity(Some(character));
     let _inputs = collector_observers::country_input_changes::forwarded_role(
         roles::CHARACTER_REPAIR,
         Some(character),

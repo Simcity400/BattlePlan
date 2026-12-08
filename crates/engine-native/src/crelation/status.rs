@@ -1273,6 +1273,476 @@ fn walk_buffers(
     walk
 }
 
+trait OpinionSink {
+    fn record(&mut self, slot: u32, target: u32, opinion: i32);
+}
+
+impl OpinionSink for Baseline {
+    fn record(&mut self, slot: u32, target: u32, opinion: i32) {
+        Baseline::record(self, slot, target, opinion);
+    }
+}
+
+struct ShardRecorder<'a> {
+    owner: u32,
+    rows: &'a mut Vec<baseline::Row>,
+}
+
+impl OpinionSink for ShardRecorder<'_> {
+    fn record(&mut self, slot: u32, target: u32, opinion: i32) {
+        if engine_allocation::reserve(self.rows, 1).is_ok() {
+            self.rows.push(baseline::Row {
+                owner: self.owner,
+                slot,
+                target,
+                opinion,
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShardInput {
+    slot: u32,
+    country: engine_native_memory::country_identity::Country,
+    expected: Option<Identity>,
+}
+
+struct ShardOwnerResult {
+    slot: u32,
+    country_id: u32,
+    identity: Identity,
+    replayed: bool,
+    opinions: std::ops::Range<usize>,
+    baseline_rows: std::ops::Range<usize>,
+    tuples: std::ops::Range<usize>,
+    owned_failure: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub struct WalkShard {
+    base: usize,
+    game_state: usize,
+    active: [bool; 2],
+    highest_slot: u32,
+    status_vtable: u64,
+    inputs: Vec<ShardInput>,
+    resolver: Resolver,
+    targets: Vec<u64>,
+    opinions: Vec<OpinionRow>,
+    baseline_rows: Vec<baseline::Row>,
+    tuples: Vec<TupleRow>,
+    results: Vec<ShardOwnerResult>,
+    hard_error: Option<&'static str>,
+    complete: bool,
+}
+
+impl WalkShard {
+    pub fn allocated_bytes(&self) -> usize {
+        self.inputs.capacity() * size_of::<ShardInput>()
+            + self.resolver.allocated_bytes()
+            + self.targets.capacity() * size_of::<u64>()
+            + self.opinions.capacity() * size_of::<OpinionRow>()
+            + self.baseline_rows.capacity() * size_of::<baseline::Row>()
+            + self.tuples.capacity() * size_of::<TupleRow>()
+            + self.results.capacity() * size_of::<ShardOwnerResult>()
+    }
+
+    fn reset(
+        &mut self,
+        base: usize,
+        game_state: usize,
+        active: [bool; 2],
+        highest_slot: u32,
+        status_vtable: u64,
+    ) {
+        self.base = base;
+        self.game_state = game_state;
+        self.active = active;
+        self.highest_slot = highest_slot;
+        self.status_vtable = status_vtable;
+        self.inputs.clear();
+        self.opinions.clear();
+        self.baseline_rows.clear();
+        self.tuples.clear();
+        self.results.clear();
+        self.hard_error = None;
+        self.complete = false;
+    }
+
+    pub fn capture(&mut self, memory: &impl Memory) {
+        self.opinions.clear();
+        self.baseline_rows.clear();
+        self.tuples.clear();
+        self.results.clear();
+        self.hard_error = None;
+        self.complete = false;
+        let result = (|| {
+            let countries = ccountry::Reader::new(memory, self.base, self.game_state)?;
+            self.resolver.begin(&countries);
+            let _ = self.resolver.grow();
+            let mut counters = Counters::default();
+            let mut shard_owned_failure = false;
+            for input in &self.inputs {
+                let slot = input.slot;
+                let country = input.country;
+                let owner = read_owner(
+                    memory,
+                    self.base,
+                    country,
+                    self.active[1] && !shard_owned_failure,
+                )?;
+                if self.active[1] && !shard_owned_failure {
+                    let words = (owner.matrix.count as usize).div_ceil(u64::BITS as usize);
+                    engine_allocation::resize(&mut self.targets, words, 0)
+                        .map_err(|_| "relation target set allocation failed")?;
+                }
+                if owner.matrix.count <= self.highest_slot {
+                    return Err("relation matrix does not cover country ordinals");
+                }
+                let mut owned_failure = None;
+                let expected = match owner.owned {
+                    None => None,
+                    Some(owned) => match owned.and_then(|owned| {
+                        owned_targets(
+                            memory,
+                            &countries,
+                            country,
+                            owned,
+                            owner.matrix,
+                            &mut self.targets,
+                        )
+                    }) {
+                        Ok(expected) => Some(expected),
+                        Err(reason) if self.active[0] => {
+                            owned_failure = Some(reason);
+                            shard_owned_failure = true;
+                            self.targets.fill(0);
+                            None
+                        }
+                        Err(reason) => return Err(reason),
+                    },
+                };
+                let identity = Identity {
+                    country: country.pointer,
+                    id: country.id,
+                    diplomacy: owner.diplomacy,
+                    matrix: owner.matrix,
+                };
+                let replay = self.active[0] && input.expected == Some(identity);
+                let opinion_start = counters.opinions;
+                let baseline_start = self.baseline_rows.len();
+                let tuple_start = counters.tuples;
+                let pass = Pass {
+                    memory,
+                    base: self.base,
+                    countries: &countries,
+                    country,
+                    owner,
+                    status_vtable: self.status_vtable,
+                    active: [self.active[0] && !replay, expected.is_some()],
+                };
+                let mut recorder = ShardRecorder {
+                    owner: slot,
+                    rows: &mut self.baseline_rows,
+                };
+                let mut opinions_buf = Buffer::Growing(&mut self.opinions);
+                let mut tuples_buf = Buffer::Growing(&mut self.tuples);
+                let found = pass.statuses(
+                    &mut self.targets,
+                    &mut recorder,
+                    &mut self.resolver,
+                    &mut counters,
+                    &mut opinions_buf,
+                    &mut tuples_buf,
+                )?;
+                if self.active[0]
+                    && !replay
+                    && self.baseline_rows.len() - baseline_start
+                        != counters.opinions - opinion_start
+                {
+                    return Err("relation shard baseline allocation failed");
+                }
+                if expected.is_some_and(|expected| found != expected) {
+                    const DISAGREE: &str = "owned and serializable relations disagree";
+                    if !self.active[0] {
+                        return Err(DISAGREE);
+                    }
+                    owned_failure = Some(DISAGREE);
+                    shard_owned_failure = true;
+                }
+                engine_allocation::reserve(&mut self.results, 1)
+                    .map_err(|_| "relation shard result allocation failed")?;
+                self.results.push(ShardOwnerResult {
+                    slot,
+                    country_id: country.id,
+                    identity,
+                    replayed: replay,
+                    opinions: opinion_start..counters.opinions,
+                    baseline_rows: baseline_start..self.baseline_rows.len(),
+                    tuples: tuple_start..counters.tuples,
+                    owned_failure,
+                });
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            self.hard_error = Some(reason);
+        }
+        self.complete = true;
+    }
+}
+
+pub struct PreparedWalk {
+    active: [bool; 2],
+    found_country: bool,
+    observed_token: Option<(u64, u64)>,
+    selected_count: usize,
+    shard_count: usize,
+}
+
+impl PreparedWalk {
+    pub fn selected_count(&self) -> usize {
+        self.selected_count
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sharded relation walk threads caller-owned resolver, baseline, observation, selection, and reusable shard pool"
+)]
+pub fn prepare_shards(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    active: [bool; 2],
+    resolved: &mut Resolver,
+    baseline: &mut Baseline,
+    observed: Option<Observation<'_>>,
+    select: impl Fn(u32) -> bool,
+    lanes: usize,
+    shards: &mut Vec<WalkShard>,
+) -> Result<PreparedWalk, Walk> {
+    if !active.into_iter().any(|active| active) {
+        return Err(Walk {
+            opinions: Outcome::Rows { len: 0 },
+            tuples: Outcome::Rows { len: 0 },
+        });
+    }
+    let shard_count = lanes.clamp(1, 6);
+    let setup = (|| {
+        let countries = ccountry::Reader::new(memory, base, game_state)?;
+        let status_vtable =
+            engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")? as u64;
+        let mut highest_slot = 0;
+        for slot in 1..countries.count() {
+            if countries.at(slot)?.is_some() {
+                highest_slot = slot;
+            }
+        }
+        resolved.begin(&countries);
+        let scope = (base, game_state);
+        let replaying = active[0]
+            && baseline.prepare(
+                memory,
+                scope,
+                &countries,
+                status_vtable,
+                resolved,
+                observed,
+                &select,
+            );
+        baseline.begin(scope, active[0] && observed.is_some(), countries.count());
+        if shards.len() < shard_count {
+            engine_allocation::reserve(shards, shard_count - shards.len())
+                .map_err(|_| "relation shard allocation failed")?;
+            shards.resize_with(shard_count, WalkShard::default);
+        }
+        for shard in &mut shards[..shard_count] {
+            shard.reset(base, game_state, active, highest_slot, status_vtable);
+        }
+        let mut found_country = false;
+        let mut selected_count = 0usize;
+        for slot in 1..countries.count() {
+            let Some(country) = countries.at(slot)? else {
+                if active[0] {
+                    baseline.empty(slot);
+                }
+                continue;
+            };
+            found_country = true;
+            if !select(country.id) {
+                if active[0] {
+                    baseline.carry(slot, country.pointer);
+                }
+                continue;
+            }
+            let expected = replaying
+                .then(|| baseline.expected_identity(slot))
+                .flatten();
+            let shard = &mut shards[selected_count % shard_count];
+            engine_allocation::reserve(&mut shard.inputs, 1)
+                .map_err(|_| "relation shard input allocation failed")?;
+            shard.inputs.push(ShardInput {
+                slot,
+                country,
+                expected,
+            });
+            selected_count += 1;
+        }
+        Ok(PreparedWalk {
+            active,
+            found_country,
+            observed_token: observed.map(|o| o.token),
+            selected_count,
+            shard_count: shard_count.min(selected_count.max(1)),
+        })
+    })();
+    match setup {
+        Ok(prepared) => Ok(prepared),
+        Err(reason) => {
+            if active[0] {
+                baseline.finish(false, None);
+            }
+            Err(Walk {
+                opinions: if active[0] {
+                    Outcome::Unavailable { reason }
+                } else {
+                    Outcome::Rows { len: 0 }
+                },
+                tuples: if active[1] {
+                    Outcome::Unavailable { reason }
+                } else {
+                    Outcome::Rows { len: 0 }
+                },
+            })
+        }
+    }
+}
+
+pub fn finish_shards(
+    prepared: PreparedWalk,
+    shards: &[WalkShard],
+    opinions: &mut Vec<OpinionRow>,
+    tuples: &mut Vec<TupleRow>,
+    baseline: &mut Baseline,
+) -> Walk {
+    let mut opinions_buf = Buffer::Growing(opinions);
+    let mut tuples_buf = Buffer::Growing(tuples);
+    let mut counters = Counters::default();
+    let mut owned_failure: Option<&'static str> = None;
+    let active = prepared.active;
+    let n = prepared.shard_count;
+    let result = (|| {
+        for i in 0..prepared.selected_count {
+            let shard = shards
+                .get(i % n)
+                .ok_or("relation shard output missing")?;
+            if !shard.complete {
+                return Err("relation shard execution incomplete");
+            }
+            let idx = i / n;
+            let Some(item) = shard.results.get(idx) else {
+                return Err(shard.hard_error.unwrap_or("relation shard failed"));
+            };
+            if owned_failure.is_none() && item.owned_failure.is_some() {
+                owned_failure = item.owned_failure;
+            }
+            if active[0] {
+                if item.replayed {
+                    baseline.visit(item.slot, item.identity);
+                    baseline.replay(item.slot, item.country_id, &mut counters, &mut opinions_buf)?;
+                    baseline.end_owner(false);
+                } else {
+                    baseline.apply_full_owner(
+                        item.slot,
+                        item.identity,
+                        &shard.baseline_rows[item.baseline_rows.clone()],
+                    );
+                    let src = &shard.opinions[item.opinions.clone()];
+                    if !src.is_empty() {
+                        let start = counters.opinions;
+                        let end = start + src.len();
+                        opinions_buf.ensure(end)?;
+                        if end <= opinions_buf.len() {
+                            opinions_buf[start..end].copy_from_slice(src);
+                            counters.opinions = end;
+                        } else {
+                            for &row in src {
+                                counters.push_opinion(&mut opinions_buf, row)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if active[1] && owned_failure.is_none() {
+                let src = &shard.tuples[item.tuples.clone()];
+                if !src.is_empty() {
+                    let start = counters.tuples;
+                    let end = start + src.len();
+                    tuples_buf.ensure(end)?;
+                    if end <= tuples_buf.len() {
+                        tuples_buf[start..end].copy_from_slice(src);
+                        counters.tuples = end;
+                    } else {
+                        for &row in src {
+                            counters.push_tuple(&mut tuples_buf, row)?;
+                        }
+                    }
+                }
+            }
+        }
+        if !prepared.found_country {
+            return Err("country table has no readable countries");
+        }
+        Ok(counters.walk())
+    })();
+    let mut walk = result.unwrap_or_else(|reason| Walk {
+        opinions: if active[0] {
+            Outcome::Unavailable { reason }
+        } else {
+            Outcome::Rows { len: 0 }
+        },
+        tuples: if active[1] {
+            Outcome::Unavailable { reason }
+        } else {
+            Outcome::Rows { len: 0 }
+        },
+    });
+    if let Some(reason) = owned_failure {
+        walk.tuples = Outcome::Unavailable { reason };
+    }
+    if active[0] {
+        baseline.finish(
+            !matches!(walk.opinions, Outcome::Unavailable { .. }),
+            prepared.observed_token,
+        );
+    }
+    walk
+}
+
+pub fn abort_shards(active: [bool; 2], baseline: &mut Baseline) -> Walk {
+    if active[0] {
+        baseline.finish(false, None);
+    }
+    Walk {
+        opinions: if active[0] {
+            Outcome::Unavailable {
+                reason: "relation shard worker execution failed",
+            }
+        } else {
+            Outcome::Rows { len: 0 }
+        },
+        tuples: if active[1] {
+            Outcome::Unavailable {
+                reason: "relation shard worker execution failed",
+            }
+        } else {
+            Outcome::Rows { len: 0 }
+        },
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Owner {
     diplomacy: usize,
@@ -1422,7 +1892,7 @@ impl<M: Memory> Pass<'_, '_, M> {
     fn statuses(
         &self,
         targets: &mut [u64],
-        baseline: &mut Baseline,
+        baseline: &mut impl OpinionSink,
         resolved: &mut Resolver,
         counters: &mut Counters,
         opinions: &mut Buffer<'_, OpinionRow>,

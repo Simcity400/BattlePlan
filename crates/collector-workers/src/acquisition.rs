@@ -1047,7 +1047,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static> Pool<J, R> {
         run: impl Fn(&mut J) -> R + Send + Sync + 'static,
     ) -> Result<Self, &'static str> {
         // SAFETY: Caller upholds the pool startup contract.
-        unsafe { Self::start_classified_boosted(worker_count, capacity, false, classes, Unobserved, run) }
+        unsafe { Self::start_classified_boosted(worker_count, capacity, true, classes, Unobserved, run) }
     }
     /// # Safety
     /// Same requirements as [`Pool::start_with_class`].
@@ -1173,7 +1173,7 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             } != 0
                 && frequency > 0
             {
-                (frequency as u64 / 200_000).max(1)
+                (frequency as u64 / 100_000).max(1)
             } else {
                 0
             }

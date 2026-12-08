@@ -171,7 +171,7 @@ pub struct Preparation {
     roster: Option<engine_native_memory::cpdx_array::Array>,
     reads: NativeReads,
     local_province_refusal: bool,
-    store_checked: Option<(usize, bool, bool)>,
+    store_checked: Option<(usize, bool, Option<bool>)>,
 }
 impl Default for Preparation {
     fn default() -> Self {
@@ -218,6 +218,14 @@ impl Preparation {
         self.begin_part(divisions, true)
     }
     pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> bool {
+        self.begin_sharded(divisions, read_dirty, (0, 1, 1))
+    }
+    pub fn begin_sharded(
+        &mut self,
+        divisions: usize,
+        read_dirty: bool,
+        dirty_range: (usize, usize, usize),
+    ) -> bool {
         self.local_province_refusal = false;
         self.store_checked = None;
         self.last_country = None;
@@ -242,7 +250,7 @@ impl Preparation {
         }
         engine_allocation::advisory(|| {
             engine_allocation::reserve_map(&mut self.countries, divisions.min(8))?;
-            self.reads.begin_part(divisions, read_dirty)
+            self.reads.begin_sharded(divisions, read_dirty, dirty_range)
         })
         .is_ok()
     }
@@ -262,16 +270,22 @@ impl Preparation {
             self.reads.incomplete();
         }
         let store_ptr = std::ptr::from_ref::<Store>(store) as usize;
-        let (can_settle, is_admitted) = match self.store_checked {
+        let (can_settle, admitted) = match self.store_checked {
             Some((ptr, settle, admitted)) if ptr == store_ptr => (settle, admitted),
             _ => {
                 let settle = store.can_settle_owned();
-                let admitted = store.admitted().is_some();
+                let admitted = store
+                    .admitted()
+                    .map(|admitted| std::ptr::eq(admitted, store));
                 self.store_checked = Some((store_ptr, settle, admitted));
                 (settle, admitted)
             }
         };
-        let held = store;
+        let held = match admitted {
+            Some(true) => store,
+            Some(false) => &FORGOTTEN,
+            None => store,
+        };
         let country = source_owner(seed).ok().and_then(|owner| {
             countries.map(|countries| {
                 let country = if let Some((last_owner, last_country)) = self.last_country
@@ -461,9 +475,10 @@ impl Preparation {
             memory,
             base,
             state,
-            store,
+            held,
+            &store.boundary,
             can_settle,
-            is_admitted,
+            admitted.is_some(),
             seed,
             selection,
             block,
@@ -867,7 +882,11 @@ impl Store {
         let availability = boundary.availability.unwrap_or(0);
         let world_epoch = boundary.world_epoch;
         if self.world_epoch != world_epoch {
+            let settling_owned = self.settling_owned;
+            let settling_availability = self.settling_availability;
             self.forget();
+            self.settling_owned = settling_owned;
+            self.settling_availability = settling_availability;
             self.world_epoch = world_epoch;
         }
         self.turn = self.turn.wrapping_add(1);

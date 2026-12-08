@@ -64,15 +64,17 @@ pub fn variant_after(receiver: usize, unwound: bool) {
     VARIANT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
 }
 pub fn variant_sequence(receiver: usize) -> Option<(u64, u64)> {
+    variant_sequence_and_lifetime(receiver).map(|(variant, _)| variant)
+}
+pub fn variant_sequence_and_lifetime(receiver: usize) -> Option<((u64, u64), (u64, u64))> {
     let stamp = variant_capability()?;
     if VARIANT_ACTIVE.load(Ordering::SeqCst) != 0 {
         return None;
     }
-    LIFETIMES.sequence(receiver)?;
-    let result = VARIANTS.sequence(receiver);
+    let lifetime = LIFETIMES.sequence(receiver)?;
+    let variant = VARIANTS.sequence(receiver)?;
     (VARIANT_ACTIVE.load(Ordering::SeqCst) == 0 && variant_capability_is_current(stamp))
-        .then_some(result)
-        .flatten()
+        .then_some((variant, lifetime))
 }
 pub fn state_forwarder(enabled: bool) {
     STATES.set_enabled(enabled);

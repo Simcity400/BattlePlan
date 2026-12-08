@@ -762,7 +762,7 @@ pub(super) fn seed_partitioned(
         |cache| {
             let dirty_count = cache.dirty.len()
                 + if cache.template_admitted { cache.template_dirty.len() } else { 0 };
-            if lanes > 1 && dirty_count >= 16 {
+            if lanes > 1 && dirty_count >= 4 {
                 if cache.definition_memo_base != base {
                     cache.definition_memo =
                         Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
@@ -921,6 +921,7 @@ fn seed_demands(
         cache.remove(id)?;
     }
     if full {
+        cache.epoch = changes::Observer.take(changes::Table::Designs, &mut |_| {});
         let owners = engine_allocation::collect_vec(cache.countries.keys().copied())
             .map_err(|_| "design context allocation failed")?;
         for country in owners {
@@ -1007,7 +1008,7 @@ pub(super) fn capture_partitioned(
     let result = capture_inner(|cache| {
         let dirty_count = cache.dirty.len()
             + if cache.template_admitted { cache.template_dirty.len() } else { 0 };
-        if lanes > 1 && dirty_count >= 16 {
+        if lanes > 1 && dirty_count >= 4 {
             if cache.definition_memo_base != base {
                 cache.definition_memo =
                     Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());

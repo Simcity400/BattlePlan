@@ -6,7 +6,7 @@ use replay_data::{BranchId, Hour, rows::RowCodec, rows::TableRows, rows::TableSc
 use replay_frame::{frame::FrameEncoder, frame::TableInput, frame::TableView};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-pub const WITNESS_WORDS: usize = 9;
+pub const WITNESS_WORDS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Witness([u64; WITNESS_WORDS]);

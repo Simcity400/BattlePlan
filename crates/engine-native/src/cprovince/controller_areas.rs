@@ -190,15 +190,22 @@ impl Store {
             areas.retain(|&pointer| pointer != 0);
             areas.sort_unstable();
             areas.dedup();
+            let mut row_cursor = 0usize;
             for (id, held) in self.provinces.iter().enumerate() {
                 if !held.present {
                     continue;
                 }
                 let member = held.controller != 0 && areas.binary_search(&held.controller).is_ok();
-                let null_controlled = held.controller == 0
-                    && rows
-                        .binary_search_by_key(&(id as u32), |row| row.id)
-                        .is_ok_and(|row| rows[row].controller != 0);
+                let null_controlled = if held.controller == 0 {
+                    let target = id as u32;
+                    while row_cursor < rows.len() && rows[row_cursor].id < target {
+                        row_cursor += 1;
+                    }
+                    rows.get(row_cursor)
+                        .is_some_and(|row| row.id == target && row.controller != 0)
+                } else {
+                    false
+                };
                 if null_controlled {
                     return Ok(false);
                 }

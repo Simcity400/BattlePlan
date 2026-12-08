@@ -137,14 +137,14 @@ pub fn begin_delayed_census(
         .ok()
         .flatten()
 }
-pub fn baseline_delayed_country(
+pub use crate::event_feed_history::recovery::PreparedOwner;
+
+pub fn delayed_country_work(
     memory: &impl Memory,
     context: DelayedCensus,
     country: engine_native_memory::country_identity::Country,
-) {
-    let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
-        return;
-    };
+) -> Option<[bool; 2]> {
+    let owner = unsafe { SHARED.load(Ordering::SeqCst).as_ref() }?;
     let work = owner.worker(Role::Census, |store| {
         if retained()
             || !owner.armed.load(Ordering::SeqCst)
@@ -166,21 +166,33 @@ pub fn baseline_delayed_country(
         work
     });
     let Ok(work) = work else {
-        return;
+        return None;
     };
-    if !work.into_iter().any(|work| work) {
-        return;
-    }
-    for registry in [
-        crate::event_feed_history::OwnerRegistry::Decisions,
-        crate::event_feed_history::OwnerRegistry::Delayed,
-    ] {
-        if !work[registry as usize] {
+    work.into_iter().any(|work| work).then_some(work)
+}
+
+pub type PreparedRegistries = [Option<Result<PreparedOwner, &'static str>>; 2];
+
+const DELAYED_REGISTRIES: [crate::event_feed_history::OwnerRegistry; 2] = [
+    crate::event_feed_history::OwnerRegistry::Decisions,
+    crate::event_feed_history::OwnerRegistry::Delayed,
+];
+
+pub fn read_delayed_country(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    country: engine_native_memory::country_identity::Country,
+    work: [bool; 2],
+) -> PreparedRegistries {
+    let mut out: PreparedRegistries = [None, None];
+    for registry in DELAYED_REGISTRIES {
+        let slot = registry as usize;
+        if !work[slot] {
             continue;
         }
         let mut selected = [false; 2];
-        selected[registry as usize] = true;
-        let prepared = crate::event_feed_history::recovery::PreparedOwner::read(
+        selected[slot] = true;
+        out[slot] = Some(crate::event_feed_history::recovery::PreparedOwner::read(
             memory,
             context.base,
             context.generation,
@@ -188,32 +200,22 @@ pub fn baseline_delayed_country(
             context.hour,
             country,
             selected,
-        );
-        let Ok(mut prepared) = prepared else {
-            let _ = owner.worker(Role::Census, |store| {
-                if retained()
-                    || !owner.armed.load(Ordering::SeqCst)
-                    || crate::world_lifetime::token() != Some(context.generation)
-                {
-                    return;
-                }
-                store.refuse_owner_preparation(
-                    memory,
-                    context.base,
-                    context.generation,
-                    context.hour,
-                    country,
-                    selected,
-                );
-                script_demands(store);
-            });
-            continue;
-        };
-        let _ = owner.worker(Role::Census, |store| {
-            store.prepare_owner_demand(&prepared);
-            script_demands(store);
-        });
-        presize(0);
+        ));
+    }
+    out
+}
+
+fn publish_delayed_registry(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    country: engine_native_memory::country_identity::Country,
+    work: [bool; 2],
+    prepared: Result<PreparedOwner, &'static str>,
+) {
+    let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
+        return;
+    };
+    let Ok(mut prepared) = prepared else {
         let _ = owner.worker(Role::Census, |store| {
             if retained()
                 || !owner.armed.load(Ordering::SeqCst)
@@ -221,20 +223,209 @@ pub fn baseline_delayed_country(
             {
                 return;
             }
-            install_offered(store);
-            if let Err(reason) = store.publish_owner(
+            store.refuse_owner_preparation(
                 memory,
                 context.base,
                 context.generation,
                 context.hour,
-                &mut prepared,
-            ) {
-                store.reject(reason);
+                country,
+                work,
+            );
+            script_demands(store);
+        });
+        return;
+    };
+    let published = owner.worker(Role::Census, |store| {
+        if retained()
+            || !owner.armed.load(Ordering::SeqCst)
+            || crate::world_lifetime::token() != Some(context.generation)
+        {
+            return true;
+        }
+        let fits = store.prepare_owner_demand_fits(&prepared);
+        script_demands(store);
+        if !fits {
+            return false;
+        }
+        if let Err(reason) = store.publish_owner(
+            memory,
+            context.base,
+            context.generation,
+            context.hour,
+            &mut prepared,
+        ) {
+            store.reject(reason);
+        }
+        script_demands(store);
+        script_capacities(store);
+        true
+    });
+    if matches!(published, Ok(true)) {
+        return;
+    }
+    presize(0);
+    let _ = owner.worker(Role::Census, |store| {
+        if retained()
+            || !owner.armed.load(Ordering::SeqCst)
+            || crate::world_lifetime::token() != Some(context.generation)
+        {
+            return;
+        }
+        install_offered(store);
+        if let Err(reason) = store.publish_owner(
+            memory,
+            context.base,
+            context.generation,
+            context.hour,
+            &mut prepared,
+        ) {
+            store.reject(reason);
+        }
+        script_demands(store);
+        script_capacities(store);
+    });
+}
+
+pub fn publish_delayed_country(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    country: engine_native_memory::country_identity::Country,
+    mut prepared: PreparedRegistries,
+) {
+    for registry in DELAYED_REGISTRIES {
+        let slot = registry as usize;
+        let Some(result) = prepared[slot].take() else {
+            continue;
+        };
+        let mut selected = [false; 2];
+        selected[slot] = true;
+        publish_delayed_registry(memory, context, country, selected, result);
+    }
+}
+
+pub fn publish_delayed_batch(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    items: &mut [(
+        engine_native_memory::country_identity::Country,
+        PreparedRegistries,
+    )],
+) {
+    let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
+        return;
+    };
+    if items.is_empty() {
+        return;
+    }
+    let total_steps = items.len() * DELAYED_REGISTRIES.len();
+    let mut step = 0_usize;
+    while step < total_steps {
+        let progressed = owner.worker(Role::Census, |store| {
+            if retained()
+                || !owner.armed.load(Ordering::SeqCst)
+                || crate::world_lifetime::token() != Some(context.generation)
+            {
+                return (total_steps, false);
+            }
+            install_offered(store);
+            let mut cursor = step;
+            while cursor < total_steps {
+                let (country, ref mut prepared) = items[cursor / 2];
+                let slot = DELAYED_REGISTRIES[cursor % 2] as usize;
+                let Some(ref mut result) = prepared[slot] else {
+                    cursor += 1;
+                    continue;
+                };
+                let mut selected = [false; 2];
+                selected[slot] = true;
+                match result {
+                    Err(_) => {
+                        store.refuse_owner_preparation(
+                            memory,
+                            context.base,
+                            context.generation,
+                            context.hour,
+                            country,
+                            selected,
+                        );
+                        script_demands(store);
+                        cursor += 1;
+                    }
+                    Ok(plan) => {
+                        if !store.prepare_owner_demand_fits(plan) {
+                            for rest_step in (cursor + 1)..total_steps {
+                                let rest_slot = DELAYED_REGISTRIES[rest_step % 2] as usize;
+                                if let Some(Ok(rest_plan)) = &items[rest_step / 2].1[rest_slot] {
+                                    store.prepare_owner_demand(rest_plan);
+                                }
+                            }
+                            script_demands(store);
+                            return (cursor, true);
+                        }
+                        if let Err(reason) = store.publish_owner(
+                            memory,
+                            context.base,
+                            context.generation,
+                            context.hour,
+                            plan,
+                        ) {
+                            store.reject(reason);
+                        }
+                        cursor += 1;
+                    }
+                }
             }
             script_demands(store);
             script_capacities(store);
+            (cursor, false)
         });
+        match progressed {
+            Ok((next, true)) => {
+                step = next;
+                presize(0);
+                let slot = DELAYED_REGISTRIES[step % 2] as usize;
+                if let Some(Ok(plan)) = &mut items[step / 2].1[slot] {
+                    let _ = owner.worker(Role::Census, |store| {
+                        if retained()
+                            || !owner.armed.load(Ordering::SeqCst)
+                            || crate::world_lifetime::token() != Some(context.generation)
+                        {
+                            return;
+                        }
+                        install_offered(store);
+                        if let Err(reason) = store.publish_owner(
+                            memory,
+                            context.base,
+                            context.generation,
+                            context.hour,
+                            plan,
+                        ) {
+                            store.reject(reason);
+                        }
+                        script_demands(store);
+                        script_capacities(store);
+                    });
+                }
+                step += 1;
+            }
+            Ok((next, false)) => {
+                step = next;
+            }
+            Err(_) => return,
+        }
     }
+}
+
+pub fn baseline_delayed_country(
+    memory: &impl Memory,
+    context: DelayedCensus,
+    country: engine_native_memory::country_identity::Country,
+) {
+    let Some(work) = delayed_country_work(memory, context, country) else {
+        return;
+    };
+    let prepared = read_delayed_country(memory, context, country, work);
+    publish_delayed_country(memory, context, country, prepared);
 }
 pub fn finish_delayed_census(context: DelayedCensus, complete: bool) {
     let Some(owner) = (unsafe { SHARED.load(Ordering::SeqCst).as_ref() }) else {
@@ -1665,23 +1856,35 @@ fn presize_storage(slots: usize) {
             .max(DECISION_OWNER_DEMAND.load(Ordering::Relaxed)),
     );
     let script_demand = [
-        slots
-            .saturating_mul(8)
-            .max(2048)
-            .max(SCRIPT_CAPACITY[0].load(Ordering::Acquire))
-            .max(SCRIPT_TOKEN_DEMAND.load(Ordering::Relaxed)),
-        slots
-            .max(64)
-            .max(SCRIPT_CAPACITY[1].load(Ordering::Acquire))
-            .max(SCRIPT_SCOPE_DEMAND.load(Ordering::Relaxed)),
-        slots
-            .max(1)
-            .max(SCRIPT_CAPACITY[2].load(Ordering::Acquire))
-            .max(SCRIPT_GRAPH_DEMAND.load(Ordering::Relaxed)),
+        staging_capacity(
+            SCRIPT_CAPACITY[0].load(Ordering::Acquire),
+            slots
+                .saturating_mul(1024)
+                .max(512 * 1024)
+                .max(SCRIPT_TOKEN_DEMAND.load(Ordering::Relaxed)),
+        ),
+        staging_capacity(
+            SCRIPT_CAPACITY[1].load(Ordering::Acquire),
+            slots
+                .saturating_mul(64)
+                .max(8192)
+                .max(SCRIPT_SCOPE_DEMAND.load(Ordering::Relaxed)),
+        ),
+        staging_capacity(
+            SCRIPT_CAPACITY[2].load(Ordering::Acquire),
+            slots
+                .saturating_mul(16)
+                .max(2048)
+                .max(SCRIPT_GRAPH_DEMAND.load(Ordering::Relaxed)),
+        ),
     ];
-    let witness_demand = WITNESS_DEMAND
-        .load(Ordering::Relaxed)
-        .max(WITNESS_CAPACITY.load(Ordering::Acquire));
+    let witness_raw = WITNESS_DEMAND.load(Ordering::Relaxed);
+    let witness_current = WITNESS_CAPACITY.load(Ordering::Acquire);
+    let witness_demand = if witness_raw == 0 {
+        witness_current
+    } else {
+        staging_capacity(witness_current, witness_raw.max(1024))
+    };
     if capacity <= CAPACITY.load(Ordering::Acquire)
         && decision_capacity <= DECISION_CAPACITY.load(Ordering::Acquire)
         && owner_capacity <= DECISION_OWNER_CAPACITY.load(Ordering::Acquire)

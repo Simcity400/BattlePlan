@@ -62,6 +62,33 @@ fn stats_pool_u32(log: &RawLog<AIR_STATS_N>, start: usize) -> u32 {
     u32::from_le_bytes(log.bytes[start..start + 4].try_into().unwrap())
 }
 
+fn sspan_batch<const N: usize>(
+    log: &mut RawLog<AIR_STATS_N>,
+    memory: &impl engine_native_memory::Memory,
+    addresses: [Option<usize>; N],
+    lengths: [usize; N],
+) -> Option<[usize; N]> {
+    let total: usize = lengths.iter().sum();
+    if !log.overflowed
+        && addresses.iter().all(Option::is_some)
+        && log.spans.capacity() - log.spans.len() >= N
+        && log
+            .bytes
+            .len()
+            .checked_add(total)
+            .is_some_and(|end| end <= log.bytes.capacity() && end <= u32::MAX as usize)
+    {
+        let (starts, completed) =
+            log.take_scattered(memory, addresses.map(Option::unwrap), lengths, [STATS_MASK; N])?;
+        return (completed == N).then_some(starts);
+    }
+    let mut starts = [0usize; N];
+    for i in 0..N {
+        starts[i] = sspan(log, memory, addresses[i], lengths[i], STATS_MASK)?;
+    }
+    Some(starts)
+}
+
 fn copy_stats_history(
     log: &mut RawLog<AIR_STATS_N>,
     memory: &impl engine_native_memory::Memory,
@@ -71,143 +98,86 @@ fn copy_stats_history(
     use engine_air_history::{
         cloop_history, cloop_history::air_stats, loop_history_record_fields, loop_history_window,
     };
-    let vtable = match sspan(log, memory, Some(history), 8, STATS_MASK) {
-        Some(start) => start,
-        None => return false,
-    };
     let expected = match engine_sites::at(base, cloop_history::VTABLE_RVA) {
         Some(expected) => expected as u64,
         None => return false,
     };
-    if stats_pool_u64(log, vtable) != expected {
-        return false;
-    }
-    let field_count = match sspan(
+    let [vtable, field_count_start, self_ref, window_start] = match sspan_batch(
         log,
         memory,
-        history.checked_add(cloop_history::FIELD_COUNT),
-        4,
-        STATS_MASK,
+        [
+            Some(history),
+            history.checked_add(cloop_history::FIELD_COUNT),
+            history.checked_add(cloop_history::SELF_REFERENCE),
+            history.checked_add(cloop_history::WINDOW),
+        ],
+        [8, 4, 8, 8],
     ) {
-        Some(start) => stats_pool_u32(log, start),
+        Some(starts) => starts,
         None => return false,
     };
-    if field_count != air_stats::FIELD_COUNT {
+    if stats_pool_u64(log, vtable) != expected
+        || stats_pool_u32(log, field_count_start) != air_stats::FIELD_COUNT
+        || stats_pool_u64(log, self_ref) != history as u64
+    {
         return false;
     }
-    let self_ref = match sspan(
-        log,
-        memory,
-        history.checked_add(cloop_history::SELF_REFERENCE),
-        8,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
-    if stats_pool_u64(log, self_ref) != history as u64 {
-        return false;
-    }
-    let window = match sspan(
-        log,
-        memory,
-        history.checked_add(cloop_history::WINDOW),
-        8,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
-    let window = match usize::try_from(stats_pool_u64(log, window))
+    let window = match usize::try_from(stats_pool_u64(log, window_start))
         .ok()
         .filter(|&p| p != 0)
     {
         Some(window) => window,
         None => return false,
     };
-    let window_vtable = match sspan(log, memory, Some(window), 8, STATS_MASK) {
-        Some(start) => start,
-        None => return false,
-    };
     let expected_window = match engine_sites::at(base, loop_history_window::VTABLE_RVA) {
         Some(expected) => expected as u64,
+        None => return false,
+    };
+    let [
+        window_vtable,
+        records_header,
+        capacity_start,
+        year_slot_start,
+        wrapped_start,
+        owner_back,
+        record_ptr,
+    ] = match sspan_batch(
+        log,
+        memory,
+        [
+            Some(window),
+            window.checked_add(loop_history_window::RECORDS),
+            window.checked_add(loop_history_window::CAPACITY),
+            window.checked_add(loop_history_window::CURRENT_SLOT),
+            window.checked_add(loop_history_window::WRAPPED),
+            window.checked_add(loop_history_window::HISTORY),
+            window.checked_add(loop_history_window::RECORD_FIELDS),
+        ],
+        [8, 16, 4, 4, 1, 8, 8],
+    ) {
+        Some(starts) => starts,
         None => return false,
     };
     if stats_pool_u64(log, window_vtable) != expected_window {
         return false;
     }
-    let records_header = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::RECORDS),
-        16,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
     let mut raw = [0u8; 16];
     raw.copy_from_slice(&log.bytes[records_header..records_header + 16]);
     let records = match Array::from_header(raw, 8) {
         Some(array) => array,
         None => return false,
     };
-    let capacity = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::CAPACITY),
-        4,
-        STATS_MASK,
-    ) {
-        Some(start) => stats_pool_u32(log, start),
-        None => return false,
-    };
-    let year_slot = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::CURRENT_SLOT),
-        4,
-        STATS_MASK,
-    ) {
-        Some(start) => stats_pool_u32(log, start),
-        None => return false,
-    };
-    let wrapped = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::WRAPPED),
-        1,
-        STATS_MASK,
-    ) {
-        Some(start) => log.bytes[start],
-        None => return false,
-    };
-    if capacity as i32 <= 0 || records.count != capacity || year_slot >= capacity || wrapped > 1 {
+    let capacity = stats_pool_u32(log, capacity_start);
+    let year_slot = stats_pool_u32(log, year_slot_start);
+    let wrapped = log.bytes[wrapped_start];
+    if capacity as i32 <= 0
+        || records.count != capacity
+        || year_slot >= capacity
+        || wrapped > 1
+        || stats_pool_u64(log, owner_back) != history as u64
+    {
         return false;
     }
-    let owner_back = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::HISTORY),
-        8,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
-    if stats_pool_u64(log, owner_back) != history as u64 {
-        return false;
-    }
-    let record_ptr = match sspan(
-        log,
-        memory,
-        window.checked_add(loop_history_window::RECORD_FIELDS),
-        8,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
     let record = match usize::try_from(stats_pool_u64(log, record_ptr))
         .ok()
         .filter(|&p| p != 0)
@@ -215,43 +185,27 @@ fn copy_stats_history(
         Some(record) => record,
         None => return false,
     };
-    let slot_addr = match (year_slot as usize)
+    let slot_addr = (year_slot as usize)
         .checked_mul(8)
-        .and_then(|o| records.data.checked_add(o))
+        .and_then(|o| records.data.checked_add(o));
+    let [slot, record_owner, values_header] = match sspan_batch(
+        log,
+        memory,
+        [
+            slot_addr,
+            record.checked_add(loop_history_record_fields::HISTORY),
+            record.checked_add(loop_history_record_fields::VALUES),
+        ],
+        [8, 8, 16],
+    ) {
+        Some(starts) => starts,
+        None => return false,
+    };
+    if stats_pool_u64(log, slot) != record as u64
+        || stats_pool_u64(log, record_owner) != history as u64
     {
-        Some(addr) => addr,
-        None => return false,
-    };
-    let slot = match sspan(log, memory, Some(slot_addr), 8, STATS_MASK) {
-        Some(start) => start,
-        None => return false,
-    };
-    if stats_pool_u64(log, slot) != record as u64 {
         return false;
     }
-    let record_owner = match sspan(
-        log,
-        memory,
-        record.checked_add(loop_history_record_fields::HISTORY),
-        8,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
-    if stats_pool_u64(log, record_owner) != history as u64 {
-        return false;
-    }
-    let values_header = match sspan(
-        log,
-        memory,
-        record.checked_add(loop_history_record_fields::VALUES),
-        16,
-        STATS_MASK,
-    ) {
-        Some(start) => start,
-        None => return false,
-    };
     raw.copy_from_slice(&log.bytes[values_header..values_header + 16]);
     let values = match Array::from_header(raw, 8) {
         Some(array) => array,

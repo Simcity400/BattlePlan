@@ -317,10 +317,21 @@ pub fn capture_selected_units(
             &UNIT_LAYOUT,
             bytes,
         );
+        let all_copied = copied == count * UNIT_FIELDS.len();
         for row in 0..count {
             let unit = &mut chunk[indices[row]];
             let unit_pointer = pointers[row];
             let record = &mut bytes[row * UNIT_BYTES..(row + 1) * UNIT_BYTES];
+            if all_copied {
+                let inputs = unit_scalars(record);
+                let header = &UNIT_FIELDS[UNIT_HEADER];
+                unit.header = record
+                    [header.destination_offset..header.destination_offset + header.len]
+                    .try_into()
+                    .unwrap();
+                unit.inputs = Ok(inputs);
+                continue;
+            }
             let mut valid = [false; UNIT_FIELDS.len()];
             for (field, layout) in UNIT_FIELDS.iter().enumerate() {
                 let ordinal = row * UNIT_FIELDS.len() + field;

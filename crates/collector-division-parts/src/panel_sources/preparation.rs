@@ -20,6 +20,7 @@ pub(super) struct NativeReads {
     variants_used: usize,
     variant_refresh: Option<bool>,
     dirty_read: bool,
+    dirty_range: (usize, usize, usize),
     last_country_root: Option<u64>,
     last_commander_root: Option<(u8, u64)>,
     last_state: Option<(u32, u32)>,
@@ -152,7 +153,16 @@ impl NativeReads {
     pub fn begin(&mut self, divisions: usize) -> std::io::Result<()> {
         self.begin_part(divisions, true)
     }
+    #[cfg(test)]
     pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> std::io::Result<()> {
+        self.begin_sharded(divisions, read_dirty, (0, 1, 1))
+    }
+    pub fn begin_sharded(
+        &mut self,
+        divisions: usize,
+        read_dirty: bool,
+        dirty_range: (usize, usize, usize),
+    ) -> std::io::Result<()> {
         self.complete = true;
         self.membership_observation = None;
         self.last_country_root = None;
@@ -165,6 +175,7 @@ impl NativeReads {
         self.variants_used = 0;
         self.variant_refresh = None;
         self.dirty_read = !read_dirty;
+        self.dirty_range = dirty_range;
         if !self.membership_indices.is_empty() {
             self.membership_indices.clear();
         }
@@ -177,28 +188,36 @@ impl NativeReads {
         engine_allocation::reserve_map(&mut self.root_indices, divisions.min(16))?;
         engine_allocation::reserve_map(&mut self.states, divisions.min(32))
     }
+    fn dirty_slice<'a>(&self, dirty: &'a [usize]) -> &'a [usize] {
+        let (start, end, total) = self.dirty_range;
+        if total == 0 || start >= total {
+            return &[];
+        }
+        let n = dirty.len();
+        let lo = (n.saturating_mul(start)) / total;
+        let hi = (n.saturating_mul(end.min(total))) / total;
+        &dirty[lo..hi]
+    }
     pub fn capture_dirty(&mut self, memory: &impl Memory, base: usize, store: &Store) {
         if self.dirty_read {
             return;
         }
-        let Some(store) = store.admitted() else {
+        let Some(held) = store.admitted() else {
             self.incomplete();
             return;
         };
-        if store.variant_epoch != store.boundary.variant_epoch {
+        let boundary = &store.boundary;
+        if held.variant_epoch != boundary.variant_epoch {
             return;
         }
-        if *self.variant_refresh.get_or_insert_with(|| {
-            let stamp = operands::observed_variant_stamp();
-            stamp.is_some() && store.variant_observation != stamp
-        }) {
+        if !boundary.dirty.is_empty() {
             self.dirty_read = true;
-            for &pointer in &store.boundary.dirty {
-                if store.boundary.retired.binary_search(&pointer).is_ok() {
+            for &pointer in self.dirty_slice(&boundary.dirty) {
+                if boundary.retired.binary_search(&pointer).is_ok() {
                     continue;
                 }
-                if let Some(&handle) = store.variant_handles.get(&pointer) {
-                    self.capture_variant(memory, base, store, handle, pointer, false);
+                if let Some(&handle) = held.variant_handles.get(&pointer) {
+                    self.capture_variant(memory, base, held, handle, pointer, false);
                 }
             }
         }
@@ -235,6 +254,7 @@ impl NativeReads {
         base: usize,
         state: usize,
         store: &Store,
+        boundary: &owned::Boundary,
         can_settle_owned: bool,
         is_admitted: bool,
         seed: &DivisionSeed,
@@ -276,13 +296,15 @@ impl NativeReads {
             }
         }
         let pool = store.pools.get(&seed.division);
+        let lifetime_recovery = store.lifetime_epoch != boundary.lifetime_epoch;
         self.capture_membership(
             memory,
             base,
             pool,
             seed,
-            &store.boundary.operands,
-            &store.boundary.retired,
+            &boundary.operands,
+            &boundary.retired,
+            lifetime_recovery,
         );
         if !self.membership_indices.is_empty()
             && let Some(&index) = self.membership_indices.get(&seed.division)
@@ -293,24 +315,19 @@ impl NativeReads {
                 let (_, handle, pointer) = self.memberships[index].variants[entry];
                 self.capture_variant(memory, base, store, handle, pointer, true);
             }
-        } else if *self.variant_refresh.get_or_insert_with(|| {
-            let stamp = operands::observed_variant_stamp();
-            stamp.is_some() && store.variant_observation != stamp
-        }) {
-            if store.variant_epoch != store.boundary.variant_epoch {
-                if let Some(pool) = pool {
-                    for &(_, handle, pointer) in pool.variants.iter() {
-                        self.capture_variant(memory, base, store, handle, pointer, false);
-                    }
+        } else if store.variant_epoch != boundary.variant_epoch {
+            if let Some(pool) = pool {
+                for &(_, handle, pointer) in pool.variants.iter() {
+                    self.capture_variant(memory, base, store, handle, pointer, false);
                 }
-            } else if !std::mem::replace(&mut self.dirty_read, true) {
-                for &pointer in &store.boundary.dirty {
-                    if store.boundary.retired.binary_search(&pointer).is_ok() {
-                        continue;
-                    }
-                    if let Some(&handle) = store.variant_handles.get(&pointer) {
-                        self.capture_variant(memory, base, store, handle, pointer, false);
-                    }
+            }
+        } else if !boundary.dirty.is_empty() && !std::mem::replace(&mut self.dirty_read, true) {
+            for &pointer in self.dirty_slice(&boundary.dirty) {
+                if boundary.retired.binary_search(&pointer).is_ok() {
+                    continue;
+                }
+                if let Some(&handle) = store.variant_handles.get(&pointer) {
+                    self.capture_variant(memory, base, store, handle, pointer, false);
                 }
             }
         }
@@ -436,6 +453,7 @@ impl NativeReads {
             && read.accumulator == accumulator)
             .then_some(read)
     }
+    #[expect(clippy::too_many_arguments, reason = "internal membership staging")]
     fn capture_membership(
         &mut self,
         memory: &impl Memory,
@@ -444,6 +462,7 @@ impl NativeReads {
         seed: &DivisionSeed,
         quiet: &crate::observations::Taken,
         retired: &[usize],
+        lifetime_recovery: bool,
     ) {
         if !self.membership_indices.is_empty()
             && self.membership_indices.contains_key(&seed.division)
@@ -458,13 +477,14 @@ impl NativeReads {
             self.complete = false;
             return;
         };
-        let retired_pool = held.is_some_and(|held| {
-            !retired.is_empty()
-                && held
-                    .variants
-                    .iter()
-                    .any(|&(_, _, pointer)| retired.binary_search(&pointer).is_ok())
-        });
+        let retired_pool = lifetime_recovery
+            || held.is_some_and(|held| {
+                !retired.is_empty()
+                    && held
+                        .variants
+                        .iter()
+                        .any(|&(_, _, pointer)| retired.binary_search(&pointer).is_ok())
+            });
         if !retired_pool
             && let Some(held) = held.filter(|held| held.army == seed.pointer)
             && let Some(certificate) = held.certificate
@@ -623,12 +643,14 @@ impl NativeReads {
             return;
         }
         let index_slot = self.variant_indices.entry((handle, pointer)).or_default();
-        let certificate = operands::observed_variant_sequence(pointer)
-            .and_then(|_| operands::variant_sequence(pointer));
+        let sequence = operands::variant_sequence_and_lifetime(pointer);
+        let (certificate, lifetime) = match sequence {
+            Some((cert, life)) => (Some(cert), Some(life)),
+            None => (None, None),
+        };
         let availability = operands::variant_capability();
-        let lifetime = operands::observed_lifetime_sequence(pointer);
         let held = store.variants.get(&handle);
-        index_slot.sequence = certificate.zip(lifetime);
+        index_slot.sequence = sequence;
         if index_slot.sequence.is_none() {
             self.complete = false;
         }

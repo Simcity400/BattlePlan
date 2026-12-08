@@ -447,6 +447,11 @@ pub(super) fn release_production_rest_job(mut job: ProductionRestJob) {
     }
     collector_raw::raw::note_growth("ProductionRest", &job.log);
     job.clear();
+    if let Ok(mut pool) = PRODUCTION_REST_JOB_POOL.lock()
+        && pool.is_empty()
+    {
+        pool.push(job);
+    }
 }
 
 pub(crate) fn acquire_construction_rest_job() -> ConstructionRestJob {
@@ -471,6 +476,11 @@ pub(super) fn release_construction_rest_job(mut job: ConstructionRestJob) {
     }
     collector_raw::raw::note_growth("ConstructionRest", &job.log);
     job.clear();
+    if let Ok(mut pool) = CONSTRUCTION_REST_JOB_POOL.lock()
+        && pool.is_empty()
+    {
+        pool.push(job);
+    }
 }
 
 pub(crate) fn acquire_economy_rest_job() -> EconomyRestJob {

@@ -239,30 +239,41 @@ impl Runtime {
 
     pub(super) fn quiet_misses_at_least<'a>(
         &self,
-        slices: impl Iterator<Item = &'a [nproject_cproject::Row]>,
+        slices: impl Iterator<
+            Item = (
+                &'a [nproject_cproject::Row],
+                &'a [Option<(Option<(u64, u64)>, Option<(u64, u64)>)>],
+            ),
+        >,
         quiet: Option<(u64, u64)>,
         limit: usize,
     ) -> bool {
-        let Some(quiet) = quiet else {
-            return true;
-        };
         let mut misses = 0usize;
-        for rows in slices {
+        for (rows, stamps) in slices {
+            let mut offset = 0usize;
             for chunk in rows.chunk_by(|a, b| a.owner == b.owner) {
                 let Some(bucket) = self.by_owner.get(&chunk[0].owner) else {
                     misses += chunk.len();
                     if misses >= limit {
                         return true;
                     }
+                    offset += chunk.len();
                     continue;
                 };
-                for row in chunk {
+                for (i, row) in chunk.iter().enumerate() {
+                    let row_stamp = stamps.get(offset + i).copied().flatten();
                     let hit = bucket.entries.get(&row.local_id).is_some_and(|held| {
                         held.pointer == row.source_pointer
                             && held.pending_known
                             && held.variables_known
                             && held.iterations == row.state.iterations
-                            && held.quiet_token == Some(quiet)
+                            && ((quiet.is_some() && held.quiet_token == quiet)
+                                || row_stamp.is_some_and(|(s, p)| {
+                                    s.is_some()
+                                        && s == held.stamp
+                                        && p.is_some()
+                                        && p == held.pending_stamp
+                                }))
                     });
                     if !hit {
                         misses += 1;
@@ -271,6 +282,7 @@ impl Runtime {
                         }
                     }
                 }
+                offset += chunk.len();
             }
         }
         false
@@ -708,6 +720,58 @@ impl Runtime {
             return false;
         }
         true
+    }
+
+    pub(super) fn prune_rows(&mut self, rows: &[nproject_cproject::Row]) -> bool {
+        let heap_bytes = &mut self.heap_bytes;
+        let held_len = &mut self.held_len;
+        let mut pruned_any = false;
+        self.by_owner.retain(|&owner, bucket| {
+            let start = rows.partition_point(|row| row.owner < owner);
+            let mut end = start;
+            while end < rows.len() && rows[end].owner == owner {
+                end += 1;
+            }
+            let owner_rows = &rows[start..end];
+            bucket.entries.retain(|&id, held| {
+                let keep = owner_rows
+                    .binary_search_by_key(&id, |row| row.local_id)
+                    .is_ok();
+                if !keep {
+                    let bytes = held.allocated_bytes();
+                    bucket.heap_bytes -= bytes;
+                    *heap_bytes -= bytes;
+                    *held_len -= 1;
+                    pruned_any = true;
+                }
+                keep
+            });
+            !bucket.entries.is_empty()
+        });
+        pruned_any
+    }
+
+    pub(super) fn finish_census_owners(&mut self, selection: Option<&SliceSelection>) {
+        let heap_bytes = &mut self.heap_bytes;
+        let held_len = &mut self.held_len;
+        let mut removed = false;
+        self.by_owner.retain(|&owner, bucket| {
+            let live = selection.map_or(true, |selection| selection.live(owner));
+            if !live {
+                *held_len -= bucket.entries.len();
+                *heap_bytes -= bucket.heap_bytes;
+                removed = true;
+                return false;
+            }
+            if bucket.entries.is_empty() {
+                removed = true;
+                return false;
+            }
+            true
+        });
+        if removed {
+            project_variable_changes::retain_live(|owner, id| self.contains_key(owner, id));
+        }
     }
 
     pub(super) fn finish_census(

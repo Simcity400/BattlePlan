@@ -3,8 +3,10 @@ mod divisions;
 use divisions::fail_divisions_capture;
 pub use divisions::{DivisionsCopyContext, DivisionsJob, decode_divisions_payload};
 pub(crate) use divisions::{
-    DivisionsCopyReport, copy_divisions_core_refresh, copy_divisions_inputs_refresh,
+    DivisionsCopyReport, copy_divisions_core_without_details, copy_divisions_inputs_refresh,
 };
+#[cfg(test)]
+pub(crate) use divisions::copy_divisions_core_refresh;
 #[cfg(any(test, feature = "test-support"))]
 pub use divisions::{copy_divisions_refresh, divisions_test_kit};
 
@@ -3414,6 +3416,15 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 }};
             }
             batch.hold();
+            let variants_pending = {
+                let request = frame.extended.take_variants_request(
+                    shared.base,
+                    state,
+                    clock.hour,
+                    force_full,
+                );
+                queue!(acquisition::Job::Variants(request))
+            };
             let radar_due = replay_data::cadence::should_walk(
                 TableId::RadarCoverage,
                 clock.hour,
@@ -3437,7 +3448,9 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             frame.extended.radar_pilot().registrations_raw_mode = true;
             frame.extended.intel_pilot().intel_raw_mode = true;
             frame.extended.projects_pilot().raw_mode = projects_refresh;
+            frame.extended.production_rest_pilot().rest_raw_mode = world_scheduled.0;
             frame.extended.construction_rest_pilot().rest_raw_mode = construction_active;
+            frame.extended.economy_rest_pilot().rest_raw_mode = true;
             let (division_source_capacity, detail_capacities) =
                 frame.extended.division_capture_capacities();
             let divisions_ctx = DivisionsCopyContext {
@@ -3522,6 +3535,238 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     naval,
                 }
             ));
+            let ship_census = std::mem::replace(&mut frame.map.naval, ShipCensus::vacant());
+            let ship_models_pending = out_of_line(|| {
+                let mut request = frame.extended.take_ship_models_request(
+                    &country_snapshot,
+                    shared.base,
+                    state,
+                    ship_census,
+                );
+                batch.arm_ship_details(&mut request);
+                queue!(acquisition::Job::ShipModels(request))
+            });
+            let air_bases_ctx = collector_air::extended::air::AirBasesCopyContext {
+                base: shared.base,
+                game_state: state,
+                hour: clock.hour,
+                force_full,
+            };
+            let air_bases_pending = {
+                let mut payload = decode::acquire_air_bases_job();
+                payload.registration_store = unsafe { (*shared.air_base_store.get()).take() };
+                queue!(acquisition::Job::AirBases(acquisition::AirBasesRequest {
+                    workers: Default::default(),
+                    countries: engine_allocation::SharedBox::clone(&country_snapshot),
+                    context: air_bases_ctx,
+                    payload,
+                }))
+            };
+            let (governance_pending, buildings_pending) = out_of_line(|| {
+                let mut request = frame.extended.take_governance_request(
+                    &country_snapshot,
+                    shared.base,
+                    state,
+                    clock.hour,
+                    force_full,
+                    unsafe {
+                        take_slice_store(shared, collector_certificates::slicing::TECHNOLOGIES)
+                    },
+                    unsafe { take_slice_store(shared, collector_certificates::slicing::FOCUS) },
+                    unsafe { (*shared.building_store.get()).take() },
+                    unsafe { (*shared.leader_store.get()).take() },
+                    unsafe { (*shared.party_store.get()).take() },
+                );
+                let buildings = request.take_buildings();
+                (
+                    queue!(acquisition::Job::Governance(request)),
+                    queue!(acquisition::Job::Buildings(buildings)),
+                )
+            });
+            let states_pending = Some(queue!(acquisition::Job::States(
+                acquisition::StatesRequest {
+                    workers: Default::default(),
+                    request: {
+                        let mut request = frame.take_states_request(shared.base, state);
+                        request.countries =
+                            Some(engine_allocation::SharedBox::clone(&country_snapshot));
+                        request.store = unsafe { (*shared.state_store.get()).take() };
+                        if frame.extended.records_any(&[TableId::StateResistance]) {
+                            request.occupation_store =
+                                unsafe { (*shared.occupation_store.get()).take() };
+                        }
+                        request
+                    },
+                }
+            )));
+            let provinces_pending = Some(queue!(acquisition::Job::Provinces({
+                let mut request =
+                    acquisition::ProvincesRequest::take(shared.base, state, &mut frame.provinces);
+                if let Some(store) = unsafe { (*shared.area_store.get()).take() } {
+                    request.payload.area_store = Some(store);
+                } else if let Some(store) = request.payload.area_store.as_mut() {
+                    store.forget();
+                }
+                if let Some(store) = request.payload.area_store.as_mut() {
+                    store.force_full = force_full;
+                }
+                if let Some(store) = unsafe { (*shared.province_store.get()).take() } {
+                    request.payload.province_store = Some(store);
+                } else if let Some(store) = request.payload.province_store.as_mut() {
+                    store.forget();
+                }
+                if let Some(store) = request.payload.province_store.as_mut() {
+                    store.force_full = force_full;
+                }
+                request
+            })));
+            let production_daily_due = extended::ProductionDailyPacks::due(clock.hour, force_full)
+                && extended::ProductionDailyPacks::recorded(shared.capture_mode);
+            let industrial_organisations_pending = production_daily_due.then(|| {
+                queue!(acquisition::Job::IndustrialOrganisations(
+                    frame.extended.take_industrial_organisations_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                        force_full,
+                    )
+                ))
+            });
+            let mut production_part_pending: [Option<PendingAcquisition>;
+                collector_production_daily::production_modifiers::MAX_PARTS - 1] =
+                [const { None }; collector_production_daily::production_modifiers::MAX_PARTS - 1];
+            if production_daily_due {
+                let (mut starts, mut split) = unsafe { *shared.production_part_starts.get() };
+                if split == 0 {
+                    let count = cached.cached_entries();
+                    if count >= 12 {
+                        let max_parts =
+                            collector_production_daily::production_modifiers::MAX_PARTS;
+                        let target = (count / 6).clamp(1, max_parts);
+                        let front = (target / 2).min(6);
+                        let mut next = 1u32;
+                        for part in 1..=front {
+                            next = (next + 2).min(count.saturating_sub(1) as u32);
+                            starts[part - 1] = next;
+                        }
+                        let rem_parts = target.saturating_sub(front + 1);
+                        let rem_start = next as usize;
+                        let rem_span = count.saturating_sub(rem_start);
+                        for k in 1..=rem_parts {
+                            let s = (rem_start + (rem_span * k) / (rem_parts + 1)) as u32;
+                            starts[front + k - 1] = s.max(next + 1).min(count.saturating_sub(1) as u32);
+                            next = starts[front + k - 1];
+                        }
+                        split = target.saturating_sub(1);
+                    }
+                }
+                let parts = frame.extended.prepare_production_modifier_parts(
+                    &memory,
+                    shared.base,
+                    &starts[..split],
+                );
+                for (part, pending) in production_part_pending
+                    .iter_mut()
+                    .enumerate()
+                    .take(parts - 1)
+                {
+                    *pending = Some(queue!(acquisition::Job::ProductionModifierPart(
+                        frame.extended.take_production_modifier_part(
+                            part + 1,
+                            &country_snapshot,
+                            shared.base,
+                            state,
+                            clock.hour,
+                            force_full,
+                        )
+                    )));
+                }
+            }
+            let production_daily_pending = production_daily_due.then(|| {
+                queue!(acquisition::Job::ProductionDaily(
+                    frame.extended.take_production_daily_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                        force_full,
+                    )
+                ))
+            });
+            let lexical_ctx = collector_lexical::lexical::LexicalCopyContext { base: shared.base };
+            let lexical_pending = if lexical_refresh {
+                Some(queue!(acquisition::Job::Lexical(acquisition::RawRequest {
+                    countries: engine_allocation::SharedBox::clone(&country_snapshot),
+                    context: lexical_ctx,
+                    payload: decode::acquire_lexical_job(),
+                })))
+            } else {
+                None
+            };
+            let fuel_demand_pending = replay_data::cadence::should_walk(
+                TableId::CountryFuel,
+                clock.hour,
+                force_full,
+            )
+            .then(|| {
+                queue!(acquisition::Job::FuelDemand(
+                    frame.extended.take_fuel_demand_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                    )
+                ))
+            });
+            let world_pending = ((world_scheduled.0 || world_scheduled.1)
+                && (frame.extended.records_any(&decode::PRODUCTION_REST)
+                    || frame.extended.records_any(&decode::CONSTRUCTION_REST)))
+            .then(|| {
+                out_of_line(|| {
+                    queue!(acquisition::Job::World(acquire_world_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                        force_full,
+                    )))
+                })
+            });
+            let mut economy_pending = Some(queue!(acquisition::Job::Economy(
+                acquire_economy_request(
+                    &country_snapshot,
+                    shared.base,
+                    state,
+                    frame.extended.economy_rest_pilot(),
+                    clock.hour,
+                    force_full,
+                )
+            )));
+            let supremacy_ctx =
+                collector_naval_history::extended::naval_history::SupremacyCopyContext {
+                    base: shared.base,
+                    game_state: state,
+                    hour: clock.hour,
+                    force_full,
+                };
+            let supremacy_pending = if replay_data::cadence::should_walk(
+                TableId::NavalSupremacy,
+                clock.hour,
+                force_full,
+            ) {
+                frame.extended.supremacy_pilot().supremacy_raw_mode = true;
+                Some(queue!(acquisition::Job::Supremacy(
+                    acquisition::RawRequest {
+                        countries: engine_allocation::SharedBox::clone(&country_snapshot),
+                        context: supremacy_ctx,
+                        payload: decode::acquire_supremacy_job(),
+                    }
+                )))
+            } else {
+                frame.extended.supremacy_pilot().supremacy_raw_mode = false;
+                None
+            };
             let wing_limits = frame.extended.air_wing_pilot().wing_limits();
             let air_ctx = collector_air::extended::air::AirWingCopyContext {
                 base: shared.base,
@@ -3612,6 +3857,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             if characters_refresh && roster_active.iter().any(|&value| value) {
                 characters_pending[0] = Some(queue!(acquisition::Job::Characters(
                     acquisition::CharactersRequest {
+                        workers: Default::default(),
                         final_inputs: None,
                         context:
                             collector_characters::extended::characters::CharactersCopyContext {
@@ -3627,17 +3873,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     }
                 )));
             }
-            let ship_census = std::mem::replace(&mut frame.map.naval, ShipCensus::vacant());
-            let ship_models_pending = out_of_line(|| {
-                let mut request = frame.extended.take_ship_models_request(
-                    &country_snapshot,
-                    shared.base,
-                    state,
-                    ship_census,
-                );
-                batch.arm_ship_details(&mut request);
-                queue!(acquisition::Job::ShipModels(request))
-            });
             release!();
             batch.hold();
             let (gated_pending, gated_projects_pending, projects_rest_pending) = out_of_line(|| {
@@ -3712,15 +3947,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     (clock.hour, force_full),
                 )
             ));
-            let variants_pending = {
-                let request = frame.extended.take_variants_request(
-                    shared.base,
-                    state,
-                    clock.hour,
-                    force_full,
-                );
-                queue!(acquisition::Job::Variants(request))
-            };
             let stability_pending = frame
                 .extended
                 .records_any(&collector_stability::country_stability::TABLES)
@@ -3755,6 +3981,12 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 );
             let script_variables_pending =
                 queue!(acquisition::Job::ScriptVariables(script_variables_request));
+            let intel_residual_aux_pending =
+                queue!(acquisition::Job::IntelResidualAux(intel_residual_request.take_aux()));
+            let intel_residual_pending =
+                queue!(acquisition::Job::IntelResidual(intel_residual_request));
+            release!();
+            batch.hold();
             let countries_pending = queue!(acquisition::Job::Countries(
                 frame.extended.take_countries_request(
                     &country_snapshot,
@@ -3766,27 +3998,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     unsafe { (*shared.appearance_store.get()).take() },
                 )
             ));
-            let world_pending = (frame.extended.records_any(&decode::PRODUCTION_REST)
-                || frame.extended.records_any(&decode::CONSTRUCTION_REST))
-            .then(|| {
-                out_of_line(|| {
-                    queue!(acquisition::Job::World(acquire_world_request(
-                        &country_snapshot,
-                        shared.base,
-                        state,
-                        clock.hour,
-                        force_full,
-                    )))
-                })
-            });
-            let economy_pending = queue!(acquisition::Job::Economy(acquire_economy_request(
-                &country_snapshot,
-                shared.base,
-                state,
-                frame.extended.economy_rest_pilot(),
-                clock.hour,
-                force_full,
-            )));
             let research_pending = frame
                 .extended
                 .records_any(
@@ -3811,27 +4022,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                         )
                     ))
                 });
-            let (governance_pending, buildings_pending) = out_of_line(|| {
-                let mut request = frame.extended.take_governance_request(
-                    &country_snapshot,
-                    shared.base,
-                    state,
-                    clock.hour,
-                    force_full,
-                    unsafe {
-                        take_slice_store(shared, collector_certificates::slicing::TECHNOLOGIES)
-                    },
-                    unsafe { take_slice_store(shared, collector_certificates::slicing::FOCUS) },
-                    unsafe { (*shared.building_store.get()).take() },
-                    unsafe { (*shared.leader_store.get()).take() },
-                    unsafe { (*shared.party_store.get()).take() },
-                );
-                let buildings = request.take_buildings();
-                (
-                    queue!(acquisition::Job::Governance(request)),
-                    queue!(acquisition::Job::Buildings(buildings)),
-                )
-            });
             let ordinary_parts_pending = out_of_line(|| {
                 let parts = frame.extended.take_ordinary_parts(
                     &country_snapshot,
@@ -3862,57 +4052,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 force_full,
                 slow_stores
             )));
-            let production_daily_due = extended::ProductionDailyPacks::due(clock.hour, force_full)
-                && extended::ProductionDailyPacks::recorded(shared.capture_mode);
-            let industrial_organisations_pending = production_daily_due.then(|| {
-                queue!(acquisition::Job::IndustrialOrganisations(
-                    frame.extended.take_industrial_organisations_request(
-                        &country_snapshot,
-                        shared.base,
-                        state,
-                        clock.hour,
-                        force_full,
-                    )
-                ))
-            });
-            let mut production_part_pending: [Option<PendingAcquisition>;
-                collector_production_daily::production_modifiers::MAX_PARTS - 1] =
-                [const { None }; collector_production_daily::production_modifiers::MAX_PARTS - 1];
-            if production_daily_due {
-                let (starts, split) = unsafe { *shared.production_part_starts.get() };
-                let parts = frame.extended.prepare_production_modifier_parts(
-                    &memory,
-                    shared.base,
-                    &starts[..split],
-                );
-                for (part, pending) in production_part_pending
-                    .iter_mut()
-                    .enumerate()
-                    .take(parts - 1)
-                {
-                    *pending = Some(queue!(acquisition::Job::ProductionModifierPart(
-                        frame.extended.take_production_modifier_part(
-                            part + 1,
-                            &country_snapshot,
-                            shared.base,
-                            state,
-                            clock.hour,
-                            force_full,
-                        )
-                    )));
-                }
-            }
-            let production_daily_pending = production_daily_due.then(|| {
-                queue!(acquisition::Job::ProductionDaily(
-                    frame.extended.take_production_daily_request(
-                        &country_snapshot,
-                        shared.base,
-                        state,
-                        clock.hour,
-                        force_full,
-                    )
-                ))
-            });
+            release!();
+            batch.hold();
             let war_overview_pending = frame
                 .extended
                 .records_any(&collector_war_overview::war_overview::TABLES)
@@ -3935,25 +4076,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     force_full,
                     relations_refresh,
                 );
-            let intel_residual_aux_pending =
-                queue!(acquisition::Job::IntelResidualAux(intel_residual_request.take_aux()));
-            let intel_residual_pending =
-                queue!(acquisition::Job::IntelResidual(intel_residual_request));
-            let air_bases_ctx = collector_air::extended::air::AirBasesCopyContext {
-                base: shared.base,
-                game_state: state,
-                hour: clock.hour,
-                force_full,
-            };
-            let air_bases_pending = {
-                let mut payload = decode::acquire_air_bases_job();
-                payload.registration_store = unsafe { (*shared.air_base_store.get()).take() };
-                queue!(acquisition::Job::AirBases(acquisition::RawRequest {
-                    countries: engine_allocation::SharedBox::clone(&country_snapshot),
-                    context: air_bases_ctx,
-                    payload,
-                }))
-            };
+            release!();
+            batch.hold();
             let goals_recorded = frame
                 .extended
                 .records_any(&collector_factions::faction_goals::TABLES);
@@ -4028,29 +4152,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 frame.extended.air_stats_pilot().stats_raw_mode = air_stats_omitted;
                 None
             };
-            let supremacy_ctx =
-                collector_naval_history::extended::naval_history::SupremacyCopyContext {
-                    base: shared.base,
-                    game_state: state,
-                    hour: clock.hour,
-                    force_full,
-                };
-            let supremacy_pending = if replay_data::cadence::should_walk(
-                TableId::NavalSupremacy,
-                clock.hour,
-                force_full,
-            ) {
-                Some(queue!(acquisition::Job::Supremacy(
-                    acquisition::RawRequest {
-                        countries: engine_allocation::SharedBox::clone(&country_snapshot),
-                        context: supremacy_ctx,
-                        payload: decode::acquire_supremacy_job(),
-                    }
-                )))
-            } else {
-                frame.extended.supremacy_pilot().supremacy_raw_mode = false;
-                None
-            };
             let sunk_ctx = collector_naval_history::extended::naval_history::SunkCopyContext {
                 base: shared.base,
                 game_state: state,
@@ -4061,6 +4162,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 replay_data::cadence::should_walk(TableId::SunkShips, clock.hour, force_full);
             let sunk_omitted = sunk_due && !frame.extended.records_any(&decode::SUNK);
             let sunk_pending = if sunk_due && !sunk_omitted {
+                frame.extended.sunk_pilot().sunk_raw_mode = true;
                 Some(queue!(acquisition::Job::Sunk(acquisition::RawRequest {
                     countries: engine_allocation::SharedBox::clone(&country_snapshot),
                     context: sunk_ctx,
@@ -4092,16 +4194,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                         payload: decode::acquire_projects_job(),
                     }
                 )))
-            } else {
-                None
-            };
-            let lexical_ctx = collector_lexical::lexical::LexicalCopyContext { base: shared.base };
-            let lexical_pending = if lexical_refresh {
-                Some(queue!(acquisition::Job::Lexical(acquisition::RawRequest {
-                    countries: engine_allocation::SharedBox::clone(&country_snapshot),
-                    context: lexical_ctx,
-                    payload: decode::acquire_lexical_job(),
-                })))
             } else {
                 None
             };
@@ -4249,7 +4341,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             )));
             let mut relations_pending = if relations_refresh {
                 Some(queue!(acquisition::Job::Relations(
-                    acquisition::RawRequest {
+                    acquisition::RelationsRequest {
+                        workers: Default::default(),
                         countries: engine_allocation::SharedBox::clone(&country_snapshot),
                         context: relations_ctx,
                         payload: {
@@ -4268,36 +4361,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             } else {
                 None
             };
-            let provinces_pending = Some(queue!(acquisition::Job::Provinces({
-                let mut request =
-                    acquisition::ProvincesRequest::take(shared.base, state, &mut frame.provinces);
-                if let Some(store) = unsafe { (*shared.area_store.get()).take() } {
-                    request.payload.area_store = Some(store);
-                } else if let Some(store) = request.payload.area_store.as_mut() {
-                    store.forget();
-                }
-                if let Some(store) = request.payload.area_store.as_mut() {
-                    store.force_full = force_full;
-                }
-                if let Some(store) = unsafe { (*shared.province_store.get()).take() } {
-                    request.payload.province_store = Some(store);
-                } else if let Some(store) = request.payload.province_store.as_mut() {
-                    store.forget();
-                }
-                if let Some(store) = request.payload.province_store.as_mut() {
-                    store.force_full = force_full;
-                }
-                request
-            })));
-            let states_pending = Some(queue!(acquisition::Job::States({
-                let mut request = frame.take_states_request(shared.base, state);
-                request.countries = Some(engine_allocation::SharedBox::clone(&country_snapshot));
-                request.store = unsafe { (*shared.state_store.get()).take() };
-                if frame.extended.records_any(&[TableId::StateResistance]) {
-                    request.occupation_store = unsafe { (*shared.occupation_store.get()).take() };
-                }
-                request
-            })));
             let weather_ctx = collector_weather::weather::WeatherCopyContext {
                 game_state: state,
                 base: shared.base,
@@ -4344,6 +4407,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let mut child_fronts_pending = None;
             let mut fronts_pending = None;
             let mut divisions_pending = None;
+            let mut division_details_pending = None;
             let mut army_icons_pending = None;
             let mut air_missions_pending = None;
             let mut movement_pending = None;
@@ -4530,14 +4594,34 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                             Err(payload) => decode::recycle_relations_job(payload),
                         }
                     }
+
+                    if let Some(pending) = economy_pending.take() {
+                        let (economy_request, report, failure) = completed!(pending, Economy);
+                        economy_rest_report = report;
+                        economy_failure = failure;
+                        settle_economy(
+                            frame.extended.economy_rest_pilot(),
+                            economy_request,
+                            &mut economy_rest_report,
+                            economy_failure,
+                            economy_rest_payload,
+                        );
+                    }
                 }};
             }
             let mut handling: Option<(EarlyStep, i64)> = None;
-            while late_pending.is_none() || final_inputs_pending.is_none() {
+            while late_pending.is_none()
+                || final_inputs_pending.is_none()
+                || !inputs_done
+                || !ships_done
+                || !countries_done
+                || !characters_done
+            {
                 if verdicts_done && divisions_done {
                     stitch_failure.reach(&batch);
                 }
                 if final_sources_done
+                    && characters_done
                     && late_pending.is_some()
                     && !final_inputs_armed
                     && !batch.stopped()
@@ -4641,19 +4725,11 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     ready_step!(
                         Verdicts,
                         !verdicts_done
-                            && inputs_done
-                            && ships_done
-                            && countries_done
-                            && characters_done
                             && wings_done
                             && [
                                 radar_pending.as_ref(),
-                                Some(&economy_pending),
-                                world_pending.as_ref(),
                                 Some(&players_pending),
                                 air_stats_pending.as_ref(),
-                                supremacy_pending.as_ref(),
-                                sunk_pending.as_ref(),
                             ]
                             .into_iter()
                             .flatten()
@@ -4708,6 +4784,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     capitulation_pending.as_ref(),
                                     session_pending.as_ref(),
                                     relations_pending.as_ref(),
+                                    economy_pending.as_ref(),
                                 ],
                             )
                             && intel_residual_aux_pending.as_ref().is_some_and(|pending| {
@@ -4732,6 +4809,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     ready_step!(
                         FinalInputs,
                         final_inputs_pending.is_none()
+                            && characters_done
                             && final_inputs_ready(
                                 batch,
                                 late_pending.is_some(),
@@ -4741,6 +4819,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     capitulation_pending.as_ref(),
                                     session_pending.as_ref(),
                                     relations_pending.as_ref(),
+                                    economy_pending.as_ref(),
                                 ]
                                 .into_iter()
                                 .chain(characters_pending[1..].iter().map(Option::as_ref)),
@@ -5141,6 +5220,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 }
                                 *pending = Some(queue!(acquisition::Job::Characters(
                                     acquisition::CharactersRequest {
+                                        workers: Default::default(),
                                         final_inputs: Some(Arc::clone(&final_inputs_dispatch)),
                                         context: collector_characters::extended::characters::CharactersCopyContext {
                                             active,
@@ -5161,7 +5241,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                         characters_done = true;
                     }
                     EarlyStep::Wings => {
-                        air_failure = out_of_line(|| {
+                        let (failure, missions_queued) = out_of_line(|| {
                             let (mut air_request, report, air_failure) =
                                 completed!(air_pending.take().expect("wing producer"), AirWing);
                             let mut air_failure = air_failure.or((!report.raw_ok)
@@ -5186,10 +5266,36 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 joined = part + 1;
                             }
                             let active = &mut parts[..joined];
+                            let mut missions_queued = false;
                             if air_failure.is_none() && air_request.payload.split {
                                 let begin = qpc();
-                                air_failure = air_request.payload.join_parts(active).err();
+                                air_failure = air_request.payload.join_identities(active).err();
                                 air_wing_report.copy_ticks[0] += elapsed(begin);
+                                if air_failure.is_none() && air_wing_report.raw_ok {
+                                    batch.hold();
+                                    frame
+                                        .extended
+                                        .air_wing_pilot()
+                                        .install_owned_mission_identities(&mut air_request.payload);
+                                    air_missions_pending = Some(queue!(acquisition::Job::AirMissions(
+                                        frame.extended.take_air_missions_request(
+                                            &country_snapshot,
+                                            shared.base,
+                                            state,
+                                            unsafe { (*shared.mission_store.get()).take() },
+                                        )
+                                    )));
+                                    release!();
+                                    missions_queued = true;
+                                }
+                                if air_failure.is_none() {
+                                    let begin = qpc();
+                                    air_failure = air_request
+                                        .payload
+                                        .join_parts_after_identities(active)
+                                        .err();
+                                    air_wing_report.copy_ticks[0] += elapsed(begin);
+                                }
                             }
                             if air_failure.is_none()
                                 && let Some(split) = collector_air::extended::air::part_starts(
@@ -5234,26 +5340,29 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                             } else {
                                 decode::recycle_air_wing_job(air_request.payload);
                             }
-                            air_failure
+                            (air_failure, missions_queued)
                         });
-                        batch.hold();
-                        air_missions_pending = out_of_line(|| {
-                            air_wing_payload.as_mut().map(|wings| {
-                                frame
-                                    .extended
-                                    .air_wing_pilot()
-                                    .install_owned_mission_identities(wings);
-                                queue!(acquisition::Job::AirMissions(
-                                    frame.extended.take_air_missions_request(
-                                        &country_snapshot,
-                                        shared.base,
-                                        state,
-                                        unsafe { (*shared.mission_store.get()).take() },
-                                    )
-                                ))
-                            })
-                        });
-                        release!();
+                        air_failure = failure;
+                        if !missions_queued {
+                            batch.hold();
+                            air_missions_pending = out_of_line(|| {
+                                air_wing_payload.as_mut().map(|wings| {
+                                    frame
+                                        .extended
+                                        .air_wing_pilot()
+                                        .install_owned_mission_identities(wings);
+                                    queue!(acquisition::Job::AirMissions(
+                                        frame.extended.take_air_missions_request(
+                                            &country_snapshot,
+                                            shared.base,
+                                            state,
+                                            unsafe { (*shared.mission_store.get()).take() },
+                                        )
+                                    ))
+                                })
+                            });
+                            release!();
+                        }
                         wings_done = true;
                     }
                     EarlyStep::Divisions => {
@@ -5268,6 +5377,24 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                 .payload
                                 .supply_sources(&mut frame.extended, divisions_failure);
                             divisions_report.copy_ticks[0] += elapsed(source_started);
+                            if request.context.details_active && divisions_failure.is_none() {
+                                let (sources, outcome, details) =
+                                    request.payload.take_details_work();
+                                division_details_pending =
+                                    Some(queue!(acquisition::Job::DivisionDetails(
+                                        acquisition::DivisionDetailsRequest {
+                                            workers: Default::default(),
+                                            countries: engine_allocation::SharedBox::clone(
+                                                &country_snapshot
+                                            ),
+                                            base: request.context.base,
+                                            sources,
+                                            outcome,
+                                            capacities: request.context.detail_capacities,
+                                            details,
+                                        }
+                                    )));
+                            }
                             *divisions_payload = Some(request.payload);
                             frame.extended.set_divisions_raw_mode(true);
                             army_icons_pending = Some(queue!(acquisition::Job::ArmyIcons(
@@ -5295,38 +5422,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                             }
                         }
 
-                        let (economy_request, report, failure) =
-                            completed!(economy_pending, Economy);
-                        economy_rest_report = report;
-                        economy_failure = failure;
-                        settle_economy(
-                            frame.extended.economy_rest_pilot(),
-                            economy_request,
-                            &mut economy_rest_report,
-                            economy_failure,
-                            economy_rest_payload,
-                        );
-                        if let Some(pending) = world_pending {
-                            let (world, report, failure) = completed!(pending, World);
-                            world_report = report;
-                            world_failure = failure;
-                            world_active = settle_world(
-                                &mut frame.extended,
-                                world,
-                                &mut world_report,
-                                world_failure,
-                                production_rest_payload,
-                                construction_rest_payload,
-                            );
-                        } else {
-                            frame.extended.production_rest_pilot().rest_raw_mode =
-                                world_scheduled.0;
-                            world_failure =
-                                Some(collector_extended_support::outcomes::NOT_RECORDED);
-                            world_active = world_scheduled;
-                        }
-                        production_rest_report = world_report.production;
-                        construction_rest_report = world_report.construction;
                         players_failure = out_of_line(|| {
                             let (request, report, failure) = completed!(players_pending, Players);
                             let failure = failure.or((!report.raw_ok)
@@ -5359,36 +5454,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
 
                         if air_missions_pending.is_none() {
                             install_air_verdicts(frame, air_stats_raw.take(), air_bases_raw.take());
-                        }
-
-                        if let Some(pending) = supremacy_pending {
-                            let (request, report, failure) = completed!(pending, Supremacy);
-                            let failure = failure.or((!report.raw_ok)
-                                .then_some("Supremacy owned acquisition could not complete"));
-                            supremacy_report = report;
-                            supremacy_failure = failure;
-                            frame.extended.supremacy_pilot().supremacy_raw_mode =
-                                report.raw_ok || failure.is_some();
-                            if report.raw_ok && failure.is_none() {
-                                *supremacy_payload = Some(request.payload);
-                            } else {
-                                decode::recycle_supremacy_job(request.payload);
-                            }
-                        }
-
-                        if let Some(pending) = sunk_pending {
-                            let (request, report, failure) = completed!(pending, Sunk);
-                            let failure = failure.or((!report.raw_ok)
-                                .then_some("Sunk owned acquisition could not complete"));
-                            sunk_report = report;
-                            sunk_failure = failure;
-                            frame.extended.sunk_pilot().sunk_raw_mode =
-                                report.raw_ok || failure.is_some();
-                            if report.raw_ok && failure.is_none() {
-                                *sunk_payload = Some(request.payload);
-                            } else {
-                                decode::recycle_sunk_job(request.payload);
-                            }
                         }
 
                         verdicts_done = true;
@@ -5626,6 +5691,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     capitulation_pending.as_ref(),
                                     session_pending.as_ref(),
                                     relations_pending.as_ref(),
+                                    economy_pending.as_ref(),
                                 ],
                             ),
                             "successful final input sources"
@@ -5798,8 +5864,9 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             provinces_request.restore(&mut frame.provinces);
             frame.provinces_result = provinces_report.result;
             frame.table_ns[4] = shared.ns(qpc() - begin);
-            let (mut states_request, states_report, states_failure) =
+            let (states_job, states_report, states_failure) =
                 completed!(states_pending, States);
+            let mut states_request = states_job.request;
             if let Some(mut store) = states_request.store.take() {
                 if states_failure.is_some() {
                     store.forget();
@@ -6394,6 +6461,14 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     final_failure,
                 );
             });
+            if let Some(pending) = fuel_demand_pending {
+                out_of_line(|| {
+                    let (request, demand_ticks, failure) = completed!(pending, FuelDemand);
+                    frame
+                        .extended
+                        .restore_fuel_demand_request(request, demand_ticks, failure);
+                });
+            }
             out_of_line(|| {
                 let (request, report) = collected!(script_variables_pending, ScriptVariables);
                 if let Some(store) = frame.extended.restore_script_variables(request, report) {
@@ -6476,6 +6551,24 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 }
                 failure
             });
+            if let Some(pending) = world_pending {
+                let (world, report, failure) = completed!(pending, World);
+                world_report = report;
+                world_failure = failure;
+                world_active = settle_world(
+                    &mut frame.extended,
+                    world,
+                    &mut world_report,
+                    world_failure,
+                    production_rest_payload,
+                    construction_rest_payload,
+                );
+            } else if world_scheduled.0 || world_scheduled.1 {
+                world_failure = Some(collector_extended_support::outcomes::NOT_RECORDED);
+                world_active = world_scheduled;
+            }
+            production_rest_report = world_report.production;
+            construction_rest_report = world_report.construction;
             refuse_world_rest(
                 &mut frame.extended,
                 world_active,
@@ -6512,6 +6605,33 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     .extended
                     .air_bases_pilot()
                     .fail_air_bases_capture(reason);
+            }
+            if let Some(pending) = supremacy_pending {
+                let (request, report, failure) = completed!(pending, Supremacy);
+                let failure = failure.or((!report.raw_ok)
+                    .then_some("Supremacy owned acquisition could not complete"));
+                supremacy_report = report;
+                supremacy_failure = failure;
+                frame.extended.supremacy_pilot().supremacy_raw_mode =
+                    report.raw_ok || failure.is_some();
+                if report.raw_ok && failure.is_none() {
+                    *supremacy_payload = Some(request.payload);
+                } else {
+                    decode::recycle_supremacy_job(request.payload);
+                }
+            }
+            if let Some(pending) = sunk_pending {
+                let (request, report, failure) = completed!(pending, Sunk);
+                let failure = failure
+                    .or((!report.raw_ok).then_some("Sunk owned acquisition could not complete"));
+                sunk_report = report;
+                sunk_failure = failure;
+                frame.extended.sunk_pilot().sunk_raw_mode = report.raw_ok || failure.is_some();
+                if report.raw_ok && failure.is_none() {
+                    *sunk_payload = Some(request.payload);
+                } else {
+                    decode::recycle_sunk_job(request.payload);
+                }
             }
             if let Some(reason) = supremacy_failure {
                 frame
@@ -6571,6 +6691,19 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             if let Some(reason) = naval_failure {
                 frame.extended.naval_pilot().fail_naval_capture(reason);
                 frame.extended.install_reserved_land_certificate();
+            }
+            if let Some(pending) = division_details_pending.take() {
+                let (request, detail_ticks, failure) = completed!(pending, DivisionDetails);
+                divisions_failure = divisions_failure.or(failure);
+                if let Some(payload) = divisions_payload.as_mut() {
+                    payload.restore_details(request.details);
+                }
+                for (total, extra) in divisions_report.copy_ticks[1..]
+                    .iter_mut()
+                    .zip(detail_ticks)
+                {
+                    *total += extra;
+                }
             }
             if let Some(reason) = divisions_failure {
                 fail_divisions_capture(frame, reason, divisions_ctx.details_active);
@@ -7110,7 +7243,7 @@ fn pending_complete(batch: &acquisition::Batch<'_>, pending: &PendingAcquisition
 
 fn final_sources_published(
     batch: &acquisition::Batch<'_>,
-    producers: [Option<&PendingAcquisition>; 4],
+    producers: [Option<&PendingAcquisition>; 5],
 ) -> bool {
     producers.into_iter().enumerate().all(|(index, pending)| {
         let Some(pending) = pending else {
@@ -7127,6 +7260,7 @@ fn final_sources_published(
             (1, acquisition::Report::Capitulation(report)) => report.raw_ok,
             (2, acquisition::Report::Session(report)) => report.raw_ok,
             (3, acquisition::Report::Relations(report)) => report.raw_ok,
+            (4, acquisition::Report::Economy(report)) => report.raw_ok,
             _ => false,
         }
     })
@@ -7742,6 +7876,7 @@ pub(crate) fn acquire_world_request(
 ) -> acquisition::WorldRequest {
     let (production, construction) = world_schedule(hour, force_full);
     acquisition::WorldRequest {
+        workers: Default::default(),
         countries: engine_allocation::SharedBox::clone(countries),
         production: production.then(|| acquisition::WorldPart {
             context: collector_production::production::ProductionRestCopyContext {

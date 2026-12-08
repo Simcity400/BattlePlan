@@ -743,10 +743,6 @@ impl Store {
         })
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "the held layout, settings and their serials are looked up together"
-    )]
     pub(super) fn value_refs(
         &self,
         row: &native::IconRow,

@@ -226,21 +226,45 @@ pub fn keyed(
     offset: usize,
     output: &mut Vec<Lanes>,
 ) -> Result<(), &'static str> {
+    const CHUNK: usize = 64;
     let array = array(memory, object, offset, KEYED_STRIDE)?;
     allocation::resize_default(output, array.count as usize)
         .map_err(|_| "intel keyed source storage allocation failed")?;
-    for ordinal in 0..array.count {
+    let mut buf = [0_u8; CHUNK * KEYED_STRIDE];
+    let mut ordinal = 0_u32;
+    while ordinal < array.count {
+        let count = ((array.count - ordinal) as usize).min(CHUNK);
         let at = array
             .element(ordinal, KEYED_STRIDE)
             .ok_or("intel keyed entry address overflow")?;
-        output[ordinal as usize] = Lanes {
-            target: field::<i32>(memory, at, 0)?,
-            values: lane_values(
-                memory,
-                at.checked_add(8)
-                    .ok_or("intel keyed lane address overflow")?,
-            )?,
-        };
+        if memory.copy(at, &mut buf[..count * KEYED_STRIDE]) {
+            for (index, rec) in buf[..count * KEYED_STRIDE]
+                .chunks_exact(KEYED_STRIDE)
+                .enumerate()
+            {
+                let target = i32::from_le_bytes(rec[0..4].try_into().unwrap());
+                let values = std::array::from_fn(|lane| {
+                    i64::from_le_bytes(rec[8 + lane * 8..16 + lane * 8].try_into().unwrap())
+                });
+                output[ordinal as usize + index] = Lanes { target, values };
+            }
+        } else {
+            for index in 0..count {
+                let entry_at = array
+                    .element(ordinal + index as u32, KEYED_STRIDE)
+                    .ok_or("intel keyed entry address overflow")?;
+                output[ordinal as usize + index] = Lanes {
+                    target: field::<i32>(memory, entry_at, 0)?,
+                    values: lane_values(
+                        memory,
+                        entry_at
+                            .checked_add(8)
+                            .ok_or("intel keyed lane address overflow")?,
+                    )?,
+                };
+            }
+        }
+        ordinal += count as u32;
     }
     Ok(())
 }

@@ -382,24 +382,41 @@ impl StampReader {
         let enabled = ENABLED.load(Ordering::Acquire);
         let project_hooks = PROJECT_HOOKS.load(Ordering::Acquire);
         let entry = self.0.as_ref().and_then(|entries| entries.get(&store));
-        let stamp = if !enabled {
-            None
-        } else {
+        if enabled {
             let entry = entry.filter(|entry| {
                 entry.owner == owner
                     && entry.id == id
-                    && entry.born_quiet.load(Ordering::SeqCst)
+                    && entry.born_quiet.load(Ordering::Acquire)
             })?;
-            certified_stamp(&entry.revision, &entry.active)
-        };
+            if CONTENDED_ACTIVE.load(Ordering::Acquire) != 0 {
+                return Some((None, None));
+            }
+            let epoch = EPOCH.load(Ordering::Acquire);
+            let rev = entry.revision.load(Ordering::Acquire);
+            let pending_rev = if project_hooks {
+                entry.pending_revision.load(Ordering::Acquire)
+            } else {
+                0
+            };
+            std::sync::atomic::fence(Ordering::SeqCst);
+            let ok_global = CONTENDED_ACTIVE.load(Ordering::Relaxed) == 0
+                && EPOCH.load(Ordering::Relaxed) == epoch;
+            let stamp = (ok_global && entry.active.load(Ordering::Relaxed) == 0)
+                .then_some((epoch, rev));
+            let pending_stamp = (project_hooks
+                && ok_global
+                && entry.pending_active.load(Ordering::Relaxed) == 0)
+                .then_some((epoch, pending_rev));
+            return Some((stamp, pending_stamp));
+        }
         let pending_stamp = if !project_hooks {
             None
         } else {
             entry
-                .filter(|entry| entry.born_quiet.load(Ordering::SeqCst))
+                .filter(|entry| entry.born_quiet.load(Ordering::Acquire))
                 .and_then(|entry| certified_stamp(&entry.pending_revision, &entry.pending_active))
         };
-        Some((stamp, pending_stamp))
+        Some((None, pending_stamp))
     }
 }
 

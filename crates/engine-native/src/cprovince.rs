@@ -1002,25 +1002,41 @@ struct StateEntry {
     owner: u32,
 }
 
-struct StateCache(Vec<StateEntry>);
+struct StateCache {
+    entries: Vec<StateEntry>,
+    demand: usize,
+}
 
 impl StateCache {
     fn new(demand: usize) -> Result<Self, &'static str> {
-        let slots = if demand == 0 {
-            0
-        } else {
-            demand
-                .checked_next_power_of_two()
-                .ok_or("province state cache extent overflow")?
-        };
-        engine_allocation::default_vec(slots)
-            .map(Self)
-            .map_err(|_| "province state cache allocation failed")
+        let mut cache = Self::lazy(demand);
+        cache.ensure_allocated()?;
+        Ok(cache)
+    }
+
+    fn lazy(demand: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            demand: demand.min(4096),
+        }
+    }
+
+    fn ensure_allocated(&mut self) -> Result<(), &'static str> {
+        if !self.entries.is_empty() || self.demand == 0 {
+            return Ok(());
+        }
+        let slots = self
+            .demand
+            .checked_next_power_of_two()
+            .ok_or("province state cache extent overflow")?;
+        self.entries = engine_allocation::default_vec(slots)
+            .map_err(|_| "province state cache allocation failed")?;
+        Ok(())
     }
 
     fn slot(&self, pointer: usize) -> usize {
         let mixed = (pointer as u64 ^ (pointer as u64 >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        (mixed >> 32) as usize & (self.0.len() - 1)
+        (mixed >> 32) as usize & (self.entries.len() - 1)
     }
 
     fn resolve(
@@ -1029,15 +1045,16 @@ impl StateCache {
         base: usize,
         pointer: usize,
     ) -> Result<(u32, u32), &'static str> {
-        let first = if self.0.is_empty() {
+        self.ensure_allocated()?;
+        let first = if self.entries.is_empty() {
             0
         } else {
             self.slot(pointer)
         };
         let mut vacant = None;
-        for step in 0..self.0.len() {
-            let slot = (first + step) & (self.0.len() - 1);
-            let cached = self.0[slot];
+        for step in 0..self.entries.len() {
+            let slot = (first + step) & (self.entries.len() - 1);
+            let cached = self.entries[slot];
             if cached.pointer == pointer {
                 return Ok((cached.id, cached.owner));
             }
@@ -1074,7 +1091,7 @@ impl StateCache {
         }
         let owner = u32::from_le_bytes(owner_bytes);
         if let Some(slot) = vacant {
-            self.0[slot] = StateEntry { pointer, id, owner };
+            self.entries[slot] = StateEntry { pointer, id, owner };
         }
         Ok((id, owner))
     }
@@ -1241,14 +1258,11 @@ impl ProvinceBatch {
         let state = u64::from_le_bytes(self.fields[first + 2]);
         complete(3, CONTROLLER, "province controller unreadable")?;
         let controller = u32::from_le_bytes(self.fields[first + 3][..4].try_into().unwrap());
-        let (state, owner) = if state == 0 {
+        let state_ptr = usize::try_from(state).map_err(|_| "state pointer overflow")?;
+        let (state, owner) = if state_ptr == 0 {
             (0, 0)
         } else {
-            states.resolve(
-                memory,
-                base,
-                usize::try_from(state).map_err(|_| "state pointer overflow")?,
-            )?
+            states.resolve(memory, base, state_ptr)?
         };
         complete(4, VICTORY_POINTS, "province victory points unreadable")?;
         let victory_points = i32::from_le_bytes(self.fields[first + 4][..4].try_into().unwrap());
@@ -1260,6 +1274,12 @@ impl ProvinceBatch {
             victory_points,
             ..Row::default()
         })
+    }
+
+    #[inline]
+    fn state_ptr(&self, slot: usize) -> usize {
+        let first = slot * FIELDS_PER_ROW;
+        u64::from_le_bytes(self.fields[first + 2]) as usize
     }
 }
 
@@ -1775,33 +1795,47 @@ fn fort_bunker<'a, M: Memory>(
     base: usize,
     game_state: usize,
     province: usize,
+    known_state: Option<usize>,
     controller: u32,
     countries: &mut Option<Result<crate::ccountry::Reader<'a, M>, &'static str>>,
+    cache: &mut std::collections::HashMap<(usize, u32), Option<i64>>,
 ) -> Option<i64> {
-    let state = province
-        .checked_add(STATE)
-        .and_then(|address| engine_native_memory::read::<u64>(memory, address))
-        .and_then(|state| usize::try_from(state).ok())?;
+    let state = match known_state {
+        Some(state) => state,
+        None => province
+            .checked_add(STATE)
+            .and_then(|address| engine_native_memory::read::<u64>(memory, address))
+            .and_then(|state| usize::try_from(state).ok())?,
+    };
     if state == 0 {
         return Some(0);
     }
-    let countries = countries
-        .get_or_insert_with(|| crate::ccountry::Reader::new(memory, base, game_state))
-        .as_ref()
-        .ok()?;
-    let country = match countries.link(controller).ok()? {
-        None => countries.reserved().ok()?,
-        Some(slot) => countries.read_at(slot).ok()??,
-    };
-    crate::cstate::movement_modifier(
-        memory,
-        base,
-        game_state,
-        state,
-        country.id,
-        engine_executable::modifier_keys::LAND_BUNKER_EFFECTIVENESS_FACTOR,
-    )
-    .ok()
+    if let Some(&cached) = cache.get(&(state, controller)) {
+        return cached;
+    }
+    let result = (|| {
+        let countries = countries
+            .get_or_insert_with(|| crate::ccountry::Reader::new(memory, base, game_state))
+            .as_ref()
+            .ok()?;
+        let country = match countries.link(controller).ok()? {
+            None => countries.reserved().ok()?,
+            Some(slot) => countries.read_at(slot).ok()??,
+        };
+        crate::cstate::movement_modifier(
+            memory,
+            base,
+            game_state,
+            state,
+            country.id,
+            engine_executable::modifier_keys::LAND_BUNKER_EFFECTIVENESS_FACTOR,
+        )
+        .ok()
+    })();
+    if engine_allocation::advisory(|| engine_allocation::reserve_map(cache, 1)).is_ok() {
+        cache.insert((state, controller), result);
+    }
+    result
 }
 
 #[expect(
@@ -1831,7 +1865,12 @@ fn walk_rows(
             .ensure(required)
             .and_then(|_| conflicts.rows.ensure(required))
             .and_then(|_| areas.ensure(required))?;
-        Ok((array, StateCache::new(required.min(output.len()))?))
+        let states = if carry.is_some() {
+            StateCache::lazy(required.min(output.len()))
+        } else {
+            StateCache::new(required.min(output.len()))?
+        };
+        Ok((array, states))
     })();
     let (array, mut states) = match prepared {
         Ok(prepared) => prepared,
@@ -1887,7 +1926,9 @@ fn read_rows(
     let mut batch = ProvinceBatch::new();
     let mut movement = MovementBatch::new();
     let mut countries = None;
+    let mut bunker_cache = std::collections::HashMap::new();
     let mut pointers = [0_usize; BATCH_ROWS];
+    let mut state_ptrs = [0_usize; BATCH_ROWS];
     let mut ids = [0_u32; BATCH_ROWS];
     let mut fields = [MovementFields::default(); BATCH_ROWS];
     let mut first = 1;
@@ -1909,6 +1950,7 @@ fn read_rows(
                 Ok(row) => {
                     output[len] = row;
                     pointers[staged] = batch.pointer(slot);
+                    state_ptrs[staged] = batch.state_ptr(slot);
                     ids[staged] = row.id;
                     staged += 1;
                     len += 1;
@@ -1939,8 +1981,10 @@ fn read_rows(
                     base,
                     game_state,
                     pointer,
+                    Some(state_ptrs[index]),
                     row.controller,
                     &mut countries,
+                    &mut bunker_cache,
                 )
             } else {
                 None
@@ -2155,8 +2199,12 @@ impl GeometryPacket {
     pub fn clear(&mut self) {
         self.base = 0;
         self.root = Err("unit geometry is not initialized");
-        self.slots.clear();
-        self.indices.clear();
+        if !self.slots.is_empty() {
+            self.slots.clear();
+        }
+        if !self.indices.is_empty() {
+            self.indices.clear();
+        }
         self.provinces.clear();
         self.neighbours.clear();
         self.holding = false;

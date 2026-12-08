@@ -529,6 +529,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
     let score = std::cell::RefCell::new(&mut job.game_score);
     let mut map_len = 0;
     let mut fuel_references = engine_native_parts::creference_registry::ScopedResolver::new(ctx.base);
+    let mut variant_memo = super::VariantMemo::new();
     let map_rows = engine_native_memory::walk::Buffer::Growing(&mut job.map_rows);
     let sources = engine_native_memory::walk::Buffer::Growing(&mut job.sources);
     let raid_token = collector_observers::wing_changes::map_quiet();
@@ -623,6 +624,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                     ctx.base,
                     pointer,
                     row,
+                    admitted.raid_reference_raw,
                     raid_pointer,
                     raid_token,
                 ));
@@ -645,6 +647,7 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
                     output,
                     equipment.len(),
                     reuse.as_mut(),
+                    &mut variant_memo,
                 );
                 equipment_required = equipment_required.saturating_add(required);
                 equipment = append(equipment, next);
@@ -806,8 +809,51 @@ fn walk_air_part(job: &mut AirWingJob, memory: &impl Memory, ctx: AirWingCopyCon
 }
 
 impl AirWingJob {
+    pub fn join_identities(&mut self, parts: &[AirWingJob]) -> Result<(), &'static str> {
+        let mut ended = self.census.ended;
+        let mut map_outcome = self.census.shared.map;
+        let mut sources_outcome = self.census.shared.sources;
+        for part in parts {
+            if ended {
+                break;
+            }
+            if !matches!(map_outcome, Outcome::Unavailable { .. })
+                && !matches!(self.identity_outcome, Outcome::Unavailable { .. })
+            {
+                join(
+                    &mut self.identities,
+                    self.identity_outcome.len(),
+                    &part.identities[..part.identity_outcome.len()],
+                    |&identity| identity,
+                )?;
+                self.identity_outcome = append(self.identity_outcome, part.identity_outcome);
+            }
+            map_outcome = append(map_outcome, part.census.shared.map);
+            sources_outcome = append(sources_outcome, part.census.shared.sources);
+            ended = part.census.ended;
+        }
+        if !matches!(sources_outcome, Outcome::Rows { .. })
+            && self.identity_outcome != IDENTITIES_UNALLOCATED
+        {
+            self.identity_outcome = sources_outcome;
+        }
+        Ok(())
+    }
+
+    pub fn join_parts_after_identities(
+        &mut self,
+        parts: &mut [AirWingJob],
+    ) -> Result<(), &'static str> {
+        let joined = parts.iter().try_for_each(|part| self.absorb(part, false));
+        if joined.is_ok() {
+            self.finish_census(parts);
+        }
+        self.update_capacity_charge();
+        joined
+    }
+
     pub fn join_parts(&mut self, parts: &mut [AirWingJob]) -> Result<(), &'static str> {
-        let joined = parts.iter().try_for_each(|part| self.absorb(part));
+        let joined = parts.iter().try_for_each(|part| self.absorb(part, true));
         if joined.is_ok() {
             self.finish_census(parts);
         }
@@ -864,12 +910,12 @@ impl AirWingJob {
             };
     }
 
-    fn absorb(&mut self, part: &AirWingJob) -> Result<(), &'static str> {
+    fn absorb(&mut self, part: &AirWingJob, include_identities: bool) -> Result<(), &'static str> {
         if self.census.ended {
             return Ok(());
         }
         if !matches!(self.census.shared.map, Outcome::Unavailable { .. }) {
-            self.absorb_census(part)?;
+            self.absorb_census(part, include_identities)?;
         }
         if self.game_score_enabled {
             self.game_score
@@ -889,7 +935,11 @@ impl AirWingJob {
         Ok(())
     }
 
-    fn absorb_census(&mut self, part: &AirWingJob) -> Result<(), &'static str> {
+    fn absorb_census(
+        &mut self,
+        part: &AirWingJob,
+        include_identities: bool,
+    ) -> Result<(), &'static str> {
         let names = self.names_len;
         join(
             &mut self.names,
@@ -919,7 +969,7 @@ impl AirWingJob {
             &part.map_rows[..part.census.shared.map.len()],
             rebase,
         )?;
-        if !matches!(self.identity_outcome, Outcome::Unavailable { .. }) {
+        if include_identities && !matches!(self.identity_outcome, Outcome::Unavailable { .. }) {
             join(
                 &mut self.identities,
                 self.identity_outcome.len(),
@@ -1080,7 +1130,10 @@ pub fn part_starts(
     }
     let jobs = || std::iter::once(census).chain(parts);
     let total: u64 = jobs().map(|job| u64::from(job.cost)).sum();
-    let count = total.div_ceil(PART_COST).clamp(1, WING_PARTS as u64);
+    let limit = collector_workers::acquisition::usable_cpus()
+        .saturating_sub(3)
+        .clamp(4, WING_PARTS) as u64;
+    let count = total.div_ceil(PART_COST).clamp(1, limit);
     let mut starts = [0; WING_PARTS - 1];
     let mut filled = 0;
     let mut start = |slot: u32| -> bool {
