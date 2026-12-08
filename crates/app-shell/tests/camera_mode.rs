@@ -816,3 +816,36 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     let acts = run_chrome_full(&mut chrome, &app, None, vec![key(egui::Key::F11)], true);
     assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "F11 leaves: {acts:?}");
 }
+
+#[test]
+fn a_loading_pop_out_shows_the_loading_map_chip_in_its_own_bar_and_draws_nothing_over_the_map() {
+    app_shell::install();
+    use app_shell::menu::Kind;
+    let (app, _, _) = ready_map_app();
+    let map = app.map().state().clone();
+    let game = app_shell::map_settings::GameSettings::default();
+    let mods = app_shell::map_mods::Mods::default();
+    let shown = |loading: Option<String>| app_shell::chrome::PopOutShown {
+        app: &app,
+        map: Some(&map),
+        loading,
+        access: None,
+        map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
+        flag: None,
+        full_screen: false,
+        maximised: false,
+    };
+    let mut chrome = offscreen_chrome();
+    let chip = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
+    chrome.run_popout(&shown(None), Vec::new(), [1280, 800], 1.0, true);
+    assert!(!chip(&chrome), "a drawn pop-out map shows no chip");
+    let out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], 1.0, true);
+    assert!(chip(&chrome), "while loading, the pop-out bar holds the Loading Map chip");
+    assert!(chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(placed.kind, Kind::Spinner { .. })), "led by its turning arc");
+    assert!(chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).all(|placed| !matches!(&placed.kind, Kind::Text { text, .. } if text.contains("Rivers"))), "the parts live only in the chip's tooltip");
+    let over_map = chrome.painted().iter().filter_map(|primitive| match &primitive.primitive {
+        egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+        egui::epaint::Primitive::Callback(_) => None,
+    }).flat_map(|mesh| mesh.vertices.iter()).filter(|vertex| out.central.contains(vertex.pos) && vertex.pos.y > out.central.top() + 1.0).count();
+    assert_eq!(over_map, 0, "nothing of ours is painted over the loading map: the canvas and the map are all that show there");
+}

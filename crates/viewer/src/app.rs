@@ -2650,7 +2650,7 @@ impl Viewer {
     }
 
     pub(crate) fn map_loading(&self) -> bool {
-        self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        !self.shown_whole || self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
     pub(crate) fn loading_parts(&self) -> Vec<&'static str> {

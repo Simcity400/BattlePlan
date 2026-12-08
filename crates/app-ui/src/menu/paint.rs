@@ -442,6 +442,14 @@ impl Painter<'_> {
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
+                Kind::Spinner { turn } => {
+                    let stroke = c.bar_ring_stroke * self.s;
+                    let outer = f32::midpoint(rect.width().min(rect.height()), 0.0);
+                    let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
+                    let radii = ((outer - stroke).max(0.0), outer);
+                    out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.shell_track));
+                    out.b.turning_arc(key, centre, radii, std::f32::consts::FRAC_PI_2, *turn, at.ink(c.shell_accent_tint));
+                }
                 Kind::Thumb { at: position } => {
                     let thumb = f32::midpoint(c.slider_thumb_size * self.s, 0.0);
                     let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * position.clamp(0.0, 1.0);
