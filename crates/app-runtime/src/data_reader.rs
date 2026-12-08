@@ -10,16 +10,17 @@ use dataset::level::Held;
 use dataset::stream::Kind;
 use dataset::{CellKind, Descriptor, Identities, Instance, State};
 use recorder_forms::back::{self, Route};
-use recording::{Candidate, Choices, Evidence, Run, RunId};
+use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
 use recording_facts::session::NO_IDENTITIES;
 use replay::campaign::recorded::Recorded;
 use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
 use widget_core::TextValue;
 
-use super::{Reads, Refused};
+use app_agent::Failure;
 
-pub const NO_NUMBER: &str = "names no history number, so this command cannot name it";
+use super::Reads;
+
 pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
 const WRITTEN_ONLY: [&str; 3] = [NO_IDENTITIES, recording_facts::session::NO_TENURES, recording_facts::session::NO_COMMANDS];
@@ -118,8 +119,8 @@ impl Reads for Reading {
         }
     }
 
-    fn shown(&self, instance: &Instance, state: &State) -> Result<(), Refused> {
-        self.in_state(instance.descriptor, state).map_or(Ok(()), |why| Err(Refused::failed(not_given(instance, why))))
+    fn shown(&self, instance: &Instance, state: &State) -> Result<(), Failure> {
+        self.in_state(instance.descriptor, state).map_or(Ok(()), |why| Err(Failure::failed("facts.notGiven", not_given(instance, why))))
     }
 }
 
@@ -145,17 +146,47 @@ pub struct Opened {
     pub span: timeline::Span,
 }
 
+pub const NO_JOIN: &str = "the recording offers no such history choice";
+
+pub fn chosen(runs: &[Run], joins: &BTreeMap<u64, u64>) -> Result<Choices, String> {
+    let mut choices = Choices::default();
+    for (&child, &parent) in joins {
+        let cannot = || format!("{NO_JOIN}: {child}:{parent}");
+        let (Ok(child), Ok(parent)) = (u32::try_from(child), u32::try_from(parent)) else { return Err(cannot()) };
+        let run = runs.iter().find(|run| run.id == RunId(child)).ok_or_else(cannot)?;
+        let candidate = run.candidates.iter().chain(run.parent.iter()).find(|candidate| candidate.run == RunId(parent)).ok_or_else(cannot)?;
+        choices.parents.insert(run.id, Some(Candidate { evidence: Evidence::Chosen, ..*candidate }));
+    }
+    Ok(choices)
+}
+
+pub fn main_of(runs: &[Run], lines: &[(u64, Line)]) -> Option<u64> {
+    let latest = runs.iter().filter(|run| run.last >= run.first).map(|run| run.id).max();
+    lines.iter().find(|(_, line)| line.stretches.iter().any(|stretch| Some(stretch.run) == latest)).or(lines.first()).map(|(id, _)| *id)
+}
+
+pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, Line)>, String> {
+    let mut out = Vec::new();
+    for branch in reader.branches().tips(choices) {
+        let line = reader.line(branch.id, choices).map_err(|refused| refused.to_string())?;
+        if !line.stretches.is_empty() {
+            out.push((branch.id, line));
+        }
+    }
+    Ok(out)
+}
+
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, String> {
     let recorded = Recorded::open_path(path).map_err(|error| error.to_string())?;
     let reader = recorded.reader();
     let runs = &reader.branches().runs;
-    let choices = chosen(runs, joins);
-    let histories = Histories::of(runs, &choices);
-    let (number, tip) = match branch {
-        Some(number) => (number, histories.tip_of(number)?),
-        None => histories.main()?,
+    let choices = chosen(runs, joins)?;
+    let lines = lines(reader, &choices)?;
+    let number = match branch {
+        Some(number) => number,
+        None => main_of(runs, &lines).ok_or("the recording holds no recorded hour")?,
     };
-    let line = reader.line(u64::from(tip.0), &choices).map_err(|refused| refused.to_string())?;
+    let line = lines.into_iter().find(|(id, _)| *id == number).map(|(_, line)| line).ok_or(NO_SUCH_BRANCH)?;
     let span = match (line.stretches.first(), line.stretches.last()) {
         (Some(first), Some(last)) => timeline::Span::new(first.first, last.last),
         _ => None,
@@ -171,81 +202,6 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_h
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked }, branch: number, span })
-}
-
-fn first_of(runs: &[Run], spool: u64) -> Option<&Run> {
-    runs.iter().filter(|run| run.spool_branch == Some(spool)).min_by_key(|run| run.id)
-}
-
-fn chosen(runs: &[Run], joins: &BTreeMap<u64, u64>) -> Choices {
-    let mut choices = Choices::default();
-    for (&segment, &parent) in joins {
-        let Some(child) = first_of(runs, segment) else { continue };
-        let named = |candidate: &&Candidate| runs.iter().any(|run| run.id == candidate.run && run.spool_branch == Some(parent));
-        if let Some(candidate) = child.candidates.iter().chain(child.parent.iter()).find(named) {
-            choices.parents.insert(child.id, Some(Candidate { evidence: Evidence::Chosen, ..*candidate }));
-        }
-    }
-    choices
-}
-
-struct Histories<'a> {
-    recorded: Vec<&'a Run>,
-    choices: &'a Choices,
-}
-
-impl<'a> Histories<'a> {
-    fn of(runs: &'a [Run], choices: &'a Choices) -> Self {
-        let mut recorded: Vec<&Run> = runs.iter().filter(|run| run.first <= run.last).collect();
-        recorded.sort_by_key(|run| (run.spool_branch, run.id));
-        Self { recorded, choices }
-    }
-
-    fn parent(&self, run: &Run) -> Option<RunId> {
-        match self.choices.parents.get(&run.id) {
-            Some(chosen) => chosen.map(|candidate| candidate.run),
-            None => run.parent.map(|candidate| candidate.run),
-        }
-    }
-
-    fn run(&self, id: RunId) -> Option<&'a Run> {
-        self.recorded.iter().copied().find(|run| run.id == id)
-    }
-
-    fn continued_by(&self, run: &Run) -> Option<&'a Run> {
-        self.recorded.iter().copied().find(|child| self.parent(child) == Some(run.id) && run.last < child.first)
-    }
-
-    fn continues(&self, run: &Run) -> Option<&'a Run> {
-        let parent = self.run(self.parent(run)?)?;
-        self.continued_by(parent).filter(|child| child.id == run.id).map(|_| parent)
-    }
-
-    fn start(&self, mut run: &'a Run) -> &'a Run {
-        while let Some(parent) = self.continues(run) {
-            run = parent;
-        }
-        run
-    }
-
-    fn tip(&self, mut run: &'a Run) -> RunId {
-        while let Some(child) = self.continued_by(run) {
-            run = child;
-        }
-        run.id
-    }
-
-    fn tip_of(&self, number: u64) -> Result<RunId, &'static str> {
-        self.recorded.iter().copied().find(|run| run.spool_branch == Some(number) && self.continues(run).is_none()).map(|run| self.tip(run)).ok_or(NO_SUCH_BRANCH)
-    }
-
-
-    fn main(&self) -> Result<(u64, RunId), String> {
-        let last = self.recorded.last().copied().ok_or("the recording holds no recorded hour")?;
-        let start = self.start(last);
-        let number = start.spool_branch.ok_or_else(|| format!("Its main history (session {}) {NO_NUMBER}", start.id.0))?;
-        Ok((number, self.tip(start)))
-    }
 }
 
 #[cfg(test)]
