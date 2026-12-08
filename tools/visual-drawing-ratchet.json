@@ -1,6 +1,6 @@
 {
   "crates/app-base/src/access.rs": {
-    "egui::Ui": 7
+    "egui::Ui": 8
   },
   "crates/app-base/src/aircraft_state.rs": {
     "FamilyStyles::at": 1
@@ -36,16 +36,23 @@
   },
   "crates/app-details/src/details/army.rs": {
     "&mutSceneBuilder": 2,
-    "RectStyle::fill": 9,
+    "RectStyle::fill": 8,
     "SceneBuilder.art(": 1,
-    "SceneBuilder.rect(": 9,
-    "SceneBuilder.text(": 21,
+    "SceneBuilder.rect(": 8,
+    "SceneBuilder.text(": 20,
     "SceneBuilder::new": 1,
-    "styles.chrome": 23,
-    "tokens.colour": 5,
-    "tokens.radius": 7,
+    "styles.chrome": 17,
+    "tokens.colour": 4,
+    "tokens.radius": 6,
     "tokens.space": 4,
-    "tokens.type_scale": 7
+    "tokens.type_scale": 6
+  },
+  "crates/app-details/src/details/controls.rs": {
+    "&mutSceneBuilder": 4,
+    "SceneBuilder.text(": 1,
+    "styles.chrome": 5,
+    "tokens.radius": 1,
+    "tokens.type_scale": 1
   },
   "crates/app-details/src/details/land_battle.rs": {
     "&mutSceneBuilder": 5,
@@ -60,16 +67,16 @@
     "tokens.type_scale": 10
   },
   "crates/app-details/src/details/leaders.rs": {
-    "&mutSceneBuilder": 3,
-    "RectStyle::fill": 12,
+    "&mutSceneBuilder": 2,
+    "RectStyle::fill": 10,
     "SceneBuilder.art(": 1,
-    "SceneBuilder.rect(": 12,
-    "SceneBuilder.text(": 39,
+    "SceneBuilder.rect(": 10,
+    "SceneBuilder.text(": 37,
     "SceneBuilder::new": 1,
-    "styles.chrome": 3,
-    "tokens.colour": 6,
+    "styles.chrome": 1,
+    "tokens.colour": 5,
     "tokens.space": 7,
-    "tokens.type_scale": 11
+    "tokens.type_scale": 10
   },
   "crates/app-details/src/details/mod.rs": {
     "&mutscene_marks::SceneBuilder": 1,
@@ -239,10 +246,39 @@
     "tokens.space": 2
   },
   "crates/chrome-controls/src/button.rs": {
-    ".painter(": 1,
+    ".painter(": 2,
+    ".rect_filled(": 3,
     ".rect_stroke(": 1,
-    "egui::Button": 1,
-    "ui.add(": 1
+    "ui.allocate_exact_size(": 2
+  },
+  "crates/chrome-controls/src/focus.rs": {
+    ".painter(": 1,
+    ".rect_stroke(": 1
+  },
+  "crates/chrome-controls/src/glyph.rs": {
+    ".circle_filled(": 1,
+    ".rect_filled(": 1,
+    ".rect_stroke(": 1,
+    "FamilyStyles::at": 1
+  },
+  "crates/chrome-controls/src/radio.rs": {
+    ".circle_filled(": 1,
+    ".painter(": 1,
+    "ui.allocate_exact_size(": 1
+  },
+  "crates/chrome-controls/src/scene.rs": {
+    "&mutSceneBuilder": 14,
+    "RectStyle::fill": 26,
+    "SceneBuilder.hatch(": 1,
+    "SceneBuilder.rect(": 24,
+    "SceneBuilder.shadow(": 1,
+    "tokens.colour": 1,
+    "tokens.radius": 2
+  },
+  "crates/chrome-controls/src/segmented.rs": {
+    ".painter(": 4,
+    ".rect_filled(": 3,
+    "ui.allocate_exact_size(": 1
   },
   "crates/chrome-controls/src/status.rs": {
     ".circle_filled(": 1,
@@ -260,6 +296,13 @@
     "ui.label(": 2,
     "ui.vertical(": 1
   },
+  "crates/chrome-controls/src/switch.rs": {
+    ".circle_filled(": 1,
+    ".painter(": 2,
+    ".rect_filled(": 2,
+    ".rect_stroke(": 1,
+    "ui.allocate_exact_size(": 2
+  },
   "crates/chrome-controls/src/text.rs": {
     "RichText::": 1,
     "tokens.colour": 1,
@@ -269,9 +312,8 @@
   "crates/recorder-app/src/kit.rs": {
     ".painter(": 1,
     ".rect_filled(": 1,
-    "RichText::": 3,
-    "egui::Button": 1,
-    "egui::Frame": 4,
+    "RichText::": 2,
+    "egui::Frame": 2,
     "egui::Label": 2,
     "egui::Painter": 1,
     "styles.chrome": 1,
@@ -283,7 +325,6 @@
     "tokens.type_scale": 2,
     "ui.add(": 2,
     "ui.allocate_exact_size(": 1,
-    "ui.horizontal(": 1,
     "ui.label(": 2
   },
   "crates/recorder-app/src/shots.rs": {
@@ -388,11 +429,12 @@
     "styles.frame": 5
   },
   "crates/widget-core/src/icons.rs": {
+    "&mutSceneBuilder": 1,
     "RectStyle::fill": 3,
-    "out.b.area(": 2,
-    "out.b.line(": 5,
-    "out.b.rect(": 3,
-    "out.b.sector(": 2
+    "SceneBuilder.area(": 2,
+    "SceneBuilder.line(": 5,
+    "SceneBuilder.rect(": 3,
+    "SceneBuilder.sector(": 2
   },
   "crates/widget-core/src/list.rs": {
     "styles.frame": 1
@@ -411,7 +453,7 @@
     "out.b.text(": 5,
     "styles.bars": 2,
     "styles.frame": 4,
-    "styles.legend": 9,
+    "styles.legend": 10,
     "styles.missing": 4,
     "styles.table": 1,
     "styles.time_chart": 2,

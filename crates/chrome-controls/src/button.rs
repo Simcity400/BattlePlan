@@ -1,7 +1,11 @@
-use egui::{Color32, CornerRadius, Response, Stroke, StrokeKind, Ui, Vec2};
-use scene_style::{ChromeStyle, Tokens};
+use egui::{Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use scene_style::{ChromeStyle, ColourRole, Tokens};
 
+use crate::glyph::{self, Icon};
+use crate::metrics::{self, ButtonSize, Density};
+use crate::state::Availability;
 use crate::text::{colour, radius, rich_text};
+use crate::{access, focus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -9,41 +13,123 @@ pub enum Kind {
     Secondary,
     Quiet,
     Danger,
+    Link,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Size {
-    Regular,
-    Small,
+pub type Size = ButtonSize;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Button<'a> {
+    pub kind: Kind,
+    pub size: Size,
+    pub label: &'a str,
+    pub leading: Option<Icon>,
+    pub availability: Availability<'a>,
+}
+
+impl<'a> Button<'a> {
+    pub const fn new(kind: Kind, size: Size, label: &'a str) -> Self {
+        Self { kind, size, label, leading: None, availability: Availability::Open }
+    }
+
+    pub const fn leading(self, icon: Icon) -> Self {
+        Self { leading: Some(icon), ..self }
+    }
+
+    pub const fn held(self, availability: Availability<'a>) -> Self {
+        Self { availability, ..self }
+    }
+}
+
+pub fn ink(c: &ChromeStyle, kind: Kind) -> ColourRole {
+    match kind {
+        Kind::Primary => c.primary_ink,
+        Kind::Secondary => c.button_ink,
+        Kind::Quiet => c.quiet_ink,
+        Kind::Danger => c.danger_ink,
+        Kind::Link => ColourRole::AccentInk,
+    }
 }
 
 pub fn button(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, kind: Kind, size: Size, label: &str) -> Response {
-    let ink = |role| colour(tokens, role);
-    let (band, text) = match kind {
-        Kind::Primary => (ink(c.primary_band), ink(c.primary_ink)),
-        Kind::Secondary => (ink(c.button_band), ink(c.button_ink)),
-        Kind::Quiet => (Color32::TRANSPARENT, ink(c.quiet_ink)),
-        Kind::Danger => (ink(c.danger_band).gamma_multiply(c.danger_opacity), ink(c.danger_ink)),
+    press(ui, c, tokens, Density::Regular, &Button::new(kind, size, label))
+}
+
+pub fn press(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, button: &Button<'_>) -> Response {
+    let open = button.availability.open();
+    let shown = |role| {
+        let ink = colour(tokens, role);
+        if open { ink } else { ink.gamma_multiply(c.disabled_opacity) }
     };
-    let (height, pad) = match size {
-        Size::Regular => (c.button_height, c.button_pad_x),
-        Size::Small => (c.button_small_height, c.button_small_pad_x),
-    };
-    let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, ink(c.control_line)) } else { Stroke::NONE };
+    let control = metrics::button(c, density, button.size);
+    let ink = shown(ink(c, button.kind));
+    let galley = egui::WidgetText::from(rich_text(tokens, button.label, c.button_font, ink)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let text = galley.size().x;
+    let glyph = metrics::icon_button(c, density).glyph;
+    let lead = button.leading.map_or(0.0, |_| glyph + c.edit_button_gap);
+    let width = (control.pad_x + lead + text + control.pad_x).max(control.height);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, control.height), if open { Sense::click() } else { Sense::hover() });
     let corner = radius(tokens, c.chip_radius);
-    let held = (ui.spacing().button_padding, ui.spacing().interact_size);
-    ui.spacing_mut().button_padding = Vec2::new(pad, 0.0);
-    ui.spacing_mut().interact_size = Vec2::new(height, height);
-    let response = ui.add(egui::Button::new(rich_text(tokens, label, c.button_font, text)).wrap_mode(egui::TextWrapMode::Extend).fill(band).stroke(line).corner_radius(corner).min_size(Vec2::new(height, height)));
-    (ui.spacing_mut().button_padding, ui.spacing_mut().interact_size) = held;
-    if response.has_focus() {
-        focus_ring(ui, c, tokens, response.rect, corner);
+    let ring = focus::ring(&response);
+    let band = match button.kind {
+        Kind::Primary => Some(shown(c.primary_band)),
+        Kind::Danger => Some(shown(c.danger_band).gamma_multiply(c.danger_opacity)),
+        _ if !open => (button.kind == Kind::Secondary).then(|| shown(c.button_band)),
+        _ if response.is_pointer_button_down_on() => Some(shown(c.button_press_band)),
+        _ if response.hovered() || ring => Some(shown(c.button_hover_band)),
+        Kind::Secondary => Some(shown(c.button_band)),
+        Kind::Quiet | Kind::Link => None,
+    };
+    let painter = ui.painter();
+    if let Some(band) = band {
+        painter.rect_filled(rect, corner, band);
+    }
+    if button.kind == Kind::Secondary {
+        painter.rect_stroke(rect, corner, Stroke::new(c.control_stroke, shown(c.control_line)), StrokeKind::Inside);
+    }
+    let mut left = rect.left() + control.pad_x;
+    if let Some(icon) = button.leading {
+        glyph::paint(painter, Rect::from_center_size(egui::pos2(left + glyph / 2.0, rect.center().y), Vec2::splat(glyph)), icon, ink);
+        left += lead;
+    }
+    painter.galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
+    if ring {
+        focus::paint_ring(ui, c, tokens, rect, corner);
+    }
+    match button.kind {
+        Kind::Link => access::link(&response, button.label),
+        _ => access::button(&response, button.label, button.availability),
     }
     response
 }
 
-pub fn focus_ring(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: egui::Rect, corner: CornerRadius) {
-    ui.painter().rect_stroke(rect, corner, Stroke::new(c.focus_stroke, colour(tokens, c.focus_line)), StrokeKind::Outside);
+pub fn icon_button(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, size: metrics::IconButton, icon: Icon, name: &str, availability: Availability<'_>) -> Response {
+    let open = availability.open();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size.hit), if open { Sense::click() } else { Sense::hover() });
+    let corner = radius(tokens, c.chip_radius);
+    let ring = focus::ring(&response);
+    let active = open && (response.hovered() || ring);
+    let painter = ui.painter();
+    if open && response.is_pointer_button_down_on() {
+        painter.rect_filled(rect, corner, colour(tokens, c.button_press_band));
+    } else if active {
+        painter.rect_filled(rect, corner, colour(tokens, c.row_hover_band));
+    }
+    let ink = match (open, active) {
+        (false, _) => colour(tokens, c.overlay_quiet_ink).gamma_multiply(c.disabled_opacity),
+        (true, true) => colour(tokens, c.overlay_ink),
+        (true, false) => colour(tokens, c.overlay_quiet_ink),
+    };
+    glyph::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(size.glyph)), icon, ink);
+    if ring {
+        focus::paint_ring(ui, c, tokens, rect, corner);
+    }
+    access::button(&response, name, availability);
+    response
+}
+
+pub fn label(tokens: &Tokens, c: &ChromeStyle, text: &str, ink: ColourRole) -> egui::RichText {
+    rich_text(tokens, text, c.button_font, colour(tokens, ink))
 }
 
 #[cfg(test)]

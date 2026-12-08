@@ -288,9 +288,8 @@ impl Draw<'_> {
     fn top(&mut self, ui: &mut Ui, back: View, title: &str) {
         let response = ui
             .horizontal(|ui| {
-                let back_button = kit::button(ui, self.kit, Kind::Quiet, "‹ Back", true);
-                back_button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back"));
-                if back_button.clicked() {
+                let button = chrome_controls::Button::new(Kind::Quiet, chrome_controls::Size::Small, "Back").leading(chrome_controls::glyph::Icon::ChevronLeft);
+                if chrome_controls::press(ui, &self.kit.c, &self.kit.tokens, chrome_controls::Density::Regular, &button).clicked() {
                     self.act(Act::View(back));
                 }
                 kit::heading(ui, self.kit, title);
@@ -312,13 +311,11 @@ impl Draw<'_> {
     }
 
     fn switch(&mut self, ui: &mut Ui, label: &str, hint: Option<&str>, checked: bool) -> Option<bool> {
-        let mut on = checked;
-        let response = ui.checkbox(&mut on, self.kit.text(label, TypeRole::Body, self.kit.c.overlay_ink));
-        let changed = response.changed();
+        let (response, to) = chrome_controls::switch::switch_row(ui, &self.kit.c, &self.kit.tokens, label, chrome_controls::Toggle::from(checked), chrome_controls::Availability::Open);
         if let Some(hint) = hint {
             response.on_hover_text(hint);
         }
-        (changed && on != checked).then_some(on)
+        to
     }
 
     fn row<R>(&mut self, ui: &mut Ui, label: &str, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
@@ -471,11 +468,10 @@ impl Draw<'_> {
                 Some(tag) => format!("{title} · {tag}"),
                 None => title.to_owned(),
             };
-            let response = ui.add_enabled(!fixed, egui::RadioButton::new(mode == value, self.kit.strong(label, TypeRole::Body, self.kit.c.overlay_ink)));
+            let response = chrome_controls::radio::radio_row(ui, &self.kit.c, &self.kit.tokens, &label, Some(holds), mode == value, chrome_controls::Availability::held_if(fixed, words::MODE_FIXED));
             if response.clicked() && mode != value {
                 self.act(Act::Settings(SettingsPatch { capture_mode: Some(value), ..SettingsPatch::default() }));
             }
-            ui.indent(title, |ui| kit::quiet(ui, self.kit, holds));
         }
         kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_CHANGE });
         self.footer(ui, |_, _| {});

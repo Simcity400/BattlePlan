@@ -440,11 +440,11 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
     let wide = size == Size::Wide;
-    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), st.legend_lines.max(1.0) as usize, st.legend_step_width, cx) };
+    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, cx) };
     let (legend_at, plot) = if legend.is_empty() {
         (None, body)
     } else {
-        let split = legend_at::split(body, spec.legend, wide, st.legend_height * lines as f32, st.legend_side_width, st.pad);
+        let split = legend_at::split(body, spec.legend, wide, cx.styles.legend.row_height * lines as f32, cx.styles.legend.side_width, st.pad);
         (Some((split.legend, split.at)), split.plot)
     };
     let tiny = size == Size::Tiny;
@@ -856,8 +856,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         (r.x1 - t.width, t)
     });
     let legend_marks = match geo.legend {
-        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, st.legend_height, st.legend_step_width, st.legend_ramp_radius, cx),
-        Some((r, _)) => legend::place(&legend, r, st.legend_lines.max(1.0) as usize, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, _)) => legend::place(&legend, r, widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, st.legend_ramp_radius, cx),
         None => legend::Placed::default(),
     };
     let add = Some((geo.rows_extent, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));

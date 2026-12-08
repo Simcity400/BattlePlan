@@ -191,6 +191,7 @@ struct Laid {
     build: Build,
     hits: Vec<(Rect, Hit)>,
     nodes: Vec<crate::access::Node>,
+    states: Vec<crate::access::Control>,
     body: Rect,
     content_height: f32,
     wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
@@ -210,6 +211,7 @@ pub struct Held {
     pub mode: Mode,
     pub following: bool,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub scroll: f32,
     asked: Option<ReadKey>,
     retry: bool,
@@ -226,6 +228,7 @@ impl Held {
             mode,
             following,
             focus: None,
+            keys: false,
             scroll: 0.0,
             asked: None,
             retry: false,
@@ -252,7 +255,12 @@ impl Held {
         self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, h)| *h == hit))
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, reverse: bool) -> bool {
+        self.keys = true;
         let available: Vec<Hit> = FOCUS_ORDER.into_iter().filter(|h| self.has_hit(*h)).collect();
         if available.is_empty() {
             self.focus = None;
@@ -621,7 +629,7 @@ impl Army {
                         bounds: node.bounds,
                     })
                     .collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title, rect, nodes, controls: laid.states.clone() })
             })
             .collect()
     }
@@ -764,11 +772,12 @@ fn draw_art(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "draws a labelled header or filter button with focus ring and accessible node")]
+#[expect(clippy::too_many_arguments, reason = "draws a header or filter control through the shared adapter and records its hit, node and state")]
 fn draw_button(
     b: &mut SceneBuilder,
     hits: &mut Vec<(Rect, Hit)>,
     nodes: &mut Vec<crate::access::Node>,
+    states: &mut Vec<crate::access::Control>,
     hit: Hit,
     rect: Rect,
     label: &str,
@@ -776,52 +785,26 @@ fn draw_button(
     selected: bool,
     disabled: bool,
     focused: bool,
-    radius: f32,
-    tokens: &Tokens,
-    styles: &FamilyStyles,
-    text: &dyn TextMeasure,
+    look: &super::controls::Look<'_>,
 ) {
-    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let fill = if selected {
-        ink(ColourRole::FillControlSelected)
-    } else if disabled {
-        ink(ColourRole::GlassPanelFlat)
-    } else {
-        ink(ColourRole::FillControl)
-    };
-    let border = if focused {
-        ink(ColourRole::FocusRing)
-    } else if selected {
-        ink(ColourRole::Accent)
-    } else {
-        ink(ColourRole::HairlineStrong)
-    };
-    let stroke = if focused { styles.chrome.focus_stroke } else { styles.chrome.control_stroke };
+    use super::controls::{self, Face};
     let k = key(hit);
-    b.rect(k.child("bg"), rect, &RectStyle::fill(fill).radius(radius).stroke(stroke, border));
-    let style = tokens.type_scale.get(TypeRole::Label);
-    let shaped = text.shape(label, &style, Some(rect.width()));
-    let x = rect.x0 + half(rect.width() - shaped.width).max(0.0);
-    let label_ink = if disabled {
-        ink(ColourRole::TextTertiary)
-    } else if selected {
-        ink(ColourRole::AccentInk)
+    let node = if hit == Hit::Close {
+        controls::icon_button(b, look, &controls::IconButton { key: k, rect, icon: controls::Icon::Close, name: accessible_name, enabled: !disabled, focused })
     } else {
-        ink(ColourRole::TextPrimary)
+        let face = match hit {
+            Hit::Follow | Hit::Scope => Face::Toggle { pressed: selected },
+            Hit::Measure(_) => Face::Option { selected },
+            _ => Face::Action,
+        };
+        let (node, state) = controls::button(b, look, &controls::Button { key: k, rect, label, name: accessible_name, face, enabled: !disabled, focused });
+        states.extend(state);
+        node
     };
-    b.text(k, Point::new(x, baseline(rect.y0, rect.height(), &shaped)), &shaped, label_ink);
     if !disabled {
         hits.push((rect, hit));
     }
-    nodes.push(crate::access::Node {
-        key: k,
-        parent: None,
-        role: egui::accesskit::Role::Button,
-        actionable: !disabled,
-        name: accessible_name.to_owned(),
-        value: selected.then(|| "Selected".to_owned()),
-        bounds: rect,
-    });
+    nodes.push(node);
 }
 
 fn button_width(label: &str, pad_x: f32, min_w: f32, tokens: &Tokens, text: &dyn TextMeasure) -> f32 {
@@ -863,9 +846,9 @@ fn lay_size(
     let pad = tokens.space.get(SpaceRole::Sm);
     let gap = styles.chrome.button_gap;
     let header_h = app_state::details::HEADER * ppp;
-    let btn_h = styles.chrome.button_small_height.min(header_h - pad);
+    let small = chrome_controls::metrics::button(&styles.chrome, chrome_controls::Density::Regular, chrome_controls::Size::Small);
+    let btn_h = small.height.min(header_h - pad);
     let btn_y = half(header_h - btn_h).max(0.0);
-    let radius = tokens.radius.get(styles.chrome.control_radius);
     let row_h = styles.chrome.row_height;
     let detail_ref = match read {
         Some(Read::Ready(loaded)) => match loaded.as_ref() {
@@ -877,6 +860,8 @@ fn lay_size(
     let mut b = SceneBuilder::new();
     let mut hits = Vec::new();
     let mut nodes = Vec::new();
+    let mut states = Vec::new();
+    let kit = super::controls::Look { tokens, styles, text };
     let frame = Rect::new(0.0, 0.0, w, h);
     b.rect(
         Key::of("army size panel"),
@@ -891,10 +876,10 @@ fn lay_size(
 
     let close_w = btn_h;
     let close_rect = Rect::new((w - pad - close_w).max(0.0), btn_y, (w - pad).max(0.0), btn_y + btn_h);
-    let follow_w = button_width(FOLLOW_LABEL, styles.chrome.button_small_pad_x, btn_h, tokens, text);
+    let follow_w = button_width(FOLLOW_LABEL, small.pad_x, btn_h, tokens, text);
     let follow_rect = Rect::new((close_rect.x0 - gap - follow_w).max(0.0), btn_y, (close_rect.x0 - gap).max(0.0), btn_y + btn_h);
     let scope_label = scope.short_label();
-    let scope_w = button_width(scope_label, styles.chrome.button_small_pad_x, btn_h, tokens, text);
+    let scope_w = button_width(scope_label, small.pad_x, btn_h, tokens, text);
     let scope_rect = Rect::new((follow_rect.x0 - gap - scope_w).max(0.0), btn_y, (follow_rect.x0 - gap).max(0.0), btn_y + btn_h);
 
     let flag_w = styles.chrome.tooltip_flag_width;
@@ -922,9 +907,9 @@ fn lay_size(
         bounds: title_rect,
     });
 
-    draw_button(&mut b, &mut hits, &mut nodes, Hit::Scope, scope_rect, scope_label, SCOPE_NAME, *scope == ArmyScope::Host, false, held.focus == Some(Hit::Scope), radius, tokens, styles, text);
-    draw_button(&mut b, &mut hits, &mut nodes, Hit::Follow, follow_rect, FOLLOW_LABEL, FOLLOW_NAME, held.following, false, held.focus == Some(Hit::Follow), radius, tokens, styles, text);
-    draw_button(&mut b, &mut hits, &mut nodes, Hit::Close, close_rect, "×", CLOSE_NAME, false, false, held.focus == Some(Hit::Close), radius, tokens, styles, text);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Scope, scope_rect, scope_label, SCOPE_NAME, *scope == ArmyScope::Host, false, held.ring(Hit::Scope), &kit);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Follow, follow_rect, FOLLOW_LABEL, FOLLOW_NAME, held.following, false, held.ring(Hit::Follow), &kit);
+    draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Close, close_rect, "×", CLOSE_NAME, false, false, held.ring(Hit::Close), &kit);
 
     let mut top = header_h + gap;
     let quiet_style = tokens.type_scale.get(TypeRole::Label);
@@ -937,13 +922,13 @@ fn lay_size(
     let mut pill_x = pad;
     for m in ArmyMeasure::ALL {
         let label = m.short_label();
-        let pw = button_width(label, styles.chrome.button_small_pad_x, btn_h, tokens, text);
+        let pw = button_width(label, small.pad_x, btn_h, tokens, text);
         if pill_x > pad && pill_x + pw > w - pad {
             pill_x = pad;
             top += btn_h + gap;
         }
         let pill_rect = Rect::new(pill_x, top, (pill_x + pw).min(w - pad), top + btn_h);
-        draw_button(&mut b, &mut hits, &mut nodes, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.focus == Some(Hit::Measure(m)), radius, tokens, styles, text);
+        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Measure(m), pill_rect, label, m.label(), *measure == m, false, held.ring(Hit::Measure(m)), &kit);
         pill_x = pill_rect.x1 + gap;
     }
     top += btn_h + gap;
@@ -981,7 +966,7 @@ fn lay_size(
             y += row_h + gap;
             let rw = button_width(TRY_AGAIN, styles.chrome.button_pad_x, btn_h, tokens, text);
             let retry_rect = Rect::new(pad, y, pad + rw, y + btn_h);
-            draw_button(&mut b, &mut hits, &mut nodes, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), radius, tokens, styles, text);
+            draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.ring(Hit::Retry), &kit);
             y += btn_h + gap;
         }
         Some(Read::Ready(loaded)) => {
@@ -994,7 +979,7 @@ fn lay_size(
                         y += row_h + gap;
                         let rw = button_width(TRY_AGAIN, styles.chrome.button_pad_x, btn_h, tokens, text);
                         let retry_rect = Rect::new(pad, y, pad + rw, y + btn_h);
-                        draw_button(&mut b, &mut hits, &mut nodes, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.focus == Some(Hit::Retry), radius, tokens, styles, text);
+                        draw_button(&mut b, &mut hits, &mut nodes, &mut states, Hit::Retry, retry_rect, TRY_AGAIN, TRY_AGAIN, false, false, held.ring(Hit::Retry), &kit);
                         y += btn_h + gap;
                     }
                     ArmyForceState::AbsentCountry => {
@@ -1155,5 +1140,5 @@ fn lay_size(
 
     b.set_clip(ClipId::WIDGET);
     let content_height = (y - start_y).max(0.0);
-    Laid { build: b.finish(), hits, nodes, body, content_height, wants }
+    Laid { build: b.finish(), hits, nodes, states, body, content_height, wants }
 }
