@@ -12,7 +12,7 @@ use scene_marks::{Rect, TextMeasure};
 use scene_style::{ColourRole, TypeRole};
 use widget_core::art::Art;
 
-use crate::components::Kind as ButtonKind;
+use crate::components::{Kind as ButtonKind, Kit};
 use crate::icons::Icon;
 
 pub use build::Menu;
@@ -61,11 +61,20 @@ pub struct Wire {
     pub accent: scene_marks::Color,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orb {
+    pub base: scene_marks::Color,
+    pub glow: scene_marks::Color,
+    pub tint: scene_marks::Color,
+    pub dark: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Box,
     Hit { id: Id, look: Look, live: Live },
     Text { text: String, role: TypeRole, ink: ColourRole, lines: Lines, dim: bool },
+    Fading { text: String, role: TypeRole, ink: ColourRole, opacity: f32 },
     Icon { icon: Icon, ink: ColourRole, dim: bool },
     Art { art: Art, radius: f32 },
     Fill { role: ColourRole, radius: f32, opacity: f32 },
@@ -77,6 +86,7 @@ pub enum Kind {
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
     Wire(Wire),
+    Orb(Orb),
     Mono { text: String, ink: ColourRole, wrap: bool },
     Fade { role: ColourRole, radius: f32 },
     Spectrum { hue: Option<f32> },
@@ -150,6 +160,35 @@ pub fn measure_with(ctx: &egui::Context, text: Arc<dyn TextMeasure + Send + Sync
 
 pub fn measure(ctx: &egui::Context) -> Arc<dyn TextMeasure + Send + Sync> {
     ctx.data(|data| data.get_temp::<Measure>(measure_id())).map_or_else(|| Arc::new(EguiMeasure(ctx.clone())) as Arc<dyn TextMeasure + Send + Sync>, |held| held.0)
+}
+
+pub fn eased(ctx: &egui::Context, kit: &Kit, motion: scene_style::Motion, started: f64) -> f32 {
+    let seconds = f64::from(motion.seconds());
+    if kit.reduced || seconds <= 0.0 {
+        return 1.0;
+    }
+    let elapsed = (ctx.input(|input| input.time) - started).max(0.0);
+    if elapsed >= seconds {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    motion.progress(elapsed as f32)
+}
+
+pub fn since<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &egui::Context, key: egui::Id, value: &T) -> (f64, Option<T>) {
+    let now = ctx.input(|input| input.time);
+    let held = ctx.data(|data| data.get_temp::<(T, f64, Option<T>)>(key));
+    match held {
+        Some((was, at, before)) if was == *value => (at, before),
+        Some((was, ..)) => {
+            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), now, Some(was.clone()))));
+            (now, Some(was))
+        }
+        None => {
+            ctx.data_mut(|data| data.insert_temp(key, (value.clone(), f64::NEG_INFINITY, None::<T>)));
+            (f64::NEG_INFINITY, None)
+        }
+    }
 }
 
 pub fn egui_rect(r: Rect) -> egui::Rect {

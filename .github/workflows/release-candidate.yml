@@ -85,7 +85,7 @@ jobs:
           python tools/release.py version --channel "$CHANNEL" --sha HEAD ${VERSION:+--version "$VERSION"} --github-output
           {
             echo "commit=$(git rev-parse HEAD)"
-            if [[ "$CHANNEL" == stable ]]; then echo "profile=release-lto"; else echo "profile=release"; fi
+            if [[ "$CHANNEL" == preview ]]; then echo "profile=release"; else echo "profile=release-lto"; fi
             if [[ "$CHANNEL" == preview ]]; then echo "feed=none"; else echo "feed=https://github.com/$REPOSITORY/releases"; fi
           } >> "$GITHUB_OUTPUT"
 

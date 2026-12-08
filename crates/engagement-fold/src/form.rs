@@ -6,6 +6,8 @@ use std::io;
 
 pub const NAME: &str = "map.engaged";
 
+pub const VERSION: u32 = 1;
+
 pub const VALUE: u16 = 0;
 
 const SIDE: u128 = 0;

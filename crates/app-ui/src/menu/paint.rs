@@ -54,9 +54,20 @@ impl Sheeted<'_> {
         let fade = |colour: scene_style::Colour| scene_style::Colour { alpha: colour.alpha * self.opacity, ..colour };
         material.tint = fade(tokens.colour(c.overlay_plate));
         material.flat_tint = material.tint;
-        material.edge = fade(tokens.colour(c.overlay_edge));
+        material.edge = match self.elevation {
+            Some(_) => fade(tokens.colour(c.modal_edge_line).with_alpha(tokens.colour(c.modal_edge_line).alpha * c.modal_edge_opacity)),
+            None => fade(tokens.colour(c.overlay_edge)),
+        };
         material.highlight = fade(tokens.colour(c.overlay_highlight));
         material.radius = self.corner.map_or(0.0, |role| self.radius(role));
+        if self.opacity < 1.0 {
+            let toward = |from: f32, to: f32| to + (from - to) * self.opacity;
+            material.blur *= self.opacity;
+            material.saturation = toward(material.saturation, 1.0);
+            material.window = [toward(material.window[0], 0.0), toward(material.window[1], 1.0)];
+            material.grain *= self.opacity;
+            material.rim *= self.opacity;
+        }
         if let Some(role) = self.elevation {
             material.shadow = tokens.elevation.get(role);
         }
@@ -264,6 +275,35 @@ impl Sheeted<'_> {
         b.rect(key.child("mark"), mark, &RectStyle::fill(ink(wire.accent)).radius(radius));
     }
 
+    fn orb(&self, b: &mut SceneBuilder, key: Key, rect: Rect, orb: &super::Orb) {
+        let (c, s) = (self.p.c, self.p.s);
+        let round = |r: Rect| f32::midpoint(r.width().min(r.height()), 0.0);
+        let shade = self.p.cx.ink(ColourRole::FillShade).with_alpha(1.0);
+        let (shadow, edge) = if orb.dark {
+            (c.settings_theme_orb_shadow_dark_opacity, faded(self.p.cx.ink(ColourRole::FillTint).with_alpha(1.0), c.settings_theme_orb_edge_dark_opacity))
+        } else {
+            (c.settings_theme_orb_shadow_light_opacity, faded(shade, c.settings_theme_orb_edge_light_opacity))
+        };
+        let lift = Shadow { dx: 0.0, dy: c.settings_theme_orb_shadow_drop * s, blur: c.settings_theme_orb_shadow_blur * s, spread: 0.0, color: faded(shade, shadow * self.opacity) };
+        b.shadow(key.child("shadow"), rect, round(rect), &lift);
+        let ball = rect.inset(c.settings_theme_orb_rim * s);
+        let (radius, size, blur) = (round(ball), ball.width().min(ball.height()), c.settings_theme_orb_blur * s);
+        b.rect(key, ball, &RectStyle::fill(faded(orb.base, self.opacity)).radius(radius));
+        let (gx, gy, ti) = (c.settings_theme_orb_glow_inset_x, c.settings_theme_orb_glow_inset_y, c.settings_theme_orb_tint_inset);
+        let (glow_at, tint_at, middle) = if orb.dark {
+            ([gx, 1.0 - gy], [1.0 - ti, ti], c.settings_theme_orb_glow_middle_dark)
+        } else {
+            ([1.0 - gx, gy], [ti, 1.0 - ti], c.settings_theme_orb_glow_middle_light)
+        };
+        let glow = faded(orb.glow, self.opacity);
+        let glow = scene_marks::RadialStyle::new(glow, glow.with_alpha(0.0), glow_at, c.settings_theme_orb_glow_reach * size).middle(c.settings_theme_orb_glow_middle, 1.0 - middle);
+        b.radial(key.child("glow"), ball, &glow.blur(blur).radius(radius));
+        let tint = faded(orb.tint, c.settings_theme_orb_tint_opacity * self.opacity);
+        let tint = scene_marks::RadialStyle::new(tint, tint.with_alpha(0.0), tint_at, c.settings_theme_orb_tint_reach * size);
+        b.radial(key.child("tint"), ball, &tint.blur(blur).radius(radius));
+        b.rect(key.child("edge"), ball, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(c.control_stroke * s, faded(edge, self.opacity)));
+    }
+
     fn spectrum(&self, b: &mut SceneBuilder, key: Key, rect: Rect, hue: Option<f32>) {
         let c = self.p.c;
         let colour = |h: f32, s: f32, v: f32, alpha: f32| {
@@ -420,6 +460,8 @@ impl Painter<'_> {
                     }
                 }
                 Kind::Wire(wire) => at.wire(&mut out.b, key, rect, wire),
+                Kind::Orb(orb) => at.orb(&mut out.b, key, rect, orb),
+                Kind::Fading { text, role, ink, opacity } => at.line(&mut out.b, key, text, *role, rect, faded(at.ink(*ink), *opacity)),
                 Kind::Mono { text, ink, wrap } => at.mono(&mut out.b, key, text, *wrap, rect, at.ink(*ink)),
                 Kind::Fade { role, radius } => {
                     let to = at.ink(*role);

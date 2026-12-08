@@ -220,6 +220,7 @@ dependencies = [
  "app-state",
  "blake3",
  "catalogue",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gfx",
@@ -798,6 +799,7 @@ version = "0.1.0"
 dependencies = [
  "app-base",
  "app-state",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gui",
@@ -1402,6 +1404,26 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core",
+]
+
+[[package]]
+name = "chrome-controls"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "egui",
+ "either",
+ "getrandom 0.4.3",
+ "hashbrown 0.17.1",
+ "lock_api",
+ "once_cell",
+ "parking_lot",
+ "scene-style",
+ "smallvec",
+ "test-unify",
+ "thiserror 2.0.20",
+ "uuid",
+ "zerocopy",
 ]
 
 [[package]]
@@ -9590,6 +9612,7 @@ version = "0.1.0"
 dependencies = [
  "app-state",
  "app-update",
+ "chrome-controls",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
@@ -9625,6 +9648,7 @@ dependencies = [
  "mio",
  "naga",
  "platform",
+ "png",
  "pollster 1.0.1",
  "recorder",
  "recorder-derive",
