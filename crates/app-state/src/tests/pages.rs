@@ -75,11 +75,20 @@ fn two_layouts() -> Pages {
     pages.step(PagesEvent::Show(PageId("land".into())));
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    pages.step(PagesEvent::Add(view("bars")));
+    pages.step(PagesEvent::Change(pages.placements()[0].id, Change::Option("top".into(), OptionValue::Count(Some(15)))));
     assert!(pages.dirty(&PageId("land".into())));
     pages.step(PagesEvent::Show(PageId("overview".into())));
     pages.step(PagesEvent::Edit);
-    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    let chart = pages.placements().iter().find(|p| p.view == view("chart")).unwrap().id;
+    pages.step(PagesEvent::Remove(chart));
+    assert_eq!(pages.overriding(crate::widget_defaults::Key::Top).len(), 1, "only the draft on Army holds a top override, and the draft on Overview keeps a top list");
     pages
+}
+
+fn top_list(pages: &Pages, pick: u32) -> PlacementId {
+    let lists: Vec<PlacementId> = pages.placements().iter().filter(|p| p.view == view("bars")).map(|p| p.id).collect();
+    lists.get(pick as usize % lists.len().max(1)).copied().unwrap_or_else(|| placement_id(pages, pick))
 }
 
 fn placement_id(pages: &Pages, pick: u32) -> PlacementId {
@@ -116,7 +125,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         19 | 20 => PagesEvent::Add(some_view),
         36 | 37 => PagesEvent::AddPreset(some_preset),
         38 | 39 => PagesEvent::ResetOverrides(crate::widget_defaults::Key::Top),
-        33 | 34 => PagesEvent::Change(id, Change::Option("top".into(), OptionValue::Count(Some(15)))),
+        33 | 34 => PagesEvent::Change(top_list(pages, pick), Change::Option("top".into(), OptionValue::Count(Some([15, 10][pick as usize / 3 % 2])))),
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
