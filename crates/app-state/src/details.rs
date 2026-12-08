@@ -124,6 +124,7 @@ pub enum DetailsEvent {
     Open(Opening),
     Raise(DetailId),
     Drag { id: DetailId, dx: f32, dy: f32 },
+    Resize { id: DetailId, rect: Area },
     Home(DetailId),
     Close(DetailId),
     Escape,
@@ -148,6 +149,7 @@ impl Kind for DetailsEvent {
             DetailsEvent::Open(_) => "open",
             DetailsEvent::Raise(_) => "raise",
             DetailsEvent::Drag { .. } => "drag",
+            DetailsEvent::Resize { .. } => "resize",
             DetailsEvent::Home(_) => "home",
             DetailsEvent::Close(_) => "close",
             DetailsEvent::Escape => "escape",
@@ -317,6 +319,8 @@ impl Machine for Details {
         "holding", "raise" => "holding" ["focus"];
         "open", "drag" => "open";
         "holding", "drag" => "holding";
+        "open", "resize" => "open";
+        "holding", "resize" => "holding";
         "open", "home" => "open";
         "holding", "home" => "holding";
         "open", "close" => "open" ["closed"];
@@ -362,6 +366,21 @@ impl Machine for Details {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 *rect = moved;
+                Outcome::none()
+            }
+            DetailsEvent::Resize { id, rect } => {
+                let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
+                if !rect.finite() || rect.w <= 0.0 || rect.h <= 0.0 {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                let viewport = self.viewport.unwrap_or(rect);
+                let fitted = fitted(rect, viewport);
+                let window = &mut self.windows[at];
+                if window.rect == fitted {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                window.rect = fitted;
+                window.home = fitted;
                 Outcome::none()
             }
             DetailsEvent::Home(id) => {
