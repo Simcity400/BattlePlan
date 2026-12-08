@@ -82,6 +82,20 @@ impl<'a> Status<'a> {
     }
 }
 
+pub fn short_reason(technical: &str) -> (&str, bool) {
+    let first = technical.lines().next().unwrap_or(technical).trim();
+    match first.split_once(": ") {
+        Some((head, _)) if head.contains(' ') => (head, true),
+        _ => (first, first.len() != technical.trim().len()),
+    }
+}
+
+pub fn failure<'a>(title: &'a str, action: &'a str, technical: &'a str) -> Status<'a> {
+    let (reason, more) = short_reason(technical);
+    let shown = Status::failed(title).action(action).reason(reason);
+    if more { shown.details(technical) } else { shown }
+}
+
 pub type Tip<'a> = &'a dyn Fn(Response, &str) -> Response;
 pub type MarkPainter<'a> = &'a dyn Fn(&Painter, Rect, Color32);
 
@@ -179,10 +193,12 @@ fn mark(ui: &mut Ui, look: &Look<'_>, tone: Tone, side: f32, hooks: &Hooks<'_>) 
 
 fn alert_glyph(painter: &Painter, rect: Rect, ink: Color32, stroke: f32) {
     let x = rect.center().x;
-    let top = rect.top() + rect.height() * 0.2;
-    let foot = rect.bottom() - rect.height() * 0.38;
-    painter.line_segment([egui::pos2(x, top), egui::pos2(x, foot)], Stroke::new(stroke, ink));
-    painter.circle_filled(egui::pos2(x, rect.bottom() - rect.height() * 0.2), stroke * 0.75, ink);
+    let inset = rect.height() * 0.15;
+    let dot = stroke * 0.75;
+    let dot_y = rect.bottom() - inset - dot;
+    let foot = dot_y - dot - stroke * 1.5;
+    painter.line_segment([egui::pos2(x, rect.top() + inset), egui::pos2(x, foot.max(rect.top() + inset))], Stroke::new(stroke, ink));
+    painter.circle_filled(egui::pos2(x, dot_y), dot, ink);
 }
 
 fn spinner(ui: &Ui, look: &Look<'_>, rect: Rect, reduced: bool) {
@@ -318,15 +334,17 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
     let mut out = None;
     ui.push_id(id, |ui| {
         ui.vertical(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = c.button_gap;
+            ui.spacing_mut().item_spacing = Vec2::new(c.button_gap, c.menu_item_gap);
+            ui.horizontal(|ui| {
                 mark(ui, look, status.tone, c.menu_icon_size, hooks);
-                title(ui, look, status, TypeRole::BodyStrong, false, hooks);
+                title(ui, look, status, TypeRole::BodyStrong, true, hooks);
                 if let Some(quantity) = status.quantity {
                     ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
                 }
-                controls(ui, look, id, status, Size::Small, hooks, &mut out);
             });
+            if status.action.is_some() || status.details.is_some() {
+                ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, hooks, &mut out));
+            }
             disclosed(ui, look, id, status, hooks, &mut out);
         });
     });
@@ -396,6 +414,17 @@ mod tests {
         run(&ctx, Vec::new(), &shown, Layout::Inline, &host);
         let details = find(&run(&ctx, Vec::new(), &shown, Layout::Inline, &host).1, DETAILS).expect("Details is offered").2;
         assert_eq!(run(&ctx, click(details), &shown, Layout::Inline, &host).0, Some(Press::Details), "a host that owns the details surface is handed the press");
+    }
+
+    #[test]
+    fn a_failure_keeps_its_first_clause_as_the_reason_and_the_whole_text_as_details_only_when_there_is_more() {
+        assert_eq!(short_reason("The encoder stopped."), ("The encoder stopped.", false));
+        assert_eq!(short_reason("The encoder stopped: ffmpeg exited with code 1"), ("The encoder stopped", true));
+        assert_eq!(short_reason("Disk full\nos error 112"), ("Disk full", true));
+        let plain = failure("Export Failed", "Try Again", "The encoder stopped.");
+        assert_eq!((plain.reason, plain.details), (Some("The encoder stopped."), None));
+        let technical = failure("Export Failed", "Try Again", "Couldn’t write C:\\out\\Army.mp4: Access is denied. (os error 5)");
+        assert_eq!((technical.reason, technical.details), (Some("Couldn’t write C:\\out\\Army.mp4"), Some("Couldn’t write C:\\out\\Army.mp4: Access is denied. (os error 5)")));
     }
 
     #[test]
