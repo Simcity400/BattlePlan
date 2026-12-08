@@ -70,12 +70,19 @@ pub enum Tool {
     Mute,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolGroup {
+    Window,
+    Camera,
+    Output,
+}
+
 impl Tool {
-    pub fn group(self) -> u8 {
+    pub fn group(self) -> ToolGroup {
         match self {
-            Tool::Settings | Tool::Restart | Tool::PopOut | Tool::FullScreen => 0,
-            Tool::Camera(_) | Tool::Overlays => 1,
-            Tool::Export | Tool::Mute => 2,
+            Tool::Settings | Tool::Restart | Tool::PopOut | Tool::FullScreen => ToolGroup::Window,
+            Tool::Camera(_) | Tool::Overlays => ToolGroup::Camera,
+            Tool::Export | Tool::Mute => ToolGroup::Output,
         }
     }
 }
