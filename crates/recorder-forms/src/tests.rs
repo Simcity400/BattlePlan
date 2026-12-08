@@ -2163,7 +2163,7 @@ fn rebuild_to_path_cancel_aborts_cleans_destination_and_keeps_source_intact() {
         })),
         ..crate::rebuild::RebuildOptions::default()
     };
-    let err = crate::rebuild::rebuild_to_path(&orig, &facts, &dst_path, &opts).expect_err("cancelled rebuild fails");
+    let err = crate::rebuild::rebuild_to_path(&orig, &dst_path, &facts, &opts).expect_err("cancelled rebuild fails");
     assert!(crate::rebuild::is_cancelled(&err), "expected cancellation error, got: {err}");
     assert!(!dst_path.exists(), "cancelled rebuild must remove partial destination file");
     assert_eq!(std::fs::read(&src_path).expect("read source after"), before, "source file must remain untouched");
