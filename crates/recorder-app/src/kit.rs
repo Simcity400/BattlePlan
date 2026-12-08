@@ -162,7 +162,7 @@ impl Kit {
         spacing.item_spacing = egui::vec2(c.button_gap, tokens.space.get(SpaceRole::Sm));
         spacing.button_padding = egui::vec2(c.button_pad_x, tokens.space.get(SpaceRole::Xs));
         spacing.window_margin = margin(tokens.space.get(SpaceRole::Lg), tokens.space.get(SpaceRole::Lg));
-        spacing.interact_size = egui::vec2(c.button_height, c.button_small_height);
+        spacing.interact_size = egui::vec2(c.button_height, chrome_controls::metrics::button(c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height);
         let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
         spacing.scroll = bar;
         style.animation_time = if self.reduced { 0.0 } else { tokens.motion.hover.seconds() };
@@ -187,13 +187,11 @@ impl Kit {
         }
     }
 
-    pub fn track(&self) -> egui::Frame {
-        egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(margin(self.c.tab_track_pad, self.c.tab_track_pad))
-    }
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) -> Response {
-    ui.add_enabled_ui(enabled, |ui| chrome_controls::button(ui, &kit.c, &kit.tokens, kind, chrome_controls::Size::Small, label)).inner
+    let button = chrome_controls::Button::new(kind, chrome_controls::Size::Small, label).held(chrome_controls::Availability::held_if(!enabled, ""));
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
 pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
@@ -213,32 +211,8 @@ pub fn body(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
 }
 
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, kit: &Kit, name: &str, current: T, options: &[(T, &str)], enabled: bool) -> Option<T> {
-    let c = &kit.c;
-    let mut chosen = None;
-    kit.track().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = c.tab_gap;
-        ui.horizontal(|ui| {
-            for (value, label) in options {
-                let selected = current == *value;
-                let ink = if selected { c.tab_selected_ink } else { c.tab_ink };
-                let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
-                let response = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
-                        ui.add_enabled(
-                            enabled,
-                            egui::Button::new(RichText::new(*label).font(kit.font(c.tab_font)).color(kit.ink(ink))).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(c.tab_height, c.tab_height)),
-                        )
-                    })
-                    .inner;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, format!("{name}: {label}")));
-                if response.clicked() && !selected {
-                    chosen = Some(*value);
-                }
-            }
-        });
-    });
-    chosen
+    let choices = chrome_controls::segmented::Choices { name, current, options, availability: chrome_controls::Availability::held_if(!enabled, "") };
+    chrome_controls::segmented::segmented(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &choices)
 }
 
 pub fn divider(ui: &mut Ui, kit: &Kit) {

@@ -146,7 +146,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false));
             let actions: &[(Icon, &str, bool)] = if card.built_in { &[(Icon::Copy, DUPLICATE, false)] } else { &[(Icon::Copy, DUPLICATE, false), (Icon::Edit, EDIT, false), (Icon::Upload, EXPORT, false), (Icon::Trash, DELETE, true)] };
             for &(icon, label, danger) in actions {
-                let button = m.ghost(id.with(label), icon, &format!("{label}: {}", theme.name), danger, c.popover_action_size, c.popover_small_icon_size);
+                let button = m.icon_button(id.with(label), icon, &format!("{label}: {}", theme.name), danger, crate::components::Availability::Open);
                 if label == DELETE {
                     delete = page::confirm_from(m, id.with("delete"), &button, button.clicked(), DELETE_THEME_TITLE, DELETE_THEME);
                 } else if button.clicked() {

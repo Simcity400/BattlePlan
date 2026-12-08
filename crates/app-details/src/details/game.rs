@@ -242,6 +242,7 @@ pub struct Held {
     note: Option<String>,
     pub failed: Option<String>,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub hover: Option<usize>,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
@@ -274,6 +275,7 @@ impl Held {
             note: Some(READING.to_owned()),
             failed: None,
             focus: None,
+            keys: false,
             hover: None,
             thumb: None,
             widget: None,
@@ -452,6 +454,7 @@ impl Held {
     }
 
     pub fn key(&mut self, key: egui::Key) -> bool {
+        self.keys = true;
         use egui::Key;
         let Some(Hit::Region(index)) = self.focus else { return false };
         let list = self.regions().get(index).and_then(|region| region.scroll.as_ref()).is_some_and(|scroll| scroll.control == GameWindowScrollControl::List);
@@ -475,7 +478,12 @@ impl Held {
         order
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, back: bool) -> bool {
+        self.keys = true;
         let order = self.focus_order();
         let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
         let next = match (at, back) {
@@ -539,6 +547,7 @@ pub fn fit(logical: [u32; 2], body: Rect, ppp: f32) -> f32 {
 pub struct Laid {
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
+    pub controls: Vec<crate::access::Control>,
     pub body: Rect,
 }
 
@@ -835,7 +844,7 @@ impl Games {
                 let laid = held.laid.as_ref()?;
                 let rect = egui::Rect::from_min_max(egui::pos2(held.rect.x0 / ppp, held.rect.y0 / ppp), egui::pos2(held.rect.x1 / ppp, held.rect.y1 / ppp));
                 let nodes = laid.nodes.iter().map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds }).collect();
-                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
+                Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes, controls: laid.controls.clone() })
             })
             .collect()
     }
