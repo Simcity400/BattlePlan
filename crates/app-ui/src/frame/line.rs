@@ -1,103 +1,36 @@
-use widget_core::date::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, first_hour_of_month, game_date, short_month};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Unit {
-    Year,
-    Month,
-    Hour,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Level {
-    pub unit: Unit,
-    pub every: i32,
-    pub hours: f64,
-}
+use widget_core::date::{DAYS_PER_YEAR, HOURS_PER_DAY, MONTH_LENGTHS, format_time, game_date, short_month};
+pub use widget_core::date_axis::{Step, Unit, boundaries};
 
 const YEAR: f64 = (DAYS_PER_YEAR * HOURS_PER_DAY) as f64;
 const MONTH: f64 = YEAR / MONTH_LENGTHS.len() as f64;
 const DAY: f64 = HOURS_PER_DAY as f64;
 const WEEK: i32 = HOURS_PER_DAY * 7;
-const DECADE: i32 = 10;
-const LUSTRUM: i32 = 5;
-const QUARTER: i32 = 3;
-const WATCH: i32 = 6;
 
-pub const LEVELS: [Level; 9] = [
-    Level { unit: Unit::Year, every: DECADE, hours: YEAR * DECADE as f64 },
-    Level { unit: Unit::Year, every: LUSTRUM, hours: YEAR * LUSTRUM as f64 },
-    Level { unit: Unit::Year, every: 1, hours: YEAR },
-    Level { unit: Unit::Month, every: QUARTER, hours: MONTH * QUARTER as f64 },
-    Level { unit: Unit::Month, every: 1, hours: MONTH },
-    Level { unit: Unit::Hour, every: WEEK, hours: WEEK as f64 },
-    Level { unit: Unit::Hour, every: HOURS_PER_DAY, hours: DAY },
-    Level { unit: Unit::Hour, every: WATCH, hours: WATCH as f64 },
-    Level { unit: Unit::Hour, every: 1, hours: 1.0 },
-];
-
-const PARENT: [Option<usize>; LEVELS.len()] = [None, Some(0), Some(0), Some(2), Some(2), Some(4), Some(4), Some(6), Some(6)];
-
-pub fn parent(level: usize) -> Option<usize> {
-    PARENT.get(level).copied().flatten()
-}
-
-pub fn boundaries(level: Level, from: f64, to: f64) -> Vec<f64> {
-    let mut out = Vec::new();
-    if level.unit == Unit::Hour {
-        let every = f64::from(level.every);
-        let epoch = f64::from(HOUR_EPOCH);
-        let mut h = ((from - epoch) / every).ceil() * every + epoch;
-        while h <= to {
-            out.push(h);
-            h += every;
-        }
-        return out;
-    }
-    let Some(start) = game_date(from.floor() as i32) else { return out };
-    let (mut year, mut month) = (start.year, i32::from(start.month) - 1);
-    match level.unit {
-        Unit::Year => {
-            year = year.div_euclid(level.every) * level.every;
-            month = 0;
-        }
-        _ => month = month.div_euclid(level.every) * level.every,
-    }
-    let months = MONTH_LENGTHS.len() as i32;
-    while let Some(h) = u8::try_from(month + 1).ok().and_then(|m| first_hour_of_month(year, m)).map(f64::from) {
-        if h > to {
-            break;
-        }
-        if h >= from {
-            out.push(h);
-        }
-        match level.unit {
-            Unit::Year => year += level.every,
-            _ => {
-                month += level.every;
-                year += month.div_euclid(months);
-                month = month.rem_euclid(months);
-            }
-        }
-    }
-    out
-}
-
-pub fn label(level: Level, hour: f64) -> String {
+pub fn label(step: Step, hour: f64) -> String {
     let Some(d) = game_date(hour.floor() as i32) else { return String::new() };
-    match level.unit {
+    match step.unit {
         Unit::Year => d.year.to_string(),
         Unit::Month => short_month(d.month).to_owned(),
-        Unit::Hour if level.every >= HOURS_PER_DAY => d.day.to_string(),
-        Unit::Hour => widget_core::date::format_time(d.hour - 1),
+        Unit::Day => d.day.to_string(),
+        Unit::Hour => format_time(d.hour.saturating_sub(1)),
     }
 }
 
-pub fn major(level: Level, hour: f64) -> String {
+pub fn major(step: Step, hour: f64) -> String {
     let Some(d) = game_date(hour.floor() as i32) else { return String::new() };
-    match level.unit {
+    match step.unit {
         Unit::Year | Unit::Month => d.year.to_string(),
-        Unit::Hour if level.every >= HOURS_PER_DAY => format!("{} {}", short_month(d.month), d.year),
+        Unit::Day => format!("{} {}", short_month(d.month), d.year),
         Unit::Hour => format!("{} {} {}", d.day, short_month(d.month), d.year),
+    }
+}
+
+fn widest(step: Step) -> &'static str {
+    match step.unit {
+        Unit::Year => "1940",
+        Unit::Month => "May",
+        Unit::Day => "28",
+        Unit::Hour => "18:00",
     }
 }
 
@@ -203,14 +136,16 @@ impl Scale {
         self.view.from + f64::from((x - self.left) / self.width.max(f32::MIN_POSITIVE)) * self.view.span()
     }
 
-    pub fn label_level(&self, gap: f32) -> usize {
-        let per_hour = f64::from(self.width) / self.view.span();
-        (0..LEVELS.len()).rev().find(|&at| LEVELS[at].hours * per_hour >= f64::from(gap)).unwrap_or(0)
+    fn per_hour(&self) -> f64 {
+        f64::from(self.width) / self.view.span()
     }
 
-    pub fn minor_level(&self, label: usize, gap: f32) -> Option<usize> {
-        let per_hour = f64::from(self.width) / self.view.span();
-        (label + 1..LEVELS.len()).rev().find(|&at| LEVELS[at].hours * per_hour >= f64::from(gap))
+    pub fn label_step(&self, ladder: &[Step], gap: f32, measure: impl Fn(&str) -> f32) -> Step {
+        widget_core::date_axis::label_step(self.per_hour(), Unit::Hour, |s| measure(widest(s)), ladder, gap)
+    }
+
+    pub fn minor_step(&self, label: Step, ladder: &[Step], spacing: f32) -> Option<Step> {
+        widget_core::date_axis::mark_step(label, self.per_hour(), ladder, spacing)
     }
 }
 
@@ -225,23 +160,25 @@ mod tests {
     #[test]
     fn year_and_month_boundaries_fall_on_the_first_hour_of_the_game_calendar() {
         let (from, to) = (hour(1936, 1, 1), hour(1941, 6, 14));
-        let years: Vec<String> = boundaries(LEVELS[2], from, to).into_iter().map(|h| major(LEVELS[2], h)).collect();
+        let (year, month, decade) = (Step::new(Unit::Year, 1), Step::new(Unit::Month, 1), Step::new(Unit::Year, 10));
+        let years: Vec<String> = boundaries(year, from, to).into_iter().map(|h| major(year, h)).collect();
         assert_eq!(years, ["1936", "1937", "1938", "1939", "1940", "1941"]);
-        let months = boundaries(LEVELS[4], hour(1939, 11, 3), hour(1940, 3, 1));
-        let names: Vec<String> = months.iter().map(|&h| label(LEVELS[4], h)).collect();
+        let months = boundaries(month, hour(1939, 11, 3), hour(1940, 3, 1));
+        let names: Vec<String> = months.iter().map(|&h| label(month, h)).collect();
         assert_eq!(names, ["Dec", "Jan", "Feb", "Mar"], "February has 28 days every year and the boundary on 1 Mar is kept");
-        let decades = boundaries(LEVELS[0], hour(1936, 1, 1), hour(1960, 1, 1));
-        assert_eq!(decades.iter().map(|&h| label(LEVELS[0], h)).collect::<Vec<_>>(), ["1940", "1950", "1960"]);
+        let decades = boundaries(decade, hour(1936, 1, 1), hour(1960, 1, 1));
+        assert_eq!(decades.iter().map(|&h| label(decade, h)).collect::<Vec<_>>(), ["1940", "1950", "1960"]);
     }
 
     #[test]
     fn hour_boundaries_align_to_the_game_day() {
         let start = hour(1940, 5, 10) + 3.0;
-        let days = boundaries(LEVELS[6], start, start + 72.0);
+        let days = boundaries(Step::new(Unit::Day, 1), start, start + 72.0);
         assert_eq!(days.len(), 3);
         assert!(days.iter().all(|&h| game_date(h as i32).is_some_and(|d| d.hour == 1)), "each day tick is the day's first hour");
-        let watches = boundaries(LEVELS[7], hour(1940, 5, 10), hour(1940, 5, 10) + 23.0);
-        assert_eq!(watches.iter().map(|&h| label(LEVELS[7], h)).collect::<Vec<_>>(), ["00:00", "06:00", "12:00", "18:00"]);
+        let watch = Step::new(Unit::Hour, 6);
+        let watches = boundaries(watch, hour(1940, 5, 10), hour(1940, 5, 10) + 23.0);
+        assert_eq!(watches.iter().map(|&h| label(watch, h)).collect::<Vec<_>>(), ["00:00", "06:00", "12:00", "18:00"]);
     }
 
     #[test]
@@ -277,11 +214,13 @@ mod tests {
     fn ticks_thin_out_to_the_level_whose_labels_fit() {
         let extent = Extent { first: hour(1936, 1, 1), last: hour(1948, 1, 1) };
         let scale = Scale { left: 14.0, width: 1_200.0, view: View::whole(extent) };
-        let level = scale.label_level(70.0);
-        assert_eq!(LEVELS[level].unit, Unit::Year, "twelve years over 1,200 px label every year");
-        assert!(scale.minor_level(level, 6.0).is_some_and(|m| LEVELS[m].unit == Unit::Month));
+        let ladder = widget_core::date_axis::ladder(&scene_style::FamilyStyles::at(scene_style::Scale::ONE).date_axis);
+        let measure = |s: &str| s.chars().count() as f32 * 7.0;
+        let level = scale.label_step(&ladder, 8.0, measure);
+        assert_eq!(level, Step::new(Unit::Month, 6), "twelve years over 1,200 px label each half year, the widest month name and the gap fitting");
+        assert_eq!(scale.minor_step(level, &ladder, 4.0), Some(Step::new(Unit::Month, 3)), "the next finer step of the shared ladder marks between labels");
         let narrow = Scale { width: 300.0, ..scale };
-        assert_eq!(LEVELS[narrow.label_level(70.0)].every, LUSTRUM);
+        assert_eq!(narrow.label_step(&ladder, 8.0, measure), Step::new(Unit::Year, 2));
         let at = hour(1941, 3, 14);
         assert!((scale.hour(scale.x(at)) - at).abs() < 0.05, "an hour maps to a point and back within a twentieth of an hour");
     }

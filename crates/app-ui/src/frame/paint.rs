@@ -7,7 +7,7 @@ use widget_core::date::Part;
 use widget_core::out::Out;
 
 use super::layout::{Face, Hover, Ink, Kind, Laid, Placed, Zone};
-use super::line::{self, LEVELS, Scale, View};
+use super::line::{self, Scale, View};
 use super::{Ctl, Look, Model, Timeline, half, mid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -603,14 +603,16 @@ impl Painter<'_> {
         out.b.set_clip(ClipId::WIDGET);
         let ticks = out.b.clip(lr(left - 1.0, 0.0, right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height));
         out.b.set_clip(ticks);
-        let level = scale.label_level(c.line_label_gap);
-        let parent = line::parent(level);
-        let minor = scale.minor_level(level, c.line_minor_gap);
+        let axis = &self.cx.styles.date_axis;
+        let ladder = widget_core::date_axis::ladder(axis);
+        let level = scale.label_step(&ladder, axis.tick_gap, |text| self.shape(text, c.line_tick_font, None).width / self.s);
+        let parent = level.parent(&ladder);
+        let minor = scale.minor_step(level, &ladder, axis.min_mark_spacing);
         let margin = view.span() * f64::from(c.line_edge_ratio);
         let (from, to) = (view.from - margin, view.to + margin);
-        let majors = parent.map_or_else(Vec::new, |p| line::boundaries(LEVELS[p], from, to));
-        let labels = line::boundaries(LEVELS[level], from, to);
-        let minors = minor.map_or_else(Vec::new, |m| line::boundaries(LEVELS[m], from, to));
+        let majors = parent.map_or_else(Vec::new, |p| line::boundaries(p, from, to));
+        let labels = line::boundaries(level, from, to);
+        let minors = minor.map_or_else(Vec::new, |m| line::boundaries(m, from, to));
         let key = |h: f64| h.round() as i64;
         let major_set: std::collections::HashSet<i64> = majors.iter().map(|&h| key(h)).collect();
         let label_set: std::collections::HashSet<i64> = labels.iter().map(|&h| key(h)).collect();
@@ -659,21 +661,20 @@ impl Painter<'_> {
             b.text(Key::of(("label", taken.len())), Point::new((o.0 * self.s).round(), (o.1 * self.s).round()), &shaped, colour);
         };
         for &h in &majors {
-            put(&mut out.b, line::major(LEVELS[level], h), scale.x(h), true, false);
+            put(&mut out.b, line::major(level, h), scale.x(h), true, false);
         }
         if let Some(p) = parent {
-            let level_above = LEVELS[p];
-            let before = line::boundaries(level_above, (view.from - level_above.hours * f64::from(c.line_label_reach_ratio)).max(timeline.extent.first), view.from);
+            let before = line::boundaries(p, (view.from - p.hours() * f64::from(c.line_label_reach_ratio)).max(timeline.extent.first), view.from);
             let before = if before.is_empty() { vec![timeline.extent.first] } else { before };
             if let Some(&h) = before.last()
                 && scale.x(h) < left + c.line_gap_clear
             {
-                put(&mut out.b, line::major(LEVELS[level], h), left, true, true);
+                put(&mut out.b, line::major(level, h), left, true, true);
             }
         }
         for &h in &labels {
             if !major_set.contains(&key(h)) {
-                put(&mut out.b, line::label(LEVELS[level], h), scale.x(h), false, false);
+                put(&mut out.b, line::label(level, h), scale.x(h), false, false);
             }
         }
         out.b.set_clip(ClipId::WIDGET);

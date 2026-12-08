@@ -1,4 +1,4 @@
-# 1418. The widget frame owns the foot under the picture
+# 1422. The widget frame owns the foot under the picture
 
 A widget's foot says what the picture is about: the scope or common unit on the left and the additive Total on the right, on one baseline. Families used to paint it themselves, so the same reading moved between a caption above the plot, a strip after the last row and a band at the frame's edge as a panel was resized or its view switched, and a Bottom legend could share a row with a share caption. The frame now owns it. A family describes its foot through `Family::foot` (scope with an optional note, Total, the drilled level's share) from its model and state alone, and `Panel::rebuild` measures that description, together with the drill path, before the family is given the rest of the body. One layout serves drawing, pointer targets, keyboard activation, speech, preview and export, and a family that paints a foot key of its own fails the widget-literals check.
 
