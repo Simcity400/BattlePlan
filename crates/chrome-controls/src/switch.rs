@@ -1,5 +1,5 @@
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
-use scene_style::{ChromeStyle, Tokens, TypeRole};
+use scene_style::{ChromeStyle, Tokens};
 
 use crate::metrics::{self, Density};
 use crate::scene::Live;
@@ -45,36 +45,20 @@ pub fn switch(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, value: Toggle, labe
     response
 }
 
-pub fn switch_row(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, label: &str, detail: Option<&str>, value: Toggle, availability: Availability<'_>) -> Option<bool> {
+pub fn switch_row(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, label: &str, value: Toggle, availability: Availability<'_>) -> (Response, Option<bool>) {
     let row = metrics::row(c, Density::Menu);
     let size = metrics::switch(c);
     let open = availability.open();
     let width = ui.available_width();
-    let label_text = egui::WidgetText::from(rich_text(tokens, label, row.label, colour(tokens, c.overlay_ink))).into_galley(ui, Some(egui::TextWrapMode::Wrap), (width - size.width - row.gap).max(0.0), egui::TextStyle::Body);
-    let detail_text = detail.map(|detail| egui::WidgetText::from(rich_text(tokens, detail, TypeRole::Label, colour(tokens, c.quiet_ink))).into_galley(ui, Some(egui::TextWrapMode::Wrap), (width - size.width - row.gap).max(0.0), egui::TextStyle::Small));
-    let words = label_text.size().y + detail_text.as_ref().map_or(0.0, |text| text.size().y);
-    let height = words.max(row.height);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), if open { Sense::click() } else { Sense::hover() });
+    let fade = if open { 1.0 } else { c.disabled_opacity };
+    let text = egui::WidgetText::from(rich_text(tokens, label, row.label, colour(tokens, c.overlay_ink).gamma_multiply(fade))).into_galley(ui, Some(egui::TextWrapMode::Wrap), (width - size.width - row.gap).max(0.0), egui::TextStyle::Body);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, text.size().y.max(row.height)), if open { Sense::click() } else { Sense::hover() });
     let flipped = response.clicked();
     let shown = if flipped { Toggle::from(value.flipped()) } else { value };
     let track = Rect::from_min_size(egui::pos2(rect.right() - size.width, rect.center().y - size.height / 2.0), Vec2::new(size.width, size.height));
-    let fade = if open { 1.0 } else { c.disabled_opacity };
-    let mut top = rect.center().y - words / 2.0;
-    let painter = ui.painter();
-    let label_height = label_text.size().y;
-    painter.galley(egui::pos2(rect.left(), top), label_text, colour(tokens, c.overlay_ink).gamma_multiply(fade));
-    top += label_height;
-    if let Some(text) = detail_text {
-        painter.galley(egui::pos2(rect.left(), top), text, colour(tokens, c.quiet_ink));
-    }
+    let ink = colour(tokens, c.overlay_ink).gamma_multiply(fade);
+    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - text.size().y / 2.0), text, ink);
     paint(ui, c, tokens, track, shown, live(&response, availability));
     access::toggle(&response, label, shown, availability);
-    if let Some(detail) = detail {
-        response.ctx.accesskit_node_builder(response.id, |node| {
-            if availability.open() {
-                node.set_description(detail);
-            }
-        });
-    }
-    flipped.then(|| value.flipped())
+    (response, flipped.then(|| value.flipped()))
 }

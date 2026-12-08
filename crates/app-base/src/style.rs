@@ -192,7 +192,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     spacing.window_margin = margin(tokens, SpaceRole::Lg, SpaceRole::Lg);
     spacing.menu_margin = margin(tokens, SpaceRole::Md, SpaceRole::Md);
     spacing.menu_width = c.menu_width;
-    spacing.interact_size = egui::vec2(c.button_height, c.button_small_height);
+    spacing.interact_size = egui::vec2(c.button_height, chrome_controls::metrics::button(c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height);
     spacing.icon_width = styles.frame.icon_size;
     spacing.slider_width = c.menu_width;
     spacing.combo_width = c.combo_width;
