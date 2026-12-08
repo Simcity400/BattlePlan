@@ -92,7 +92,7 @@ fn piece_input(input: &Input<MatrixTarget>) -> Input<Piece> {
         Input::Leave => Input::Leave,
         Input::Press { at, over, button } => Input::Press { at: *at, over: hit(over), button: *button },
         Input::Release { at, over, button } => Input::Release { at: *at, over: hit(over), button: *button },
-        Input::Wheel { at, delta } => Input::Wheel { at: *at, delta: *delta },
+        Input::Wheel { at, delta, step } => Input::Wheel { at: *at, delta: *delta, step: *step },
         Input::Key { nav, mods, time_ms } => Input::Key { nav: *nav, mods: *mods, time_ms: *time_ms },
         Input::Focus { on } => Input::Focus { on: *on },
     }
@@ -243,6 +243,10 @@ impl Family for HeatMatrix {
             return None;
         }
         state.list.pointed(&layout.rows(model)).filter(|t| !matches!(t, MatrixTarget::Remove(_) | MatrixTarget::Add | MatrixTarget::Legend(_)))
+    }
+
+    fn scroll(state: &mut MatrixState) -> Option<&mut widget_core::Scroll> {
+        Some(if state.drill.is_some() { &mut state.parts.list.scroll } else { &mut state.list.scroll })
     }
 
     fn settle(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState) -> MatrixState {

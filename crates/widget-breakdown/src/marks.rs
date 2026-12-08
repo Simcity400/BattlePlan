@@ -101,7 +101,7 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     }
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| draw(&l.picture, picture, cx, out, wrap));
     let Some(list) = &l.list else { return };
-    let clip = out.b.clip(list.rect);
+    let clip = out.b.clip(Rect::new(list.rect.x0, list.rect.y0, list.rect.x1, list.rect.y0 + list.whole));
     out.b.set_clip(clip);
     let offset = list.rect.y0 - list.scroll;
     let below = Some(list.extent.max(list.rect.height()));
