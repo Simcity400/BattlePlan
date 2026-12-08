@@ -4478,16 +4478,19 @@ pub fn overlap_trait_row(
         GridFormat::from_value(grid.format),
         GridFormat::Right | GridFormat::UpperRight
     );
+    let shifted = layout.relaid[0].wrapping_sub(layout.origin[0]);
+    let extent = layout.extent[0] as f32;
     let mut last = None;
     for (index, item) in layout.items.iter_mut().enumerate() {
         let Some(slot) = next_slot(grid, last) else {
             break;
         };
         last = Some(slot);
-        let offset = item[0].wrapping_sub(slot_place(grid, size, cell, slot)[0]);
+        let mut offset = item[0].wrapping_sub(slot_place(grid, size, cell, slot)[0]);
         let mut x = index as f32 * step;
         if mirrored {
-            x = x - width + step;
+            x = extent - (x - width + step) - width;
+            offset = offset.wrapping_add(shifted);
         }
         let rounded = if x.fract() == 0.0 {
             x
