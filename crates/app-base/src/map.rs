@@ -357,6 +357,10 @@ impl MapView {
         self.held.as_ref().ok_or(embed::BATTLE_WAITS)?.map.battle(battle, format, wake)
     }
 
+    pub fn sea_anchor(&self, province: u32) -> Option<[f32; 2]> {
+        self.held.as_ref()?.map.sea_anchor(province)
+    }
+
     pub fn holds(&self, battle: &viewer::battle::View) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds(battle))
     }

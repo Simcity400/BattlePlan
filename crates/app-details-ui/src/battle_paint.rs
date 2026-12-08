@@ -211,6 +211,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     // The game's window, drawn by the viewer over this rect; nothing of ours sits on it.
     let game = arranged.game;
     b.rect(Key::of("battle game ground"), Rect::new(0.0, header.y1, w, arranged.transport.y0), &RectStyle::fill(ink(ColourRole::SurfaceCanvas)));
+    if let Some(backdrop) = &held.backdrop {
+        for (at, (tile, art)) in backdrop.tiles.iter().enumerate() {
+            let rect = Rect::new(game.x0 + tile.x0, game.y0 + tile.y0, game.x0 + tile.x1, game.y0 + tile.y1);
+            b.art(Key::of(("battle backdrop", at as u32)), rect, *art, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+        }
+    }
     hits.push((game, Hit::Game));
     let note = held.battle_note().filter(|_| !look.picture);
     if let Some(note) = &note {
