@@ -2728,8 +2728,21 @@ fn instance_defaults() -> wgpu::InstanceDescriptor {
     }
 }
 
+pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
+    let descriptor = wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    wgpu::Instance::new(descriptor.with_env())
+}
+
+pub fn share_instance(instance: wgpu::Instance) {
+    let _ = INSTANCE.set(instance);
+}
+
+static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+
 pub fn instance() -> wgpu::Instance {
-    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
     INSTANCE
         .get_or_init(|| wgpu::Instance::new(instance_defaults().with_env()))
         .clone()

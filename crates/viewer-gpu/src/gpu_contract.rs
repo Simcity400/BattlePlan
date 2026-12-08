@@ -530,7 +530,8 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
         | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
         | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
         | wgpu::Features::DUAL_SOURCE_BLENDING
-        | wgpu::Features::FLOAT32_FILTERABLE;
+        | wgpu::Features::FLOAT32_FILTERABLE
+        | wgpu::Features::PIPELINE_CACHE;
     if crate::gpu_passes::requested() || crate::gpu_passes::recorded() {
         wanted |= crate::gpu_passes::features();
     }

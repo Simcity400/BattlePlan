@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use crate::args::{self, Args, Asked};
 use crate::console::{self, Stream};
@@ -97,18 +96,26 @@ fn run(args: Args) -> Result<(), String> {
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
-    let (folders, set_aside) = folders(&args, chosen)?;
+    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    let prepared_gpu = dashboard_base::stamps::span("gpu: startup prep", || crate::gpu_startup::prepare_single_threaded(&folders.data));
     let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
-    viewer_runtime::parallel::name_shared_pool();
     if args.headless {
         let headless = move || {
-            let instance = viewer::embed::instance();
-            let gpu = Gpu::new(&instance, None, None)?;
-            dashboard_base::stamps::mark("device ready");
             let scale = args.scale.unwrap_or(1.0);
             let woken = crate::headless::Woken::default();
-            let shell = Shell::new(gpu, folders, &overrides, size, scale, woken.wake())?;
+            let prep_wake = woken.wake();
+            let prep_overrides = overrides.clone();
+            let prep = std::thread::Builder::new()
+                .name("battleplan prep".into())
+                .stack_size(crate::window::FRAME_STACK)
+                .spawn(move || Shell::prepare(folders, &prep_overrides, scale, prep_wake))
+                .map_err(|error| error.to_string())?;
+            let gpu = Gpu::open_headless()?;
+            dashboard_base::stamps::mark("device ready");
+            let prepared = prep.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+            let instance = gpu.instance().clone();
+            let shell = Shell::assemble(prepared, gpu, Some(prepared_gpu), size, scale)?;
             dashboard_base::stamps::mark("shell ready");
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
             let run = crate::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
@@ -119,8 +126,18 @@ fn run(args: Args) -> Result<(), String> {
     }
     let arrivals = owner.map(crate::instance::Owner::serve);
     #[cfg(windows)]
-    start_recorder(&recorder_folders);
-    let build: crate::window::Build = Box::new(move |gpu, size, scale, wake: Arc<dyn Fn() + Send + Sync>| Shell::new(gpu, folders, &overrides, size, scale, wake));
+    let _ = std::thread::Builder::new().name("battleplan recorder".into()).spawn(move || start_recorder(&recorder_folders));
+    let wake = crate::window::DeferredWake::new();
+    let prep_wake = wake.wake();
+    let prep = std::thread::Builder::new()
+        .name("battleplan prep".into())
+        .stack_size(crate::window::FRAME_STACK)
+        .spawn(move || Shell::prepare(folders, &overrides, 1.0, prep_wake))
+        .map_err(|error| error.to_string())?;
+    let build: crate::window::Build = Box::new(move |gpu, prepared_gpu, size, scale| {
+        let prepared = prep.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+        Shell::assemble(prepared, gpu, Some(prepared_gpu), size, scale)
+    });
     let script = match &args.script {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -128,7 +145,7 @@ fn run(args: Args) -> Result<(), String> {
         }
         None => Vec::new(),
     };
-    crate::window::run(crate::chrome::app_name().to_owned(), size, build, script, arrivals)
+    crate::window::run(crate::chrome::app_name().to_owned(), size, prepared_gpu, wake, build, script, arrivals)
 }
 
 type Command = fn(Vec<OsString>) -> u8;
