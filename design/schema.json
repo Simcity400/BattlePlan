@@ -1478,6 +1478,7 @@
    "keycapPadX",
    "keycapGap",
    "keycapAlternativeGap",
+   "keycapFieldWidth",
    "keycapFont",
    "keycapMenuFont",
    "keycapArrowFont",

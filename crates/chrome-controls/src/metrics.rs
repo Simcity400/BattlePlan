@@ -67,6 +67,7 @@ pub struct Keycap {
     pub pad_x: f32,
     pub gap: f32,
     pub alternative_gap: f32,
+    pub field_width: f32,
     pub font: TypeRole,
     pub arrow_font: TypeRole,
 }
@@ -135,7 +136,7 @@ pub fn slider(c: &ChromeStyle, density: Density) -> Slider {
 
 pub fn keycap(c: &ChromeStyle, density: Density) -> Keycap {
     match density {
-        Density::Regular => Keycap { height: c.keycap_height, min_width: c.keycap_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, font: c.keycap_font, arrow_font: c.keycap_arrow_font },
-        Density::Menu => Keycap { height: c.keycap_menu_height, min_width: c.keycap_menu_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, font: c.keycap_menu_font, arrow_font: c.keycap_menu_font },
+        Density::Regular => Keycap { height: c.keycap_height, min_width: c.keycap_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, field_width: c.keycap_field_width, font: c.keycap_font, arrow_font: c.keycap_arrow_font },
+        Density::Menu => Keycap { height: c.keycap_menu_height, min_width: c.keycap_menu_min_width, pad_x: c.keycap_pad_x, gap: c.keycap_gap, alternative_gap: c.keycap_alternative_gap, field_width: c.keycap_field_width, font: c.keycap_menu_font, arrow_font: c.keycap_menu_font },
     }
 }

@@ -1997,6 +1997,7 @@
   "keycapPadX": 5,
   "keycapGap": 3,
   "keycapAlternativeGap": 6,
+  "keycapFieldWidth": 184,
   "keycapFont": "type-label-figure",
   "keycapMenuFont": "type-label",
   "keycapArrowFont": "type-figure",

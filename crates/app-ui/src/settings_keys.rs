@@ -23,7 +23,6 @@ pub const MOVE_KEY: &str = "Move Key";
 pub const RESET_TO_DEFAULT: &str = "Reset To Default";
 pub const RESET_TO_GAME_DEFAULT: &str = "Reset To Game Default";
 pub const ADD_KEY: &str = "Add A Key";
-pub const FIELD_WIDTH: f32 = 184.0;
 
 pub fn count(shown: usize) -> String {
     if shown == 1 { "1 Action".to_owned() } else { format!("{shown} Actions") }
@@ -328,7 +327,7 @@ fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, reco
     m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, |m| {
         if changed {
             let dot = c.campaign_dot_size;
-            m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Shape { fill: Some(ColourRole::Accent), line: None, radius: dot / 2.0, corners: scene_marks::Corners::ROUND });
+            m.add(Style { size: taffy::Size { width: length(dot), height: length(dot) }, flex_shrink: 0.0, ..Default::default() }, Mark::Shape { fill: Some(ColourRole::Accent), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
         }
         label(m, action.label(), query);
         if changed {
@@ -372,7 +371,7 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
         if let Some(held) = recording.filter(|held| held.action == action) {
             let mods = app_base::input::mods(m.ctx().input(|input| input.modifiers));
             let parts: Vec<String> = [(mods.ctrl, "Ctrl"), (mods.shift, "Shift"), (mods.alt, "Alt")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).collect();
-            let (field, clear) = m.key_field(field_id(action), &parts, PRESS_KEYS, held.refused, FIELD_WIDTH);
+            let (field, clear) = m.key_field(field_id(action), &parts, PRESS_KEYS, held.refused);
             if !field.has_focus() {
                 field.request_focus();
             }

@@ -439,11 +439,11 @@ impl Menu<'_> {
         response
     }
 
-    pub fn key_field(&mut self, id: Id, held: &[String], placeholder: &str, refused: Option<&str>, width: f32) -> (Response, bool) {
+    pub fn key_field(&mut self, id: Id, held: &[String], placeholder: &str, refused: Option<&str>) -> (Response, bool) {
         let c = self.kit.c;
         let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
         let field = self.kit.field();
-        let style = Style { size: Size { width: length(width), height: length(field.height) }, flex_shrink: 0.0, padding: pad(field.pad_x.min(caps.pad_x), 0.0), ..row(caps.gap) };
+        let style = Style { size: Size { width: length(caps.field_width), height: length(field.height) }, flex_shrink: 0.0, padding: pad(field.pad_x.min(caps.pad_x), 0.0), ..row(caps.gap) };
         let mut cleared = false;
         let (response, ()) = self.hit(id, Look::KeyField { refused: refused.is_some() }, Sense::click(), style, |m, _| {
             if refused.is_some() {
