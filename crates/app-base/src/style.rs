@@ -1,13 +1,10 @@
 use std::sync::Arc;
 
 use app_state::settings::{Motion, Settings};
-use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Theme, Tokens, TypeFamily, TypeRole, TypeStyle};
+use egui::{CornerRadius, FontFamily, Margin, Stroke, TextStyle};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Theme, Tokens, TypeFamily, TypeRole};
 
-pub fn colour(tokens: &Tokens, role: ColourRole) -> egui::Color32 {
-    let c = tokens.colour(role);
-    egui::Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
-}
+pub use chrome_controls::text::{colour, family_name, font_id, font_of, rich_text, styled_text};
 
 pub fn backdrop_veil(c: &ChromeStyle, contrast: u8, glass: u8) -> f32 {
     let along = |value: u8, range: std::ops::RangeInclusive<u8>| f32::from(value.clamp(*range.start(), *range.end()) - range.start()) / f32::from((range.end() - range.start()).max(1));
@@ -49,30 +46,6 @@ fn margin(tokens: &Tokens, x: SpaceRole, y: SpaceRole) -> Margin {
     Margin::symmetric(at(x), at(y))
 }
 
-pub fn family_name(family: TypeFamily) -> &'static str {
-    match family {
-        TypeFamily::Interface => "interface",
-        TypeFamily::Display => "display",
-        TypeFamily::Tables => "tables",
-        TypeFamily::Diagnostics => "diagnostics",
-        TypeFamily::Figures => "figures",
-    }
-}
-
-pub fn font_of(tokens: &Tokens, spec: &TypeStyle) -> FontId {
-    let family = match spec.family {
-        TypeFamily::Interface => None,
-        owned if tokens.typography.owns(owned) => Some(FontFamily::Name(family_name(owned).into())),
-        _ => None,
-    };
-    let family = family.unwrap_or(if spec.tabular { FontFamily::Monospace } else { FontFamily::Proportional });
-    FontId::new(spec.size, family)
-}
-
-pub fn font_id(tokens: &Tokens, role: TypeRole) -> FontId {
-    font_of(tokens, &tokens.type_scale.get(role))
-}
-
 pub fn text_format(tokens: &Tokens, role: TypeRole, ink: egui::Color32) -> egui::TextFormat {
     let spec = tokens.type_scale.get(role);
     egui::TextFormat {
@@ -82,14 +55,6 @@ pub fn text_format(tokens: &Tokens, role: TypeRole, ink: egui::Color32) -> egui:
         coords: egui::epaint::text::VariationCoords::new([(b"wght", f32::from(spec.weight))]),
         ..Default::default()
     }
-}
-
-pub fn rich_text(tokens: &Tokens, text: impl Into<String>, role: TypeRole, ink: egui::Color32) -> egui::RichText {
-    styled_text(tokens, text, &tokens.type_scale.get(role), ink)
-}
-
-pub fn styled_text(tokens: &Tokens, text: impl Into<String>, spec: &TypeStyle, ink: egui::Color32) -> egui::RichText {
-    egui::RichText::new(text).font(font_of(tokens, spec)).color(ink).variation(b"wght", f32::from(spec.weight)).extra_letter_spacing(spec.tracking)
 }
 
 pub fn fonts() -> egui::FontDefinitions {
@@ -344,6 +309,7 @@ impl Styled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::FontId;
 
     #[test]
     fn the_chrome_fonts_draw_the_arrow_a_pair_is_named_with() {
