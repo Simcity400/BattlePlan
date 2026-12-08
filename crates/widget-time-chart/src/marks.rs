@@ -150,8 +150,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
         .filter_map(|(t, shaped)| {
             let text = shaped.as_ref()?;
             let at = (i64::from(t.hour) - i64::from(l.origin)) as f32;
-            let half = f32::midpoint(text.width, 0.0);
-            let fade = Fade { at: Point::new(at, 0.0), band: Rect::new(plot.x0 + half, plot.y0, plot.x1 - half, plot.y1), px: st.edge_fade_px, top: false, sides: true };
+            let fade = Fade { at: Point::new(at, 0.0), band: Rect::new(plot.x0, plot.y0, (plot.x1 - text.width).max(plot.x0), plot.y1), px: st.edge_fade_px, top: false, sides: true };
             out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(tlabel_key(t.hour)) });
             Some(tlabel_key(t.hour))
         })
@@ -555,7 +554,7 @@ fn ticks(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
         out.b.select_slot(*slot);
         let v = l.scale.y(d.to_f64() as f32);
         let key = tick_key(d);
-        let zero = d.units == 0 && l.axis.lo < 0.0;
+        let zero = d.units == 0 && l.axis.lo < 0.0 && l.axis.hi > 0.0;
         if st.show_grid || zero {
             let ink = cx.ink(if zero { st.baseline } else { st.grid });
             let width = if zero { cx.stroke(scene_style::StrokeRole::Axis) } else { cx.hairline() };
@@ -605,7 +604,7 @@ fn tlabels(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarg
         out.b.select_slot(*slot);
         let ink = cx.ink(if t.major { st.major_tick_ink } else { st.tick_ink });
         let y = baseline(l.axis_band.y0, l.axis_band.height(), text);
-        out.b.text(tlabel_key(t.hour).child("text"), Point::new(-f32::midpoint(text.width, 0.0).round(), y), text, ink);
+        out.b.text(tlabel_key(t.hour).child("text"), Point::new(0.0, y), text, ink);
     }
 }
 
