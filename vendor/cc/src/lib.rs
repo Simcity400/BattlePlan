@@ -2031,6 +2031,9 @@ impl Build {
             cmd.args(self.asm_flags.iter().map(std::ops::Deref::deref));
         }
 
+        if compiler.is_like_clang_cl() && runtime_dispatched_sse41(&obj.src) {
+            cmd.arg("-msse4.1");
+        }
         if compiler.supports_path_delimiter() && !is_assembler_msvc {
             // #513: For `clang-cl`, separate flags/options from the input file.
             // When cross-compiling macOS -> Windows, this avoids interpreting
@@ -4960,4 +4963,13 @@ mod tests {
             &PathBuf::from("clang++")
         ));
     }
+}
+
+/// libwebp compiles its SSE4.1 kernels in `*_sse41.c` and calls them only after a runtime CPU
+/// check. Under MSVC it enables them from `_MSC_VER`, which clang-cl also defines without
+/// enabling the instructions, so clang-cl needs `-msse4.1` on those files, and only on those
+/// files: the rest of the crate, and every other crate, stays at the baseline instruction set.
+fn runtime_dispatched_sse41(source: &Path) -> bool {
+    let libwebp = matches!(std::env::var("CARGO_PKG_NAME").as_deref(), Ok("libwebp-sys" | "libwebp-sys2"));
+    libwebp && source.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with("_sse41.c"))
 }

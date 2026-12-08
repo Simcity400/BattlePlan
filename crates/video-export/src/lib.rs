@@ -12,6 +12,7 @@ pub mod readiness;
 pub mod schedule;
 pub mod size_plan;
 pub mod transport;
+pub mod webp_loop;
 
 pub use color::ColorSignal;
 pub use readiness::Readiness;

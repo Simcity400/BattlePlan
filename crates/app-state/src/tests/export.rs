@@ -378,14 +378,14 @@ fn frame_this_date_is_held_where_a_framing_already_is_and_follow_unit_waits_for_
 
 #[test]
 fn switching_to_loop_opens_a_six_second_square_gif_whose_camera_closes_the_loop() {
-    use crate::export::{LoopFormat, Seam, WEBP_HELD};
+    use crate::export::{LoopFormat, Seam};
     let video = ExportConfig { seam: Seam::PingPong, ..ExportConfig::new(Extent { first: 0, last: 600 }) };
     let looped = video.edited(ExportConfig { output: Output::Loop(LoopFormat::Gif), ..video });
     assert_eq!((looped.shape, [looped.width, looped.height], looped.loop_fps, looped.seam), (Shape::Square, [480, 480], 15, Seam::StartEqualsEnd));
     assert!((looped.seconds() - 6.0).abs() < 1e-9, "a loop opens at 0:06");
     assert_eq!(Output::Loop(LoopFormat::Gif).extension(), "gif");
     let webp = ExportConfig { output: Output::Loop(LoopFormat::Webp), ..looped };
-    assert_eq!(webp.check(Extent { first: 0, last: 600 }).map_err(|refusal| refusal.0), Err(WEBP_HELD.to_owned()), "WebP is held by name");
+    assert_eq!((webp.output.extension(), webp.check(Extent { first: 0, last: 600 })), ("webp", Ok(())), "a WebP loop is a .webp file");
     let odd = ExportConfig { loop_fps: 30, ..looped };
     assert!(odd.check(Extent { first: 0, last: 600 }).is_err(), "a loop runs at 10, 15, 20 or 25 frames a second");
 }
