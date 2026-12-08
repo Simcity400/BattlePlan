@@ -2232,13 +2232,11 @@ fn stability_shared_static_faults_match_the_old_walk_and_are_never_retried() {
     assert!(retained != 0, "a shared failure was retained");
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 struct Counted<'a> {
     source: &'a World,
     calls: std::cell::Cell<usize>,
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 impl Memory for Counted<'_> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
         self.calls.set(self.calls.get() + 1);
@@ -2246,7 +2244,6 @@ impl Memory for Counted<'_> {
     }
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_observation_retention_failure_keeps_the_acquired_read() {
@@ -2270,7 +2267,6 @@ fn stability_observation_retention_failure_keeps_the_acquired_read() {
     assert_eq!(counted.calls.get(), 2);
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_batched_retention_failure_reads_nothing_before_the_serial_reader() {
@@ -2294,7 +2290,6 @@ fn stability_batched_retention_failure_reads_nothing_before_the_serial_reader() 
     });
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 #[ignore = "run alone: allocation hooks are process-global"]
 fn stability_denied_candidate_preparation_matches_serial_acquisitions() {

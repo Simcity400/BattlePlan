@@ -6,7 +6,7 @@ use replay_frame::frame::TableView;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, io, path::Path};
 
-pub const USAGE: &str = "battleplan-recorder-cli metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-recorder-cli <campaign.battleplan> <branch> <first-hour> <last-hour>";
+pub const USAGE: &str = "battleplan-cli dev metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-cli dev <campaign.battleplan> <branch> <first-hour> <last-hour>";
 
 fn number<T: std::str::FromStr>(value: &OsString) -> Result<T, String> {
     value
