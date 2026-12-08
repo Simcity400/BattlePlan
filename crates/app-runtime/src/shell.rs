@@ -238,6 +238,13 @@ struct Progressing {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+struct OpeningProgress {
+    token: Token,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
+    latest: Option<app_base::ui_types::UpdatingRecording>,
+}
+
 impl crate::export::Watch for Progressing {
     fn progress(&mut self, progress: app_state::export::Progress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
@@ -442,6 +449,7 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     pub(crate) published: crate::publish::Shared,
+    opening: BTreeMap<Role, OpeningProgress>,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
@@ -781,6 +789,7 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
+            opening: BTreeMap::new(),
             exporting: None,
             export_held: None,
             export_shot: None,
@@ -973,6 +982,7 @@ impl Shell {
 
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
+        self.cancel_opening();
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -1514,6 +1524,9 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
+        if self.opening.values().any(|entry| entry.latest.is_some()) {
+            self.due_for("updating recording", 0.05);
+        }
         if let Some(after) = self.app.leaving().due() {
             self.due_for("closing deadline", after);
         }
@@ -1655,6 +1668,7 @@ impl Shell {
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
             map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
@@ -5242,8 +5256,45 @@ impl Shell {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
 
+    fn cancel_opening(&mut self) {
+        for entry in self.opening.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.opening.clear();
+    }
+
+    fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
+        if let Some(previous) = self.opening.remove(&role) {
+            previous.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = Arc::clone(&self.wake);
+        let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+            let _ = tx.send(update);
+            (wake)();
+        });
+        self.opening.insert(role, OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None });
+        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) }
+    }
+
     fn protect(&mut self) {
         self.published.set(self.protection());
+        if *self.app.leaving() != app_state::leaving::Leaving::Staying {
+            self.cancel_opening();
+        } else {
+            self.opening.retain(|role, entry| {
+                let active = self.app.campaigns().slot(*role).is_some_and(|slot| match slot.state() {
+                    Campaign::Opening { token, .. } => *token == entry.token,
+                    Campaign::Open { following: Some(following), .. } => following.token == entry.token,
+                    _ => false,
+                });
+                if !active {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+                active
+            });
+        }
         let awaiting = self.app.snapshot().awaiting;
         self.dispatched.retain(|(request, token, stopped)| {
             let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
@@ -5434,8 +5485,9 @@ impl Shell {
                     },
                     None => Ok(None),
                 };
+                let control = self.begin_opening(role, token);
                 self.pool.run(move || {
-                    let result = replace.and_then(|replace| io::open_watched(&path, &joins, || match replace {
+                    let result = replace.and_then(|replace| io::open_watched_with(&path, &joins, &control, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
                     })).and_then(|opened| match revision {
@@ -5446,9 +5498,13 @@ impl Shell {
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
-                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let control = self.begin_opening(role, token);
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen_with(&path, &joins, &control).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
+                if let Some(entry) = self.opening.remove(&role) {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
                 }
@@ -5570,11 +5626,27 @@ impl Shell {
                 self.chrome.focus_search();
             }
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
-            AppEffect::Exit => self.exit = true,
+            AppEffect::Exit => {
+                self.cancel_opening();
+                self.exit = true;
+            }
         }
     }
 
     fn replies(&mut self) {
+        for entry in self.opening.values_mut() {
+            let mut latest = None;
+            while let Ok(update) = entry.rx.try_recv() {
+                latest = Some(update);
+            }
+            if let Some(update) = latest {
+                entry.latest = Some(app_base::ui_types::UpdatingRecording {
+                    quantity: update.quantity(),
+                    hover: update.hover_stale_names(),
+                });
+                self.redraw = true;
+            }
+        }
         let progressed = self.exporting.as_ref().and_then(|running| running.progress.lock().unwrap_or_else(PoisonError::into_inner).take().map(|progress| (running.token, progress)));
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
@@ -5605,6 +5677,9 @@ impl Shell {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 let (recording, reader) = *opened;
                 let reader = Arc::new(reader);
                 let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
@@ -5628,6 +5703,9 @@ impl Shell {
                 }
             }
             Done::Opened { role, token, result: Err(why) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
             Done::Listed { token, born, result } => {
@@ -6383,6 +6461,12 @@ impl Shell {
             }
         }
         self.redraw = true;
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_opening();
     }
 }
 

@@ -1422,6 +1422,36 @@ impl IdeaTable {
         self.read(id, reads);
     }
 
+    fn note_country_tokens(&mut self, id: u32, tokens: &BTreeSet<String>, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, hour: i32) {
+        let ctx = held_tag(holders, id).map(|(slot, tag)| country_ctx(appearance, self.appearance_fields, id, slot, &tag));
+        let held: Vec<(String, Option<(Option<u32>, String)>)> = self
+            .book
+            .held(id)
+            .into_iter()
+            .filter(|(t, _)| tokens.contains(*t))
+            .map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned()))))
+            .collect();
+        for (token, seat) in held {
+            let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
+            self.note(&token, seat_ref, ctx.as_ref(), (holders, appearance, aux, hour));
+        }
+    }
+
+    fn note_country_ideas(&mut self, id: u32, ideas: &BTreeSet<u32>, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, hour: i32) {
+        let ctx = held_tag(holders, id).map(|(slot, tag)| country_ctx(appearance, self.appearance_fields, id, slot, &tag));
+        let held: Vec<(String, Option<(Option<u32>, String)>)> = self
+            .book
+            .held(id)
+            .into_iter()
+            .filter(|(t, _)| ideas.contains(&idea_of(t)))
+            .map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned()))))
+            .collect();
+        for (token, seat) in held {
+            let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
+            self.note(&token, seat_ref, ctx.as_ref(), (holders, appearance, aux, hour));
+        }
+    }
+
     fn names_hour(&mut self, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, changed: &Changed, all: bool, reread: BTreeSet<u32>, hour: i32) {
         let mut countries: BTreeSet<u32> = if all { self.book.countries() } else { changed.countries.clone() };
         if all {
@@ -1432,9 +1462,6 @@ impl IdeaTable {
             self.by_token.clear();
         } else {
             countries.extend(reread);
-            for token in &self.book.moved {
-                countries.extend(self.book.holders(token));
-            }
             let tags: BTreeSet<String> = countries.iter().filter_map(|&id| held_tag(holders, id)).map(|(_, tag)| tag).collect();
             for tag in tags {
                 countries.extend(self.by_tag.get(&tag).into_iter().flatten().copied());
@@ -1442,8 +1469,35 @@ impl IdeaTable {
         }
         self.written.clear();
         self.named.clear();
-        for id in countries {
-            self.name_country(id, holders, appearance, aux, hour);
+        let moved_tokens: Vec<String> = if all { Vec::new() } else { self.book.moved.iter().cloned().collect() };
+        let prev_canon: Vec<Option<Look>> = moved_tokens.iter().map(|tok| self.canonical.get(&idea_of(tok)).cloned()).collect();
+        for id in &countries {
+            self.name_country(*id, holders, appearance, aux, hour);
+        }
+        if !moved_tokens.is_empty() {
+            let mut recanon_tokens: BTreeSet<String> = BTreeSet::new();
+            for (tok, prev) in moved_tokens.into_iter().zip(prev_canon) {
+                self.name_canonical(&tok, holders, appearance, aux, hour);
+                let now = self.canonical.get(&idea_of(&tok));
+                if now != prev.as_ref() {
+                    recanon_tokens.insert(tok);
+                }
+            }
+            if !recanon_tokens.is_empty() {
+                let mut affected: BTreeSet<u32> = BTreeSet::new();
+                for tok in &recanon_tokens {
+                    affected.extend(self.book.holders(tok));
+                }
+                let tags: BTreeSet<String> = affected.iter().filter_map(|&id| held_tag(holders, id)).map(|(_, tag)| tag).collect();
+                for tag in tags {
+                    affected.extend(self.by_tag.get(&tag).into_iter().flatten().copied());
+                }
+                for id in affected {
+                    if !countries.contains(&id) {
+                        self.note_country_tokens(id, &recanon_tokens, holders, appearance, aux, hour);
+                    }
+                }
+            }
         }
         loop {
             let shared = std::mem::take(&mut self.newly_shared);
@@ -1453,7 +1507,7 @@ impl IdeaTable {
             self.written.retain(|key| !shared.contains(&key.idea()));
             self.named.retain(|idea| !shared.contains(idea));
             for id in self.book.holding_ideas(&shared) {
-                self.name_country(id, holders, appearance, aux, hour);
+                self.note_country_ideas(id, &shared, holders, appearance, aux, hour);
             }
         }
     }

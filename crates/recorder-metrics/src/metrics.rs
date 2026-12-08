@@ -23,7 +23,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let branch = number::<BranchId>(branch)?;
     let first = number::<Hour>(first)?;
     let last = number::<Hour>(last)?;
-    let replay = Recording::open_path(Path::new(path)).map_err(|error| error.to_string())?;
+    let replay = Recording::open_path_cli(Path::new(path)).map_err(|error| error.to_string())?;
     let report = report(&replay, branch, first, last).map_err(|error| error.to_string())?;
     println!("{report}");
     if report["failures"]
