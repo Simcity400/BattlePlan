@@ -493,10 +493,10 @@ mod tests {
         let chosen = root.join("chosen");
         let applied = store.change_under(&exit, |folders| folders.choose_recordings(chosen.clone(), &default)).unwrap();
         assert_eq!(applied.value.recordings.as_deref(), Some(chosen.as_path()));
-        assert_eq!(applied.value.earlier_recordings, [default.clone()], "the default it replaced is still searched for waiting sessions");
+        assert_eq!(applied.value.earlier_recordings, std::slice::from_ref(&default), "the default it replaced is still searched for waiting sessions");
         assert_eq!(applied.value.session_roots(&default), [chosen.clone(), default.clone()]);
         let back = store.change_under(&exit, |folders| folders.choose_recordings(default.clone(), &default)).unwrap().value;
-        assert_eq!((back.recordings.as_deref(), back.earlier_recordings.as_slice()), (Some(default.as_path()), [chosen.clone()].as_slice()), "the chosen folder leaves the earlier list");
+        assert_eq!((back.recordings.as_deref(), back.earlier_recordings.as_slice()), (Some(default.as_path()), std::slice::from_ref(&chosen)), "the chosen folder leaves the earlier list");
         let refused = store.change_under(&exit, |folders| folders.choose_recordings(PathBuf::from("relative"), &default));
         assert!(refused.unwrap_err().to_string().contains("not a full path"));
         assert_eq!(store.read_under(&exit).unwrap().folders, back, "a refused choice writes nothing");
