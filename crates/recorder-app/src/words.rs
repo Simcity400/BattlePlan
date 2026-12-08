@@ -1,17 +1,22 @@
 use crate::{
+    fault::{Fault, Fix, Notice},
     flags::FlagImage,
     panel::Prompt,
-    recordings::{Saved, Status as Row, Unsaved},
-    snapshot::{OmissionReason, OmittedLoads, Phase, Problem, Snapshot},
+    recordings::{Saved, Status as Row, Unreadable, Unsaved},
+    snapshot::{OmissionReason, OmittedLoads, Phase, Snapshot},
 };
 use app_update::{Action, ReleaseNotes, Status, UpdateState};
 use game_base::calendar::game_date;
+use recorder::controller::Trouble;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, format_date_time, short_month};
 
-pub const UPDATE_READ_FAILED: &str = "Couldn’t check for updates.";
 pub const CLOSE: &str = "Close";
 pub const MINIMISE: &str = "Minimise";
+pub const HOURS_NOT_RECORDED: &str = "Hours Not Recorded";
+pub const AUTO_RECORD_OFF: &str = "Auto Record Off";
+pub const AUTO_RECORD_HINT: &str = "Records each campaign when it loads.";
+pub const AUTO_SAVE_HINT: &str = "Saves when you load another campaign or close the game.";
 
 pub fn megabytes(bytes: u64) -> String {
     let megabytes = bytes.div_ceil(1 << 20);
@@ -20,6 +25,10 @@ pub fn megabytes(bytes: u64) -> String {
     }
     let tenths = (megabytes * 10 + 512) / 1024;
     if tenths % 10 == 0 { format!("{} GB", tenths / 10) } else { format!("{}.{} GB", tenths / 10, tenths % 10) }
+}
+
+pub fn hours_text(hours: u64) -> String {
+    if hours == 1 { "1 Hour".to_owned() } else { format!("{hours} Hours") }
 }
 
 pub fn date_text(hour: Option<i32>) -> Option<String> {
@@ -35,11 +44,11 @@ pub fn size_text(bytes: Option<u64>) -> Option<String> {
 }
 
 pub fn on_disk_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("{} on disk", megabytes(bytes)))
+    bytes.map(|bytes| format!("On Disk {}", megabytes(bytes)))
 }
 
 pub fn spool_text(bytes: Option<u64>) -> Option<String> {
-    bytes.map(|bytes| format!("{} this session", megabytes(bytes)))
+    bytes.map(|bytes| format!("This Session {}", megabytes(bytes)))
 }
 
 pub fn spool_total_text(unsaved: &[Unsaved]) -> Option<String> {
@@ -47,8 +56,8 @@ pub fn spool_total_text(unsaved: &[Unsaved]) -> Option<String> {
     if known.is_empty() {
         return None;
     }
-    let lead = if known.len() < unsaved.len() { "at least " } else { "" };
-    Some(format!("{lead}{} on disk", megabytes(known.iter().sum())))
+    let lead = if known.len() < unsaved.len() { "At Least " } else { "" };
+    Some(format!("On Disk {lead}{}", megabytes(known.iter().sum())))
 }
 
 pub fn span_text(first: Option<i32>, last: Option<i32>) -> Option<String> {
@@ -58,34 +67,77 @@ pub fn span_text(first: Option<i32>, last: Option<i32>) -> Option<String> {
     }
 }
 
-pub fn omitted_text(omitted: Option<&OmittedLoads>) -> Option<String> {
-    let omitted = omitted.filter(|omitted| omitted.loads > 0)?;
-    let one = omitted.loads == 1;
-    let count = format!("{} {} not recorded", omitted.loads, if one { "load" } else { "loads" });
+pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
+    let omitted = omitted.filter(|omitted| omitted.loads > 0 && omitted.hours > 0)?;
+    let notice = Notice::warning(HOURS_NOT_RECORDED).quantity(hours_text(omitted.hours));
     Some(match omitted.reason {
-        Some(OmissionReason::Off) => format!("{count} (Auto record was off)"),
-        Some(OmissionReason::Elsewhere) => format!("{count} ({} in another file)", if one { "it belongs" } else { "they belong" }),
-        Some(OmissionReason::Settings) => format!("{count} (the recorder’s settings couldn’t be read)"),
-        Some(OmissionReason::NotAdmitted) => format!("{count} ({} not identified)", if one { "it was" } else { "they were" }),
-        None => count,
+        Some(OmissionReason::Off) => notice.reason("Auto Record was off."),
+        Some(OmissionReason::Elsewhere) => notice.reason("They were recorded in another file."),
+        Some(OmissionReason::Settings) => notice.reason("The recorder’s settings couldn’t be read."),
+        Some(OmissionReason::NotAdmitted) => notice.reason("The campaign wasn’t identified."),
+        None => notice,
     })
+}
+
+pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
+    let notice = Notice::warning(HOURS_NOT_RECORDED).quantity(hours_text(dropped)).details(details);
+    if stalled >= dropped {
+        notice.reason("The recorder fell behind.")
+    } else if stalled > 0 {
+        notice.reason(format!("The recorder fell behind for {stalled} of them."))
+    } else {
+        notice
+    }
+}
+
+pub fn stopped_early(details: &str) -> Notice {
+    Notice::failed("Recording Stopped Early").reason("Recovering the captured part.").details(details)
+}
+
+pub fn trouble(trouble: Trouble, error: &str) -> Notice {
+    let notice = match trouble {
+        Trouble::UnknownBuild => Notice::failed("Game Build Not Recognised").reason("Nothing it holds could be checked, so nothing was recorded."),
+        Trouble::AnotherRecorder => Notice::failed("Another Recorder Connected").reason("Close the other recorder to record here."),
+        Trouble::Unfinished => Notice::failed("Recording Not Finished").reason("The captured data was kept."),
+        Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::ChooseUserFolder),
+        Trouble::Stopped => Notice::failed("Recording Stopped"),
+        Trouble::NotStarted => Notice::failed("Recording Couldn’t Start"),
+    };
+    notice.details(error)
+}
+
+pub fn several_games(count: usize, said: &str) -> Notice {
+    let close = if count == 2 { "Close one to record." } else { "Close all but one to record." };
+    Notice::failed("Several Games Running").quantity(format!("{count} Games")).reason(close).details(said)
+}
+
+pub fn failure_report_kept(report: &std::path::Path) -> Notice {
+    Notice::warning("Failure Report Kept").reason("The capture had failed, so nothing of the session was kept.").details(format!("The failure report holds only its diagnostics: {}", report.display()))
+}
+
+pub fn name_not_updated(files: &[String]) -> Notice {
+    Notice::warning("File Name Not Updated").reason("It’s renamed at the next save.").details(files.join("\n"))
+}
+
+pub fn nothing_discarded(cause: &str, why: &str) -> Notice {
+    Notice::failed("Nothing Discarded").reason(why).details(cause)
+}
+
+pub fn finished_with_warning() -> Notice {
+    Notice::warning("Finished With A Warning")
+}
+
+pub fn country_tags(why: &str) -> Notice {
+    Notice::warning("Country Names Unavailable").reason("Saved. Countries show by tag.").details(why).fix(Fix::Dismiss)
+}
+
+pub fn unreadable(unreadable: &Unreadable) -> Notice {
+    let title = if unreadable.whole { "Recordings Folder Unreadable" } else { "Some Folders Unreadable" };
+    Notice::failed(title).details(&unreadable.detail).fix(Fix::Again)
 }
 
 pub fn recording_name(name: Option<&str>) -> String {
     name.unwrap_or("New Recording").to_owned()
-}
-
-pub fn first_sentence(text: &str) -> (String, String) {
-    let bytes = text.as_bytes();
-    for (at, byte) in bytes.iter().enumerate() {
-        if matches!(byte, b'.' | b'!' | b'?') {
-            let rest = &text[at + 1..];
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                return (text[..at].to_owned(), rest.trim_start().to_owned());
-            }
-        }
-    }
-    (text.to_owned(), String::new())
 }
 
 fn joined(parts: &[Option<String>]) -> Option<String> {
@@ -120,53 +172,23 @@ pub struct Head {
     pub action: Option<HeadAction>,
     pub campaign: bool,
     pub busy: bool,
-    pub problem: Option<Problem>,
 }
 
 pub fn head(snapshot: &Snapshot) -> Head {
     let title = snapshot.name.clone().unwrap_or_default();
     let named = !title.is_empty();
-    let plain = Head {
-        glyph: false,
-        flag: snapshot.flag.clone().filter(|_| named),
-        title,
-        dot: None,
-        label: None,
-        detail: None,
-        sizes: None,
-        action: None,
-        campaign: false,
-        busy: false,
-        problem: None,
-    };
-    let omitted = omitted_text(snapshot.omitted.as_ref());
-    if let Some(problem) = &snapshot.problem
-        && (snapshot.phase == Phase::Waiting || (snapshot.phase == Phase::NotRecording && !named))
-    {
-        let action = (snapshot.phase != Phase::Waiting).then_some(HeadAction::Record);
-        if problem.failed {
-            let (headline, rest) = first_sentence(&problem.text);
-            return Head { glyph: true, flag: None, title: headline, problem: Some(Problem { text: rest, ..problem.clone() }), action, ..plain };
-        }
-        let title = if action.is_some() { "Couldn’t connect to the game" } else { "Waiting for the game" };
-        return Head { glyph: true, flag: None, title: title.into(), problem: Some(problem.clone()), action, ..plain };
-    }
+    let plain = Head { glyph: false, flag: snapshot.flag.clone().filter(|_| named), title, dot: None, label: None, detail: None, sizes: None, action: None, campaign: false, busy: false };
     match snapshot.phase {
-        Phase::Waiting => Head {
-            glyph: true,
-            flag: None,
-            title: "Waiting for the game".into(),
-            detail: Some(if snapshot.automatic { "Records when you load a campaign." } else { "Auto record is off." }.into()),
-            ..plain
-        },
+        Phase::Waiting => Head { glyph: true, flag: None, title: "Waiting For The Game".into(), detail: (!snapshot.automatic).then(|| AUTO_RECORD_OFF.into()), ..plain },
         Phase::NotRecording if named => Head {
             dot: Some(Dot::Grey),
-            detail: omitted.or_else(|| joined(&[Some("Not recording".into()), game_clock_text(snapshot.hour)])),
+            label: Some("Not Recording".into()),
+            detail: game_clock_text(snapshot.hour),
             action: Some(HeadAction::Record),
             campaign: snapshot.campaign.is_some(),
             ..plain
         },
-        Phase::NotRecording => Head { glyph: true, title: "Not recording".into(), detail: omitted, action: Some(HeadAction::Record), ..plain },
+        Phase::NotRecording => Head { glyph: true, title: "Not Recording".into(), action: Some(HeadAction::Record), ..plain },
         Phase::Recording => Head {
             glyph: !named,
             dot: Some(Dot::Red),
@@ -177,25 +199,34 @@ pub fn head(snapshot: &Snapshot) -> Head {
             campaign: snapshot.campaign.is_some(),
             ..plain
         },
-        Phase::Saving => Head { glyph: !named, dot: Some(Dot::Spin), label: Some("Saving recording…".into()), busy: true, ..plain },
+        Phase::Saving => Head { glyph: !named, dot: Some(Dot::Spin), label: Some("Saving Recording".into()), busy: true, ..plain },
         Phase::Saved => Head {
             glyph: !named,
             dot: Some(Dot::Green),
             label: Some("Saved".into()),
-            detail: omitted.or_else(|| joined(&[span_text(snapshot.first_hour, snapshot.hour), size_text(snapshot.saved_bytes)])),
+            detail: joined(&[span_text(snapshot.first_hour, snapshot.hour), size_text(snapshot.saved_bytes)]),
             action: snapshot.recording.is_some().then_some(HeadAction::Open),
             ..plain
         },
-        Phase::Discarded => Head { glyph: !named, dot: Some(Dot::Grey), detail: Some("Session discarded".into()), action: Some(HeadAction::Record), ..plain },
-        Phase::Unsaved => Head {
-            glyph: !named,
-            dot: Some(Dot::Grey),
-            label: Some("Not saved yet".into()),
-            detail: omitted.or_else(|| date_text(snapshot.hour)),
-            sizes: spool_text(snapshot.spool_bytes),
-            ..plain
-        },
+        Phase::Discarded => Head { glyph: !named, dot: Some(Dot::Grey), label: Some("Session Discarded".into()), action: Some(HeadAction::Record), ..plain },
+        Phase::Unsaved => Head { glyph: !named, dot: Some(Dot::Grey), label: Some("Not Saved Yet".into()), detail: date_text(snapshot.hour), sizes: spool_text(snapshot.spool_bytes), ..plain },
     }
+}
+
+pub fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Waiting => "Waiting For The Game",
+        Phase::NotRecording => "Not Recording",
+        Phase::Recording => "Recording",
+        Phase::Saving => "Saving Recording",
+        Phase::Saved => "Saved",
+        Phase::Discarded => "Session Discarded",
+        Phase::Unsaved => "Not Saved Yet",
+    }
+}
+
+pub fn lag_text(hours: u64) -> String {
+    format!("Recording Lag {}", hours_text(hours))
 }
 
 pub fn session_length(started_at: Option<u64>, now: u64) -> String {
@@ -214,7 +245,7 @@ pub fn until_next_minute(started_at: Option<u64>, now: u64) -> u64 {
 }
 
 pub fn discard_consequence(continued: bool) -> &'static str {
-    if continued { "The earlier recording in this file is kept." } else { "This can’t be undone." }
+    if continued { "The earlier recording in this file is kept. This can’t be undone." } else { "This can’t be undone." }
 }
 
 pub fn discard_detail(name: Option<&str>, started_at: Option<u64>, now: u64) -> String {
@@ -222,29 +253,20 @@ pub fn discard_detail(name: Option<&str>, started_at: Option<u64>, now: u64) -> 
     format!("Deletes this session’s {}{of}.", session_length(started_at, now))
 }
 
+pub fn session_line(name: Option<&str>, started_at: Option<u64>, now: u64) -> String {
+    joined(&[name.map(str::to_owned), Some(session_length(started_at, now))]).unwrap_or_default()
+}
+
 pub fn waiting_discard_question(continued: bool) -> &'static str {
-    if continued { "Discard these hours?" } else { "Discard this recording?" }
+    if continued { "Discard These Hours?" } else { "Discard This Recording?" }
 }
 
 pub fn prompt_title(quitting: bool, discarding: bool) -> &'static str {
     match (discarding, quitting) {
-        (true, true) => "Discard and quit?",
-        (true, false) => "Discard this session?",
+        (true, true) => "Discard And Quit?",
+        (true, false) => "Discard This Session?",
         (false, true) => "Quit BattlePlan Recorder?",
-        (false, false) => "Stop recording?",
-    }
-}
-
-pub fn stop_question(name: Option<&str>, started_at: Option<u64>, now: u64) -> String {
-    let of = name.map(|name| format!(" of {name}")).unwrap_or_default();
-    format!("Save this session{of} ({})?", session_length(started_at, now))
-}
-
-pub fn ask_question(quitting: bool, discarding: bool, length: &str) -> String {
-    if discarding {
-        format!("Discard this session ({length}){}?", if quitting { " and quit" } else { "" })
-    } else {
-        format!("Save this session ({length}){}?", if quitting { " before quitting" } else { "" })
+        (false, false) => "Stop Recording?",
     }
 }
 
@@ -441,118 +463,73 @@ pub fn update_disabled(state: Option<&UpdateState>) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub text: String,
-    pub detail: Option<String>,
-}
-
-fn product_lead(text: &str) -> bool {
-    text.chars().next().is_some_and(char::is_uppercase)
-        && text.contains(char::is_whitespace)
-        && !text.contains(['\\', '/'])
-        && !text.as_bytes().windows(2).any(|pair| pair[0] == b'.' && (pair[1] as char).is_alphabetic())
-}
-
-fn product_sentence(text: &str) -> bool {
-    product_lead(text) && text.ends_with(['.', '!', '?']) && !text.contains([':', '(', ')', '[', ']'])
-}
-
-pub fn plain_failure(message: &str) -> Failure {
-    let mut depth = 0_usize;
-    for (at, character) in message.char_indices() {
-        match character {
-            '(' | '[' => depth += 1,
-            ')' | ']' if depth > 0 => depth -= 1,
-            ':' if depth == 0 && at > 0 && message[at + 1..].starts_with(' ') => {
-                let head = message[..at].trim_end().trim_end_matches('.');
-                return if product_lead(head) {
-                    Failure { text: format!("{head}."), detail: Some(message.to_owned()) }
-                } else {
-                    Failure { text: message.to_owned(), detail: None }
-                };
-            }
-            _ => {}
-        }
-    }
-    Failure { text: message.to_owned(), detail: None }
-}
-
-pub fn action_failure(title: &str, raw: &str) -> Failure {
-    let message = raw.trim();
-    let plain = plain_failure(message);
-    if plain.detail.is_some() {
-        return plain;
-    }
-    if product_sentence(message) {
-        return Failure { text: message.to_owned(), detail: None };
-    }
-    Failure { text: format!("{}.", title.trim().trim_end_matches('.')), detail: Some(raw.to_owned()) }
-}
-
-pub fn update_failure(state: Option<&UpdateState>) -> Option<Failure> {
-    let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
-    let detail = state.message.clone();
-    if let Some(version) = &state.downloaded_version {
-        return (state.error_context == Some(Action::Install)).then(|| Failure { text: format!("Couldn’t install update {version}."), detail });
-    }
-    if let Some(version) = &state.available_version {
-        return (state.error_context == Some(Action::Download)).then(|| Failure { text: format!("Couldn’t download update {version}."), detail });
-    }
-    if state.error_context.is_some() || state.status == Status::Error {
-        return Some(Failure { text: UPDATE_READ_FAILED.into(), detail });
-    }
-    detail.map(|detail| Failure { text: "Couldn’t read the update channel.".into(), detail: Some(detail) })
-}
-
-pub fn blocked_reason(state: Option<&UpdateState>) -> Option<String> {
-    state.and_then(|state| state.install_blocked.as_deref()).map(|blocked| plain_failure(blocked).text)
-}
-
-fn offer(state: &UpdateState) -> &'static str {
-    if state.downgrade { "version" } else { "update" }
-}
+pub const UPDATE_CHECK_FAILED: &str = "Update Check Failed";
+pub const UPDATES_OFF: &str = "Updates Off";
+pub const UPDATES_UNAVAILABLE: &str = "Updates Unavailable";
 
 fn offer_title(state: &UpdateState) -> &'static str {
     if state.downgrade { "Version" } else { "Update" }
 }
 
 fn percent(state: &UpdateState) -> String {
-    state.download_percent.map(|percent| format!(" ({}%)", percent.floor())).unwrap_or_default()
+    state.download_percent.map(|percent| format!(" · {}%", percent.floor())).unwrap_or_default()
+}
+
+pub fn update_failure(state: Option<&UpdateState>) -> Option<Notice> {
+    let state = state.filter(|state| state.enabled && !matches!(state.status, Status::Checking | Status::Downloading))?;
+    let fault = Fault::from(state.message.clone().unwrap_or_default());
+    let failed = |title: String| Notice::of(title, &fault).fix(Fix::Again);
+    if let Some(version) = &state.downloaded_version {
+        return (state.error_context == Some(Action::Install)).then(|| failed(format!("{} {version} Not Installed", offer_title(state))));
+    }
+    if let Some(version) = &state.available_version {
+        return (state.error_context == Some(Action::Download)).then(|| failed(format!("{} {version} Not Downloaded", offer_title(state))));
+    }
+    if state.error_context.is_some() || state.status == Status::Error {
+        return Some(failed(UPDATE_CHECK_FAILED.into()));
+    }
+    state.message.as_ref().map(|_| Notice::of("Update Channel Unreadable", &fault))
+}
+
+pub fn updates_unavailable(error: &str) -> Notice {
+    Notice::of(UPDATES_UNAVAILABLE, &Fault::from(error.to_owned())).fix(Fix::Again)
+}
+
+pub fn blocked_reason(state: Option<&UpdateState>) -> Option<String> {
+    let blocked = state.and_then(|state| state.install_blocked.as_deref())?;
+    Some(Fault::from(blocked.to_owned()).reason().unwrap_or("Restart isn’t possible yet.").to_owned())
 }
 
 pub fn restart_label(state: Option<&UpdateState>) -> &'static str {
-    if state.is_some_and(|state| state.downgrade) { "Restart to switch" } else { "Restart to update" }
+    if state.is_some_and(|state| state.downgrade) { "Restart To Switch" } else { "Restart To Update" }
 }
 
 pub fn update_tooltip(state: Option<&UpdateState>) -> String {
-    let Some(state) = state else { return "Checking for updates…".into() };
+    let Some(state) = state else { return "Checking For Updates…".into() };
     if !state.enabled {
-        return state.message.as_deref().map_or_else(|| "Updates are off in this build.".into(), |message| plain_failure(message).text);
+        return UPDATES_OFF.into();
     }
     match state.status {
-        Status::Checking => return "Checking for updates…".into(),
-        Status::Downloading => {
-            return format!("Downloading {} {}{}", offer(state), state.available_version.as_deref().unwrap_or_default(), percent(state)).replace("  ", " ");
-        }
+        Status::Checking => return "Checking For Updates…".into(),
+        Status::Downloading => return format!("Downloading {} {}{}", offer_title(state), state.available_version.as_deref().unwrap_or_default(), percent(state)).replace("  ", " "),
         _ => {}
     }
     if let Some(failure) = update_failure(Some(state)) {
-        return format!("{} · Try again", failure.text.trim_end_matches('.'));
+        return format!("{} · {}", failure.title, Fix::Again.label());
     }
     if let Some(version) = &state.downloaded_version {
         return match blocked_reason(Some(state)) {
-            Some(blocked) => format!("{} {version} downloaded. {blocked}", offer_title(state)),
-            None => format!("{} {version} downloaded · {}", offer_title(state), restart_label(Some(state))),
+            Some(blocked) => format!("{} {version} Downloaded · {blocked}", offer_title(state)),
+            None => format!("{} {version} Downloaded · {}", offer_title(state), restart_label(Some(state))),
         };
     }
     if let Some(version) = &state.available_version {
-        return format!("{} {version} ready to download", offer_title(state));
+        return format!("{} {version} Available", offer_title(state));
     }
     if state.status == Status::UpToDate {
-        return format!("Up to date · {}", state.current_version);
+        return format!("Up To Date · {}", state.current_version);
     }
-    "Check for Updates".into()
+    "Check For Updates".into()
 }
 
 pub fn update_news(state: Option<&UpdateState>) -> bool {
@@ -574,8 +551,23 @@ pub fn update_button_label(state: Option<&UpdateState>) -> String {
         Some(Action::Install) => restart_label(state).into(),
         Some(Action::Download) => "Download".into(),
         _ if state.is_some_and(|state| state.status == Status::UpToDate) => "Check Again".into(),
-        _ => "Check for Updates".into(),
+        _ => "Check For Updates".into(),
     }
+}
+
+pub fn update_state(state: Option<&UpdateState>) -> Option<(String, Option<String>)> {
+    let Some(state) = state else { return Some(("Reading Update State…".into(), None)) };
+    if !state.enabled {
+        let why = state.message.as_deref().and_then(|message| Fault::from(message.to_owned()).reason().map(str::to_owned));
+        return Some((UPDATES_OFF.into(), why.or_else(|| Some("This build doesn’t update.".into()))));
+    }
+    if let Some(version) = &state.downloaded_version {
+        return Some((format!("{} {version} Downloaded", offer_title(state)), blocked_reason(Some(state))));
+    }
+    if let Some(version) = &state.available_version {
+        return Some((if state.downgrade { format!("Older Version {version} Available") } else { format!("Update {version} Available") }, None));
+    }
+    (state.status == Status::UpToDate).then(|| ("Up To Date".into(), state.checked_at.map(|at| format!("Checked at {}.", clock(at)))))
 }
 
 fn clock(milliseconds: u64) -> String {
@@ -594,34 +586,6 @@ fn local_offset_seconds() -> i64 {
     -i64::from(bias) * 60
 }
 
-pub fn update_description(state: Option<&UpdateState>) -> String {
-    let Some(state) = state else { return "Reading the update state…".into() };
-    if !state.enabled {
-        return state.message.as_deref().map_or_else(|| "Updates are off in this build.".into(), |message| plain_failure(message).text);
-    }
-    if let (Some(blocked), Some(version)) = (blocked_reason(Some(state)), &state.downloaded_version) {
-        return format!("{} {version} is downloaded. {blocked}", offer_title(state));
-    }
-    if let Some(version) = &state.downloaded_version {
-        return if state.downgrade {
-            format!("Version {version} is downloaded. Restart to switch both apps to it.")
-        } else {
-            format!("Update {version} is downloaded. Restart to install it in both apps.")
-        };
-    }
-    if let Some(version) = &state.available_version {
-        return if state.downgrade {
-            format!("Version {version} is available on this channel. It’s older than {}.", state.current_version)
-        } else {
-            format!("Update {version} is available.")
-        };
-    }
-    if state.status == Status::UpToDate {
-        return format!("Up to date{}.", state.checked_at.map(|at| format!(" (checked {})", clock(at))).unwrap_or_default());
-    }
-    "BattlePlan and BattlePlan Recorder update together.".into()
-}
-
 pub fn channel_locked(state: Option<&UpdateState>, pending: bool) -> bool {
     !state.is_some_and(|state| state.enabled) || pending || state.is_some_and(|state| state.status == Status::Downloading)
 }
@@ -633,22 +597,13 @@ pub fn channel_label(channel: app_update::Channel) -> &'static str {
     }
 }
 
-pub fn channel_description(state: Option<&UpdateState>) -> Option<String> {
-    let state = state?;
-    if state.channel_warning.is_some() {
-        return Some(format!("Changed to {}, but Windows didn’t confirm the choice reached the disk.", channel_label(state.channel)));
-    }
-    if !state.enabled {
-        return Some("This build doesn’t update, so its channel has no effect.".into());
-    }
-    Some(match state.channel {
-        app_update::Channel::Nightly => "Nightly: a build of each day’s changes for BattlePlan and the recorder.".into(),
-        app_update::Channel::Stable => "Stable: tested releases for BattlePlan and the recorder.".into(),
-    })
+pub fn channel_notice(state: Option<&UpdateState>) -> Option<Notice> {
+    let warning = state?.channel_warning.as_deref()?;
+    Some(Notice::warning("Channel Change Not Confirmed").reason("Windows didn’t confirm the choice reached the disk.").details(warning))
 }
 
 pub fn restart_question(version: &str, downgrade: bool) -> String {
-    if downgrade { format!("Restart to switch to {version}?") } else { format!("Restart to update to {version}?") }
+    if downgrade { format!("Restart To Switch To {version}?") } else { format!("Restart To Update To {version}?") }
 }
 
 pub fn confirm_install(version: &str, downgrade: bool) -> String {
@@ -659,43 +614,39 @@ pub fn confirm_install(version: &str, downgrade: bool) -> String {
     }
 }
 
+pub const CHANGES_NOT_LISTED: &str = "Changes Not Listed";
+pub const EARLIER_NOT_LISTED: &str = "Earlier Releases Not Listed";
+pub const RELEASE_LINK: &str = "Release On GitHub";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseView {
     pub items: Vec<(Option<String>, String)>,
-    pub footer: Option<(String, bool)>,
+    pub footer: Option<String>,
 }
 
-fn plural(count: u32, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
+fn more(count: u32) -> String {
+    format!("+{count} More {}", if count == 1 { "Change" } else { "Changes" })
 }
 
 pub fn release_view(notes: &ReleaseNotes, shown: usize) -> ReleaseView {
-    let quiet = |text: String| Some((text, false));
     if notes.changes == 0 {
-        let text = if notes.since.is_some() { "No changes since the previous release." } else { "The first release on this channel." };
-        return ReleaseView { items: Vec::new(), footer: quiet(text.into()) };
+        let text = if notes.since.is_some() { "No Changes" } else { "First Release" };
+        return ReleaseView { items: Vec::new(), footer: Some(text.into()) };
     }
     if let Some(highlights) = &notes.highlights {
-        let more = notes.more.unwrap_or(0);
-        let unmerged = notes.changes.saturating_sub(u32::try_from(notes.pulls.len()).unwrap_or(u32::MAX));
-        let footer = if more > 0 {
-            Some((format!("Plus {}.", plural(more, "more fix or improvement", "more fixes and improvements")), true))
-        } else if !highlights.is_empty() {
-            None
-        } else if unmerged > 0 {
-            quiet(format!("{} made without a pull request.", plural(unmerged, "change", "changes")))
+        let extra = notes.more.unwrap_or(0);
+        let footer = if extra > 0 {
+            Some(more(extra))
+        } else if highlights.is_empty() {
+            Some("No User-Facing Changes".into())
         } else {
-            quiet("Nothing you’ll notice in the app: these changes are internal.".into())
+            None
         };
         return ReleaseView { items: highlights.iter().map(|highlight| (Some(highlight.label.clone()), highlight.detail.clone())).collect(), footer };
     }
     let items: Vec<(Option<String>, String)> = notes.pulls.iter().take(shown).map(|pull| (None, pull.title.clone())).collect();
     let rest = notes.changes.saturating_sub(u32::try_from(items.len()).unwrap_or(u32::MAX));
-    ReleaseView { items, footer: (rest > 0).then(|| (format!("And {}.", plural(rest, "more change", "more changes")), false)) }
-}
-
-pub fn release_link(notes: &ReleaseNotes) -> String {
-    if notes.changes > 0 { format!("{} on GitHub", plural(notes.changes, "change", "changes")) } else { "Release on GitHub".into() }
+    ReleaseView { items, footer: (rest > 0).then(|| more(rest)) }
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -735,12 +686,21 @@ pub fn release_heading(version: &str, releases: &[ReleaseNotes], now: u64) -> St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::fault::Tone;
     use game_base::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
     const MB: u64 = 1 << 20;
+
+    pub(crate) fn title_case(text: &str) -> bool {
+        text.split([' ', '/', '-']).all(|word| word.chars().find(|c| c.is_alphabetic()).is_none_or(char::is_uppercase))
+    }
+
+    pub(crate) fn plain_face(text: &str) -> bool {
+        !text.contains(['\\', '/']) && !text.contains("os error") && !text.contains(": ") && !text.contains(".battleplan")
+    }
 
     fn hour(year: i32, month: usize, day: i32) -> i32 {
         let days = year * DAYS_PER_YEAR + MONTH_LENGTHS[..month - 1].iter().sum::<i32>() + day - 1;
@@ -763,43 +723,38 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_with_no_campaign_to_name_becomes_the_status_under_a_short_headline_and_the_usual_status_returns_once_it_clears() {
-        let problem = Problem::failure("Another recorder is connected to this game. Close the other recorder to record here.", "claimed");
-        let shown = head(&Snapshot { problem: Some(problem.clone()), automatic: true, ..Snapshot::default() });
-        assert_eq!(shown.title, "Another recorder is connected to this game");
-        assert_eq!(shown.problem.as_ref().map(|problem| problem.text.as_str()), Some("Close the other recorder to record here."));
-        assert_eq!(shown.action, None);
-        assert!(shown.glyph);
+    fn the_head_names_the_state_in_title_case_and_a_problem_never_takes_its_place() {
+        let problem = trouble(Trouble::AnotherRecorder, "claimed");
+        let waiting = head(&Snapshot { problem: Some(problem.clone()), automatic: true, ..Snapshot::default() });
+        assert_eq!((waiting.title.as_str(), waiting.detail, waiting.action, waiting.glyph), ("Waiting For The Game", None, None, true));
         let idle = head(&Snapshot { phase: Phase::NotRecording, problem: Some(problem.clone()), ..Snapshot::default() });
-        assert_eq!((idle.title.as_str(), idle.action), ("Another recorder is connected to this game", Some(HeadAction::Record)));
-        let caveat = Problem::caveat("2 hours couldn’t be recorded.", "");
-        assert_eq!(head(&Snapshot { problem: Some(caveat.clone()), ..Snapshot::default() }).title, "Waiting for the game", "only a caveat keeps the idle headline");
-        assert_eq!(head(&Snapshot { phase: Phase::NotRecording, problem: Some(caveat), ..Snapshot::default() }).title, "Couldn’t connect to the game");
-        for phase in [Phase::NotRecording, Phase::Recording, Phase::Saving, Phase::Saved] {
+        assert_eq!((idle.title.as_str(), idle.action), ("Not Recording", Some(HeadAction::Record)));
+        for phase in [Phase::NotRecording, Phase::Recording, Phase::Saving, Phase::Saved, Phase::Discarded, Phase::Unsaved] {
             let named = head(&Snapshot { phase, problem: Some(problem.clone()), ..recording() });
             assert_eq!(named.title, "Kestrel Union 1936–1943", "{phase:?}");
-            assert_eq!(named.problem, None, "{phase:?}");
+            assert!(named.label.as_deref().is_some_and(title_case), "{phase:?}: {:?}", named.label);
+            assert!(title_case(phase_name(phase)), "{phase:?}");
         }
+        assert_eq!(head(&Snapshot::default()).detail.as_deref(), Some(AUTO_RECORD_OFF), "a state, not an explanation");
     }
 
     #[test]
-    fn a_recording_is_named_by_its_file_or_a_placeholder_and_its_questions_name_the_session() {
+    fn a_recording_is_named_by_its_file_or_a_placeholder_and_its_prompts_are_titled_questions() {
         assert_eq!(recording_name(Some("Kestrel Union 1936–1943")), "Kestrel Union 1936–1943");
         assert_eq!(recording_name(None), "New Recording");
         let live = head(&Snapshot { size_bytes: Some(1443 * MB), ..recording() });
-        assert_eq!(live.sizes.as_deref(), Some("1.4 GB on disk"), "one true size: the recording file and its spool");
+        assert_eq!(live.sizes.as_deref(), Some("On Disk 1.4 GB"), "one true size: the recording file and its spool");
         assert_eq!(live.detail.as_deref(), Some("12 Jun 1943 · 00:00"), "the game’s own clock, to the hour");
         assert_eq!(head(&Snapshot { size_bytes: None, ..recording() }).sizes, None, "an unread size is shown as nothing, never as a part of it");
-        assert_eq!(stop_question(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Save this session of Kestrel Union 1936–1943 (2 h 14 min)?");
-        assert_eq!(stop_question(None, Some(0), 5 * 60_000), "Save this session (5 min)?");
-        assert_eq!(ask_question(false, false, "2 h 14 min"), "Save this session (2 h 14 min)?");
-        assert_eq!(ask_question(true, false, "2 h 14 min"), "Save this session (2 h 14 min) before quitting?");
-        assert_eq!(ask_question(false, true, "2 h 14 min"), "Discard this session (2 h 14 min)?");
-        assert_eq!(ask_question(true, true, "2 h 14 min"), "Discard this session (2 h 14 min) and quit?");
-        assert_eq!(prompt_title(false, false), "Stop recording?");
+        assert_eq!(session_line(Some("Kestrel Union 1936–1943"), Some(0), (2 * 60 + 14) * 60_000), "Kestrel Union 1936–1943 · 2 h 14 min");
+        assert_eq!(session_line(None, Some(0), 5 * 60_000), "5 min");
+        assert_eq!(prompt_title(false, false), "Stop Recording?");
         assert_eq!(prompt_title(true, false), "Quit BattlePlan Recorder?");
-        assert_eq!(prompt_title(false, true), "Discard this session?");
-        assert_eq!(prompt_title(true, true), "Discard and quit?");
+        assert_eq!(prompt_title(false, true), "Discard This Session?");
+        assert_eq!(prompt_title(true, true), "Discard And Quit?");
+        for (quitting, discarding) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(title_case(prompt_title(quitting, discarding)));
+        }
     }
 
     #[test]
@@ -817,9 +772,9 @@ mod tests {
 
     #[test]
     fn sizes_say_whose_they_are_and_the_spool_total_never_counts_the_unknown_as_nothing() {
-        assert_eq!(spool_text(Some(380 * MB)).as_deref(), Some("380 MB this session"));
-        assert_eq!(spool_text(Some(1229 * MB)).as_deref(), Some("1.2 GB this session"));
-        assert_eq!(on_disk_text(Some(214 * MB)).as_deref(), Some("214 MB on disk"));
+        assert_eq!(spool_text(Some(380 * MB)).as_deref(), Some("This Session 380 MB"));
+        assert_eq!(spool_text(Some(1229 * MB)).as_deref(), Some("This Session 1.2 GB"));
+        assert_eq!(on_disk_text(Some(214 * MB)).as_deref(), Some("On Disk 214 MB"));
         assert_eq!(megabytes(2048 * MB), "2 GB");
         assert_eq!(megabytes(1), "1 MB");
         assert_eq!((spool_text(None), on_disk_text(None)), (None, None));
@@ -834,8 +789,8 @@ mod tests {
             status: Row::Waiting,
             flag: None,
         };
-        assert_eq!(spool_total_text(&[unsaved(Some(1229 * MB)), unsaved(Some(2253 * MB))]).as_deref(), Some("3.4 GB on disk"));
-        assert_eq!(spool_total_text(&[unsaved(Some(1229 * MB)), unsaved(None)]).as_deref(), Some("at least 1.2 GB on disk"));
+        assert_eq!(spool_total_text(&[unsaved(Some(1229 * MB)), unsaved(Some(2253 * MB))]).as_deref(), Some("On Disk 3.4 GB"));
+        assert_eq!(spool_total_text(&[unsaved(Some(1229 * MB)), unsaved(None)]).as_deref(), Some("On Disk At Least 1.2 GB"));
         assert_eq!(spool_total_text(&[unsaved(None)]), None);
         assert_eq!(spool_total_text(&[]), None);
     }
@@ -846,18 +801,28 @@ mod tests {
         assert_eq!((unknown.detail, unknown.sizes), (None, None));
         let unnamed = head(&Snapshot { recording: None, name: None, ..recording() });
         assert_eq!((unnamed.title.as_str(), unnamed.glyph), ("", true));
-        let idle = head(&Snapshot { phase: Phase::NotRecording, ..Snapshot::default() });
-        assert_eq!((idle.title.as_str(), idle.detail, idle.action, idle.glyph), ("Not recording", None, Some(HeadAction::Record), true));
-        assert_eq!(head(&Snapshot::default()).detail.as_deref(), Some("Auto record is off."));
         assert_eq!(head(&Snapshot { stopping: true, ..recording() }).action, None);
         assert_eq!(span_text(None, Some(hour(1943, 6, 12))).as_deref(), Some("12 Jun 1943"));
         assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("1936 – Jun 1943"));
         assert_eq!(span_text(None, None), None);
         assert_eq!(date_text(Some(HOUR_EPOCH - 1)), None, "an hour before the calendar starts is no date");
+        assert_eq!(omitted(Some(&OmittedLoads { loads: 1, hours: 0, reason: None })), None, "a load that lost no hours isn’t a gap");
     }
 
     #[test]
-    fn the_stop_prompt_asks_about_this_session_and_says_what_discard_deletes() {
+    fn hours_not_recorded_is_one_counted_state_with_its_cause_on_hover() {
+        let lost = omitted(Some(&OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Off) })).expect("lost hours are shown");
+        assert_eq!((lost.tone, lost.title.as_str(), lost.quantity.as_deref(), lost.reason.as_deref()), (Tone::Warning, "Hours Not Recorded", Some("46 Hours"), Some("Auto Record was off.")));
+        let dropped = dropped_hours(1, 1, "queue full");
+        assert_eq!((dropped.title.as_str(), dropped.quantity.as_deref()), (lost.title.as_str(), Some("1 Hour")), "lost loads and dropped hours read the same");
+        for reason in [OmissionReason::Off, OmissionReason::Elsewhere, OmissionReason::Settings, OmissionReason::NotAdmitted] {
+            let shown = omitted(Some(&OmittedLoads { loads: 1, hours: 3, reason: Some(reason) })).unwrap();
+            assert!(shown.reason.as_deref().is_some_and(|reason| !reason.contains('(')), "{reason:?}: a cause, never a parenthesis");
+        }
+    }
+
+    #[test]
+    fn the_stop_prompt_keeps_what_discard_deletes_and_its_consequence_in_view() {
         let started = 1_790_000_000_000;
         let now = started + (2 * 60 + 14) * 60_000 + 59_000;
         assert_eq!(session_length(Some(started), now), "2 h 14 min");
@@ -867,12 +832,13 @@ mod tests {
         assert_eq!(until_next_minute(Some(started), now), 1_000);
         assert_eq!(session_length(Some(started), now + until_next_minute(Some(started), now)), "2 h 15 min");
         assert_eq!(until_next_minute(None, started), 60_000);
-        assert_eq!(discard_consequence(true), "The earlier recording in this file is kept.");
+        assert_eq!(discard_consequence(true), "The earlier recording in this file is kept. This can’t be undone.");
         assert_eq!(discard_consequence(false), "This can’t be undone.");
         assert_eq!(discard_detail(Some("Kestrel Union 1936–1943"), Some(started), now), "Deletes this session’s 2 h 14 min of Kestrel Union 1936–1943.");
         assert_eq!(discard_detail(None, Some(started), now), "Deletes this session’s 2 h 14 min.");
-        assert_eq!(waiting_discard_question(true), "Discard these hours?");
-        assert_eq!(waiting_discard_question(false), "Discard this recording?");
+        assert_eq!(waiting_discard_question(true), "Discard These Hours?");
+        assert_eq!(waiting_discard_question(false), "Discard This Recording?");
+        assert!(confirm_install("0.1.410", true).contains("Recordings made with this build may not open in it."), "a rollback keeps its compatibility consequence at the decision");
         assert!(stop_prompt_visible(true, &recording()));
         assert!(!stop_prompt_visible(false, &recording()));
         assert!(!stop_prompt_visible(true, &Snapshot { stopping: true, ..recording() }));
@@ -910,7 +876,7 @@ mod tests {
         assert!(prompt_discards(Some(Prompt { discarding: true, ..quit }.into()), None));
         let asked = asked_prompt(&first, Some(3));
         assert!(stop_confirmed(asked, Some(3), true, 3));
-        assert!(!stop_confirmed(asked, None, true, 3), "a Discard cancelled back to Save or Discard is retired, Try again included");
+        assert!(!stop_confirmed(asked, None, true, 3), "a Discard cancelled back to Save or Discard is retired, Try Again included");
         assert!(stop_confirmed(asked, None, false, 3));
         assert!(!stop_confirmed(asked, Some(3), false, 3));
         assert!(!stop_confirmed(asked_prompt(&next, Some(4)), Some(4), true, 3));
@@ -930,11 +896,27 @@ mod tests {
     }
 
     #[test]
-    fn failures_lead_with_a_sentence_and_keep_the_cause_as_detail() {
-        assert_eq!(action_failure("Couldn’t open BattlePlan.", "access is denied"), Failure { text: "Couldn’t open BattlePlan.".into(), detail: Some("access is denied".into()) });
-        assert_eq!(action_failure("Couldn’t open BattlePlan.", "This session’s files are no longer on disk."), Failure { text: "This session’s files are no longer on disk.".into(), detail: None });
-        let cause = "Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.";
-        assert_eq!(action_failure("Couldn’t open BattlePlan.", cause), Failure { text: "Couldn’t find BattlePlan.".into(), detail: Some(cause.into()) });
+    fn release_notes_list_published_changes_and_never_describe_pull_requests_or_the_updater() {
+        let notes = |changes, since: Option<&str>, highlights: Option<Vec<app_update::Highlight>>, more, pulls: &[&str]| ReleaseNotes {
+            version: "0.1.418".into(),
+            since: since.map(str::to_owned),
+            date: None,
+            changes,
+            highlights,
+            more,
+            pulls: pulls.iter().enumerate().map(|(at, title)| app_update::Pull { number: at as u64, title: (*title).to_owned() }).collect(),
+        };
+        assert_eq!(release_view(&notes(0, Some("0.1.417"), None, None, &[]), 6).footer.as_deref(), Some("No Changes"));
+        assert_eq!(release_view(&notes(0, None, None, None, &[]), 6).footer.as_deref(), Some("First Release"));
+        assert_eq!(release_view(&notes(2, Some("0.1.417"), Some(Vec::new()), None, &[]), 6).footer.as_deref(), Some("No User-Facing Changes"));
+        let highlighted = release_view(&notes(5, Some("0.1.417"), Some(vec![app_update::Highlight { label: "Tray".into(), detail: "Lists recordings faster.".into() }]), Some(3), &[]), 6);
+        assert_eq!((highlighted.items.len(), highlighted.footer.as_deref()), (1, Some("+3 More Changes")));
+        let pulled = release_view(&notes(3, Some("0.1.417"), None, None, &["One", "Two"]), 6);
+        assert_eq!((pulled.items.len(), pulled.footer.as_deref()), (2, Some("+1 More Change")));
+        for view in [highlighted, pulled] {
+            assert!(view.footer.iter().all(|footer| !footer.contains("pull request") && !footer.contains("internal") && title_case(footer)));
+        }
+        assert!(title_case(RELEASE_LINK) && title_case(CHANGES_NOT_LISTED) && title_case(EARLIER_NOT_LISTED));
     }
 
     #[test]

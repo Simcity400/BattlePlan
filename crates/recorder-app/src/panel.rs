@@ -138,12 +138,15 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    pub fn raise<'a>(&mut self, snapshot: &'a crate::snapshot::Snapshot) -> Option<&'a crate::snapshot::Problem> {
+    pub fn raise<'a>(&mut self, snapshot: &'a crate::snapshot::Snapshot) -> Option<&'a crate::fault::Notice> {
         let Some(problem) = snapshot.problem.as_ref() else {
             self.raised = None;
             return None;
         };
-        let alert = (snapshot.session_key, problem.alert.clone()?);
+        if problem.tone != crate::fault::Tone::Error && problem.title != crate::words::HOURS_NOT_RECORDED {
+            return None;
+        }
+        let alert = (snapshot.session_key, problem.title.clone());
         if self.raised.as_ref() == Some(&alert) {
             return None;
         }
@@ -410,17 +413,17 @@ mod tests {
 
     #[test]
     fn an_error_that_affects_the_recording_opens_the_panel_once_and_a_new_one_opens_it_again() {
-        use crate::snapshot::{Problem, Snapshot};
-        let at = |session: u64, problem: Option<Problem>| Snapshot { session_key: Some(session), problem, ..Snapshot::default() };
+        use crate::{fault::Notice, snapshot::Snapshot, words};
+        let at = |session: u64, problem: Option<Notice>| Snapshot { session_key: Some(session), problem, ..Snapshot::default() };
         let mut alerts = Alerts::default();
         assert!(alerts.raise(&at(1, None)).is_none());
-        assert!(alerts.raise(&at(1, Some(Problem::caveat("Saved, but the file kept its old name.", "")))).is_none(), "a warning never opens it");
-        let stopped = Problem::failure("Recording stopped because of an error.", "collector detached");
+        assert!(alerts.raise(&at(1, Some(Notice::warning("Saved, Not Renamed")))).is_none(), "a warning never opens it");
+        let stopped = words::trouble(recorder::controller::Trouble::Stopped, "collector detached");
         assert_eq!(alerts.raise(&at(1, Some(stopped.clone()))), Some(&stopped));
         assert!(alerts.raise(&at(1, Some(stopped.clone()))).is_none(), "the same ongoing error opens it once, so closing the panel keeps it closed");
-        assert!(alerts.raise(&at(1, Some(Problem::lost("2 hours couldn’t be recorded.", "")))).is_some(), "a different error opens it again");
-        assert!(alerts.raise(&at(1, Some(Problem::lost("3 hours couldn’t be recorded.", "")))).is_none(), "more of the same loss is the same error");
-        assert!(alerts.raise(&at(2, Some(Problem::lost("1 hour couldn’t be recorded.", "")))).is_some(), "the same loss in a new session is new");
+        assert!(alerts.raise(&at(1, Some(words::dropped_hours(2, 0, "")))).is_some(), "a different error opens it again");
+        assert!(alerts.raise(&at(1, Some(words::dropped_hours(3, 1, "")))).is_none(), "more of the same loss is the same error");
+        assert!(alerts.raise(&at(2, Some(words::dropped_hours(1, 0, "")))).is_some(), "the same loss in a new session is new");
         assert!(alerts.raise(&at(2, None)).is_none());
         assert!(alerts.raise(&at(2, Some(stopped))).is_some(), "an error that cleared and came back opens it again");
     }

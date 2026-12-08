@@ -229,6 +229,8 @@ pub struct Trade {
     deals: BTreeMap<u128, Deal>,
     flows_complete: bool,
     speed: Result<CivilianSpeed, Arc<str>>,
+    raw_outputs: BTreeMap<u128, Output>,
+    raw_outputs_loaded: bool,
     outputs: BTreeMap<u32, Output>,
     outputs_refused: Option<Arc<str>>,
     outputs_read: bool,
@@ -252,6 +254,8 @@ impl Trade {
             deals: BTreeMap::new(),
             flows_complete: false,
             speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            raw_outputs: BTreeMap::new(),
+            raw_outputs_loaded: false,
             outputs: BTreeMap::new(),
             outputs_refused: None,
             outputs_read: false,
@@ -333,18 +337,35 @@ impl Trade {
         self.outputs_read = true;
         let (earlier, earlier_refused) = (std::mem::take(&mut self.outputs), self.outputs_refused.take());
         if !mods_in.complete() {
+            self.raw_outputs.clear();
+            self.raw_outputs_loaded = false;
             self.outputs_refused = Some(Arc::from(mods_in.refusal(TableId::CountryProductionModifiers)));
         } else if !links_in.complete() {
+            self.raw_outputs.clear();
+            self.raw_outputs_loaded = false;
             self.outputs_refused = Some(Arc::from(links_in.refusal(TableId::CountryLinks)));
         } else {
-            for (slot, key) in mods_in.rows() {
+            if !self.raw_outputs_loaded || mods_in.whole || mods_in.moved {
+                self.raw_outputs.clear();
+                for (slot, key) in mods_in.rows() {
+                    self.raw_outputs.insert(key, self.output_of(mods_in, slot));
+                }
+                self.raw_outputs_loaded = true;
+            } else if !mods_in.quiet() {
+                for &(_, key) in mods_in.deleted() {
+                    self.raw_outputs.remove(&key);
+                }
+                for (slot, key) in mods_in.touched() {
+                    self.raw_outputs.insert(key, self.output_of(mods_in, slot));
+                }
+            }
+            for (&key, output) in &self.raw_outputs {
                 let Some(canonical) = links_in.find(key).and_then(|link| links_in.number(self.link_col, link)).and_then(|slot| u32::try_from(slot).ok()) else {
                     continue;
                 };
-                let output = self.output_of(mods_in, slot);
                 let merged = match self.outputs.remove(&canonical) {
-                    Some(earlier) if earlier != output => Err(Arc::from("The importer's slot links countries whose civilian factory outputs differ at this hour")),
-                    _ => output,
+                    Some(earlier) if &earlier != output => Err(Arc::from("The importer's slot links countries whose civilian factory outputs differ at this hour")),
+                    _ => output.clone(),
                 };
                 self.outputs.insert(canonical, merged);
             }

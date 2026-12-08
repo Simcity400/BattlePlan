@@ -132,7 +132,7 @@ pub fn not_continued(error: &io::Error) -> bool {
 }
 
 fn hidden(forms: &mut FormRegistry<'_>) -> TableSpec {
-    let strings = forms.form(FormDecl { name: STRINGS.to_owned(), kind: FormKind::Log, carry: Carry::None, seed: Seed::Run, carry_table: true });
+    let strings = forms.form(FormDecl::fact(STRINGS.to_owned(), FormKind::Log, Carry::None, Seed::Run, true));
     TableSpec::log(TableId::Carry(strings), &[ColumnKind::Bytes])
 }
 

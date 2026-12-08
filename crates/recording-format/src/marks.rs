@@ -20,7 +20,7 @@ pub const POOL_BYTES: u16 = 2;
 pub const DROPPED_FRAMES: u16 = 3;
 
 pub fn hidden_log(name: &str) -> FormDecl {
-    FormDecl { name: name.to_owned(), kind: FormKind::Log, carry: Carry::None, seed: Seed::Run, carry_table: true }
+    FormDecl::fact(name.to_owned(), FormKind::Log, Carry::None, Seed::Run, true)
 }
 
 pub fn reads_spec(form: FormId) -> TableSpec {

@@ -145,6 +145,10 @@ impl FileSink {
         Ok(())
     }
 
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.flush_buf()
+    }
+
     pub fn into_inner(mut self) -> io::Result<std::fs::File> {
         self.flush_buf()?;
         Ok(self.file.take().expect("FileSink holds its file"))
