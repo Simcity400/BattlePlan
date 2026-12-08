@@ -1446,7 +1446,7 @@ mod tests {
         m.bar.actions_was = Some(crate::frame::PageActions::View { narrow: false });
         let crossing = laid(&m, (1600.0, 900.0), &Scroll::default());
         assert_eq!(crossing.items, l.items, "the outgoing set never moves the incoming one");
-        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m.clone() }, (1600.0, 900.0), &Scroll::default());
+        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
         let at = |items: &[Placed], ctl: Ctl| items.iter().find(|p| matches!(p.kind, Kind::Control(at, _) if at == ctl)).map(|p| p.rect);
         for ctl in [Ctl::Edit, Ctl::ExportPage] {
             assert_eq!(at(&crossing.leaving, ctl), view.rect_of(ctl), "{ctl:?} fades out where it stood before editing");
