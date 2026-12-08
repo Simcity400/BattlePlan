@@ -4358,13 +4358,9 @@ impl Shell {
         let Some(hour) = self.leaders.get(id).map(|held| held.hour) else { return };
         let Some(window) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Title) else { return };
         let ppp = self.pixels_per_point;
-        let width = self.styles.chrome.calendar_width;
-        let gap = self.styles.chrome.popover_gap;
-        let view = pixels(self.central, ppp);
-        let x0 = if window.x0 - gap - width >= view.x0 { window.x0 - gap - width } else { (window.x1 + gap).min(view.x1 - width) };
-        let anchor = egui::Rect::from_min_max(egui::pos2(x0 / ppp, chip.y0 / ppp), egui::pos2((x0 + width) / ppp, chip.y1 / ppp));
+        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / ppp, r.y0 / ppp), egui::pos2(r.x1 / ppp, r.y1 / ppp));
         let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last)).collect();
-        self.pin_calendar = Some(app_base::ui_types::PinCalendar { id, anchor, hour, first: branch.extent.first, last: branch.extent.last, gaps });
+        self.pin_calendar = Some(app_base::ui_types::PinCalendar { id, chip: points(chip), window: points(window), hour, first: branch.extent.first, last: branch.extent.last, gaps });
     }
 
     fn leader_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::leaders::Hit> {
