@@ -298,7 +298,14 @@ impl<F: Frames> Operator<F> {
                 json!({ "widget": shell.dashboard.widgets().get(*at).map_or(0, |widget| widget.placement.0), "title": title })
             })
             .collect();
-        (census.visible() > 0 && census.pending() == 0, waiting)
+        let mut waiting = waiting;
+        let mut pictured = census.visible() > 0 && census.pending() == 0;
+        if shell.app.page() == Location::Map && shell.map.loading() {
+            pictured = false;
+            let parts = shell.map.loading_parts().map(|parts| parts.join(", ")).unwrap_or_default();
+            waiting.push(json!({ "widget": 0, "title": "Map", "reason": format!("the map is still loading {parts}") }));
+        }
+        (pictured, waiting)
     }
 
     fn settle(&mut self, request: &Request) -> Result<Settled, Failure> {
@@ -309,23 +316,28 @@ impl<F: Frames> Operator<F> {
         let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0));
         let deadline = Instant::now() + timeout;
         self.turn(0.0, Vec::new(), Vec::new())?;
-        if !self.frames.window() {
-            self.frames.shell().settle();
-        }
-        self.turn(0.0, Vec::new(), Vec::new())?;
         loop {
             let (pictured, waiting) = self.pictured();
             if pictured {
                 return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
             }
+            let shell = self.frames.view();
+            if shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
+                let failed = serde_json::to_value(shell.app.snapshot()).ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+                let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
+                return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
+            }
             if Instant::now() >= deadline {
                 return Ok(Settled { settled: true, pictured: false, waiting });
             }
             self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            if !self.frames.window() {
-                self.frames.shell().settle();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            self.breathe();
+        }
+    }
+
+    fn breathe(&self) {
+        if !self.frames.window() {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -439,7 +451,10 @@ impl<F: Frames> Operator<F> {
             let hour = hour as i32;
             json!({ "hour": hour, "date": data::date(hour), "shownDate": data::shown_date(hour) })
         });
-        let level = playback["speed"].as_str().and_then(|speed| speed.trim_start_matches(|c: char| !c.is_ascii_digit()).split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<i64>().ok());
+        let level = match app.chosen_speed() {
+            app_state::speeds::Chosen::Level(level) => Some(level),
+            app_state::speeds::Chosen::Speed(_) => None,
+        };
         let page = &snapshot["page"];
         let widgets: Vec<Value> = shell
             .dashboard
@@ -464,7 +479,13 @@ impl<F: Frames> Operator<F> {
             .collect();
         let page_json = (location == "analytics" && !page.is_null()).then(|| json!({ "id": page["id"], "title": page["label"], "widgets": widgets }));
         let menu = page["widgets"].as_array().and_then(|all| all.iter().find(|widget| !widget["popover"].is_null())).map(|widget| json!({ "widget": widget["placement"], "menu": lower(widget["popover"].as_str().unwrap_or_default()) }));
-        let map = (location == "map" || shell.map.is_open()).then(|| json!({ "open": shell.map.is_open(), "camera": shell.map.camera().map(|place| json!({ "x": place.x, "z": place.z, "height": place.height })) }));
+        let map = (location == "map" || shell.map.is_open()).then(|| {
+            let mut map = json!({ "open": shell.map.is_open(), "camera": shell.map.camera().map(|place| json!({ "x": place.x, "z": place.z, "height": place.height })) });
+            if let Some(why) = snapshot["map"]["why"].as_str().or(shell.map.refused.as_deref()) {
+                map["failed"] = json!(why);
+            }
+            map
+        });
         let notices: Vec<Value> = snapshot["notices"].as_array().into_iter().flatten().map(|notice| json!({ "kind": notice["about"].as_object().and_then(|about| about.keys().next().cloned()).unwrap_or_else(|| "notice".into()), "text": notice["text"] })).collect();
         let dialog = snapshot["leaving"]["prompt"].as_object().map(|prompt| json!({ "title": prompt.get("title"), "detail": prompt.get("detail") }));
         let mut loading = Vec::new();
@@ -660,7 +681,7 @@ impl<F: Frames> Operator<F> {
                 json!({ "label": row.label, "value": value })
             })
             .collect();
-        json!({ "title": tip.title, "hour": tip.hour, "rows": rows, "reasons": reasons.into_json() })
+        json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows, "reasons": reasons.into_json() })
     }
 
     fn act(&mut self, request: &Request) -> Result<Value, Failure> {
@@ -689,9 +710,7 @@ impl<F: Frames> Operator<F> {
                         return Err(Failure::timeout(format!("{} didn't open within the timeout.", path.display())));
                     }
                     self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-                    if !self.frames.window() {
-                        self.frames.shell().settle();
-                    }
+                    self.breathe();
                 }
                 if let Some(hour) = hour
                     && self.frames.view().app.sample().map(|sample| sample.hour()) != Some(hour)
@@ -733,7 +752,8 @@ impl<F: Frames> Operator<F> {
                     }
                 }
                 if let Some(level) = request.int("speed") {
-                    events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(u8::try_from(level).map_err(|_| Failure::usage("speed.invalid", format!("{level} isn't a speed level.")))?)));
+                    let level = u8::try_from(level).ok().filter(|level| (1..=app_state::speeds::LEVELS as u8).contains(level)).ok_or_else(|| Failure::usage("speed.invalid", format!("{level} isn't a speed level: the app has levels 1 to {}.", app_state::speeds::LEVELS)).hint("Or give --hours-per-second."))?;
+                    events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(level)));
                 }
                 if let Some(rate) = request.number("hours-per-second").or_else(|| request.number("hoursPerSecond")) {
                     let speed: app_state::playback::Speed = serde_json::from_value(json!({ "hours_per_second": rate })).map_err(|error| Failure::usage("speed.invalid", error.to_string()))?;
@@ -778,9 +798,11 @@ impl<F: Frames> Operator<F> {
                     },
                 };
                 self.turn(0.0, events, Vec::new())?;
+                let mut value = self.observed(request, out)?;
                 let state = self.state(&["location".into(), "page".into()]);
-                out.insert("location".into(), state["location"].clone());
-                out.insert("page".into(), state["page"].clone());
+                value["location"] = state["location"].clone();
+                value["page"] = state["page"].clone();
+                return Ok(value);
             }
             "app widget" => {
                 use app_state::frame::FramesEvent;
@@ -843,8 +865,10 @@ impl<F: Frames> Operator<F> {
                 if self.frames.view().app.page() != Location::Map && (request.get("move").is_some() || request.get("frame").is_some()) {
                     return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
                 }
+                let mut moved = None;
                 if let Some(text) = request.str("move") {
                     let [x, z, height] = triple(text, "--move")?;
+                    moved = Some(json!({ "x": x, "z": z, "height": height }));
                     self.frames.shell().map.place(app_state::map::Place { x, z, height });
                 }
                 if let Some(text) = request.str("frame") {
@@ -859,7 +883,7 @@ impl<F: Frames> Operator<F> {
                     self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
                 }
                 out.insert("open".into(), json!(self.frames.view().map.is_open()));
-                out.insert("camera".into(), self.frames.view().map.camera().map_or(Value::Null, |place| json!({ "x": place.x, "z": place.z, "height": place.height })));
+                out.insert("camera".into(), moved.unwrap_or_else(|| self.frames.view().map.camera().map_or(Value::Null, |place| json!({ "x": place.x, "z": place.z, "height": place.height }))));
             }
             "app hover" => {
                 self.hands_off()?;
@@ -977,10 +1001,7 @@ impl<F: Frames> Operator<F> {
                 return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": self.pictured().1 })));
             }
             self.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-            if !self.frames.window() {
-                self.frames.shell().settle();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            self.breathe();
         }
     }
 }
