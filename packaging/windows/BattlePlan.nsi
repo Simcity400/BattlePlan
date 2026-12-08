@@ -30,6 +30,9 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
 !include "x64.nsh"
+!include "StrFunc.nsh"
+${StrStr}
+${UnStrRep}
 
 !define BP_PRODUCT_NAME "BattlePlan"
 !define BP_PUBLISHER "BattlePlan"
@@ -40,6 +43,7 @@ SetCompressor /SOLID lzma
 !define BP_OTHER_RECORDER_NAME "BattlePlan Recorder (${BP_OTHER_CHANNEL_LABEL})"
 !define BP_APP_EXE "battleplan.exe"
 !define BP_RECORDER_EXE "battleplan-recorder.exe"
+!define BP_CLI_EXE "battleplan-cli.exe"
 !define BP_COLLECTOR_DLL "collector.dll"
 !define BP_DXC_DLL "dxcompiler.dll"
 !define BP_DXIL_DLL "dxil.dll"
@@ -299,8 +303,13 @@ Section "BattlePlan" SecMain
   !insertmacro BP_HOOK_PREINSTALL
 
   SetOutPath "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
+    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all'
+    Pop $0
+  ${EndIf}
   File "${BP_STAGE_DIR}\${BP_APP_EXE}"
   File "${BP_STAGE_DIR}\${BP_RECORDER_EXE}"
+  File "${BP_STAGE_DIR}\${BP_CLI_EXE}"
   File "${BP_STAGE_DIR}\${BP_COLLECTOR_DLL}"
   File "${BP_STAGE_DIR}\${BP_DXC_DLL}"
   File "${BP_STAGE_DIR}\${BP_DXIL_DLL}"
@@ -348,6 +357,17 @@ Section "BattlePlan" SecMain
   WriteRegStr HKCU "${BP_CAPABILITIES_KEY}\FileAssociations" "${BP_FILE_EXT}" "${BP_PROG_ID}"
   WriteRegStr HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}" "${BP_CAPABILITIES_KEY}"
 
+  ReadRegStr $0 HKCU "Environment" "Path"
+  ${StrStr} $1 ";$0;" ";$INSTDIR;"
+  ${If} $1 == ""
+    ${If} $0 == ""
+      WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
+    ${Else}
+      WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
+    ${EndIf}
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+  ${EndIf}
+
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   StrCpy $BpInstalled 1
@@ -359,8 +379,13 @@ Section "Uninstall"
   SetRegView 64
   !insertmacro BP_HOOK_PREUNINSTALL
 
+  ${If} ${FileExists} "$INSTDIR\${BP_CLI_EXE}"
+    nsExec::Exec '"$INSTDIR\${BP_CLI_EXE}" session stop --all'
+    Pop $0
+  ${EndIf}
   Delete "$INSTDIR\${BP_APP_EXE}"
   Delete "$INSTDIR\${BP_RECORDER_EXE}"
+  Delete "$INSTDIR\${BP_CLI_EXE}"
   Delete "$INSTDIR\${BP_COLLECTOR_DLL}"
   Delete "$INSTDIR\${BP_DXC_DLL}"
   Delete "$INSTDIR\${BP_DXIL_DLL}"
@@ -390,6 +415,16 @@ Section "Uninstall"
   DeleteRegKey HKCU "${BP_CAPABILITIES_KEY}"
   DeleteRegKey /ifempty HKCU "Software\BattlePlan"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}"
+
+  ReadRegStr $0 HKCU "Environment" "Path"
+  ${UnStrRep} $1 ";$0;" ";$INSTDIR;" ";"
+  StrCpy $1 $1 "" 1
+  StrCpy $1 $1 -1
+  ${If} $1 != $0
+    WriteRegExpandStr HKCU "Environment" "Path" "$1"
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=500
+  ${EndIf}
+  RMDir /r "$LOCALAPPDATA\BattlePlan\agent"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 

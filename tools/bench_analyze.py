@@ -268,7 +268,7 @@ def summarize_dir(run_dir: Path):
         f"collector_threads={m['collector_uk_sec']:.2f}s uk / {m['collector_cycle_sec']:.2f}s cyc "
         f"({m['collector_ms_cyc_per_hour']:.2f} ms_cyc/h, {m['collector_cores']:.2f}c) | "
         f"game_non_collector={m['game_non_collector_cpu_sec']:.2f}s ({m['game_non_collector_ms_per_hour']:.1f}ms/h) | "
-        f"battleplan-recorder-cli.exe={m['rec_cpu_sec']:.2f}s ({m['rec_cpu_sec']/wall_s:.2f}c, {m['rec_ms_per_hour']:.1f}ms/h) | "
+        f"battleplan-cli.exe={m['rec_cpu_sec']:.2f}s ({m['rec_cpu_sec']/wall_s:.2f}c, {m['rec_ms_per_hour']:.1f}ms/h) | "
         f"other_sys={m['other_sys_cores']:.2f}c"
     )
 
