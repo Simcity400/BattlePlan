@@ -435,7 +435,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if *ctl == Ctl::Steps {
             look.step_hover = step_at(&ctx, c, response);
         }
-        if response.has_focus() && kit_ui::keyboard_led(&ctx) {
+        if chrome_controls::focus::ring(response) {
             look.focused = Some(*ctl);
         }
         if matches!(*ctl, Ctl::Search | Ctl::Scrim) {
@@ -506,7 +506,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         && let Some((page, _)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(page_menu_id().with("page")))
         && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
     {
-        look.focused = Some(Ctl::Page(at));
+        look.hovered = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
     match over {
