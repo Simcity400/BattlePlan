@@ -41,6 +41,7 @@ pub enum Section {
     Folders,
     Appearance,
     Map(MapPage),
+    Widgets,
     About,
 }
 
@@ -56,6 +57,7 @@ enum PagedSection {
     Folders,
     Appearance,
     Map(MapPage),
+    Widgets,
     About,
 }
 
@@ -70,6 +72,7 @@ impl From<SectionWire> for Section {
             SectionWire::Paged(PagedSection::Folders) => Section::Folders,
             SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
             SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
+            SectionWire::Paged(PagedSection::Widgets) => Section::Widgets,
             SectionWire::Paged(PagedSection::About) => Section::About,
             SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
         }
@@ -312,8 +315,9 @@ type Shown = Option<(RecordingId, String, u64)>;
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
         let mut notices = Vec::new();
-        let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
         let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let catalogue = crate::layout::Catalogue { widgets: settings.widgets.clone(), ..start.catalogue };
+        let pages = Pages::new(catalogue, restore(start.pages, &mut notices));
         let (folders, mut dropped) = settings.folders.kept(start.paths);
         settings.folders = folders;
         let (session, refused) = start.session.kept(start.paths);
@@ -734,6 +738,7 @@ impl App {
         let tick = matches!(event, AppEvent::Tick(_));
         self.changes.beside_clock = !tick;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
+        self.pages.follow_widgets(&self.settings.value().widgets);
         let changed = if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
             true

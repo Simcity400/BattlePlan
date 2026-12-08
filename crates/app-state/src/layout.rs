@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::machine::Refusal;
 use crate::session::Role;
+use crate::widget_defaults::{bound, Key};
 
 pub const COLUMNS: u16 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
@@ -185,11 +186,21 @@ pub struct Page {
     pub current: LayoutId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PagesDocument {
     pub pages: Vec<Page>,
     pub shown: PageId,
+    #[serde(skip)]
+    pub defaults_written: bool,
 }
+
+impl PartialEq for PagesDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.pages == other.pages && self.shown == other.shown
+    }
+}
+
+impl Eq for PagesDocument {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionKind {
@@ -303,6 +314,7 @@ pub struct Catalogue {
     pub views: Vec<ViewEntry>,
     pub presets: Vec<PresetEntry>,
     pub pages: Vec<DefaultPage>,
+    pub widgets: crate::widget_defaults::WidgetDefaults,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +329,7 @@ pub enum Change {
     Table(crate::table::TableChoices),
     Folded(Vec<String>),
     Settings(Box<Placement>),
+    UseDefault(String),
 }
 
 pub const NEW_PAGE: &str = "New Page";
@@ -358,7 +371,7 @@ pub fn retired(label: &str) -> String {
 }
 
 impl OptionKind {
-    fn default_value(&self) -> OptionValue {
+    pub fn default_value(&self) -> OptionValue {
         match self {
             OptionKind::Choice { default, .. } => OptionValue::Choice(default.clone()),
             OptionKind::Toggle { default } => OptionValue::Toggle(*default),
@@ -371,7 +384,7 @@ impl OptionKind {
         }
     }
 
-    fn holds(&self, value: &OptionValue) -> bool {
+    pub fn holds(&self, value: &OptionValue) -> bool {
         let tag = |tag: &String| !tag.trim().is_empty();
         match (self, value) {
             (OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.contains(chosen),
@@ -438,7 +451,7 @@ impl Catalogue {
         Some(Placement {
             id,
             view: view.clone(),
-            options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
+            options: entry.options.iter().filter(|option| bound(option).is_none()).map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
             root: Vec::new(),
             cell: cell.or_else(|| self.default_cell(view))?,
@@ -467,7 +480,7 @@ impl Catalogue {
         } else {
             self.pages.iter().map(|default| blank(default.id.clone(), default.label.clone()).with(self.defaults(&default.id))).collect()
         };
-        PagesDocument { shown: pages[0].id.clone(), pages }
+        PagesDocument { shown: pages[0].id.clone(), pages, defaults_written: false }
     }
 
     pub fn unavailable(&self, placement: &Placement) -> Option<String> {
@@ -540,8 +553,28 @@ impl Catalogue {
         Some(ResolvedCountry { option: option.name.clone(), bound })
     }
 
-    pub fn effective_options(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> BTreeMap<String, OptionValue> {
+    pub fn followed_default(&self, option: &OptionEntry) -> OptionValue {
+        bound(option).and_then(|key| self.widgets.get(key).and_then(|token| key.value(option, token))).unwrap_or_else(|| option.kind.default_value())
+    }
+
+    pub fn overridden(placement: &Placement, option: &OptionEntry) -> bool {
+        bound(option).is_some() && placement.options.contains_key(&option.name)
+    }
+
+    pub fn resolved(&self, placement: &Placement) -> BTreeMap<String, OptionValue> {
         let mut options = placement.options.clone();
+        if let Some(entry) = self.view(&placement.view) {
+            for option in entry.options.iter().filter(|option| bound(option).is_some()) {
+                if !options.contains_key(&option.name) {
+                    options.insert(option.name.clone(), self.followed_default(option));
+                }
+            }
+        }
+        options
+    }
+
+    pub fn effective_options(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> BTreeMap<String, OptionValue> {
+        let mut options = self.resolved(placement);
         if let Some(resolved) = self.resolve_country(placement, header, player) {
             options.insert(resolved.option, OptionValue::Country(resolved.bound.tag().map(str::to_owned)));
         }
@@ -550,7 +583,7 @@ impl Catalogue {
         {
             let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
                 && matches!(placement.countries.group(), None | Some(Group::Top(_)));
-            let shown = match placement.options.get(FOLLOW_OPTION) {
+            let shown = match options.get(FOLLOW_OPTION) {
                 Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
                 Some(OptionValue::NoCountry) => None,
                 _ if ranked => following(header, player).tag().map(str::to_owned),
@@ -599,7 +632,7 @@ impl Catalogue {
                         next.options.insert(name.clone(), held[at].cloned().expect("a shown value is held"));
                     }
                 }
-                for option in &entry.options {
+                for option in entry.options.iter().filter(|option| bound(option).is_none()) {
                     next.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
                 }
                 next.time = kept_time(next.time, &entry.times_for(&next.options));
@@ -612,7 +645,19 @@ impl Catalogue {
                 if !option.kind.holds(&value) {
                     return Err(Refusal::new(UNOFFERED));
                 }
-                next.options.insert(name, value);
+                if bound(option).is_some() && value == self.followed_default(option) {
+                    next.options.remove(&name);
+                } else {
+                    next.options.insert(name, value);
+                }
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
+            }
+            Change::UseDefault(name) => {
+                let entry = self.view(&placement.view).ok_or_else(|| Refusal(not_installed(&placement.view.kind)))?;
+                if !entry.options.iter().any(|option| option.name == name) {
+                    return Err(Refusal::new(UNOFFERED));
+                }
+                next.options.remove(&name);
                 next.time = kept_time(next.time, &entry.times_for(&next.options));
             }
             Change::Countries(countries) => next.countries = countries,
@@ -637,7 +682,8 @@ impl Catalogue {
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
-                let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
+                let followed: Vec<String> = self.view(&next.view).map(|entry| entry.options.iter().filter(|option| bound(option).is_some() && !settings.options.contains_key(&option.name)).map(|option| option.name.clone()).collect()).unwrap_or_default();
+                let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value)).chain(followed.into_iter().map(Change::UseDefault));
                 let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
@@ -899,9 +945,74 @@ impl PagesDocument {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overriding {
+    pub page: PageId,
+    pub layout: LayoutId,
+    pub placement: PlacementId,
+    pub option: Option<String>,
+}
+
+impl Catalogue {
+    fn bound_named(&self, name: &str, value: &OptionValue) -> bool {
+        self.views.iter().flat_map(|entry| &entry.options).any(|option| option.name == name && bound(option).is_some() && option.kind.default_value() == *value)
+    }
+
+    pub fn unwritten(&self, doc: &mut PagesDocument) {
+        let placements = doc.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if let Some(entry) = self.view(&placement.view) {
+                for option in entry.options.iter().filter(|option| bound(option).is_some()) {
+                    if placement.options.get(&option.name) == Some(&option.kind.default_value()) {
+                        placement.options.remove(&option.name);
+                    }
+                }
+            }
+            placement.aside.retain(|name, value| !self.bound_named(name, value));
+            let table = &mut placement.table;
+            if table.height == Some(crate::table::RowHeight::Normal) {
+                table.height = None;
+            }
+            if table.bars == Some(crate::table::Bars::Sorted) {
+                table.bars = None;
+            }
+            if table.rank == Some(false) {
+                table.rank = None;
+            }
+        }
+        doc.defaults_written = false;
+    }
+
+    pub fn overriding(&self, doc: &PagesDocument, key: Key) -> Vec<Overriding> {
+        let mut out = Vec::new();
+        for page in &doc.pages {
+            for layout in &page.layouts {
+                for placement in &layout.placements {
+                    let option = self.view(&placement.view).and_then(|entry| entry.options.iter().find(|option| bound(option) == Some(key) && placement.options.contains_key(&option.name)));
+                    if option.is_some() || crate::widget_defaults::table_overrides(key, &placement.table) {
+                        out.push(Overriding { page: page.id.clone(), layout: layout.id, placement: placement.id, option: option.map(|option| option.name.clone()) });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn without_overrides(&self, placement: &Placement, key: Key) -> Placement {
+        let mut next = placement.clone();
+        if let Some(entry) = self.view(&placement.view) {
+            for option in entry.options.iter().filter(|option| bound(option) == Some(key)) {
+                next.options.remove(&option.name);
+            }
+        }
+        next.table = Box::new(crate::widget_defaults::without_table(key, &placement.table));
+        next
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -925,6 +1036,9 @@ impl Document for PagesDocument {
         }
         if from < 14 {
             self.live_windows();
+        }
+        if from < 16 {
+            self.defaults_written = true;
         }
         self
     }
