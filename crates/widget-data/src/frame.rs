@@ -113,9 +113,44 @@ pub enum FrameControl {
     Time,
     Back,
     Menu,
+    Expand,
     Crumb(u8),
     Total,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Expand {
+    Expand,
+    Restore,
+}
+
+impl Expand {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Expand::Expand => EXPAND,
+            Expand::Restore => RESTORE,
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Expand::Expand => EXPAND_KEY,
+            Expand::Restore => RESTORE_KEY,
+        }
+    }
+
+    pub const fn icon(self) -> Icon {
+        match self {
+            Expand::Expand => Icon::Expand,
+            Expand::Restore => Icon::Restore,
+        }
+    }
+}
+
+pub const EXPAND: &str = "Expand";
+pub const RESTORE: &str = "Restore";
+pub const EXPAND_KEY: &str = "Ctrl+Enter";
+pub const RESTORE_KEY: &str = "Esc";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CountryChip {
@@ -287,6 +322,7 @@ pub struct FrameContent {
     pub window: Option<String>,
     pub back: Option<Drill>,
     pub exported: Option<Exported>,
+    pub expand: Option<Expand>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

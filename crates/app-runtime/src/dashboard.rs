@@ -143,6 +143,7 @@ pub struct Widget {
     pub patches: u64,
     seen: u64,
     pub hidden: bool,
+    pub excluded: bool,
     pub map: bool,
 }
 
@@ -189,6 +190,7 @@ struct Inputs {
     player: Option<String>,
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
+    expanded: Option<PlacementId>,
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
@@ -206,6 +208,7 @@ pub struct Shown<'a> {
     pub player: Option<&'a str>,
     pub countries: Option<&'a Arc<[crate::header::Country]>>,
     pub editing: bool,
+    pub expanded: Option<PlacementId>,
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
@@ -255,6 +258,7 @@ pub struct Dashboard {
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
+    solo: Option<(PlacementId, f32)>,
 }
 
 fn undrawn(title: &str, error: &scene_render::RenderError) -> String {
@@ -282,7 +286,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -542,7 +546,7 @@ impl Dashboard {
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
-            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, map });
+            self.widgets.push(Widget { placement: placement.id, title, name, rect, drawn, id, faults: None, patches: 0, seen: u64::MAX, hidden: false, excluded: false, map });
         }
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
@@ -563,6 +567,7 @@ impl Dashboard {
             && (content.role, content.branch, content.extent, content.revision) == (shown.role, shown.branch, shown.extent, shown.revision)
             && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
+            && inputs.expanded == shown.expanded
             && countries
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
@@ -582,6 +587,7 @@ impl Dashboard {
             player: shown.player.map(str::to_owned),
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,
+            expanded: shown.expanded,
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
@@ -593,6 +599,25 @@ impl Dashboard {
         self.bottom = height;
         self.area = area;
         self.place(rects, renderer);
+        self.apply_solo(renderer);
+    }
+
+    pub fn set_solo(&mut self, solo: Option<(PlacementId, f32)>, renderer: &mut Renderer) {
+        if self.solo != solo {
+            self.solo = solo;
+            self.apply_solo(renderer);
+        }
+    }
+
+    fn apply_solo(&mut self, renderer: &mut Renderer) {
+        for widget in &mut self.widgets {
+            let fade = match self.solo {
+                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) => others,
+                _ => 1.0,
+            };
+            widget.excluded = fade <= 0.0;
+            let _ = renderer.set_fade(widget.id, fade);
+        }
         self.reveal();
     }
 
@@ -601,7 +626,7 @@ impl Dashboard {
         self.area = area;
         if self.content.as_ref() == Some(&content) {
             self.place(rects, renderer);
-            self.reveal();
+            self.apply_solo(renderer);
             return Ok(());
         }
         if self.same_base(&content) && self.presentations_only(&content) {
@@ -614,7 +639,7 @@ impl Dashboard {
             }
             self.content = Some(content);
             self.place(rects, renderer);
-            self.reveal();
+            self.apply_solo(renderer);
             return Ok(());
         }
         let fresh = !self.same_base(&content);
@@ -664,7 +689,7 @@ impl Dashboard {
             self.parts.push(part);
         }
         self.content = Some(content);
-        self.reveal();
+        self.apply_solo(renderer);
         Ok(())
     }
 
@@ -692,7 +717,7 @@ impl Dashboard {
         let offset = self.offset;
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
-            widget.hidden = !is_preview(widget.placement) && !rect.intersects(&area);
+            widget.hidden = widget.excluded || (!is_preview(widget.placement) && !rect.intersects(&area));
             if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
                 page.show(index, !widget.hidden);
             }
@@ -1094,6 +1119,9 @@ impl Dashboard {
 
     pub fn map_body(&self, placement: PlacementId) -> Option<Rect> {
         let widget = self.widgets.iter().find(|widget| widget.map && widget.placement == placement)?;
+        if self.solo.is_some_and(|(expanded, _)| expanded != placement) {
+            return None;
+        }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
         let shown = self.scrolled(widget.rect);
         let body = panel.body_rect()?;
@@ -1136,6 +1164,9 @@ impl Dashboard {
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
         self.widgets().iter().position(|widget| {
             let rect = self.shown_rect(widget);
+            if widget.excluded {
+                return false;
+            }
             at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
         })
     }

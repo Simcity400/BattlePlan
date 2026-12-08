@@ -539,6 +539,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         window: presentation.window.clone(),
         back: None,
         exported,
+        expand: presentation.expand.filter(|_| exported.is_none() && !presentation.editing),
     }
 }
 

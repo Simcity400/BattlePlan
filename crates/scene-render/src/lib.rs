@@ -285,6 +285,7 @@ struct Widget {
     drawn: Vec<u32>,
     held: Vec<Option<InkedGlyph>>,
     waves: u64,
+    fade: f32,
 }
 
 struct Entry {
@@ -677,6 +678,7 @@ impl Renderer {
             drawn: Vec::new(),
             held: Vec::new(),
             waves: 0,
+            fade: 1.0,
         };
         let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
             Some(i) => i,
@@ -752,6 +754,18 @@ impl Renderer {
             self.waves[w.placement.layer.band()] -= w.waves;
             self.waves[placement.layer.band()] += w.waves;
             w.placement = placement;
+            self.table_dirty = true;
+        }
+        Ok(())
+    }
+
+    pub fn set_fade(&mut self, id: WidgetId, fade: f32) -> Result<(), RenderError> {
+        let i = self.live(id)?;
+        let w = self.widgets[i].widget.as_mut().expect("live widget");
+        let fade = fade.clamp(0.0, 1.0);
+        if w.fade != fade {
+            w.fade = fade;
+            self.gens[w.placement.layer.band()] += 1;
             self.table_dirty = true;
         }
         Ok(())
@@ -1142,7 +1156,7 @@ impl Renderer {
                         WidgetGpu {
                             rect: [r.x0, r.y0, r.x1, r.y1],
                             fraction: w.mirror.fraction,
-                            opacity: w.mirror.opacity,
+                            opacity: w.mirror.opacity * w.fade,
                             slot_base: w.slots.base,
                             clip_base: w.clips.base,
                             clip_count: w.mirror.clips.len() as u32,
@@ -1584,7 +1598,7 @@ fn regions(rects: Vec<(Rect, f32)>, size: (u32, u32)) -> Vec<Region> {
 fn live_glass(w: &Widget, target: Rect) -> impl Iterator<Item = (Rect, f32)> + '_ {
     let m = &w.mirror;
     let org = w.placement.rect;
-    m.order.iter().filter(move |_| m.opacity > 0.0).filter(|&&o| o != BLANK).map(|&o| &m.pool[o as usize]).filter_map(move |r| {
+    m.order.iter().filter(move |_| m.opacity * w.fade > 0.0).filter(|&&o| o != BLANK).map(|&o| &m.pool[o as usize]).filter_map(move |r| {
         if r.kind != kind::GLASS || r.f[2] <= 0.5 {
             return None;
         }
