@@ -134,8 +134,24 @@ pub fn launch(first: Option<&std::ffi::OsStr>) -> Launch {
 
 #[derive(Debug, Default)]
 pub struct Alerts {
-    raised: Option<(Option<u64>, String)>,
+    raised: Option<AlertKey>,
     held: bool,
+    untouched: Option<AlertKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertKey {
+    title: String,
+    scope: Option<String>,
+}
+
+fn alert_key(snapshot: &crate::snapshot::Snapshot) -> Option<AlertKey> {
+    let problem = snapshot.problem.as_ref()?;
+    if problem.tone != crate::fault::Tone::Error && problem.title != crate::words::HOURS_NOT_RECORDED {
+        return None;
+    }
+    let folder = || snapshot.recording.as_deref().and_then(|path| std::path::Path::new(path).parent()).map(|folder| folder.display().to_string());
+    Some(AlertKey { title: problem.title.clone(), scope: snapshot.campaign.clone().or_else(folder) })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,16 +167,29 @@ impl Alerts {
             self.held = false;
             return None;
         };
-        if problem.tone != crate::fault::Tone::Error && problem.title != crate::words::HOURS_NOT_RECORDED {
-            return None;
-        }
-        let alert = (snapshot.session_key, problem.title.clone());
+        let alert = alert_key(snapshot)?;
         if self.raised.as_ref() == Some(&alert) {
             return None;
         }
         self.raised = Some(alert);
         self.held = exclusive_fullscreen;
         Some(if exclusive_fullscreen { Alert::Notification(problem.clone()) } else { Alert::Panel })
+    }
+
+    pub fn opened_by_alert(&mut self) {
+        self.untouched = self.raised.clone();
+    }
+
+    pub fn touched(&mut self) {
+        self.untouched = None;
+    }
+
+    pub fn resolved(&mut self, snapshot: &crate::snapshot::Snapshot) -> bool {
+        if self.untouched.is_none() || alert_key(snapshot).is_some() {
+            return false;
+        }
+        self.untouched = None;
+        true
     }
 
     pub fn waiting(&self) -> bool {
@@ -441,7 +470,7 @@ mod tests {
     #[test]
     fn an_error_that_affects_the_recording_opens_the_panel_once_and_a_new_one_opens_it_again() {
         use crate::{fault::Notice, snapshot::Snapshot, words};
-        let at = |session: u64, problem: Option<Notice>| Snapshot { session_key: Some(session), problem, ..Snapshot::default() };
+        let at = |campaign: u64, problem: Option<Notice>| Snapshot { campaign: Some(format!("campaign-{campaign}")), problem, ..Snapshot::default() };
         let mut alerts = Alerts::default();
         assert!(alerts.raise(&at(1, None), false).is_none());
         assert!(alerts.raise(&at(1, Some(Notice::warning("Saved, Not Renamed"))), false).is_none(), "a warning never opens it");
@@ -450,9 +479,32 @@ mod tests {
         assert!(alerts.raise(&at(1, Some(stopped.clone())), false).is_none(), "the same ongoing error opens it once, so closing the panel keeps it closed");
         assert!(alerts.raise(&at(1, Some(words::dropped_hours(2, 0, ""))), false).is_some(), "a different error opens it again");
         assert!(alerts.raise(&at(1, Some(words::dropped_hours(3, 1, ""))), false).is_none(), "more of the same loss is the same error");
-        assert!(alerts.raise(&at(2, Some(words::dropped_hours(1, 0, ""))), false).is_some(), "the same loss in a new session is new");
+        assert!(alerts.raise(&at(2, Some(words::dropped_hours(1, 0, ""))), false).is_some(), "the same loss in another campaign is new");
+        let folder = |path: &str, problem: Notice| Snapshot { recording: Some(path.into()), problem: Some(problem), ..Snapshot::default() };
+        let unwritable = Notice::failed("Recordings Folder Not Writable");
+        assert!(alerts.raise(&folder(r"C:\First\a.battleplan", unwritable.clone()), false).is_some());
+        assert!(alerts.raise(&folder(r"C:\First\b.battleplan", unwritable.clone()), false).is_none(), "with no campaign, the recordings folder scopes the error");
+        assert!(alerts.raise(&folder(r"D:\Second\a.battleplan", unwritable), false).is_some(), "the same error in another folder is new");
         assert!(alerts.raise(&at(2, None), false).is_none());
         assert!(alerts.raise(&at(2, Some(stopped.clone())), false).is_some(), "an error that cleared and came back opens it again");
+    }
+
+    #[test]
+    fn an_error_popup_nobody_touched_closes_itself_when_its_error_resolves() {
+        use crate::{fault::Notice, snapshot::Snapshot, words};
+        let at = |problem: Option<Notice>| Snapshot { campaign: Some("c".into()), problem, ..Snapshot::default() };
+        let stopped = words::trouble(recorder::controller::Trouble::Stopped, "collector detached");
+        let mut alerts = Alerts::default();
+        alerts.raise(&at(Some(stopped.clone())), false);
+        alerts.opened_by_alert();
+        assert!(!alerts.resolved(&at(Some(stopped.clone()))), "while the error stands the popup stays");
+        assert!(!alerts.resolved(&at(Some(Notice::failed("Recording Stopped Early")))), "another error replaces it rather than closing it");
+        assert!(alerts.resolved(&at(None)), "it closes once nothing alerting is left");
+        assert!(!alerts.resolved(&at(None)), "once");
+        alerts.raise(&at(Some(words::dropped_hours(1, 0, ""))), false);
+        alerts.opened_by_alert();
+        alerts.touched();
+        assert!(!alerts.resolved(&at(None)), "a popup the user touched stays open for them");
     }
 
     #[test]
