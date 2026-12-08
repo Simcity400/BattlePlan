@@ -13,7 +13,6 @@ doctest = false
 game-base.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
-widget-breakdown.workspace = true
 widget-core.workspace = true
 widget-models.workspace = true
 

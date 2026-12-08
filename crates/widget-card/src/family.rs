@@ -28,7 +28,7 @@ impl Family for Card {
     type Hover = Option<CardTarget>;
 
     fn retime(_: &CardModel, _: &CardLayout, hour: i32) -> Option<crate::model::CardDelta> {
-        Some(crate::model::CardDelta { hour: Some(hour), meters: widget_meter::MeterDelta { hour: Some(hour), ..widget_meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })
+        Some(crate::model::CardDelta { hour: Some(hour), meters: crate::meter::MeterDelta { hour: Some(hour), ..crate::meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })
     }
 
     fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>) -> CardLayout {
