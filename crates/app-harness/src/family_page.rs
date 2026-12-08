@@ -344,7 +344,7 @@ impl Live {
                     self.zoomed = true;
                     let at = Point::new(b.x0 + b.width() * 0.4, b.centre().y);
                     for _ in 0..6 {
-                        panel.wheel(cx, at, Point::new(0.0, -1.0));
+                        panel.wheel(cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
                     }
                     rebuilt |= panel.rebuild(cx, fades);
                 }

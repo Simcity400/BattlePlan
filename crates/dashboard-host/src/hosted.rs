@@ -1441,7 +1441,7 @@ where
             Input::Leave => self.panel.pointer_leave(cx),
             Input::Press(at, button) => self.panel.press(cx, local(at), button),
             Input::Release(at, button) => self.panel.release(cx, local(at), button),
-            Input::Wheel { at, delta } => self.panel.wheel(cx, local(at), delta),
+            Input::Wheel { at, delta, step } => self.panel.wheel(cx, local(at), delta, step),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
         };

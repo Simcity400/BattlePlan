@@ -242,6 +242,8 @@
    "chipFlagH",
    "clickSlop",
    "typeaheadResetMs",
+   "scrollMotion",
+   "scrollRestMs",
    "loadingLabelDelayMs",
    "pulseMs",
    "pulseLowOpacity",

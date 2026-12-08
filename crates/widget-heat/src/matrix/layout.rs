@@ -156,6 +156,7 @@ pub struct MatrixLayout {
     pub geo: Geo,
     pub scroll_x: f32,
     pub scroll_y: f32,
+    pub whole: f32,
     pub cols: (usize, usize),
     pub compact: Vec<bool>,
     pub rows_window: (usize, usize),
@@ -276,6 +277,10 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
 
     fn extent(&self) -> f32 {
         self.layout.geo.extent_y
+    }
+
+    fn band(&self, y: f32) -> (f32, f32) {
+        widget_core::list::pitch_band(self.layout.geo.ch, self.layout.geo.extent_y, y)
     }
 }
 
@@ -723,7 +728,7 @@ fn dragged_order(model: &MatrixModel, state: &MatrixState, geo: &Geo) -> Option<
     let mut order: Vec<RowKey> = model.rows.rows().iter().map(|r| r.key.clone()).collect();
     let from = order.iter().position(|k| *k == d.drag.key)?;
     let key = order.remove(from);
-    let (lead, pitch, scroll, at) = if d.across { (geo.grid.x0, geo.cw, state.scroll_x, d.drag.at.x) } else { (geo.grid.y0, geo.ch, state.list.scroll, d.drag.at.y) };
+    let (lead, pitch, scroll, at) = if d.across { (geo.grid.x0, geo.cw, state.scroll_x, d.drag.at.x) } else { (geo.grid.y0, geo.ch, state.list.scroll.at(), d.drag.at.y) };
     let to = (((at - d.drag.grab - lead + scroll) / pitch.max(1.0)).round().max(0.0) as usize).min(order.len());
     order.insert(to, key);
     Some(order)
@@ -829,7 +834,11 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let m = shown.as_deref().unwrap_or(model);
     let viewport = (geo.grid.width(), geo.grid.height());
     let scroll_x = clamp(state.scroll_x, 0.0, fits(geo.extent_x - viewport.0));
-    let scroll_y = clamp(state.list.scroll, 0.0, fits(geo.extent_y - viewport.1));
+    let (scroll_y, whole) = {
+        let track = widget_core::list::pitch(geo.ch, geo.extent_y, viewport.1);
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
     let window = |scroll: f32, view: f32, size: f32, n: usize| {
         if size <= 0.0 || n == 0 {
             return (0, 0);
@@ -839,7 +848,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         (first, end)
     };
     let cols = window(scroll_x, viewport.0, geo.cw, m.columns.len());
-    let rows_window = window(scroll_y, viewport.1, geo.ch, m.rows.len());
+    let rows_window = window(scroll_y, whole, geo.ch, m.rows.len());
     let columns = place_columns(m, &geo, cols, cx);
     let margin_head = geo.margin.zip(m.spec.0.margin.as_ref()).map(|(r, mg)| {
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width()));
@@ -901,6 +910,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         geo,
         scroll_x,
         scroll_y,
+        whole,
         cols,
         compact,
         rows_window,

@@ -94,6 +94,10 @@ impl Family for Flow {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn scroll(state: &mut FlowState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
         FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }

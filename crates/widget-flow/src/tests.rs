@@ -972,7 +972,7 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&g);
         let mut state = FlowState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let body = Rect::new(0.0, 0.0, w, h);
         let a = draw_with(&kit, &m, None, &state, body);
         let b = draw_with(&kit, &m, None, &state, body);

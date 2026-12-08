@@ -35,6 +35,8 @@
   "chipFlagH": 13,
   "clickSlop": 4,
   "typeaheadResetMs": 700,
+  "scrollMotion": "motion-settle",
+  "scrollRestMs": 120,
   "loadingLabelDelayMs": 2000,
   "pulseMs": 1800,
   "pulseLowOpacity": 0.35,

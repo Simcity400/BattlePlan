@@ -20,7 +20,7 @@ pub enum Input {
     Leave,
     Press(Point, Button),
     Release(Point, Button),
-    Wheel { at: Point, delta: Point },
+    Wheel { at: Point, delta: Point, step: widget_core::Step },
     Key { nav: Nav, mods: Mods, time_ms: u64 },
     Focus(bool),
 }

@@ -240,6 +240,17 @@ impl Geometry {
         self.top(self.count) + self.trail
     }
 
+    pub fn band(&self, y: f32, extent: f32) -> (f32, f32) {
+        let rows_end = self.top(self.count);
+        if y >= self.lead && y < rows_end {
+            let i = self.first_below(y);
+            return (self.top(i), self.height(i));
+        }
+        let from = if y < self.lead { 0.0 } else { rows_end };
+        let top = (from + ((y - from) / self.base.max(1.0)).floor() * self.base).max(from);
+        (top, self.base.min(extent - top).max(0.0))
+    }
+
     pub fn first_below(&self, y: f32) -> usize {
         let (mut lo, mut hi) = (0usize, self.count);
         while lo < hi {
@@ -325,6 +336,7 @@ pub struct TableLayout {
     pub notice: Option<(Rect, ShapedText, String)>,
     pub rows_top: f32,
     pub viewport: f32,
+    pub whole: f32,
     pub extent: f32,
     pub scroll: f32,
     pub scroll_x: f32,
@@ -442,6 +454,17 @@ impl Rows<TableTarget> for TableRows<'_> {
 
     fn extent(&self) -> f32 {
         self.layout.extent
+    }
+
+    fn band(&self, y: f32) -> (f32, f32) {
+        ruler_band(&self.layout.panes, self.layout.extent, y)
+    }
+}
+
+fn ruler_band(panes: &[PaneGeo], extent: f32, y: f32) -> (f32, f32) {
+    match panes.iter().max_by(|a, b| a.geo.extent().total_cmp(&b.geo.extent())) {
+        Some(p) if extent > 0.0 => p.geo.band(y.clamp(0.0, extent), extent),
+        _ => (0.0, extent.max(0.0)),
     }
 }
 
@@ -629,15 +652,20 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == state.list.scroll && state.list.scroll > 0.0).and_then(|a| {
+    let at = state.list.scroll.at();
+    let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == at && at > 0.0).and_then(|a| {
         let line = order.position(&LineId::Row(a.key.clone()))?;
         panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
     });
-    let scroll = held.unwrap_or(state.list.scroll).clamp(0.0, (extent - viewport).max(0.0));
+    let (scroll, whole) = {
+        let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y));
+        let scroll = track.clamp(held.unwrap_or(at));
+        (scroll, track.window(scroll))
+    };
 
     let drawn: Vec<usize> = panes
         .iter()
-        .flat_map(|p| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + viewport).map(move |i| p.line(i)))
+        .flat_map(|p| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + whole).map(move |i| p.line(i)))
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.drawn == drawn);
@@ -775,7 +803,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let mut after = 0usize;
         while i < p.geo.count {
             let top = p.geo.top(i);
-            if top >= scroll + viewport {
+            if top >= scroll + whole {
                 after += 1;
                 if after > overscan {
                     break;
@@ -786,7 +814,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         }
         if let Some(gl) = p.ghost {
             let top = p.geo.extent();
-            if top < scroll + viewport + base {
+            if top < scroll + whole + base {
                 placed.push(place_line(&g, was.as_mut(), p, gl, top, base, true));
             }
         }
@@ -808,6 +836,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         notice,
         rows_top,
         viewport,
+        whole,
         extent,
         scroll,
         scroll_x,
