@@ -206,7 +206,6 @@ pub struct Output {
     pub place: Option<Place>,
     pub captured: bool,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
-    pub focus_missed: Option<String>,
     pub repaint: Option<Duration>,
     pub grab: Option<bool>,
     pub close: bool,
@@ -451,7 +450,6 @@ impl Map {
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
-            focus_missed: held.viewer.focus_missed(),
             platform: output.platform_output,
             ..Output::default()
         };

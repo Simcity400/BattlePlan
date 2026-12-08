@@ -2384,10 +2384,6 @@ impl Shell {
             self.due_for("map repaint", delay.as_secs_f64());
         }
         self.map_cursor = frame.cursor;
-        if let Some(text) = frame.missed {
-            self.announcement = Some(text);
-            self.redraw = true;
-        }
         let mut queue: VecDeque<AppEvent> = VecDeque::new();
         queue.extend(frame.changes.iter().filter_map(|change| crate::map_settings::flipped(change, &settings)).map(AppEvent::MapChoice));
         if let Some(token) = frame.token {

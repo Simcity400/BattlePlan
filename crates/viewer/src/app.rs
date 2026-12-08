@@ -1991,10 +1991,6 @@ impl Viewer {
         if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
     }
 
-    pub(crate) fn focus_missed(&self) -> Option<String> {
-        self.picker.find.missed()
-    }
-
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
         self.host_perspective(options);
         self.apply_host_options(options);
@@ -6047,55 +6043,6 @@ impl Viewer {
             }
             self.head_rows.click_at(self.click_hour());
             self.head_rows.clickable(self.clickable(document));
-            if *self.shown_mode()
-                == viewer_map_modes::map_mode::MapMode::Stock(
-                    viewer_map_modes::map_mode::Stock::StrategicNavy,
-                )
-            {
-                let head = head_rows::head(live_of(&self.playhead_map));
-                let mut fleet_added = false;
-                response.context_menu(|ui| {
-                    let choices = match ours {
-                        Some(ours) => self.head_rows.clicks(head, frame, |frame| viewer_counters::naval_selection::fleet_choices(frame, ours)).unwrap_or_else(|| Err(std::io::Error::other("the fleets at the head are loading"))),
-                        None => Err(std::io::Error::other("the viewing country is loading")),
-                    };
-                    match choices {
-                        Err(why) => {
-                            ui.label(why.to_string());
-                        }
-                        Ok(choices) => {
-                            for (fleet, name) in choices {
-                                if ui
-                                    .selectable_label(
-                                        self.fleet_selection.fleets().contains(&fleet),
-                                        name,
-                                    )
-                                    .clicked()
-                                {
-                                    let shift = ui.input(|input| input.modifiers.shift);
-                                    let was = self.fleet_selection.fleets().contains(&fleet);
-                                    self.fleet_selection.click(fleet, shift);
-                                    fleet_added |= !was && self.fleet_selection.fleets().contains(&fleet);
-                                    if !shift {
-                                        self.unit_selection.clear();
-                                        self.ground_selection = None;
-                                        self.air_selection.clear();
-                                    }
-                                    self.counter_view.selected =
-                                        Arc::clone(self.unit_selection.units());
-                                    self.counter_view.fleets_selected =
-                                        Arc::clone(self.fleet_selection.fleets());
-                                    ui.close();
-                                    ui.ctx().request_repaint();
-                                }
-                            }
-                        }
-                    }
-                });
-                if fleet_added {
-                    self.selection_sounds(document, &[], true, ours, frame, viewer_native_gui::native_gui::pointer::LAST);
-                }
-            }
             let overlay_ms = overlay_timer.elapsed().as_secs_f64() * 1000.0;
             overlay_draw_cpu.finish();
             laps.lap("overlay_draw");
