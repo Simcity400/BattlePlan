@@ -14,7 +14,6 @@ mod snapshot;
 mod startup;
 mod targets;
 mod tray;
-mod update_marks;
 mod updates;
 mod view;
 mod window;
