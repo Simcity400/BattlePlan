@@ -52,6 +52,69 @@ impl CameraPath {
     }
 }
 
+pub const FOLLOW_MARGIN: f32 = 0.12;
+pub const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
+
+pub(super) struct FollowCamera {
+    spec: app_state::export::CameraSpec,
+    hours: Vec<i32>,
+    frames: viewer::embed::reader_frames::Frames,
+    branch: u64,
+    radius: usize,
+    views: Option<std::collections::BTreeMap<i32, video_export::camera::View>>,
+    pub(super) followed: Option<super::follow::Followed>,
+}
+
+impl FollowCamera {
+    fn of(run: &Run<'_>) -> Result<Option<Self>, String> {
+        let job = &run.recipe.inputs.job;
+        if job.framed.camera.mode != app_state::export::CameraMode::Follow {
+            return Ok(None);
+        }
+        let plan = super::plan(run.recipe, run.reader)?;
+        let mut cursor = if plan.is_still() { plan.still_cursor(run.work) } else { plan.video_cursor(run.work) }.map_err(|error| error.to_string())?;
+        let mut hours = std::collections::BTreeSet::new();
+        while let Some(frame) = cursor.next_frame().map_err(|error| error.to_string())? {
+            if let Some(position) = position(&frame) {
+                hours.insert(position.floor() as i32);
+            }
+        }
+        let (fps, hours_per_second) = match &run.recipe.media {
+            super::Media::Video { schedule, .. } | super::Media::Loop { schedule, .. } => (f64::from(schedule.fps), schedule.hours_per_second),
+            super::Media::Picture { .. } => (1.0, 1.0),
+        };
+        let radius = (FOLLOW_SMOOTH_SECONDS * fps.min(hours_per_second)).round().max(1.0) as usize;
+        let native = run.reader.native();
+        let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+        Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), frames, branch: job.branch, radius, views: None, followed: None }))
+    }
+
+    fn prepare(&mut self, map: &MapView, size: [u32; 2]) -> Result<(), String> {
+        let provinces = match map.follow_provinces() {
+            Some(provinces) => provinces?,
+            None => return Err(super::follow::NO_PROVINCES.to_owned()),
+        };
+        let followed = super::follow::followed(&self.frames, self.branch, &self.hours, &self.spec, &provinces)?;
+        let [low, high] = map.camera_limits().ok_or(super::follow::NO_PROVINCES)?;
+        let limits = video_export::camera::Limits { min_height: low, max_height: high };
+        let mut fitted: Vec<video_export::camera::View> = Vec::with_capacity(followed.targets.len());
+        for bounds in &followed.targets {
+            let place = map.fit_ground([bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]], size, FOLLOW_MARGIN);
+            let view = place.map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height }).or_else(|| fitted.last().copied());
+            fitted.push(view.ok_or(super::follow::NO_PROVINCES)?);
+        }
+        let smooth = video_export::camera::smoothed(&fitted, self.radius);
+        self.views = Some(self.hours.iter().copied().zip(smooth.into_iter().map(|view| video_export::camera::zoomed(view, self.spec.zoom, limits))).collect());
+        self.followed = Some(followed);
+        Ok(())
+    }
+
+    fn at(&self, position: f64) -> Option<video_export::camera::View> {
+        let views = self.views.as_ref()?;
+        views.range(..=position.floor() as i32).next_back().or_else(|| views.iter().next()).map(|(_, view)| *view)
+    }
+}
+
 fn position(frame: &PlannedFrame) -> Option<f64> {
     match frame.scheduled.kind {
         video_export::schedule::FrameKind::Recorded { hour, fraction, .. } => Some(f64::from(hour) + fraction),
@@ -113,6 +176,7 @@ pub(super) struct Map {
     layout: DrawLayout,
     shown: Option<Shown>,
     path: CameraPath,
+    pub(super) follow: Option<FollowCamera>,
 }
 
 fn named(failed: &[video_export::readiness::Failed]) -> String {
@@ -159,13 +223,31 @@ impl Map {
             super::Media::Picture { .. } => 0.0,
         };
         let path = CameraPath::of(job, output_seconds);
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path })
+        let follow = FollowCamera::of(run)?;
+        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         watch.at(Stage::Read, frame.key.frame_index);
         self.shown = None;
-        if let Some(view) = position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time)) {
+        if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
+            let mut quiet = Quiet::default();
+            while self.map.follow_provinces().is_none() {
+                control.check()?;
+                if let Some((_, why)) = self.map.frame(self.view).failed {
+                    return Err(control.stopped(why));
+                }
+                if quiet.turn(self.woken.wait(), Vec::new()) {
+                    return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
+                }
+            }
+            let size = self.target.size();
+            if let Some(follow) = self.follow.as_mut() {
+                follow.prepare(&self.map, size).map_err(|why| control.stopped(why))?;
+            }
+        }
+        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position)));
+        if let Some(view) = followed.or_else(|| position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time))) {
             self.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
         }
         let mut quiet = Quiet::default();

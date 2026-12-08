@@ -32,6 +32,7 @@ pub mod dialog {
     pub use app_base::export_meta::{TITLE_LOOP, TITLE_PICTURE, TITLE_VIDEO, crumbs, file_name, job_of};
     pub use app_base::ui_types::ExportShown as Shown;
 }
+mod follow;
 mod map;
 mod stamp;
 
