@@ -157,6 +157,7 @@ fn sample_land_course() -> LandBattleCourse {
                 ],
             },
         ],
+        progress: Vec::new(),
         gaps: vec![HourSpan { first: 111, last: 115 }],
     }
 }

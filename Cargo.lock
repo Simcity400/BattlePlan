@@ -14897,6 +14897,7 @@ dependencies = [
  "engagement-fold",
  "engine-heap",
  "engine-native-land",
+ "game-base",
  "getrandom 0.4.3",
  "once_cell",
  "replay-capture-spool",
