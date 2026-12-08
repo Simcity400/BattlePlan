@@ -1534,7 +1534,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             speed_was: motion.speed.as_ref().map(|(was, fade)| (was.clone(), fade.value())),
             steps: {
                 let (scale, chosen) = (app.speed_scale(), app.chosen_speed());
-                crate::frame::Steps { level: scale.level_of(chosen), filled: motion.level.value(), hovers: [1, 2, 3, 4, 5].map(|n| scale.hover(n)), missing: scale.missing().map(str::to_owned), spoken: scale.spoken(chosen) }
+                crate::frame::Steps { level: scale.level_of(chosen), filled: motion.level.value(), hovers: std::array::from_fn(|at| scale.hover(u8::try_from(at + 1).unwrap_or(u8::MAX))), missing: scale.missing().map(str::to_owned), spoken: scale.spoken(chosen) }
             },
         }
     });
