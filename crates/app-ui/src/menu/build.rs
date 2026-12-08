@@ -36,6 +36,12 @@ pub enum NoticePress {
     Dismiss,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusPress {
+    Press(kit_ui::Press),
+    Dismiss,
+}
+
 pub struct Menu<'u> {
     pub ui: &'u mut egui::Ui,
     pub kit: Kit,
@@ -480,6 +486,8 @@ impl<'u> Menu<'u> {
             }
             if item.checked {
                 m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            } else if item.checkable {
+                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
             }
         });
         response.widget_info(|| {
@@ -794,6 +802,67 @@ impl<'u> Menu<'u> {
             });
             if dismissible && m.ghost(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, c.popover_action_size, c.menu_icon_size).clicked() {
                 pressed = Some(NoticePress::Dismiss);
+            }
+        });
+        pressed
+    }
+
+    pub fn status(&mut self, id: Id, shown: &kit_ui::Status<'_>) -> Option<kit_ui::Press> {
+        match self.status_row(id, shown, false) {
+            Some(StatusPress::Press(press)) => Some(press),
+            Some(StatusPress::Dismiss) | None => None,
+        }
+    }
+
+    pub fn status_row(&mut self, id: Id, shown: &kit_ui::Status<'_>, dismissible: bool) -> Option<StatusPress> {
+        use kit_ui::{Press, StatusTone};
+        let c = self.kit.c;
+        let mark = match shown.tone {
+            StatusTone::Error => Some(c.negative_ink),
+            StatusTone::Warning => Some(c.warning_mark),
+            StatusTone::Busy | StatusTone::Quiet => None,
+        };
+        let mut pressed = None;
+        self.boxed(Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), align_items: AlignItems::FLEX_START, ..row(c.menu_row_gap) }, |m| {
+            if let Some(ink) = mark {
+                m.icon(Icon::Alert, c.menu_icon_size, ink, false);
+            }
+            m.boxed(grow(column(c.menu_item_gap)), |m| {
+                let sense = if shown.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
+                let (title, ()) = m.hit(id.with("title"), Look::Bare, sense, Style { align_items: AlignItems::BASELINE, ..row(c.menu_row_gap) }, |m, _| {
+                    m.wrapped(shown.title, TypeRole::BodyStrong, c.overlay_ink);
+                    if let Some(quantity) = shown.quantity {
+                        m.text(quantity, TypeRole::Label, c.overlay_quiet_ink);
+                    }
+                });
+                let spoken = shown.spoken();
+                title.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
+                let alert = shown.tone == StatusTone::Error;
+                m.ctx().accesskit_node_builder(title.id, |node| {
+                    node.set_role(if alert { egui::accesskit::Role::Alert } else { egui::accesskit::Role::Status });
+                    node.set_label(spoken.as_str());
+                    if let Some(reason) = shown.reason {
+                        node.set_description(reason);
+                    }
+                });
+                if let Some(reason) = shown.reason {
+                    kit_ui::reason_tip(title, &m.kit, reason);
+                }
+                if shown.action.is_some() || shown.details.is_some() {
+                    m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(c.button_gap) }, |m| {
+                        if let Some(action) = shown.action
+                            && m.button_as(id.with("action"), ButtonKind::Secondary, ButtonSize::Small, None, action, true).clicked()
+                        {
+                            pressed = Some(StatusPress::Press(Press::Action));
+                        }
+                        if shown.details.is_some() && m.button_as(id.with("details"), ButtonKind::Quiet, ButtonSize::Small, None, chrome_controls::status::DETAILS, true).clicked() {
+                            pressed = Some(StatusPress::Press(Press::Details));
+                        }
+                    });
+                }
+            });
+            if dismissible && m.ghost(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, c.popover_action_size, c.menu_icon_size).clicked() {
+                pressed = Some(StatusPress::Dismiss);
             }
         });
         pressed

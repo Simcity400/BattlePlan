@@ -585,7 +585,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
         .expect("the choice is written");
     app.step(AppEvent::SettingsWrite(SaveEvent::NotWritten(token, "Access is denied.".into())));
     run_chrome(&mut chrome, &app, None, Vec::new());
-    assert_eq!(app_shell::map_gear::failure_text(&app.map_write(&MapScope::Global)).as_deref(), Some("Couldn’t save your change to shadows. Access is denied."), "the failure names the setting");
+    assert_eq!(app_shell::map_gear::failure_text(&app.map_write(&MapScope::Global)).as_deref(), Some("Couldn’t save your change to shadows."), "the failure names the setting, and its cause is kept for Details");
     let retry = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
     let acts = run_chrome(&mut chrome, &app, None, vec![retry]);
     assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::SettingsWrite(SaveEvent::Retry))), "Try again writes the settings again");
@@ -615,7 +615,7 @@ fn labelled(chrome: &Chrome, text: &str) -> bool {
 #[test]
 fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate() {
     app_shell::install();
-    use app_shell::map::{BRING_BACK, CLOSE_POP_OUT, IN_POPOUT, NEXT_MONITOR, NOT_MOVED, POP_OUT, RESTART};
+    use app_shell::map::{BRING_BACK, CLOSE_POP_OUT, IN_POPOUT, NEXT_MONITOR, POP_OUT, RESTART};
     use app_state::map::{PopOutEffect, PopOutEvent};
     let (mut app, map, _) = ready_map_app();
     let mut chrome = offscreen_chrome();
@@ -640,7 +640,7 @@ fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_
     assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })]);
     app.step(AppEvent::PopOut(PopOutEvent::NotMoved { token, why: "Only one monitor is connected.".into() }));
     run_chrome(&mut chrome, &app, None, Vec::new());
-    assert!(chrome.tree().iter().any(|node| node.label.as_deref().or(node.value.as_deref()).is_some_and(|text| text.starts_with(NOT_MOVED))), "the refused move is named");
+    assert!(chrome.tree().iter().any(|node| node.label.as_deref().or(node.value.as_deref()).is_some_and(|text| text == app_shell::chrome::POPOUT_NOT_MOVED)), "the refused move is named");
     let click = click_node(&chrome, app_shell::chrome::TRY_AGAIN);
     let acts = run_chrome(&mut chrome, &app, None, vec![click]);
     assert_eq!(apply_acts(&mut app, acts), [AppEffect::PopOut(PopOutEffect::NextMonitor { token })], "and retried");
