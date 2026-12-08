@@ -224,36 +224,18 @@ pub fn icon_side(kit: &Kit) -> f32 {
     icon_size(kit).hit
 }
 
-pub fn caption(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str, close: bool) -> Response {
-    let c = &kit.c;
-    let response = ui.interact(rect, ui.id().with(("caption", label)), egui::Sense::click());
-    let ring = chrome_controls::focus::ring(&response);
-    let hovered = response.hovered() || ring;
-    let ground = match (hovered, close) {
-        (true, true) => kit.ink(c.shell_close_ground),
-        (true, false) => kit.ink(c.shell_hover_ground),
-        _ => Color32::TRANSPARENT,
-    };
-    let radius = kit.radius(c.overlay_radius);
-    let corner = if close { CornerRadius { ne: radius.ne, ..CornerRadius::ZERO } } else { CornerRadius::ZERO };
-    ui.painter().rect_filled(rect, corner, ground);
-    let ink = if hovered && close { kit.ink(c.shell_close_tint) } else { kit.ink(ColourRole::TextSecondary) };
-    chrome_controls::glyph::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), Vec2::splat(c.caption_glyph_size)), icon, ink);
-    if ring {
-        chrome_controls::focus::paint_ring(ui, c, &kit.tokens, rect, corner);
-    }
-    chrome_controls::access::button(&response, label, chrome_controls::Availability::Open);
-    response.on_hover_text(label)
+pub fn caption_width(kit: &Kit) -> f32 {
+    chrome_controls::metrics::caption(&kit.c).hit
+}
+
+pub fn caption(ui: &Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str, close: bool) -> Response {
+    chrome_controls::caption(ui, &kit.c, &kit.tokens, rect, icon, label, close).on_hover_text(label)
 }
 
 pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enabled: bool, badge: Option<usize>) -> Response {
     let response = chrome_controls::icon_button(ui, &kit.c, &kit.tokens, icon_size(kit), icon, label, chrome_controls::Availability::held_if(!enabled, ""));
     if let Some(count) = badge {
-        let rect = response.rect;
-        let reach = kit.font(TypeRole::Micro).size * 0.55;
-        let centre = egui::pos2(rect.right() - reach * 0.6, rect.top() + reach * 0.6);
-        ui.painter().circle_filled(centre, reach, kit.ink(ColourRole::Accent));
-        ui.painter().text(centre, egui::Align2::CENTER_CENTER, count.min(99).to_string(), kit.font(TypeRole::Micro), kit.ink(ColourRole::TextOnAccent));
+        chrome_controls::badge(ui, &kit.tokens, response.rect, count);
     }
     response.on_hover_text(label)
 }
@@ -268,12 +250,8 @@ pub fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Res
 }
 
 pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
-    let glyph = icon_size(kit).glyph;
-    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "     Record");
-    let response = chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button);
-    let pad = chrome_controls::metrics::button(&kit.c, chrome_controls::Density::Regular, chrome_controls::Size::Small).pad_x;
-    ui.painter().circle_filled(egui::pos2(response.rect.left() + pad + glyph / 2.0, response.rect.center().y), glyph / 3.0, kit.ink(ColourRole::TextNegative));
-    response
+    let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "Record").dot(ColourRole::TextNegative);
+    chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
 pub fn chip(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
@@ -293,32 +271,8 @@ pub fn switch_row(ui: &mut Ui, kit: &Kit, label: &str, on: bool, hover: Option<&
     to
 }
 
-const MENU_WIDTH: f32 = 150.0;
-
-pub fn menu(ui: &mut Ui, kit: &Kit, id: egui::Id, anchor: egui::Rect, items: &[&str]) -> Option<usize> {
-    let mut chosen = None;
-    egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).fixed_pos(egui::pos2(anchor.right() - MENU_WIDTH, anchor.bottom() + 2.0)).show(ui.ctx(), |ui| {
-        egui::Frame::new()
-            .fill(ui.visuals().window_fill)
-            .stroke(Stroke::new(kit.c.control_stroke, kit.ink(kit.c.overlay_edge)))
-            .corner_radius(kit.radius(kit.c.overlay_radius))
-            .inner_margin(Margin::same(4))
-            .show(ui, |ui| {
-                ui.set_width(MENU_WIDTH);
-                for (at, item) in items.iter().enumerate() {
-                    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::click());
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *item));
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, kit.radius(kit.c.chip_radius), kit.ink(kit.c.row_hover_band));
-                    }
-                    ui.painter().text(egui::pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, *item, kit.font(TypeRole::Label), kit.ink(kit.c.overlay_ink));
-                    if response.clicked() {
-                        chosen = Some(at);
-                    }
-                }
-            });
-    });
-    chosen
+pub fn menu(ui: &Ui, kit: &Kit, id: egui::Id, anchor: egui::Rect, items: &[&str]) -> Option<usize> {
+    chrome_controls::menu::choices(ui.ctx(), &kit.c, &kit.tokens, id, anchor, items)
 }
 
 #[cfg(test)]

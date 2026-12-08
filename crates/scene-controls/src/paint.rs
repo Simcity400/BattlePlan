@@ -26,7 +26,7 @@ impl Live {
     }
 }
 
-pub(crate) fn faded(color: Color, opacity: f32) -> Color {
+fn faded(color: Color, opacity: f32) -> Color {
     color.with_alpha(f32::from(color.a()) / f32::from(u8::MAX) * opacity)
 }
 

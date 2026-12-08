@@ -293,6 +293,7 @@ dependencies = [
  "viewer-scene-base",
  "views",
  "wgpu",
+ "widget-core",
  "widget-data",
  "widget-models",
  "windows",

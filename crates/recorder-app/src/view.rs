@@ -130,8 +130,35 @@ impl Draw<'_> {
 
     fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, country: &str, size: Vec2) {
         let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
-        let look = chrome_controls::flag::Look { tokens: &self.kit.tokens, chrome: &self.kit.c, frame: &self.kit.frame, missing: &self.kit.missing };
-        chrome_controls::flag::flag(ui, &look, size, texture, country);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let kit = self.kit;
+        let painter = ui.painter_at(rect);
+        match texture {
+            Some(texture) => {
+                let corner = corner(widget_core::flag::radius(&kit.c));
+                painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                painter.rect_stroke(rect, corner, egui::Stroke::new(kit.tokens.stroke.get(scene_style::StrokeRole::Hairline), kit.ink(kit.frame.art_edge)), egui::StrokeKind::Inside);
+                if !country.is_empty() {
+                    response.on_hover_text(country);
+                }
+            }
+            None => {
+                let shown = widget_core::flag::placeholder(&kit.tokens, &kit.frame, &kit.missing, rect.height());
+                let hatch = shown.hatch;
+                let corner = corner(hatch.radius);
+                let rgba = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+                painter.rect_filled(rect, corner, rgba([hatch.ground.r(), hatch.ground.g(), hatch.ground.b(), hatch.ground.a()]));
+                let line = egui::Stroke::new(hatch.width, rgba([hatch.line.r(), hatch.line.g(), hatch.line.b(), hatch.line.a()]));
+                let mut x = rect.left() - rect.height();
+                while x < rect.right() {
+                    painter.line_segment([egui::pos2(x, rect.bottom()), egui::pos2(x + rect.height(), rect.top())], line);
+                    x += hatch.pitch.max(1.0);
+                }
+                painter.rect_stroke(rect, corner, egui::Stroke::new(shown.edge_width, rgba([shown.edge.r(), shown.edge.g(), shown.edge.b(), shown.edge.a()])), egui::StrokeKind::Inside);
+                let not_recorded = widget_core::flag::NOT_RECORDED;
+                response.on_hover_text(if country.is_empty() { not_recorded.to_owned() } else { format!("{country} · {not_recorded}") });
+            }
+        }
     }
 
     fn dot(&mut self, ui: &mut Ui, dot: Dot) {
@@ -232,12 +259,21 @@ impl Draw<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.header_strip(ui);
+            kit::divider(ui, self.kit);
+        });
+    }
+
+    fn header_strip(&mut self, ui: &mut Ui) {
         let c = &self.kit.c;
         let width = ui.available_width();
-        let (rect, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height), Sense::drag());
+        let (above, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height - c.control_stroke), Sense::drag());
         if drag.drag_started() {
             self.out.drag = true;
         }
+        let rect = above.with_max_y(above.bottom() + c.control_stroke);
         let glyph = self.pictures.glyph(ui.ctx(), self.model.snapshot.light(), self.dark());
         let left = rect.left() + f32::from(BODY_PAD);
         let glyph_rect = egui::Rect::from_center_size(egui::pos2(left + GLYPH / 2.0, rect.center().y), Vec2::splat(GLYPH));
@@ -245,16 +281,15 @@ impl Draw<'_> {
         let ink = self.kit.ink(ColourRole::TextSecondary);
         let galley = ui.painter().layout_no_wrap("BattlePlan Recorder".to_owned(), self.kit.font(TypeRole::Label), ink);
         ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
-        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
-        let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
+        let caption = kit::caption_width(self.kit);
+        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - caption, rect.top()), Vec2::new(caption, rect.height()));
+        let minimise = close.translate(Vec2::new(-caption, 0.0));
         if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, words::MINIMISE, false).clicked() {
             self.act(Act::Minimise);
         }
         if kit::caption(ui, self.kit, close, Icon::Close, words::CLOSE, true).clicked() {
             self.act(Act::Close);
         }
-        let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
-        ui.painter().rect_filled(line, egui::CornerRadius::ZERO, self.kit.ink(ColourRole::Hairline));
     }
 
     fn body(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
@@ -899,6 +934,10 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         Tone::Quiet => 3,
     });
     rows
+}
+
+fn corner(radius: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
 pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {

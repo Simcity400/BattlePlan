@@ -1,7 +1,6 @@
 pub mod chip;
 pub mod paint;
 pub mod state;
-pub mod stepper;
 
 pub use state::{Availability, Toggle};
 
