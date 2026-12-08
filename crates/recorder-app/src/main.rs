@@ -148,7 +148,7 @@ impl App {
         match panel::reopen(self.panel.is_some(), self.visible()) {
             Reopen::Focus => {
                 if activate && let Some(window) = &self.window {
-                    window.window.focus_window();
+                    window.focus();
                 }
                 return;
             }
@@ -477,7 +477,7 @@ impl ApplicationHandler<AppEvent> for App {
                 if picked {
                     self.state.dialog = false;
                     if let Some(window) = self.window.as_ref().filter(|_| self.panel.is_some()) {
-                        window.window.focus_window();
+                        window.focus();
                     }
                 }
                 if let Some(model) = self.model().filter(|model| model.panel == owner) {
