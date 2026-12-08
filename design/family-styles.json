@@ -2602,7 +2602,7 @@
   "switchKnobInset": 3,
   "switchKnobTint": "fill-ink-light",
   "switchBand": "fill-press",
-  "switchOnBand": "accent",
+  "switchOnBand": "switch-on",
   "switchLine": "hairline",
   "menuSwitchBand": "menu-switch",
   "menuSwitchLine": "menu-switch-line",
