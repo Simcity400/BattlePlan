@@ -73,7 +73,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     let previous = ctx.data(|data| data.get_temp::<Session>(session_key));
     let just_opened = previous.is_none_or(|s| s.last_frame.saturating_add(1) < frame_nr);
     let opener = if just_opened { ctx.memory(|memory| memory.focused()) } else { previous.and_then(|s| s.opener) };
-    let opened_at = if just_opened { now } else { previous.map_or(now, |s| s.opened_at) };
+    let opened_at = if just_opened { now + super::host::ghost_left(ctx, None).unwrap_or(0.0) } else { previous.map_or(now, |s| s.opened_at) };
     let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
     let (opacity, rise) = if kit.reduced || in_seconds <= 0.0 {
         (1.0, 0.0)
@@ -82,7 +82,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
         if elapsed < in_seconds {
             ctx.request_repaint();
             let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
-            (eased, c.popover_in_offset * (1.0 - eased))
+            (eased, c.modal_in_offset * (1.0 - eased))
         } else {
             (1.0, 0.0)
         }

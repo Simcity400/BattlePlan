@@ -1,9 +1,10 @@
 use crate::{
     commands::{self, Pick, SettingsPatch, SettingsView},
+    fault::{Cause, Fault, Fix, Notice},
     host::Host,
     recordings::Recordings,
     snapshot::Snapshot,
-    words::{self, Asked, EscapeStep, Failure, Screen},
+    words::{self, Asked, EscapeStep, Screen},
 };
 use app_update::{Action, Channel, UpdateState};
 use replay_settings::recorder_settings::NextLoad;
@@ -47,7 +48,7 @@ pub enum Act {
     Reveal(String),
     Relist,
     Dismiss,
-    Disclose(Option<String>),
+    ReadSettings,
     UpdatePress,
     UpdateRestart,
     UpdateDismiss,
@@ -90,6 +91,22 @@ impl Save {
     pub fn picks(&self) -> bool {
         matches!(self, Save::SaveFolder | Save::UserFolder(true))
     }
+
+    fn again(&self) -> Act {
+        match self {
+            Save::Patch(patch) => Act::Settings(*patch),
+            Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
+            Save::SaveFolder => Act::SaveFolder,
+            Save::UserFolder(choose) => Act::UserFolder(*choose),
+        }
+    }
+
+    fn failed(&self, fault: &Fault) -> Notice {
+        match self {
+            Save::Campaign(..) if fault.cause == Cause::Gone => Notice::of("Campaign Unavailable", fault).fix(Fix::Dismiss),
+            _ => Notice::of("Settings Not Saved", fault).fix(Fix::Again),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,14 +119,26 @@ pub enum Plain {
 }
 
 impl Plain {
-    fn sentence(&self) -> &'static str {
+    pub fn failed(&self, fault: &Fault) -> Notice {
+        let lost = matches!(fault.cause, Cause::Missing | Cause::Gone | Cause::NotRecording);
+        let (title, fix) = match self {
+            Plain::Open(Some(_)) => ("Recording Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
+            Plain::Open(None) => ("BattlePlan Couldn’t Open", Fix::Again),
+            Plain::ShowFiles => ("Session Files Unavailable", if lost { Fix::Dismiss } else { Fix::Again }),
+            Plain::Folder => ("Recordings Folder Unavailable", if matches!(fault.cause, Cause::Missing | Cause::Denied) { Fix::ChooseFolder } else { Fix::Again }),
+            Plain::Reveal(_) => ("Folder Couldn’t Open", if lost { Fix::Refresh } else { Fix::Again }),
+            Plain::OpenRelease(_) => ("Release Notes Couldn’t Open", Fix::Again),
+        };
+        Notice::of(title, fault).fix(fix)
+    }
+
+    fn again(&self) -> Act {
         match self {
-            Plain::Open(Some(_)) => "Couldn’t open the recording in BattlePlan.",
-            Plain::Open(None) => "Couldn’t open BattlePlan.",
-            Plain::ShowFiles => "Couldn’t show the session’s files.",
-            Plain::Folder => "Couldn’t open the recordings folder.",
-            Plain::Reveal(_) => "Couldn’t show the recording in its folder.",
-            Plain::OpenRelease(_) => "Couldn’t open the release notes.",
+            Plain::Open(path) => Act::Open(path.clone()),
+            Plain::ShowFiles => Act::ShowFiles,
+            Plain::Folder => Act::Folder,
+            Plain::Reveal(path) => Act::Reveal(path.clone()),
+            Plain::OpenRelease(version) => Act::OpenRelease(version.clone()),
         }
     }
 }
@@ -122,28 +151,35 @@ pub enum UpdateWork {
     Channel(Channel),
 }
 
+impl Retry {
+    fn failed(self, fault: &Fault) -> Notice {
+        let title = match self {
+            Retry::Stop { discard: true, .. } => "Session Not Discarded",
+            Retry::Stop { discard: false, .. } => "Recording Not Saved",
+            Retry::Cancel { .. } => "Recording Couldn’t Continue",
+        };
+        Notice::of(title, fault).fix(Fix::Again)
+    }
+}
+
 #[derive(Debug)]
 pub enum Reply {
-    Prompt { result: Result<(), String>, sentence: &'static str, retry: Retry },
-    Recorded(Result<(), String>),
-    Settings { asked: u64, result: Result<SettingsView, String> },
-    Saved { result: Result<Option<SettingsView>, String>, picked: bool },
-    Listed(Result<Recordings, String>),
-    Plain { result: Result<(), String>, sentence: &'static str },
-    Waiting { result: Result<Option<String>, String>, discard: bool },
-    Update { work: UpdateWork, result: Result<Option<UpdateState>, String> },
+    Prompt { result: Result<(), Fault>, retry: Retry },
+    Recorded(Result<(), Fault>),
+    Settings { asked: u64, result: Result<SettingsView, Fault> },
+    Saved { result: Result<Option<SettingsView>, Fault>, save: Save },
+    Listed(Result<Recordings, Fault>),
+    Plain { result: Result<(), Fault>, plain: Plain },
+    Waiting { result: Result<Option<String>, Fault>, session: String, campaign: String, discard: bool },
+    Update { work: UpdateWork, result: Result<Option<UpdateState>, Fault> },
 }
 
 pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
     match work {
-        Work::Stop { discard, session_key } => Reply::Prompt {
-            result: host.recorder().stop(host, discard, session_key),
-            sentence: if discard { "Couldn’t discard the session." } else { "Couldn’t save the recording." },
-            retry: Retry::Stop { discard, session_key },
-        },
+        Work::Stop { discard, session_key } => Reply::Prompt { result: host.recorder().stop(host, discard, session_key).map_err(Fault::from), retry: Retry::Stop { discard, session_key } },
         Work::Cancel { prompt } => {
             host.recorder().cancel_prompt(host, prompt);
-            Reply::Prompt { result: Ok(()), sentence: "Couldn’t keep recording.", retry: Retry::Cancel { prompt } }
+            Reply::Prompt { result: Ok(()), retry: Retry::Cancel { prompt } }
         }
         Work::Record => {
             host.recorder().record();
@@ -151,38 +187,36 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
         }
         Work::ReadSettings { asked } => Reply::Settings { asked, result: commands::recorder_settings() },
         Work::Save(save) => {
-            let picked = save.picks();
-            let result = match save {
-                Save::Patch(patch) => commands::update_recorder_settings(host, patch).map(Some),
-                Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, &campaign, record, next).map(Some),
+            let result = match &save {
+                Save::Patch(patch) => commands::update_recorder_settings(host, *patch).map(Some),
+                Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
                     Some(pick) => commands::choose_save_folder(host, pick),
                     None => Ok(None),
                 },
-                Save::UserFolder(choose) => commands::set_user_folder(host, pick.filter(|_| choose)),
+                Save::UserFolder(choose) => commands::set_user_folder(host, pick.filter(|_| *choose)),
             };
-            Reply::Saved { result, picked }
+            Reply::Saved { result, save }
         }
         Work::List { panel, visit, open } => Reply::Listed(commands::recordings(host, &panel, visit, open)),
         Work::Plain(plain) => {
-            let sentence = plain.sentence();
-            let result = match plain {
+            let result = match &plain {
                 Plain::Open(path) => commands::open_replay(path.as_deref()),
                 Plain::ShowFiles => commands::show_session_files(host),
                 Plain::Folder => commands::open_recordings_folder(),
-                Plain::Reveal(path) => commands::reveal_recording(&path),
-                Plain::OpenRelease(version) => app_update::open_release(&version),
+                Plain::Reveal(path) => commands::reveal_recording(path),
+                Plain::OpenRelease(version) => app_update::open_release(version).map_err(Fault::from),
             };
-            Reply::Plain { result, sentence }
+            Reply::Plain { result, plain }
         }
-        Work::Waiting { session, campaign, discard } => Reply::Waiting { result: commands::act_on_waiting(host, &session, &campaign, discard), discard },
+        Work::Waiting { session, campaign, discard } => Reply::Waiting { result: commands::act_on_waiting(host, &session, &campaign, discard), session, campaign, discard },
         Work::Update(work) => {
             let result = match host.updates() {
                 Some(Ok(updates)) => update_work(&updates, work),
                 Some(Err(error)) => Err(error),
                 None => Err("The update checks haven’t started yet.".into()),
             };
-            Reply::Update { work, result }
+            Reply::Update { work, result: result.map_err(Fault::from) }
         }
     }
 }
@@ -240,22 +274,15 @@ impl SettingsQueue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub text: String,
-    pub detail: Option<String>,
-    pub caveat: bool,
-}
-
-impl From<Failure> for Shown {
-    fn from(failure: Failure) -> Self {
-        Self { text: failure.text, detail: failure.detail, caveat: false }
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub notice: Notice,
+    pub again: Option<Act>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptFailure {
-    pub failure: Failure,
+    pub notice: Notice,
     pub retry: Retry,
 }
 
@@ -299,8 +326,7 @@ pub struct Model {
     pub prompt_busy: bool,
     pub prompt_failure: Option<PromptFailure>,
     pub confirming_waiting: Option<String>,
-    pub failure: Option<Shown>,
-    pub disclosed: Option<String>,
+    pub failure: Option<Failed>,
     pub update: Option<UpdateState>,
     pub update_read: Option<String>,
     pub update_pending: bool,
@@ -342,7 +368,6 @@ impl Model {
             prompt_failure: None,
             confirming_waiting: None,
             failure: None,
-            disclosed: None,
             update,
             update_read,
             update_pending: false,
@@ -587,6 +612,7 @@ impl Model {
                 Vec::new()
             }
             Act::Relist => {
+                self.clear_error();
                 self.relisting = true;
                 self.list_wanted = !self.compact;
                 Vec::new()
@@ -595,9 +621,9 @@ impl Model {
                 self.clear_error();
                 Vec::new()
             }
-            Act::Disclose(detail) => {
-                self.disclosed = if self.disclosed == detail { None } else { detail };
-                Vec::new()
+            Act::ReadSettings => {
+                self.clear_error();
+                vec![Effect::Run(Work::ReadSettings { asked: self.queue.asked() })]
             }
             Act::UpdatePress => self.update_press(),
             Act::UpdateRestart => {
@@ -662,13 +688,14 @@ impl Model {
         vec![Effect::Run(Work::Plain(plain))]
     }
 
-    fn fail(&mut self, sentence: &str, error: &str) {
-        self.failure = Some(words::action_failure(sentence, error).into());
+    fn fail(&mut self, notice: Notice, again: impl Into<Option<Act>>) {
+        let again = again.into().filter(|_| notice.fix == Some(Fix::Again));
+        self.failure = Some(Failed { notice, again });
     }
 
     pub fn reply(&mut self, reply: Reply) -> Vec<Effect> {
         match reply {
-            Reply::Prompt { result, sentence, retry } => {
+            Reply::Prompt { result, retry } => {
                 self.prompt_busy = false;
                 match result {
                     Ok(()) => {
@@ -676,13 +703,13 @@ impl Model {
                         self.stepped = None;
                         self.focus = Some(Focus::Stop);
                     }
-                    Err(error) => self.prompt_failure = Some(PromptFailure { failure: words::action_failure(sentence, &error), retry }),
+                    Err(fault) => self.prompt_failure = Some(PromptFailure { notice: retry.failed(&fault), retry }),
                 }
                 Vec::new()
             }
             Reply::Recorded(result) => {
-                if let Err(error) = result {
-                    self.fail("Couldn’t start recording.", &error);
+                if let Err(fault) = result {
+                    self.fail(Notice::of("Recording Couldn’t Start", &fault).fix(Fix::Again), Act::Record);
                 }
                 Vec::new()
             }
@@ -693,23 +720,23 @@ impl Model {
                             self.settings = Some(view);
                             self.list_wanted |= !self.compact;
                         }
-                        Err(error) => self.fail("Couldn’t read the recorder settings.", &error),
+                        Err(fault) => self.fail(Notice::of("Settings Unavailable", &fault).fix(Fix::Again), Act::ReadSettings),
                     }
                 }
                 Vec::new()
             }
-            Reply::Saved { result, .. } => {
+            Reply::Saved { result, save } => {
                 let replied = matches!(result, Ok(Some(_)));
                 let mut shown = None;
                 match result {
                     Ok(Some(view)) => {
                         if let Some(warning) = &view.warning {
-                            self.failure = Some(Shown { text: "Saved, but Windows didn’t confirm the change reached the disk.".into(), detail: Some(warning.clone()), caveat: false });
+                            self.fail(Notice::warning("Save Not Confirmed").reason("Windows didn’t confirm the change reached the disk.").details(warning.as_str()).fix(Fix::Dismiss), None::<Act>);
                         }
                         shown = Some(view);
                     }
                     Ok(None) => {}
-                    Err(error) => self.fail("Couldn’t save the recorder settings.", &error),
+                    Err(fault) => self.fail(save.failed(&fault), save.again()),
                 }
                 match self.queue.end(replied) {
                     Drained::Show => {
@@ -729,24 +756,25 @@ impl Model {
                 self.relisting = false;
                 match result {
                     Ok(recordings) => self.recordings = Some(recordings),
-                    Err(error) => self.fail("Couldn’t list the recordings.", &error),
+                    Err(fault) => self.fail(Notice::of("Recordings Unavailable", &fault).fix(Fix::Again), Act::Relist),
                 }
                 Vec::new()
             }
-            Reply::Plain { result, sentence } => {
-                if let Err(error) = result {
-                    self.fail(sentence, &error);
+            Reply::Plain { result, plain } => {
+                if let Err(fault) = result {
+                    self.fail(plain.failed(&fault), plain.again());
                 }
                 Vec::new()
             }
-            Reply::Waiting { result, discard } => {
+            Reply::Waiting { result, session, campaign, discard } => {
                 match result {
-                    Ok(Some(caveat)) => {
-                        let plain = words::plain_failure(&caveat);
-                        self.failure = Some(Shown { text: plain.text, detail: plain.detail, caveat: true });
-                    }
+                    Ok(Some(why)) => self.fail(words::country_tags(&why), None::<Act>),
                     Ok(None) => {}
-                    Err(error) => self.fail(if discard { "Couldn’t discard the recording." } else { "Couldn’t save the recording." }, &error),
+                    Err(fault) => {
+                        let title = if discard { "Recording Not Discarded" } else { "Recording Not Saved" };
+                        let lost = matches!(fault.cause, Cause::Missing | Cause::Gone);
+                        self.fail(Notice::of(title, &fault).fix(if lost { Fix::Refresh } else { Fix::Again }), Act::Waiting { session, campaign, discard });
+                    }
                 }
                 Vec::new()
             }
@@ -763,16 +791,20 @@ impl Model {
                             self.update_ask = Some(UpdateAsk { kind: AskKind::Downloaded, version, from });
                         }
                     }
-                    Err(error) => {
+                    Err(fault) => {
                         let tracked = !matches!(work, UpdateWork::Channel(_));
                         if !(tracked && words::update_failure(self.update.as_ref()).is_some()) {
-                            let sentence = match work {
-                                UpdateWork::Check => "Couldn’t check for updates.",
-                                UpdateWork::Download { .. } => "Couldn’t download the update.",
-                                UpdateWork::Install => "Couldn’t install the update.",
-                                UpdateWork::Channel(_) => "Couldn’t change the update channel.",
+                            let title = match work {
+                                UpdateWork::Check => words::UPDATE_CHECK_FAILED,
+                                UpdateWork::Download { .. } => "Update Not Downloaded",
+                                UpdateWork::Install => "Update Not Installed",
+                                UpdateWork::Channel(_) => "Channel Not Changed",
                             };
-                            self.fail(sentence, &error);
+                            let again = match work {
+                                UpdateWork::Channel(channel) => Act::UpdateChannel(channel),
+                                _ => Act::UpdatePress,
+                            };
+                            self.fail(Notice::of(title, &fault).fix(Fix::Again), again);
                         }
                     }
                 }
@@ -827,9 +859,10 @@ mod tests {
         assert_eq!(model.asked(), Some(Asked { quitting: false, discarding: false, session_key: 3 }));
         assert_eq!(work(&model.act(Act::Stop(false), 1)), [Work::Stop { discard: false, session_key: 3 }]);
         assert!(model.act(Act::Stop(false), 1).is_empty(), "a second Save while the first is out sends nothing");
-        model.reply(Reply::Prompt { result: Err("BattlePlan Recorder had already begun saving this session, so nothing was changed.".into()), sentence: "Couldn’t save the recording.", retry: Retry::Stop { discard: false, session_key: 3 } });
+        model.reply(Reply::Prompt { result: Err("BattlePlan Recorder had already begun saving this session, so nothing was changed.".to_owned().into()), retry: Retry::Stop { discard: false, session_key: 3 } });
         let failure = model.prompt_failure.clone().expect("the failure is shown in the prompt");
-        assert_eq!(failure.failure.text, "BattlePlan Recorder had already begun saving this session, so nothing was changed.");
+        assert_eq!((failure.notice.title.as_str(), failure.notice.fix), ("Recording Not Saved", Some(Fix::Again)), "the failed operation and its recovery lead");
+        assert_eq!(failure.notice.reason.as_deref(), Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), "the recorder’s own sentence is the reason, on hover");
         model.status(Snapshot { revision: 2, ..live(4) });
         assert_eq!(model.prompt_failure, None, "a new session clears the old session’s failure");
         assert!(model.act(Act::Retry(failure.retry), 2).is_empty(), "and its Try again acts on nothing");
@@ -860,7 +893,7 @@ mod tests {
         assert_eq!(model.shown_prompt, Some(9));
         assert!(matches!(model.act(Act::PromptSeen, 3).as_slice(), [Effect::PromptSeen(9)]));
         assert_eq!(work(&model.act(Act::Escape, 3)), [Work::Cancel { prompt: 9 }], "Escape cancels the recorder’s own question");
-        model.reply(Reply::Prompt { result: Ok(()), sentence: "Couldn’t keep recording.", retry: Retry::Cancel { prompt: 9 } });
+        model.reply(Reply::Prompt { result: Ok(()), retry: Retry::Cancel { prompt: 9 } });
         model.status(Snapshot { prompt: None, revision: 4, ..live(2) });
         assert!(model.closes_itself());
         assert!(model.take_listing().is_none(), "a compact panel lists nothing");
@@ -879,8 +912,9 @@ mod tests {
         model.recordings_changed();
         model.reply(Reply::Listed(Ok(Recordings::default())));
         assert_eq!(model.take_listing(), Some(Work::List { panel: "a".into(), visit: 1, open: true }), "the same visit, read again");
-        model.reply(Reply::Listed(Err("the folder vanished".into())));
-        assert_eq!(model.failure.as_ref().map(|shown| shown.text.as_str()), Some("Couldn’t list the recordings."));
+        model.reply(Reply::Listed(Err("the folder vanished".to_owned().into())));
+        let failed = model.failure.clone().expect("a failed listing is shown");
+        assert_eq!((failed.notice.title.as_str(), failed.notice.details.as_deref(), failed.again), ("Recordings Unavailable", Some("the folder vanished"), Some(Act::Relist)));
         model.act(Act::Escape, 0);
         assert_eq!((model.view, model.focus), (View::Main, Some(Focus::Opens(View::Recordings))));
     }
@@ -892,7 +926,139 @@ mod tests {
         model.update_read = Some("synthetic".into());
         model.act(Act::UpdateRetry, 0);
         assert_eq!(model.update_read, None);
-        model.reply(Reply::Update { work: UpdateWork::Check, result: Err("offline".into()) });
-        assert_eq!(model.failure.as_ref().map(|shown| shown.text.as_str()), Some("Couldn’t check for updates."));
+        model.reply(Reply::Update { work: UpdateWork::Check, result: Err("offline".to_owned().into()) });
+        assert_eq!(model.failure.as_ref().map(|failed| failed.notice.title.as_str()), Some("Update Check Failed"));
+    }
+
+    fn os(code: i32) -> Fault {
+        let error = std::io::Error::from_raw_os_error(code);
+        Fault::io(&error, format!(r"C:\Users\Player\Recordings\Spain.battleplan: {error}"))
+    }
+
+    fn faults() -> Vec<Fault> {
+        vec![
+            os(2),
+            os(5),
+            os(32),
+            Fault::new(Cause::NotRecording, r"C:\Users\Player\notes.txt"),
+            Fault::new(Cause::Gone, r"C:\Users\Player\Recordings\sessions\7"),
+            Fault::from(r"spool retained at C:\Recordings\sessions\7: access is denied (os error 5)".to_owned()),
+            Fault::from("BattlePlan Recorder is quitting, so it starts nothing more.".to_owned()),
+        ]
+    }
+
+    fn shown_notices() -> Vec<(Notice, Option<Act>)> {
+        use crate::{recordings::Unreadable, snapshot::{OmissionReason, OmittedLoads}};
+        use recorder::controller::Trouble;
+        let mut shown = Vec::new();
+        let mut take = |model: &mut Model| {
+            if let Some(failed) = model.failure.take() {
+                shown.push((failed.notice, failed.again));
+            }
+            if let Some(failed) = model.prompt_failure.take() {
+                shown.push((failed.notice, Some(Act::Retry(failed.retry))));
+            }
+        };
+        for fault in faults() {
+            let mut model = Model::new("a".into(), live(3), false, None);
+            for plain in [Plain::Open(Some("x".into())), Plain::Open(None), Plain::ShowFiles, Plain::Folder, Plain::Reveal("x".into()), Plain::OpenRelease("0.1.418".into())] {
+                model.reply(Reply::Plain { result: Err(fault.clone()), plain });
+                take(&mut model);
+            }
+            model.reply(Reply::Recorded(Err(fault.clone())));
+            take(&mut model);
+            model.reply(Reply::Settings { asked: model.queue.asked(), result: Err(fault.clone()) });
+            take(&mut model);
+            for save in [Save::Patch(SettingsPatch::default()), Save::Campaign("x".into(), Some(true), None), Save::SaveFolder, Save::UserFolder(true)] {
+                model.queue.begin();
+                model.reply(Reply::Saved { result: Err(fault.clone()), save });
+                take(&mut model);
+            }
+            model.reply(Reply::Listed(Err(fault.clone())));
+            take(&mut model);
+            for discard in [false, true] {
+                model.reply(Reply::Waiting { result: Err(fault.clone()), session: "s".into(), campaign: "c".into(), discard });
+                take(&mut model);
+            }
+            for work in [UpdateWork::Check, UpdateWork::Download { from: View::Main }, UpdateWork::Install, UpdateWork::Channel(Channel::Stable)] {
+                model.reply(Reply::Update { work, result: Err(fault.clone()) });
+                take(&mut model);
+            }
+            for retry in [Retry::Stop { discard: false, session_key: 3 }, Retry::Stop { discard: true, session_key: 3 }, Retry::Cancel { prompt: 1 }] {
+                model.reply(Reply::Prompt { result: Err(fault.clone()), retry });
+                take(&mut model);
+            }
+        }
+        let mut model = Model::new("a".into(), live(3), false, None);
+        model.reply(Reply::Waiting { result: Ok(Some(r"C:\game\localisation: unreadable (os error 5)".into())), session: "s".into(), campaign: "c".into(), discard: false });
+        take(&mut model);
+        let error = r"spool retained at C:\Recordings\sessions\7: access is denied (os error 5)";
+        for trouble in [Trouble::UnknownBuild, Trouble::AnotherRecorder, Trouble::Unfinished, Trouble::UserFolder, Trouble::Stopped, Trouble::NotStarted] {
+            shown.push((words::trouble(trouble, error), None));
+        }
+        shown.extend(
+            [
+                words::several_games(3, "3 games are running: hoi4.exe (4120, 13:05), hoi4.exe (5120, 13:07). Close all but one to record."),
+                words::failure_report_kept(std::path::Path::new(r"C:\Recordings\sessions\7\failure.json")),
+                words::name_not_updated(&[r"C:\Recordings\Spain.battleplan".to_owned()]),
+                words::nothing_discarded("the campaign in progress couldn’t be identified", "Stop couldn’t read which campaign was loaded, so every hour was kept."),
+                words::finished_with_warning().with_details(error),
+                words::stopped_early(error),
+                words::dropped_hours(5, 3, "queue full"),
+                words::unreadable(&Unreadable { whole: true, detail: r"C:\Recordings: Access is denied. (os error 5)".into() }),
+                words::unreadable(&Unreadable { whole: false, detail: r"C:\Recordings\old: Access is denied. (os error 5)".into() }),
+                words::updates_unavailable("error sending request for url (https://example.invalid/feed.json)"),
+            ]
+            .into_iter()
+            .map(|notice| (notice, Some(Act::Relist))),
+        );
+        for reason in [None, Some(OmissionReason::Off), Some(OmissionReason::Elsewhere), Some(OmissionReason::Settings), Some(OmissionReason::NotAdmitted)] {
+            shown.extend(words::omitted(Some(&OmittedLoads { loads: 2, hours: 12, reason })).map(|notice| (notice, None)));
+        }
+        shown
+    }
+
+    #[test]
+    fn every_notice_leads_with_a_title_case_operation_and_keeps_paths_and_os_text_behind_details() {
+        use crate::words::tests::{plain_face, title_case};
+        let shown = shown_notices();
+        assert!(shown.len() > 150, "every failure path is walked: {}", shown.len());
+        for (notice, again) in &shown {
+            let title = notice.title.as_str();
+            assert!(title_case(title) && plain_face(title), "the title names the failed operation in Title Case: {title:?}");
+            assert!(notice.quantity.as_deref().is_none_or(title_case), "{title}: {:?}", notice.quantity);
+            assert!(notice.reason.as_deref().is_none_or(plain_face), "{title}: the reason is short and plain: {:?}", notice.reason);
+            assert!(notice.fix.is_none_or(|fix| title_case(fix.label())), "{title}");
+            assert!(notice.fix != Some(Fix::Again) || again.is_some(), "{title}: Try Again repeats something");
+        }
+        for fault in faults().into_iter().filter(|fault| fault.details.is_some()) {
+            let mut model = Model::new("a".into(), live(3), false, None);
+            model.reply(Reply::Plain { result: Err(fault.clone()), plain: Plain::Folder });
+            assert_eq!(model.failure.map(|failed| failed.notice.details), Some(fault.details), "the technical text is kept, copyable, behind Details");
+        }
+    }
+
+    #[test]
+    fn a_failure_offers_the_recovery_that_fits_its_cause() {
+        let mut model = Model::new("a".into(), live(3), false, None);
+        let mut fix = |plain: Plain, fault: Fault| {
+            model.reply(Reply::Plain { result: Err(fault), plain });
+            model.failure.take().map(|failed| (failed.notice.title, failed.notice.fix, failed.again))
+        };
+        assert_eq!(fix(Plain::Folder, os(5)), Some(("Recordings Folder Unavailable".into(), Some(Fix::ChooseFolder), None)));
+        assert_eq!(fix(Plain::Folder, os(32)), Some(("Recordings Folder Unavailable".into(), Some(Fix::Again), Some(Act::Folder))));
+        assert_eq!(fix(Plain::Open(Some("x".into())), os(2)), Some(("Recording Couldn’t Open".into(), Some(Fix::Refresh), None)));
+        assert_eq!(fix(Plain::ShowFiles, Fault::bare(Cause::Gone)), Some(("Session Files Unavailable".into(), Some(Fix::Dismiss), None)));
+        model.reply(Reply::Plain { result: Err(os(2)), plain: Plain::Reveal("x".into()) });
+        model.act(Act::Relist, 0);
+        assert_eq!((model.failure.as_ref(), model.relisting), (None, true), "Refresh Recordings answers the failure that offered it");
+        model.queue.begin();
+        model.reply(Reply::Saved { result: Err(Fault::new(Cause::Gone, "\"x\" isn’t a campaign identifier")), save: Save::Campaign("x".into(), Some(true), None) });
+        let stale = model.failure.take().expect("a stale campaign choice is shown");
+        assert_eq!((stale.notice.title.as_str(), stale.notice.fix), ("Campaign Unavailable", Some(Fix::Dismiss)), "never “Unknown campaign”");
+        model.queue.begin();
+        model.reply(Reply::Saved { result: Err(os(5)), save: Save::Patch(SettingsPatch { auto_save: Some(true), ..SettingsPatch::default() }) });
+        let unsaved = model.failure.take().expect("a failed save is shown");
+        assert_eq!((unsaved.notice.title.as_str(), unsaved.again), ("Settings Not Saved", Some(Act::Settings(SettingsPatch { auto_save: Some(true), ..SettingsPatch::default() }))), "Try Again sends the same change");
     }
 }

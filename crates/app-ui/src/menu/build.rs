@@ -349,6 +349,25 @@ impl<'u> Menu<'u> {
         self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
     }
 
+    pub fn fading(&mut self, text: &str, role: TypeRole, ink: ColourRole, opacity: f32) {
+        let at = self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Fading { text: text.to_owned(), role, ink, opacity });
+        if opacity >= 1.0 {
+            self.speak(at, text);
+        }
+    }
+
+    pub fn crossfade(&mut self, key: Id, text: &str, role: TypeRole, ink: ColourRole) {
+        let ctx = self.ctx();
+        let (changed, before) = super::since(&ctx, key, &text.to_owned());
+        let shown = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.digit, changed) } else { 1.0 };
+        self.boxed(Style { flex_shrink: 0.0, ..row(0.0) }, |m| {
+            m.fading(text, role, ink, shown);
+            if let (Some(was), true) = (before, shown < 1.0) {
+                m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Fading { text: was, role, ink, opacity: 1.0 - shown });
+            }
+        });
+    }
+
     pub fn mono(&mut self, text: &str, ink: ColourRole, wrap: bool) {
         let at = self.add(Style { min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Mono { text: text.to_owned(), ink, wrap });
         self.speak(at, text);
@@ -432,6 +451,15 @@ impl<'u> Menu<'u> {
         let at = self.put(id, style, Kind::Scroll { id });
         self.scrolls.push(id);
         let inner = self.inside(at, |m| m.column(0.0, f));
+        self.scrolls.pop();
+        inner
+    }
+
+    pub fn scroll_across<R>(&mut self, id: Id, max_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let style = Style { max_size: Size { width: auto(), height: length(max_height) }, overflow: taffy::Point { x: taffy::Overflow::Scroll, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 1.0, display: Display::Flex, flex_direction: FlexDirection::Column, align_items: AlignItems::FLEX_START, ..Default::default() };
+        let at = self.put(id, style, Kind::Scroll { id });
+        self.scrolls.push(id);
+        let inner = self.inside(at, |m| m.boxed(Style { flex_shrink: 0.0, ..column(0.0) }, f));
         self.scrolls.pop();
         inner
     }
@@ -710,22 +738,49 @@ impl<'u> Menu<'u> {
     }
 
     pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
-        self.segments_held(id, labels, tips, selected, full, &[])
+        self.segment_track(id, labels, tips, (selected, full, false), &[])
     }
 
     pub fn segments_held(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool, held: &[usize]) -> Option<usize> {
+        self.segment_track(id, labels, tips, (selected, full, false), held)
+    }
+
+    pub fn segments_sliding(&mut self, id: Id, labels: &[&str], selected: usize, full: bool) -> Option<usize> {
+        self.segment_track(id, labels, &[], (Some(selected), full, true), &[])
+    }
+
+    fn slider_place(&self, track: Id, segment: Id) -> Option<(f32, f32, f32, f32)> {
+        let (track, at) = (self.prev_rect(track)?, self.prev_rect(segment)?);
+        Some((at.left() - track.left(), at.top() - track.top(), at.width(), at.height()))
+    }
+
+    fn segment_track(&mut self, id: Id, labels: &[&str], tips: &[&str], (selected, full, slide): (Option<usize>, bool, bool), held: &[usize]) -> Option<usize> {
         let c = self.kit.c;
         let mut chosen = None;
         let track = Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) };
         let track = if full { Style { align_self: Some(AlignSelf::STRETCH), ..track } } else { Style { align_self: Some(AlignSelf::FLEX_START), ..track } };
-        let at = self.add(track, Kind::Fill { role: c.tab_track_band, radius: self.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 });
+        let track_key = id.with("track");
+        let radius = self.kit.tokens.radius.get(c.chip_radius);
+        let at = self.keyed(track_key, track, Kind::Fill { role: c.tab_track_band, radius, opacity: 1.0 });
+        let slid = slide.then(|| selected.and_then(|to| {
+            let ctx = self.ctx();
+            let (changed, before) = super::since(&ctx, id.with("slide"), &to);
+            let target = self.slider_place(track_key, id.with(to))?;
+            let from = before.and_then(|was| self.slider_place(track_key, id.with(was))).unwrap_or(target);
+            let t = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.settle, changed) } else { 1.0 };
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            Some((mix(from.0, target.0), mix(from.1, target.1), mix(from.2, target.2), mix(from.3, target.3)))
+        })).flatten();
         self.inside(at, |m| {
+            if let Some((x, y, w, h)) = slid {
+                m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(y), bottom: auto() }, size: Size { width: length(w), height: length(h) }, ..Default::default() }, Kind::Fill { role: c.tab_selected_band, radius, opacity: 1.0 });
+            }
             for (index, label) in labels.iter().enumerate() {
                 let on = selected == Some(index);
                 let open = !held.contains(&index);
                 let base = centred(Style { size: Size { width: auto(), height: length(c.tab_height) }, padding: pad(c.tab_pad_x, 0.0), ..row(0.0) });
                 let style = if full { grow(base) } else { base };
-                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
+                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on && slid.is_none() }, Sense::click(), style, |m, _| {
                     let ink = if on { c.tab_selected_ink } else { c.tab_ink };
                     m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: (*label).to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !open });
                 });

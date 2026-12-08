@@ -2,6 +2,7 @@ use crate::{
     host::{AppEvent, Host},
     panel::Area,
     snapshot::{Light, Phase, Snapshot},
+    words,
 };
 use std::cell::RefCell;
 use windows_sys::Win32::{
@@ -359,41 +360,23 @@ pub fn tooltip(snapshot: &Snapshot) -> String {
 }
 
 pub fn tooltip_for(snapshot: &Snapshot, saving_to_quit: bool) -> String {
-    let status = match snapshot.phase {
-        _ if saving_to_quit => "Saving a recording, then quitting",
-        Phase::Waiting => "Waiting for the game",
-        Phase::NotRecording => "Not recording",
-        Phase::Recording => "Recording",
-        Phase::Saving => "Saving recording",
-        Phase::Saved => "Saved",
-        Phase::Discarded => "Session discarded",
-        Phase::Unsaved => "Not saved yet",
-    };
-    let mut text = format!("{}\n{status}", app_update::recorder_name());
-    if let Some(name) = snapshot
-        .name
-        .as_ref()
-        .filter(|_| snapshot.phase != Phase::Waiting)
-    {
-        text = format!("{text} · {name}");
+    let state = if saving_to_quit { "Saving, Then Quitting" } else { words::phase_name(snapshot.phase) };
+    let question = snapshot.prompt.map(|prompt| words::prompt_title(prompt.quitting, prompt.discarding).to_owned());
+    let lag = snapshot.behind.filter(|_| snapshot.phase == Phase::Recording).map(words::lag_text);
+    let problem = snapshot.problem.as_ref().map(|problem| problem.title.clone());
+    let mut lines: Vec<String> = [question, lag, problem].into_iter().flatten().take(2).collect();
+    if lines.is_empty() {
+        let name = snapshot.name.as_deref().filter(|_| snapshot.phase != Phase::Waiting && !saving_to_quit);
+        lines.push(name.map_or_else(|| state.to_owned(), |name| format!("{state} · {name}")));
     }
-    if let Some(hours) = snapshot.behind.filter(|_| snapshot.phase == Phase::Recording) {
-        text = format!("{text} · falling behind by {hours} hours");
-    }
-    let question = snapshot.prompt.map(|prompt| {
-        let question = match (prompt.quitting, prompt.discarding) {
-            (true, true) => "Discard and quit?",
-            (false, true) => "Discard this session?",
-            (true, false) => "Quit BattlePlan Recorder?",
-            (false, false) => "Stop recording?",
-        };
-        format!("\n{question} Click to answer.")
-    }).unwrap_or_default();
+    let mut text = app_update::recorder_name().to_owned();
     let units = |text: &str| text.encode_utf16().count();
-    let status = cut(&text, TOOLTIP_UNITS - units(&question));
-    let problem = snapshot.problem.as_ref().map(|problem| format!("\n{}", problem.text)).unwrap_or_default();
-    let problem = cut(&problem, TOOLTIP_UNITS - units(&status) - units(&question));
-    format!("{status}{question}{problem}")
+    for (at, line) in lines.iter().enumerate() {
+        let later: usize = lines[at + 1..].iter().map(|line| units(line) + 1).sum();
+        let room = TOOLTIP_UNITS.saturating_sub(units(&text) + 1 + later);
+        text = format!("{text}\n{}", cut(line, room));
+    }
+    text
 }
 
 fn cut(text: &str, room: usize) -> String {
@@ -475,13 +458,13 @@ mod tests {
 
     #[test]
     fn a_tray_state_computed_earlier_but_published_later_never_replaces_a_newer_one() {
-        let question = Tray { revision: 5, tooltip: "BattlePlan Recorder\nNot recording\nQuit BattlePlan Recorder? Click to answer.".into(), ..Tray::default() };
+        let question = Tray { revision: 5, tooltip: "BattlePlan Recorder\nQuit BattlePlan Recorder?".into(), ..Tray::default() };
         let mut wanted = Tray::default();
         assert!(newer(&mut wanted, question.clone()), "the tray thread publishes the Quit question");
         assert!(!newer(&mut wanted, Tray { revision: 4, ..Tray::default() }), "a worker’s status from before the Quit arrives after it");
         assert_eq!(wanted, question, "and the tray keeps the question");
         let saving = Snapshot { phase: Phase::Waiting, ..Snapshot::default() };
-        assert_eq!(tooltip_for(&saving, true), format!("{}\nSaving a recording, then quitting", app_update::recorder_name()));
+        assert_eq!(tooltip_for(&saving, true), format!("{}\nSaving, Then Quitting", app_update::recorder_name()));
     }
 
     #[test]
@@ -512,17 +495,27 @@ mod tests {
     }
 
     #[test]
-    fn a_long_recording_name_leaves_room_for_the_question_that_waits() {
-        let snapshot = Snapshot {
+    fn a_waiting_question_and_recording_lag_come_before_the_name_and_no_instruction_is_added() {
+        let name = app_update::recorder_name();
+        let asking = Snapshot {
             phase: Phase::Recording,
             name: Some("Nederland 🇳🇱 ".repeat(20)),
+            behind: Some(14),
             prompt: Some(crate::panel::Prompt { id: 1, quitting: true, discarding: false, session_key: 1 }),
+            problem: Some(crate::fault::Notice::warning("Hours Not Recorded")),
             ..Snapshot::default()
         };
-        let text = tooltip(&snapshot);
-        assert!(text.encode_utf16().count() <= TOOLTIP_UNITS);
-        assert!(text.starts_with(&format!("{}\nRecording · Nederland 🇳🇱", app_update::recorder_name())), "{text}");
-        assert!(text.ends_with("…\nQuit BattlePlan Recorder? Click to answer."), "the name is cut, never the question: {text}");
+        assert_eq!(tooltip(&asking), format!("{name}\nQuit BattlePlan Recorder?\nRecording Lag 14 Hours"), "the decision first, then the lag; the name stays in the panel");
+        let lagging = Snapshot { prompt: None, problem: None, ..asking.clone() };
+        assert_eq!(tooltip(&lagging), format!("{name}\nRecording Lag 14 Hours"));
+        let troubled = Snapshot { prompt: None, behind: None, ..asking.clone() };
+        assert_eq!(tooltip(&troubled), format!("{name}\nHours Not Recorded"), "a problem is named by its title");
+        let waiting = Snapshot { name: Some("Nederland".into()), ..Snapshot::default() };
+        assert_eq!(tooltip(&waiting), format!("{name}\nWaiting For The Game"));
+        for snapshot in [asking, lagging, troubled, waiting] {
+            let text = tooltip(&snapshot);
+            assert!(text.encode_utf16().count() <= TOOLTIP_UNITS && !text.contains("Click"), "{text}");
+        }
     }
 
 }

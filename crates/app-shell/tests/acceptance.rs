@@ -944,13 +944,19 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.label = "Second".into();
     let shared = first.layouts[0].placements[0].clone();
     let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: 6, y: 0, w: 6, h: 10 });
-    second.layouts[0].placements = vec![shared.clone(), other];
+    let reused = first.layouts[0].placements[1].clone();
+    let renamed = fixture::placement(fixture::VIEWS.len() - 2, reused.id.0, Cell { x: 0, y: 10, w: 6, h: 10 });
+    assert_ne!(renamed.view, reused.view, "the second page gives one of the first page's ids to another view");
+    second.layouts[0].placements = vec![shared.clone(), other, renamed];
     document.pages = vec![first, second];
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!({ "snapshot": run.path("turning.json") }), json!("settle"), frames(12)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
     assert_eq!(end["app"]["page"]["id"], "second");
+    let first_only = before["dashboard"]["widgets"].as_array().unwrap().len() - 1;
+    assert_eq!(run.snapshot("turning.json")["dashboard"]["turning"], json!([first_only, 2]), "the first page's own widgets fade out while the second's fade in, an id reused for another view among them; the shared one stays");
+    assert_eq!(end["dashboard"]["turning"], json!([0, 0]), "and the cross-fade ends with the old widgets gone");
     assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a page switch keeps the page: it is arranged, never built anew");
     assert!(end["dashboard"]["arranged"].as_u64().unwrap() > before["dashboard"]["arranged"].as_u64().unwrap());
     let id = u64::from(shared.id.0);
@@ -958,6 +964,30 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     assert_eq!(widget(&end, id)["body"], widget(&before, id)["body"], "and its reading");
     assert_eq!(widget(&end, id)["requests"], widget(&before, id)["requests"], "nothing was asked again for the shared source");
     assert!(widget(&end, 90)["body"].is_string());
+}
+
+#[test]
+fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_an_amber_dot() {
+    app_shell::install();
+    let run = Run::new("no-levels");
+    let recording = run.recording("campaign");
+    let steps = script([
+        opened(&recording),
+        vec![frames(3), json!({ "snapshot": run.path("page.json") }), json!({ "shot": run.path("page.png") })],
+        vec![app(json!({ "Go": "Map" })), frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("map.json") }), json!({ "shot": run.path("map.png") })],
+    ]);
+    run.play(steps, &[]);
+    let dot = |surface: &str| {
+        let snapshot = run.snapshot(&format!("{surface}.json"));
+        let speed = find(&snapshot, "Speed").unwrap_or_else(|| panic!("the speed steps are named on the {surface}"));
+        let [_, y0, x1, _] = rect(speed).unwrap();
+        let shot = app_harness::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
+        let at = ((y0 + 3.0) as u32 * shot.width + (x1 - 3.0) as u32) as usize * 4;
+        let [r, g, b] = [0, 1, 2].map(|k| i32::from(shot.rgba[at + k]));
+        (speed["value"].as_str().unwrap().to_owned(), r > g && g > b && r - b > 80)
+    };
+    assert_eq!(dot("map"), ("Map Speed 3, 1 week/s".to_owned(), true), "the map plays its level 3 at the page level 3 rate and its steps carry the amber dot at their top right");
+    assert_eq!(dot("page"), ("Page Speed 1, 1 day/s".to_owned(), false), "the pages have their own levels, so no dot there");
 }
 
 #[test]
@@ -2079,7 +2109,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     draft["dark"]["glow"] = json!("#3a7bd5");
     let end = run.play(script([vec![
         frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("draft.json") }),
         app(json!({ "Theme": "Cancel" })), frames(2),
     ]]), &[]);
     let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
@@ -2868,11 +2898,12 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{CLOSE_SETTINGS, IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
+    use app_shell::settings_page::{CLOSE_SETTINGS, IMPORT_THEME, NEW_THEME, RESET_PAGES};
+    use app_shell::theme_library::{DELETE, DUPLICATE, EDIT, EXPORT};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || label.starts_with(&format!("{THEME_ACTIONS}: "));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || [DUPLICATE, EDIT, EXPORT, DELETE].iter().any(|verb| label.starts_with(&format!("{verb}: ")));
     let close = tree.iter().position(|node| node["label"].as_str() == Some(CLOSE_SETTINGS)).expect("the settings dialog has its close button before the page");
     let mut offered: Vec<String> = Vec::new();
     let mut offer = |control: String| {
@@ -4688,7 +4719,7 @@ fn settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_p
         layers,
         vec![json!({ "press": borders }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("open.json") })],
         vec![json!({ "press": "Borders" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("off.json") })],
-        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), frames(2), json!("settle"), frames(2)],
+        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!("settle"), frames(2)],
         vec![json!({ "press": ACCENT }), frames(30), json!("settle"), frames(30), json!({ "snapshot": run.path("spotlit.json") })],
         vec![json!({ "press": INSPECT }), frames(20), json!("settle"), frames(4), json!({ "snapshot": run.path("inspecting.json") })],
         vec![json!({ "key": { "name": "Escape" } }), frames(20), json!("settle"), frames(4)],
