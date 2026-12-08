@@ -1,0 +1,112 @@
+use std::sync::Arc;
+
+use scene_marks::{ArtSize, Color, Hatch, Key, Rect, RectStyle, SceneBuilder};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, StrokeRole, Tokens};
+use widget_data::art::{Art, ArtAtlas, contained, lift, pixels, snapped};
+
+pub const NOT_RECORDED: &str = "Flag Not Recorded";
+
+pub type Wanted = Option<(Arc<str>, ArtSize)>;
+
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub tokens: &'a Tokens,
+    pub styles: &'a FamilyStyles,
+    pub atlas: &'a dyn ArtAtlas,
+}
+
+pub fn radius(c: &ChromeStyle) -> f32 {
+    c.flag_radius
+}
+
+pub fn missing(what: &str) -> Art {
+    Art::missing(what, NOT_RECORDED)
+}
+
+fn panel_luminance(tokens: &Tokens) -> f32 {
+    let panel = tokens.colour(ColourRole::GlassPanel).over(tokens.colour(ColourRole::SurfaceCanvas));
+    scene_style::relative_luminance(panel.srgb)
+}
+
+pub fn flag(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art) -> Wanted {
+    art_in(b, look, key, rect, art, radius(&look.styles.chrome))
+}
+
+pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32) -> Wanted {
+    let Look { tokens, styles, atlas } = *look;
+    let edge = tokens.stroke.get(StrokeRole::Hairline);
+    let size = pixels(rect);
+    let rect = snapped(rect);
+    let sprite = atlas.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
+    let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX);
+    let edged = RectStyle::fill(Color::TRANSPARENT).stroke(edge, tokens.colour(styles.frame.art_edge).into());
+    match sprite.filter(|&sprite| !atlas.placeholder(sprite)) {
+        Some(sprite) => {
+            match atlas.look(sprite) {
+                Some(seen) => {
+                    let fitted = contained(rect, seen.size);
+                    let lifted = lift(seen.luminance, panel_luminance(tokens), scene_style::mark_floor()).unwrap_or(0.0);
+                    let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
+                    b.art_lifted(key, fitted, sprite, radius, white, lifted);
+                    if seen.opaque {
+                        b.rect(key.child("edge"), fitted, &edged.radius(radius));
+                    }
+                }
+                None => {
+                    b.art(key, rect, sprite, radius, white);
+                    b.rect(key.child("edge"), rect, &edged.radius(radius));
+                }
+            }
+            None
+        }
+        None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
+        None => {
+            not_recorded(b, tokens, styles, key, rect);
+            None
+        }
+    }
+}
+
+pub fn emblem(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art) -> Wanted {
+    let Look { tokens, styles, atlas } = *look;
+    let size = pixels(rect);
+    let sprite = atlas.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
+    match sprite.filter(|&sprite| !atlas.placeholder(sprite)) {
+        Some(sprite) => {
+            let fitted = atlas.look(sprite).map_or_else(|| snapped(rect), |seen| snapped(contained(snapped(rect), seen.size)));
+            b.art(key, fitted, sprite, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
+            None
+        }
+        None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
+        None => {
+            not_recorded(b, tokens, styles, key, snapped(rect));
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placeholder {
+    pub hatch: Hatch,
+    pub edge: Color,
+    pub edge_width: f32,
+}
+
+pub fn placeholder(tokens: &Tokens, styles: &FamilyStyles, rect: Rect) -> Placeholder {
+    let radius = tokens.radius.get(RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
+    let hatch = Hatch {
+        pitch: styles.frame.hatch_pitch,
+        width: tokens.stroke.get(StrokeRole::Hatch),
+        radius,
+        line: tokens.colour(styles.missing.hatch_line).into(),
+        ground: tokens.colour(styles.missing.hatch_ground).into(),
+    };
+    Placeholder { hatch, edge: tokens.colour(ColourRole::Missing).into(), edge_width: tokens.stroke.get(StrokeRole::Hairline) }
+}
+
+pub fn not_recorded(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: Key, rect: Rect) {
+    let rect = snapped(rect);
+    let shown = placeholder(tokens, styles, rect);
+    b.hatch(key.child("missing"), rect, &shown.hatch);
+    b.rect(key.child("missing edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(shown.hatch.radius).stroke(shown.edge_width, shown.edge));
+}

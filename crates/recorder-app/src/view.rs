@@ -115,23 +115,9 @@ impl Draw<'_> {
     }
 
     fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, name: &str, size: Vec2) {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        let painter = ui.painter();
-        let line = egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.c.overlay_line));
         let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
-        match texture {
-            Some(texture) => {
-                painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                response.on_hover_text("Flag from the current installation");
-            }
-            None => {
-                let short: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
-                let quiet = self.kit.ink(self.kit.c.quiet_ink);
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, short, self.kit.font(TypeRole::Micro), quiet);
-                response.on_hover_text("No flag is known for this country");
-            }
-        }
-        painter.rect_stroke(rect, egui::CornerRadius::same(1), line, egui::StrokeKind::Inside);
+        let styles = self.kit.tokens.styles();
+        chrome_controls::flag::flag(ui, &self.kit.tokens, &styles, size, texture, name);
     }
 
     fn dot(&mut self, ui: &mut Ui, dot: Dot) {

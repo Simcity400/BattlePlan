@@ -1,7 +1,7 @@
 use scene_marks::{Color, Key, Rect, RectStyle, SceneBuilder, Shadow};
 use scene_style::{ChromeStyle, ColourRole, Tokens};
 
-use crate::button::Kind;
+use crate::Kind;
 use crate::state::Toggle;
 
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ impl Live {
     }
 }
 
-fn faded(color: Color, opacity: f32) -> Color {
+pub(crate) fn faded(color: Color, opacity: f32) -> Color {
     color.with_alpha(f32::from(color.a()) / f32::from(u8::MAX) * opacity)
 }
 
@@ -161,6 +161,10 @@ pub fn button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, kind: K
 }
 
 pub fn icon_button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, danger: bool, live: Live) {
+    icon_face(b, p, key, rect, p.chip(), danger, live);
+}
+
+pub fn icon_face(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, danger: bool, live: Live) {
     let c = p.c;
     if live.active() || (live.pressed && !live.held) {
         let style = if danger {
@@ -168,10 +172,10 @@ pub fn icon_button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, da
         } else {
             RectStyle::fill(p.ink(if live.pressed { c.button_press_band } else { c.row_hover_band }))
         };
-        b.rect(key, rect, &style.radius(p.chip()));
+        b.rect(key, rect, &style.radius(radius));
     }
     if live.ring {
-        ring(b, p, key, rect, p.chip(), false);
+        ring(b, p, key, rect, radius, false);
     }
 }
 

@@ -1,6 +1,7 @@
 pub mod art;
 pub use widget_data::ctx;
 pub mod family;
+pub mod flag;
 pub mod fit;
 pub mod frame;
 pub mod icons;

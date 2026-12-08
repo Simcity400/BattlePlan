@@ -348,6 +348,11 @@ impl<'u> Menu<'u> {
         self.add(fixed(w, h), Kind::Art { art, radius });
     }
 
+    pub fn flag(&mut self, art: Art, w: f32, h: f32) {
+        let radius = widget_core::flag::radius(&self.kit.c);
+        self.art(art, w, h, radius);
+    }
+
     pub fn width(&self, text: &str, role: TypeRole) -> f32 {
         super::measure(self.ui.ctx()).width(text, &self.kit.tokens.type_scale.get(role)).ceil()
     }
@@ -389,7 +394,7 @@ impl<'u> Menu<'u> {
 
     pub fn caption(&mut self, text: &str) {
         let c = self.kit.c;
-        let style = Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
+        let style = Style { padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(self.kit.menu.pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
         self.boxed(style, |m| m.group(text));
     }
 
@@ -442,6 +447,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn notice(&mut self, tone: kit_ui::Severity, text: &str, action: Option<&str>) -> bool {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let (band, ink) = match tone {
             kit_ui::Severity::Warning => (c.notice_band, c.notice_ink),
@@ -450,8 +456,8 @@ impl<'u> Menu<'u> {
         let radius = self.kit.tokens.radius.get(c.control_radius);
         let at = self.add(Style { padding: pad(c.notice_pad_x, c.notice_pad_y), align_items: AlignItems::FLEX_START, ..row(c.notice_gap) }, Kind::Fill { role: band, radius, opacity: c.notice_opacity });
         self.inside(at, |m| {
-            m.icon(Icon::Alert, c.menu_icon_size, ink, false);
-            m.boxed(grow(column(c.popover_compact_pad)), |m| {
+            m.icon(Icon::Alert, spacing.icon, ink, false);
+            m.boxed(grow(column(spacing.compact_pad)), |m| {
                 m.said(text, TypeRole::Body, ink, egui::accesskit::Role::Alert);
                 action.is_some_and(|action| m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| m.button(ButtonKind::Secondary, ButtonSize::Small, action).clicked()))
             })
@@ -459,14 +465,15 @@ impl<'u> Menu<'u> {
     }
 
     pub fn notice_row(&mut self, id: Id, tone: kit_ui::Severity, text: &str, action: Option<&str>, dismissible: bool) -> Option<NoticePress> {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let ink = match tone {
             kit_ui::Severity::Warning => c.warning_mark,
             kit_ui::Severity::Error => c.negative_ink,
         };
         let mut pressed = None;
-        self.boxed(Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), align_items: AlignItems::FLEX_START, ..row(c.menu_row_gap) }, |m| {
-            m.icon(Icon::Alert, c.menu_icon_size, ink, false);
+        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items: AlignItems::FLEX_START, ..row(spacing.gap) }, |m| {
+            m.icon(Icon::Alert, spacing.icon, ink, false);
             m.boxed(grow(column(c.menu_item_gap)), |m| {
                 m.said(text, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
                 if let Some(action) = action {
@@ -485,11 +492,12 @@ impl<'u> Menu<'u> {
     }
 
     pub fn accent_note(&mut self, icon: Icon, text: &str) {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let radius = self.kit.tokens.radius.get(c.control_radius);
         let at = self.add(Style { padding: pad(c.settings_row_pad_x, c.settings_row_pad_y), ..row(c.notice_gap) }, Kind::Plate { fill: Some((c.placeholder_band, 1.0)), line: Some((c.guide_line, c.edit_line_opacity)), width: c.control_stroke, radius });
         self.inside(at, |m| {
-            m.icon(icon, c.menu_icon_size, c.guide_line, false);
+            m.icon(icon, spacing.icon, c.guide_line, false);
             m.boxed(grow(column(0.0)), |m| m.wrapped(text, TypeRole::Body, c.overlay_ink));
         });
     }
@@ -510,19 +518,20 @@ impl<'u> Menu<'u> {
 
     pub fn buttons<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
-        self.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_wrap: FlexWrap::Wrap, gap: Size { width: length(c.button_gap), height: length(c.button_gap) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.button_gap) }, f)
+        self.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_wrap: FlexWrap::Wrap, gap: Size { width: length(c.button_gap), height: length(c.button_gap) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(self.kit.menu.compact_pad), bottom: length(0.0) }, ..row(c.button_gap) }, f)
     }
 
     pub fn confirm(&mut self, confirmation: Confirmation<'_>, just_entered: bool) -> ConfirmChoice {
+        let spacing = self.kit.menu;
         let c = self.kit.c;
         let base = self.next_key();
         let mut choice = ConfirmChoice::Pending;
-        self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(c.popover_compact_pad) }, |m| {
+        self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(spacing.compact_pad) }, |m| {
             m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
             if !confirmation.detail.is_empty() {
                 m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
             }
-            m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
+            m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(spacing.compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
                 let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
                 if just_entered {
                     cancel.request_focus();

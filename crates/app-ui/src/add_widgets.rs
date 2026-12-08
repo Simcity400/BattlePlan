@@ -933,7 +933,7 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
             m.group(READY_MADE);
             for preset in ready {
                 let usable = !unavailable.contains_key(&preset.view);
-                let style = Style { size: Size { width: auto(), height: length(c.catalogue_ready_height) }, padding: pad(c.catalogue_ready_pad_x, 0.0), ..row(c.menu_row_gap) };
+                let style = Style { size: Size { width: auto(), height: length(c.catalogue_ready_height) }, padding: pad(c.catalogue_ready_pad_x, 0.0), ..row(m.kit.menu.gap) };
                 let ticked = held.readied == Some(&preset.id);
                 let state = RowState { availability: Availability::held_if(!usable, ""), ..RowState::default() };
                 let (response, ()) = m.menu_row(id.with(("ready", preset.id.0.as_str())), &state, style, |m, _| {
@@ -950,7 +950,7 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
         });
     }
     m.filler();
-    m.row(c.menu_row_gap, |m| {
+    m.row(m.kit.menu.gap, |m| {
         match (why, held.placed) {
             (Some(why), _) => m.label(why, TypeRole::Label, c.warning_ink, false),
             (None, 0) => m.label("", TypeRole::Label, c.overlay_quiet_ink, false),

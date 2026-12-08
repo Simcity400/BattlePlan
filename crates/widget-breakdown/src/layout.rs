@@ -586,7 +586,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         if let Some((art, country)) = art_of(c, s.shown) {
             let (w, ah) = if country { (st.flag_w, st.flag_h) } else { (st.art_w, st.art_h) };
             let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(ah, 0.0)).round(), w, ah);
-            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: if country { st.flag_radius } else { 0.0 } });
+            marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: if country { widget_core::art::flag_radius(c.cx) } else { 0.0 } });
             x = ar.x1 + st.art_gap;
         }
         let amount = &amounts[n];
