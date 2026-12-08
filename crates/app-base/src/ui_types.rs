@@ -272,9 +272,12 @@ pub struct ExportShown<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedWith {
     pub game_version: String,
-    pub format: u16,
+    pub format: Option<u32>,
+    pub cutover: u32,
+    pub recorder: Option<String>,
     pub mods: Vec<String>,
     pub dlc: Vec<String>,
+    pub histories: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
