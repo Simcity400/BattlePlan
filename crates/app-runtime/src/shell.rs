@@ -5825,7 +5825,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
             FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
-            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => IntentAction::ChromeOnly,
+            FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),

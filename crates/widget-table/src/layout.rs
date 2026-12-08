@@ -279,21 +279,34 @@ impl PaneGeo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Foot {
-    pub rect: Rect,
-    pub left: ShapedText,
-    pub right: Option<ShapedText>,
-    pub said: String,
+pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
+    use widget_core::frame::{Foot, Scope};
+    let spec = model.spec();
+    if model.is_empty() {
+        return Foot::total(spec.total.clone());
+    }
+    let store = &model.rows;
+    let rows = (0..store.len())
+        .filter(|&i| {
+            let info = store.info(i);
+            !info.total && info.parent.as_ref().is_none_or(|p| store.position(p).is_none())
+        })
+        .count();
+    let sorted = order::effective_sort(spec, order::wanted(model, &state.sort)).map(|(c, _)| usize::from(c));
+    let (words, unit) = foot_words(model, rows, sorted, state.top.or(spec.top));
+    let text = match unit.filter(|_| spec.total.is_none()) {
+        Some(unit) => format!("{words} \u{b7} {unit}"),
+        None => words,
+    };
+    Foot { scope: Some(Scope { text, note: None }), total: spec.total.clone(), share: None }
 }
 
-pub fn foot_words(model: &TableModel, order: &Ordered, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
+pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
     let spec = model.spec();
     let unit = spec.foot_unit.clone().or_else(|| sorted.and_then(|c| model.look(c).unit.clone())).map(|u| u.to_string());
     if let Some(note) = &spec.end_note {
         return (note.to_string(), unit);
     }
-    let rows = order.lines.iter().filter(|l| l.is_row() && l.level == 1 && !model.rows.info(l.row as usize).total).count();
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
         Some((one, many)) => (one.to_string(), many.to_string()),
@@ -332,7 +345,6 @@ pub struct TableLayout {
     pub placed: Vec<Placed>,
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
-    pub foot: Option<Foot>,
     pub fresh: Option<(Rect, ShapedText, Stamp)>,
     pub density: Density,
     pub chrome: Stamp,
@@ -615,10 +627,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         y += st.column_head_height;
         r
     });
-    let own_foot = !model.is_empty() && spec.total.is_none();
-    let end_note_h = if own_foot { st.end_note_height } else { 0.0 };
     let rows_top = y;
-    let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
+    let viewport = (body.y1 - rows_top).max(1.0);
     let base = row_height(model, &state.choices, st);
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
@@ -655,24 +665,16 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
             let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
-            Some((std::mem::take(&mut o.heads), o.foot.take(), titles, o.chrome))
+            Some((std::mem::take(&mut o.heads), titles, o.chrome))
         }
         _ => None,
     };
-    let foot = own_foot.then(|| {
-        let (left, right) = foot_words(model, &order, sorted, top_n);
-        let rect = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
-        let right_t = right.as_ref().map(|u| cx.fit_whole(u, TypeRole::Label, f32::midpoint(body.width(), 0.0)));
-        let room = (body.width() - right_t.as_ref().map_or(0.0, |t| t.width + st.bar_gap) - st.cell_pad_x - st.cell_pad_x).max(0.0);
-        let said = right.as_ref().map_or_else(|| left.clone(), |u| format!("{left}, {u}"));
-        Foot { rect, left: cx.fit_whole(&left, TypeRole::Label, room), right: right_t, said }
-    });
     let (heads, chrome) = match kept_chrome {
-        Some((heads, kept_foot, titles, chrome)) => {
+        Some((heads, titles, chrome)) => {
             for (p, t) in panes.iter_mut().zip(titles) {
                 p.title = t;
             }
-            (heads, if kept_foot == foot { chrome } else { Stamp::fresh() })
+            (heads, chrome)
         }
         None => {
             for p in &mut panes {
@@ -815,7 +817,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         placed,
         sort,
         nav,
-        foot,
         fresh,
         density: state.choices.density(model),
         chrome,

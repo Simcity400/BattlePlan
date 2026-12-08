@@ -106,8 +106,8 @@ impl Family for Flow {
         model.spec.0.drill.as_ref()
     }
 
-    fn total(model: &FlowModel, _: &FlowState) -> Option<widget_core::frame::Total> {
-        model.spec.0.foot.clone()
+    fn foot(model: &FlowModel, _: &FlowState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        widget_core::frame::Foot::total(model.spec.0.foot.clone())
     }
 
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {

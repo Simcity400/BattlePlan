@@ -434,7 +434,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
 

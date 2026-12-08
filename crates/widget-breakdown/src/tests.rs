@@ -89,6 +89,10 @@ fn row(k: &str) -> Piece {
     Piece::Row(RowKey::from(k))
 }
 
+fn path_said(p: &Panel<Breakdown>) -> Option<String> {
+    p.semantics().into_iter().filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
+}
+
 #[test]
 fn a_part_at_two_thirds_opens_in_its_place_and_closes_only_below_sixty_two_percent() {
     let open = level_of(&spending(10, 700, 400, 300), &[], &[]);
@@ -366,11 +370,15 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("land", plain("Land"), known(1_634_084));
     b.part("air", plain("Air"), known(100_402));
     b.part("naval", plain("Naval"), known(147_649));
-    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let said: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
     assert_eq!(said, ["Total \u{2265} 1,882,135 IC"]);
-    let tip = crate::tooltip(p.model().unwrap(), p.layout().unwrap(), &Piece::Whole).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, widget_core::TipValue::Text(t) if t.contains("no recorded production cost"))));
+    let cx = kit.cx();
+    let at = p.semantics().into_iter().find(|n| n.name == "Total").map(|n| n.bounds.centre()).expect("the foot names its total");
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().expect("the frame's total explains its lower bound on hover");
+    assert!(tip.note.as_deref().is_some_and(|n| n.contains("no recorded production cost")), "{tip:?}");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
     b.title("Casualties").unit("Casualties").whole(known(1_390_517));
@@ -381,7 +389,7 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
         p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect()
     };
     assert_eq!(feet(640.0), ["Total 1,390,517 Casualties"], "the foot says the unit, never the verb");
-    assert_eq!(feet(200.0), ["Total 1.39M Casualties"], "a tiny widget still says Total");
+    assert_eq!(feet(200.0), ["Total 1,390,517 Casualties"], "a tiny widget still says Total, and its speech keeps the exact figure it shortens on screen");
 }
 
 #[test]
@@ -531,13 +539,12 @@ fn an_export_keeps_the_foots_path_and_total_only_when_asked() {
         let cx = kit.cx().withholding(withheld);
         let state = p.state().clone();
         widget_frame::install();
-        let mut q = Panel::<Breakdown>::new(FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
+        let mut q = Panel::<Breakdown>::new(FrameContent { title: "Military Factory Spending".into(), ..FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
         q.set_body(widget_core::Body::Picture);
         q.set_state(state);
         q.set_model(spending(10, 500, 300, 500), None);
         q.rebuild(&cx, Fades::NONE);
-        let names: Vec<String> = q.semantics().into_iter().map(|n| n.name).collect();
-        (names.iter().any(|n| n == "Total"), names.iter().any(|n| n.starts_with("Military Factory Spending \u{203a}")))
+        (q.semantics().iter().any(|n| n.name == "Total"), path_said(&q).is_some_and(|p| p.starts_with("Military Factory Spending \u{203a}")))
     };
     assert_eq!(said(&[]), (true, true), "the app shows the path and the total");
     assert_eq!(said(&[widget_core::frame::FOOT_PATH]), (true, false), "an export leaves the path out by default");
@@ -550,16 +557,20 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
     click(&mut p, &kit, &row("land"));
     click(&mut p, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
-    let crumbs: Vec<Piece> = p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::Mark::Area { piece: piece @ Piece::Crumb(_), .. } => Some(piece.clone()), _ => None }).collect();
-    assert_eq!(crumbs, [Piece::Crumb(0), Piece::Crumb(1)], "the widget title and Land are crumbs; the level shown is not");
-    let at = |p: &Panel<Breakdown>, piece: &Piece| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::Mark::Area { piece: q, rect } if q == piece => Some(rect.centre()), _ => None }).unwrap();
+    let crumbs = |p: &Panel<Breakdown>| -> Vec<(String, scene_marks::Point)> {
+        let foot = p.body_rect().unwrap().centre().y;
+        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 > foot).map(|n| (n.name, n.bounds.centre())).collect()
+    };
+    let names: Vec<String> = crumbs(&p).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["Back To Military Factory Spending", "Back To Land"], "the widget title and Land are crumbs; the level shown is not");
+    let at = |p: &Panel<Breakdown>, name: &str| crumbs(p).into_iter().find(|(n, _)| n == name).map(|(_, at)| at).unwrap();
     let cx = kit.cx();
-    let land = at(&p, &Piece::Crumb(1));
+    let land = at(&p, "Back To Land");
     let _ = p.press(&cx, land, widget_core::Button::Primary);
     let _ = p.release(&cx, land, widget_core::Button::Primary);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.state().path, [Step::Row(RowKey::from("land"))], "Land steps back to Land's level");
-    let top = at(&p, &Piece::Crumb(0));
+    let top = at(&p, "Back To Military Factory Spending");
     let _ = p.press(&cx, top, widget_core::Button::Primary);
     let _ = p.release(&cx, top, widget_core::Button::Primary);
     p.rebuild(&cx, Fades::NONE);
@@ -615,7 +626,7 @@ fn an_export_draws_the_drill_it_was_opened_with_and_holds_it_through_every_readi
         q.rebuild(&cx, Fades::NONE);
         q.set_model(model, None);
         q.rebuild(&cx, Fades::NONE);
-        let foot_path = q.layout().unwrap().picture.iter().any(|m| matches!(m, crate::Mark::Said { name, .. } if name.starts_with("Military Factory Spending \u{203a} Land \u{203a} Heavy Tank")));
+        let foot_path = path_said(&q).is_some_and(|p| p.starts_with("Military Factory Spending \u{203a} Land \u{203a} Heavy Tank"));
         let total = q.semantics().into_iter().find(|n| n.name == "Total").and_then(|n| n.value).map(|v| v.printed);
         (q.drill().map(|d| d.title("Military Factory Spending")), foot_path, total, q.state().path.len())
     };

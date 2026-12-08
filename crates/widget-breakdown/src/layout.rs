@@ -252,8 +252,6 @@ pub fn piece_key(p: &Piece) -> String {
         Piece::Other { parent, from } => format!("~other:{}:{from}", parent.as_ref().map_or("", |k| k.as_str())),
         Piece::Unaccounted(parent) => format!("~rest:{}", parent.as_ref().map_or("", |k| k.as_str())),
         Piece::Whole => "~whole".to_owned(),
-        Piece::Foot => "~foot".to_owned(),
-        Piece::Crumb(d) => format!("~crumb:{d}"),
         Piece::Legend(k) => format!("~legend:{}", k.as_str()),
     }
 }
@@ -274,7 +272,6 @@ pub struct Cx<'a, 'b> {
     pub model: &'a BreakdownModel,
     pub state: &'a BreakdownState,
     pub cx: &'a Ctx<'b>,
-    pub tree: Tree,
     pub size: Size,
     pub level: Level,
 }
@@ -308,7 +305,7 @@ pub fn fresh_memory(model: &BreakdownModel, state: &BreakdownState, jump_hours: 
 
 pub fn room_rows(body: Rect, cx: &Ctx<'_>) -> usize {
     let st = &cx.styles.breakdown;
-    let h = (body.height() - st.bar_height - st.bar_gap - st.foot_height).max(0.0);
+    let h = (body.height() - st.bar_height - st.bar_gap).max(0.0);
     (h / st.row_height).floor().max(0.0) as usize
 }
 
@@ -328,7 +325,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
         let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
-        let c = Cx { model, state, cx, tree, size: Size::of(body, cx), level };
+        let c = Cx { model, state, cx, size: Size::of(body, cx), level };
         let mut l = empty_layout(&c, body);
         l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
@@ -345,7 +342,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let st = &cx.styles.breakdown;
     let level = level::level(model, &tree, &state.path, &memory, &Room { sub_rows: rows.max(st.min_sub_row_count as usize), small, rules: Rules::of(st) });
     let level = fit_small(level, rows, size);
-    let c = Cx { model, state, cx, tree, size, level };
+    let c = Cx { model, state, cx, size, level };
     let drilled = drilled(&c);
     let mut l = match model.spec.0.form {
         Form::Parts => crate::parts::layout(&c, body),
@@ -408,182 +405,48 @@ pub fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Dril
     Some(Drilled { title, parent, path })
 }
 
-pub struct FootPlan {
-    pub left: Option<(String, Option<String>)>,
-    pub crumbs: Vec<(String, Option<u16>)>,
-    pub right: Vec<(String, bool)>,
-    pub dot: Option<String>,
-}
-
 pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value {
     if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
 }
 
-fn drawn_whole(c: &Cx<'_, '_>) -> Value {
-    let whole = shown_whole(c.model, &c.level).clone();
-    let hidden = &c.model.spec.0.hidden;
-    c.level
+fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
+    let whole = shown_whole(model, level).clone();
+    let hidden = &model.spec.0.hidden;
+    level
         .parts
         .iter()
-        .filter(|s| !hidden.is_empty() && crate::mosaic::hidden(c.model, s))
+        .filter(|s| !hidden.is_empty() && crate::mosaic::hidden(model, s))
         .try_fold(whole, |left, s| left.difference(&s.value))
         .unwrap_or_else(|_| Value::NotRecorded(widget_core::Reason::new(facts::UNSUMMED).expect("a fixed reason")))
 }
 
-pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
-    let spec = &c.model.spec.0;
-    let ink_words = |s: &str| (s.to_owned(), false);
-    let drawn = drawn_whole(c);
-    let whole = &drawn;
-    let mut right = Vec::new();
-    let dot = facts::lower(whole).filter(|_| facts::at_least(whole) || matches!(whole, Value::Partial { .. })).map(str::to_owned);
-    right.push(ink_words(facts::TOTAL));
-    let missing = whole.measured().is_none();
-    if missing {
-        right.push(ink_words(facts::NOT_RECORDED));
-    } else {
-        let f = facts::figure(whole, &spec.format, c.compact());
-        let figure = if facts::at_least(whole) { format!("\u{2265} {}", f.drawn) } else { f.drawn };
-        right.push((figure, true));
-        if let Some(unit) = spec.unit.as_deref() {
-            right.push(ink_words(unit));
-        }
+pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
+    use widget_core::frame::{Foot, Scope, Total};
+    let spec = &model.spec.0;
+    let tree = Tree::of(&model.rows);
+    if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
+        return Foot::default();
     }
-    let mut crumbs = Vec::new();
-    let root = c.state.root;
-    let left = if c.state.path.len() > root && c.level.depth > root {
-        if c.size != Size::Tiny && root == 0 {
-            crumbs.push((spec.title.to_string(), Some(0)));
-        }
-        let all: Vec<(String, Option<usize>, usize)> = level::crumbs(c.model, &c.tree, &c.state.path).into_iter().filter(|(_, _, d)| *d >= root.max(1) || root == 0).collect();
-        let last = all.len().saturating_sub(1);
-        for (n, (name, _, depth)) in all.into_iter().enumerate() {
-            crumbs.push((name, (n < last).then(|| u16::try_from(depth).unwrap_or(u16::MAX))));
-        }
-        if let Some((name, _)) = crumbs.last_mut()
-            && let Some(s) = drilled_share(c)
-        {
-            *name = format!("{name} \u{b7} {}", facts::share_text(s));
-        }
+    let level = level::level(model, &tree, &state.path, &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown) });
+    let total = Total { value: drawn_whole(model, &level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
+    let drilled = state.path.len() > state.root && level.depth > state.root;
+    let scope = if drilled {
         None
-    } else if let Some(&i) = c.level.skipped.first() {
-        let name = level::plain_name(&c.model.rows, i);
-        Some((name, level::text_of(&c.model.rows, i, col::NOTE).map(str::to_owned)))
+    } else if let Some(&i) = level.skipped.first() {
+        Some(Scope { text: level::plain_name(&model.rows, i), note: level::text_of(&model.rows, i, col::NOTE).map(str::to_owned) })
     } else {
-        spec.since.as_ref().map(|(date, why)| (format!("Since {date}"), Some(why.to_string())))
+        spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
     };
-    FootPlan { left, crumbs, right, dot }
+    let share = drilled.then(|| drilled_share(model, &level)).flatten().map(facts::share_text);
+    Foot { scope, total: Some(total), share }
 }
 
-fn drilled_share(c: &Cx<'_, '_>) -> Option<f64> {
-    let whole = level::amount(&c.model.spec.0.whole).filter(|w| *w > 0.0)?;
-    let here = level::amount(&c.level.whole)?;
+pub const SINCE: &str = "Since";
+
+fn drilled_share(model: &BreakdownModel, level: &Level) -> Option<f64> {
+    let whole = level::amount(&model.spec.0.whole).filter(|w| *w > 0.0)?;
+    let here = level::amount(&level.whole)?;
     Some((here / whole).clamp(0.0, 1.0))
-}
-
-pub fn foot(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
-    let cx = c.cx;
-    let st = &cx.styles.breakdown;
-    let ink = Ink::of(cx);
-    let mut plan = foot_plan(c);
-    if !cx.offers(widget_core::frame::FOOT_TOTAL) {
-        plan.right.clear();
-        plan.dot = None;
-    }
-    if !cx.offers(widget_core::frame::FOOT_PATH) {
-        plan.left = None;
-        plan.crumbs.clear();
-    }
-    let (top, h) = (rect.y0, rect.height());
-    let k = |s: &'static str| Key::of(("breakdown", "foot", s));
-    let mut x = rect.x1;
-    let mut parts: Vec<(ShapedText, Color)> = Vec::new();
-    for (i, (text, strong)) in plan.right.iter().enumerate() {
-        let font = if *strong { st.foot_figure_font } else { st.foot_font };
-        let shaped = cx.shape(text, font, None);
-        let colour = if *strong { ink.secondary } else { ink.tertiary };
-        let _ = i;
-        parts.push((shaped, colour));
-    }
-    let gap = st.dot_gap;
-    let dot_w = if plan.dot.is_some() { st.dot_size + gap } else { 0.0 };
-    x -= dot_w;
-    let total_w: f32 = parts.iter().map(|(t, _)| t.width).sum::<f32>() + gap * parts.len().saturating_sub(1) as f32;
-    let start = (x - total_w).max(rect.x0);
-    let mut at = start;
-    marks.push(Mark::Own(Some(Piece::Whole)));
-    for (i, (t, colour)) in parts.into_iter().enumerate() {
-        let w = t.width;
-        marks.push(text_mark(k("total").child(i), at, top, h, t, colour));
-        at += w + gap;
-    }
-    marks.push(Mark::Own(None));
-    let total_rect = Rect::new(start, top, rect.x1, top + h);
-    if !plan.right.is_empty() {
-        marks.push(Mark::Area { piece: Piece::Whole, rect: total_rect });
-    }
-    if plan.dot.is_some() {
-        let d = st.dot_size;
-        let r = Rect::from_size((rect.x1 - d).round(), (top + f32::midpoint(h, 0.0) - f32::midpoint(d, 0.0)).round(), d, d);
-        marks.push(Mark::Fill { key: k("dot"), rect: r, colour: ink.warn, radius: d, corners: Corners::ROUND });
-    }
-    if !plan.right.is_empty() {
-        let said_total = plan.right.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
-        marks.push(Mark::Said { key: k("said total"), rect: total_rect, name: facts::TOTAL.to_owned(), value: said_total });
-    }
-    if !plan.crumbs.is_empty() {
-        crumbs(c, &plan.crumbs, Rect::new(rect.x0, top, (start - st.foot_gap).max(rect.x0), top + h), marks);
-    }
-    if let Some((text, why)) = plan.left {
-        let room = (start - rect.x0 - st.foot_gap).max(0.0);
-        if room > st.name_min {
-            let t = cx.fit_label(&text, st.foot_font, room);
-            let r = Rect::new(rect.x0, top, rect.x0 + t.width, top + h);
-            if why.is_some() {
-                marks.push(Mark::Area { piece: Piece::Foot, rect: r });
-            }
-            marks.push(text_mark(k("path"), rect.x0, top, h, t, ink.tertiary));
-            marks.push(Mark::Said { key: k("said path"), rect: r, name: text, value: String::new() });
-        }
-    }
-}
-
-fn crumbs(c: &Cx<'_, '_>, all: &[(String, Option<u16>)], rect: Rect, marks: &mut Vec<Mark>) {
-    let cx = c.cx;
-    let st = &cx.styles.breakdown;
-    let ink = Ink::of(cx);
-    let sep = " \u{203a} ";
-    let sep_w = cx.text.width(sep, &cx.ty(st.foot_font));
-    let width = |s: &str| cx.text.width(s, &cx.ty(st.foot_font));
-    let mut from = 0;
-    while from + 1 < all.len() && all[from..].iter().map(|(t, _)| width(t)).sum::<f32>() + sep_w * (all.len() - from - 1) as f32 > rect.width() {
-        from += 1;
-    }
-    let mut x = rect.x0;
-    let (top, h) = (rect.y0, rect.height());
-    let mut said = Vec::new();
-    for (n, (text, depth)) in all[from..].iter().enumerate() {
-        if n > 0 {
-            let s = cx.shape(sep, st.foot_font, None);
-            marks.push(text_mark(Key::of(("breakdown", "crumb sep", n)), x, top, h, s, ink.tertiary));
-            x += sep_w;
-        }
-        let room = (rect.x1 - x).max(0.0);
-        let t = cx.fit_label(text, st.foot_font, room);
-        let w = t.width;
-        let hovered = depth.is_some_and(|d| c.hover() == Some(&Piece::Crumb(d)));
-        let colour = if hovered { ink.primary } else if depth.is_some() { ink.secondary } else { ink.tertiary };
-        marks.push(text_mark(Key::of(("breakdown", "crumb", n)), x, top, h, t, colour));
-        if let Some(d) = depth {
-            marks.push(Mark::Area { piece: Piece::Crumb(*d), rect: Rect::new(x, top, x + w, top + h) });
-        }
-        said.push(text.clone());
-        x += w;
-        if x >= rect.x1 {
-            break;
-        }
-    }
-    marks.push(Mark::Said { key: Key::of(("breakdown", "foot", "said path")), rect, name: said.join(sep), value: String::new() });
 }
 
 pub fn outside(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
@@ -609,18 +472,14 @@ pub fn outside(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     marks.push(text_mark(Key::of(("breakdown", "outside")), rect.x0, rect.y0, rect.height(), t, ink.tertiary));
 }
 
-pub fn split_foot(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect {
-    let st = &c.cx.styles.breakdown;
-    let fh = st.foot_height.min(body.height());
-    let foot_rect = Rect::new(body.x0, body.y1 - fh, body.x1, body.y1);
-    foot(c, foot_rect, marks);
-    let mut bottom = foot_rect.y0;
-    if !c.model.spec.0.outside.is_empty() {
-        let r = Rect::new(body.x0, (bottom - st.outside_height).max(body.y0), body.x1, bottom);
-        outside(c, r, marks);
-        bottom = r.y0;
+pub fn split_outside(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect {
+    if c.model.spec.0.outside.is_empty() {
+        return body;
     }
-    Rect::new(body.x0, body.y0, body.x1, bottom.max(body.y0))
+    let st = &c.cx.styles.breakdown;
+    let r = Rect::new(body.x0, (body.y1 - st.outside_height).max(body.y0), body.x1, body.y1);
+    outside(c, r, marks);
+    Rect::new(body.x0, body.y0, body.x1, r.y0.max(body.y0))
 }
 
 pub struct Columns {

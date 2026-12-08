@@ -132,11 +132,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.still();
     out.b.set_clip(ClipId::WIDGET);
 
-    let note = match spec.form {
-        Form::Stacked => spec.unit.as_deref(),
-        Form::Race => spec.readout_header.as_deref().filter(|_| l.geo.show_readout),
-        _ => None,
-    };
+    let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
     if let Some(band) = l.legend_note {
         out.group(Key::of(("bars", "legend-note-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend-note")), band, &[], note, cx));
     }
@@ -145,22 +141,6 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend_at(out, Key::of(("bars", "legend")), *rect, entries, note, l.legend_at, cx));
         let places = legend_places(entries, *rect, note, l.legend_at, cx);
         legend_toggle::targets(out, Key::of(("bars", "legend-entry")), entries, &places, BarTarget::Legend);
-    }
-    if let Some(foot) = &l.foot {
-        out.group(Key::of(("bars", "foot-group")), l.chrome, |out| {
-            let (font, ink) = if foot.left.is_some() { (st.foot_font, cx.ink(st.head_ink)) } else { (cx.styles.legend.font, cx.ink(cx.styles.legend.ink)) };
-            let rect = foot.rect;
-            let right = foot.right.as_ref().map(|unit| cx.fit_label(unit, font, rect.width()));
-            if let Some(t) = &right {
-                out.b.text(Key::of(("bars", "foot")), Point::new((rect.x1 - t.width).round(), baseline(rect.y0, rect.height(), t)), t, ink);
-            }
-            if let Some(text) = &foot.left {
-                let room = rect.width() - right.as_ref().map_or(0.0, |t| t.width + st.name_gap);
-                let t = cx.fit_label(text, font, room.max(0.0));
-                out.b.text(Key::of(("bars", "foot-left")), Point::new(rect.x0, baseline(rect.y0, rect.height(), &t)), &t, ink);
-                out.node(Node::new(Key::of(("bars", "foot-left")), Role::Label, rect).name(text.clone()));
-            }
-        });
     }
 }
 
@@ -205,10 +185,6 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     if let Some(ticks) = &l.ticks {
         let a = l.axes[0];
         let ty = ticks.top;
-        if let Some(unit) = &spec.unit {
-            let t = cx.shape(unit, TypeRole::Label, Some((a.origin - l.geo.left - st.value_gap).max(0.0)));
-            out.b.text(Key::of(("bars", "unit")), Point::new(l.geo.left, baseline(ty, ticks.height, &t)), &t, muted);
-        }
         out.moving(Moving { key: Key::of(("bars", "ticks")), x: a.origin, y: 0.0, offset: 0.0, glide: false, axis: Some((axis_key(0), a.sign)), opacity: 1.0 });
         let key = |d: &scene_marks::motion::Decimal| Key::of(("bars", "tick", d.units, d.scale));
         for (d, _) in &ticks.ticks {
