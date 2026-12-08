@@ -5,7 +5,7 @@ running the installer on the host machine) or inspects a staged directory, and
 verifies EVERY path, file type, byte size and SHA-256 hash against the package
 manifest and packaging/windows/shipped.json.
 
-Separates W1-W7 staged files, W8 (uninstall.exe), W9-W10 Start Menu shortcut
+Separates the staged files, W8 (uninstall.exe), the W9-W10 Start Menu shortcut
 definitions and explicitly named NSIS internal archive members. Rejects any
 missing file, extra file, size/hash mismatch, case collision, unexpected symlink,
 unlisted NSIS internal, forbidden PE import or missing/mismatched W1 resource.
@@ -64,7 +64,7 @@ def validate_manifest_against_spec(manifest: dict, spec: dict) -> list[str]:
     man_ids = [entry.get("id") for entry in man_entries]
     expected_ids = [entry["id"] for entry in spec["entries"]]
     if man_ids != expected_ids:
-        problems.append(f"manifest entry IDs are {man_ids}, expected exact W1-W10 {expected_ids}")
+        problems.append(f"manifest entry IDs are {man_ids}, expected exactly {expected_ids}")
         return problems
     for entry in man_entries:
         spec_entry = spec_by_id[entry["id"]]
@@ -136,6 +136,10 @@ def audit_pe_file(
     for dll in (*pe_info["direct_imports"], *pe_info["delay_imports"]):
         if dll.lower() in forbidden:
             problems.append(f"{entry_id} ({path.name}): imports forbidden library {dll}")
+
+    wanted = spec_entry.get("subsystem")
+    if wanted and pe_info["subsystem"] != wanted:
+        problems.append(f"{entry_id} ({path.name}): PE subsystem is {pe_info['subsystem']}, expected {wanted}")
 
     if entry_id == "W1":
         if require_gui_subsystem and pe_info["subsystem"] != "gui":

@@ -46,7 +46,7 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
             require_gui_subsystem=True,
         )
         self.assertEqual(problems, [])
-        self.assertEqual(report["verified_payload_count"], 7)
+        self.assertEqual(report["verified_payload_count"], 8)
 
     def test_missing_file_is_named(self):
         (self.stage / "dxil.dll").unlink()
@@ -80,6 +80,16 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=True)
         self.assertIn("unexpected extra file: $PLUGINSDIR/unexpected.dll", problems)
         self.assertFalse(any("System.dll" in p for p in problems), problems)
+
+    def test_a_command_line_program_built_for_windows_is_refused_by_name(self):
+        windowed = helpers.build_synthetic_pe(is_dll=False, subsystem=2, direct_imports=["KERNEL32.dll"])
+        (self.stage / "battleplan-cli.exe").write_bytes(windowed)
+        for entry in self.manifest["entries"]:
+            if entry["id"] == "W11":
+                entry["size"] = len(windowed)
+                entry["sha256"] = rpw.sha256_bytes(windowed)
+        _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
+        self.assertIn("W11 (battleplan-cli.exe): PE subsystem is gui, expected cui", problems, "a windowed CLI returns before its work is done")
 
     def test_wrong_product_name_in_w1_version_resource_fails_when_required(self):
         bad_prebuilt = helpers.create_synthetic_prebuilt(self.root / "bad-bin", "0.1.2", "Nightly")

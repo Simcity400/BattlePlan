@@ -279,7 +279,13 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
     )
     (dest / "battleplan.exe").write_bytes(w1)
     (dest / "battleplan-recorder.exe").write_bytes(w2)
+    w11 = build_synthetic_pe(
+        is_dll=False,
+        subsystem=3,
+        direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
+    )
     (dest / "collector.dll").write_bytes(w3)
+    (dest / "battleplan-cli.exe").write_bytes(w11)
     return dest
 
 
@@ -391,7 +397,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             )
         self.assertIn("WebView2Loader.dll", str(ctx.exception))
 
-    def test_stage_only_produces_exact_w1_to_w7_and_valid_manifest(self):
+    def test_stage_only_produces_exactly_the_approved_payload_and_a_valid_manifest(self):
         prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1-nightly.20261202.1", "Nightly")
         dxc_zip = create_synthetic_dxc_zip(self.root / "dxc.zip")
         out_dir = self.root / "pack-stage"
@@ -403,7 +409,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             stage_only=True,
             allow_unpinned_fixtures=True,
         )
-        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 11)])
+        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 12)])
         self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Nightly).lnk")
         self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Nightly).lnk")
         staged_files = sorted(p.name for p in (out_dir / "stage").iterdir())
@@ -412,6 +418,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             [
                 "LICENSE",
                 "THIRD-PARTY-NOTICES.txt",
+                "battleplan-cli.exe",
                 "battleplan-recorder.exe",
                 "battleplan.exe",
                 "collector.dll",
@@ -426,7 +433,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 7)
+        self.assertEqual(report["verified_payload_count"], 8)
 
     def test_full_nsis_pack_and_coordination_seam_on_synthetic_inputs(self):
         makensis = find_local_makensis()
@@ -465,6 +472,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/System.dll",
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
+                "$PLUGINSDIR/nsExec.dll",
             ],
         )
 
@@ -476,7 +484,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 7)
+        self.assertEqual(report["verified_payload_count"], 8)
         self.assertTrue(report["w8_synthesized_at_install"])
         self.assertEqual(report["pe_audit"]["W1"]["subsystem"], "gui")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductName"], "BattlePlan (Nightly)")
@@ -530,7 +538,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
         self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Alpha).lnk")
         self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Alpha).lnk")
 
-    def test_real_setup_coordination_compiles_clean_with_zero_extra_plugins(self):
+    def test_real_setup_coordination_compiles_clean_with_only_the_named_plugins(self):
         makensis = find_local_makensis()
         seven_zip = rpw.find_seven_zip()
         if makensis is None or seven_zip is None:
@@ -573,6 +581,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/System.dll",
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
+                "$PLUGINSDIR/nsExec.dll",
             ],
         )
         strict = subprocess.run(

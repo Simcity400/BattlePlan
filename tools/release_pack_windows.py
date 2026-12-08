@@ -1,6 +1,6 @@
 """Standalone Windows x64 packer for BattlePlan (Python 3.11+).
 
-Stages the owner-approved W1-W7 payload, generates THIRD-PARTY-NOTICES.txt from
+Stages the owner-approved payload, generates THIRD-PARTY-NOTICES.txt from
 packaging/windows/shipped.json, audits every PE file's architecture, imports and
 embedded resources, compiles packaging/windows/BattlePlan.nsi with a verified
 pinned makensis.exe, and writes windows-package-manifest.json recording exact
@@ -69,9 +69,9 @@ def load_shipped_spec(path: Path = DEFAULT_MANIFEST) -> dict:
     if spec.get("platform") != "windows-x86_64":
         raise PackError(f"{path} is not a windows-x86_64 shipped manifest.")
     ids = [entry["id"] for entry in spec.get("entries", [])]
-    expected_ids = [f"W{n}" for n in range(1, 11)]
-    if ids != expected_ids:
-        raise PackError(f"{path} entries must be {expected_ids}, found {ids}.")
+    expected_ids = [f"W{n}" for n in range(1, len(ids) + 1)]
+    if not ids or ids != expected_ids:
+        raise PackError(f"{path} entries must be numbered W1 to W{len(ids)} in order, found {ids}.")
     return spec
 
 
@@ -545,7 +545,7 @@ def build_cargo_binaries(
     cargo_wrapper: Path | None,
     stage_dir: Path,
 ) -> None:
-    """Build W1, W2, W3 with Cargo JSON output and stage each exact artifact."""
+    """Build every Cargo entry with Cargo JSON output and stage each exact artifact."""
     cargo_entries = [entry for entry in spec["entries"] if entry["origin"] == "cargo"]
     cmd = []
     if cargo_wrapper is not None:
@@ -902,8 +902,8 @@ def parse_args(argv=None):
     parser.add_argument("--makensis", type=Path, help="Path to pinned NSIS makensis.exe")
     parser.add_argument("--makensis-sha256", help="Optional explicit expected SHA-256 for makensis.exe")
     parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe for recording W8 and NSIS internals")
-    parser.add_argument("--prebuilt-dir", type=Path, help="Folder containing prebuilt W1/W2/W3 binaries")
-    parser.add_argument("--build-cargo", action="store_true", help="Build W1/W2/W3 with Cargo")
+    parser.add_argument("--prebuilt-dir", type=Path, help="Folder containing the prebuilt Cargo binaries")
+    parser.add_argument("--build-cargo", action="store_true", help="Build the Cargo binaries")
     parser.add_argument("--cargo-wrapper", type=Path, help="Optional build queue wrapper script for Cargo")
     parser.add_argument("--stage-only", action="store_true", help="Stage W1-W7 and manifest without invoking makensis")
     parser.add_argument("--allow-unpinned-fixtures", action="store_true", help="Allow synthetic fixture inputs with unpinned hashes")
@@ -938,7 +938,7 @@ def main(argv=None) -> int:
             allow_unpinned_fixtures=args.allow_unpinned_fixtures,
             coordination_include=args.coordination_include,
         )
-        summary = f"Staged {len(manifest['entries'])} W1-W10 inventory rows in {args.out}"
+        summary = f"Staged {len(manifest['entries'])} inventory rows in {args.out}"
         if manifest["installer"]:
             summary += f"; installer {manifest['installer']['filename']} ({manifest['installer']['size']:,} bytes, sha256 {manifest['installer']['sha256']})"
         print(summary)

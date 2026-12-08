@@ -4,7 +4,7 @@ usage: python tools/release_pack_deb.py --version SEMVER --app ELF (--dxc-archiv
            --maintainer "NAME <EMAIL>" --homepage URL --out NEW_DIR
            [--depends TEXT] [--commit SHA --source-date EPOCH] [--manifest JSON]
 
-Places exactly the approved entries of packaging/linux/deb/shipped.json (L1-L9) and writes
+Places exactly the approved entries of packaging/linux/deb/shipped.json and writes
 `battleplan_<debian-version>_amd64.deb` with its inventory, `<deb>.inventory.json`, into a new
 folder. The package is written directly (an ar archive of `debian-binary`, `control.tar.xz` and
 `data.tar.xz`, every member owned by root and dated at the source commit), so the same inputs

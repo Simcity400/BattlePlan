@@ -196,7 +196,8 @@
       "cargo_kind": "bin",
       "startable": true,
       "pe": true,
-      "expected_machine": "x86_64"
+      "expected_machine": "x86_64",
+      "subsystem": "cui"
     }
   ],
   "notices": {
