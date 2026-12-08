@@ -160,6 +160,8 @@ pub struct View {
     pub focused: bool,
     pub sample: Option<Sample>,
     pub scrubbing: bool,
+    pub apart: bool,
+    pub reveal: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,7 +199,7 @@ pub struct Output {
     pub head: Option<Head>,
     pub extent: Option<Extent>,
     pub shown: Option<Shown>,
-    pub loading: bool,
+    pub loading: Option<Vec<&'static str>>,
     pub clock_refused: Option<String>,
     pub layers_refused: Option<String>,
     pub changes: Vec<Change>,
@@ -205,7 +207,6 @@ pub struct Output {
     pub place: Option<Place>,
     pub captured: bool,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
-    pub focus_missed: Option<String>,
     pub repaint: Option<Duration>,
     pub grab: Option<bool>,
     pub close: bool,
@@ -228,6 +229,8 @@ struct Held {
     events: Vec<egui::Event>,
     textures: Deltas,
     painting: Option<Painting>,
+    apart: Option<Painting>,
+    canvas: Option<egui::Color32>,
     loaded: Loaded,
 }
 
@@ -291,10 +294,11 @@ impl Map {
         frame.wgpu_render_state = Some(state.clone());
         let Setup { config, options, error, replay, settings } = setup;
         let loaded = Loaded::of(settings.as_ref());
-        let viewer = {
+        let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
             app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
         };
+        viewer.embedded = true;
         Self(Some(Held {
             ctx,
             viewer,
@@ -305,6 +309,8 @@ impl Map {
             events: Vec::new(),
             textures: Deltas::default(),
             painting: None,
+            apart: None,
+            canvas: None,
             loaded,
         }))
     }
@@ -421,6 +427,9 @@ impl Map {
         viewport.inner_rect = Some(rect);
         viewport.focused = Some(view.focused);
         held.viewer.set_scrubbing(view.scrubbing);
+        held.viewer.chrome_apart = view.apart;
+        held.viewer.host_canvas = held.canvas;
+        held.viewer.reveal_seconds = view.reveal;
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }
@@ -439,7 +448,7 @@ impl Map {
             head,
             extent: held.viewer.extent(),
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
-            loading: held.viewer.map_loading(),
+            loading: held.viewer.map_loading().then(|| held.viewer.loading_parts()),
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
             layers_refused: held.viewer.layers_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
@@ -447,7 +456,6 @@ impl Map {
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
-            focus_missed: held.viewer.focus_missed(),
             platform: output.platform_output,
             ..Output::default()
         };
@@ -461,7 +469,7 @@ impl Map {
             }
             answer.repaint = (root.repaint_delay < Duration::MAX).then_some(root.repaint_delay);
         }
-        let clear = held.viewer.clear_color(&held.ctx.style_of(egui::Theme::Dark).visuals);
+        let clear = held.canvas.map_or_else(|| held.viewer.clear_color(&held.ctx.style_of(egui::Theme::Dark).visuals), |canvas| canvas.to_normalized_gamma_f32());
         let mut shapes = output.shapes;
         shapes.insert(0, egui::epaint::ClippedShape {
             clip_rect: rect,
@@ -471,6 +479,8 @@ impl Map {
         within(&mut primitives, rect);
         held.textures.0.append(output.textures_delta);
         held.painting = Some(Painting { primitives, pixels_per_point: output.pixels_per_point, screen: None });
+        let apart = held.viewer.take_apart_shapes();
+        held.apart = (!apart.is_empty()).then(|| Painting { primitives: held.ctx.tessellate(apart, output.pixels_per_point), pixels_per_point: output.pixels_per_point, screen: None });
         answer
     }
 
@@ -492,6 +502,44 @@ impl Map {
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         self.render_within(encoder, target, None);
+    }
+
+    pub fn canvas(&mut self, colour: egui::Color32) {
+        self.held().canvas = Some(colour);
+    }
+
+    pub fn has_apart(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.apart.is_some())
+    }
+
+    pub fn apart_bounds(&self) -> Option<egui::Rect> {
+        let held = self.0.as_ref()?;
+        held.apart.as_ref()?.primitives.iter().map(|primitive| primitive.clip_rect).reduce(egui::Rect::union)
+    }
+
+    pub fn prepare_apart(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
+        let held = self.held();
+        let state = &held.state;
+        let Some(painting) = &mut held.apart else { return Vec::new() };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: painting.pixels_per_point };
+        let user = state.renderer.write().update_buffers(&state.device, &state.queue, encoder, &painting.primitives, &screen);
+        painting.screen = Some(screen);
+        user
+    }
+
+    pub fn render_apart(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let held = self.held();
+        let renderer = held.state.renderer.read();
+        let Some(Painting { primitives, screen: Some(screen), .. }) = held.apart.as_ref() else { return };
+        let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("map drawings apart"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.render(&mut pass.forget_lifetime(), primitives, screen);
     }
 
     pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {

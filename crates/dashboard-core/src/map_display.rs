@@ -304,22 +304,11 @@ impl MapAudio {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum CounterFilter {
-    #[default]
-    All,
-    Players,
-    Countries { tags: Vec<String> },
-}
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct CampaignMapSettings {
     pub graphics: MapGraphicsOverrides,
     pub audio: MapAudioOverrides,
-    #[doc = " None inherits the parent's counter filter."]
-    pub counters: Option<CounterFilter>,
     #[doc = " Installed mods shown over the recording's artwork. None inherits the parent scope's"]
     #[doc = " choice; at the root it shows none. Ids are matched against the installed catalogue,"]
     #[doc = " never joined to a path; a mod no longer installed keeps its name."]
@@ -332,7 +321,6 @@ pub struct CampaignMapSettings {
 pub struct ResolvedMapSettings {
     pub graphics: MapGraphics,
     pub audio: MapAudio,
-    pub counters: CounterFilter,
     #[doc = " The chosen visual mods as a set: sorted by id, without repeats, and empty when none."]
     #[ts(type = "Array<{ id: string, name: string }> | null")]
     pub visual_mods: Option<Vec<content_reader_layers::content::visual::Choice>>,
@@ -343,10 +331,6 @@ impl ResolvedMapSettings {
         Self {
             graphics: settings.graphics.resolve(&self.graphics),
             audio: settings.audio.resolve(&self.audio),
-            counters: settings
-                .counters
-                .clone()
-                .unwrap_or_else(|| self.counters.clone()),
             visual_mods: settings
                 .visual_mods
                 .clone()
@@ -386,14 +370,6 @@ impl CampaignMapSettings {
         .any(|volume| !(0.0..=100.0).contains(&volume))
         {
             return Err("Invalid volume");
-        }
-        if let Some(CounterFilter::Countries { tags }) = &self.counters {
-            for tag in tags {
-                crate::protocol::validate_tag(tag)?;
-            }
-            if tags.iter().collect::<std::collections::BTreeSet<_>>().len() != tags.len() {
-                return Err("Duplicate country in the counter filter");
-            }
         }
         if let Some(mods) = &self.visual_mods
             && (mods.iter().any(|choice| choice.id.is_empty())
@@ -491,10 +467,13 @@ mod tests {
             serde_json::from_str(r#"{"graphics":{"trees":false}}"#).unwrap();
         assert_eq!(settings.graphics.trees, Some(false));
         assert_eq!(settings.graphics.rivers, None);
-        assert_eq!(settings.counters, None);
         let json = serde_json::to_value(CampaignMapSettings::default()).unwrap();
         assert!(json["graphics"]["trees"].is_null());
         assert!(serde_json::from_str::<CampaignMapSettings>(r#"{"graphic":{}}"#).is_err());
+        assert!(
+            serde_json::from_str::<CampaignMapSettings>(r#"{"counters":{"kind":"players"}}"#).is_err(),
+            "the counter filter is gone: counters show as the game shows them"
+        );
         assert!(
             serde_json::from_str::<CampaignMapSettings>(r#"{"graphics":{"tree":false}}"#).is_err()
         );
@@ -553,18 +532,6 @@ mod tests {
                 );
             }
         }
-        let filter = |tags: &[&str]| CampaignMapSettings {
-            counters: Some(CounterFilter::Countries {
-                tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
-            }),
-            ..Default::default()
-        };
-        assert!(filter(&["GER", "SOV"]).validate().is_ok());
-        assert!(filter(&["GER", "GER"]).validate().is_err());
-        assert!(filter(&[""]).validate().is_err());
-        let many: Vec<String> = (0..5_000).map(|n| format!("C{n:04}")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert!(filter(&many).validate().is_ok());
     }
 
 }
