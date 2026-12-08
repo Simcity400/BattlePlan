@@ -99,6 +99,6 @@ pub type TimeTick = widget_core::date_axis::DateTick;
 pub fn time_ticks(start: i32, end: i32, plot_w: f32, cx: &Ctx<'_>) -> Vec<TimeTick> {
     let font = cx.ty(cx.styles.time_chart.tick_font);
     let measure = |s: &str| cx.text.width(s, &font);
-    let axis = widget_core::date_axis::Axis { from: start, to: end, width: plot_w, finest: widget_core::date_axis::Unit::Day, short: false };
+    let axis = widget_core::date_axis::Axis { from: start, to: end, width: plot_w, finest: widget_core::date_axis::Unit::Day, short: false, clear: &[] };
     widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis)
 }

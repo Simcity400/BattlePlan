@@ -20,6 +20,6 @@ pub fn step_for(_span: Span, scale: Scale, short: bool, cx: &Ctx<'_>) -> Step {
 pub fn ticks(span: Span, step: Step, plot: (f32, f32), short: bool, cx: &Ctx<'_>) -> Vec<Tick> {
     let font = cx.ty(cx.styles.timeline.tick_font);
     let measure = |s: &str| cx.text.width(s, &font);
-    let axis = Axis { from: span.start, to: span.end, width: plot.1 - plot.0, finest: Unit::Day, short };
+    let axis = Axis { from: span.start, to: span.end, width: plot.1 - plot.0, finest: Unit::Day, short, clear: &[] };
     date_axis::ticks_at(axis, step, &measure, &cx.styles.date_axis).into_iter().map(|t| Tick { hour: t.hour, labelled: t.label.is_some(), text: t.label.unwrap_or_default(), year: t.major }).collect()
 }
