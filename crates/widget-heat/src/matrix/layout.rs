@@ -195,14 +195,20 @@ impl MatrixLayout {
         self.visible.iter().find(|p| &p.key == key)
     }
 
+    pub(crate) fn row_top(&self, model: &MatrixModel, row: &RowKey) -> Option<f32> {
+        self.placed(row).map(|p| p.y).or_else(|| Some(self.model(model).rows.position(row)? as f32 * self.geo.ch))
+    }
+
+    pub(crate) fn column_left(&self, model: &MatrixModel, column: &str) -> Option<f32> {
+        self.columns.iter().find(|c| &*c.key == column).map(|c| c.x).or_else(|| Some(self.model(model).columns.position(&RowKey::from(column))? as f32 * self.geo.cw))
+    }
+
     fn row_y(&self, model: &MatrixModel, row: &RowKey) -> Option<f32> {
-        let r = self.model(model).rows.position(row)? as f32;
-        Some(self.geo.grid.y0 - self.scroll_y + r * self.geo.ch)
+        Some(self.geo.grid.y0 - self.scroll_y + self.row_top(model, row)?)
     }
 
     fn column_x(&self, model: &MatrixModel, column: &str) -> Option<f32> {
-        let c = self.model(model).columns.position(&RowKey::from(column))? as f32;
-        Some(self.geo.grid.x0 - self.scroll_x + c * self.geo.cw)
+        Some(self.geo.grid.x0 - self.scroll_x + self.column_left(model, column)?)
     }
 
     pub fn cell_rect(&self, model: &MatrixModel, row: &RowKey, column: &str) -> Option<Rect> {
@@ -607,17 +613,16 @@ struct Frame<'a> {
     model: &'a MatrixModel,
     next: Option<&'a MatrixModel>,
     geo: &'a Geo,
-    cols: (usize, usize),
+    slots: &'a [(usize, f32)],
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
 }
 
-fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
+fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
     let st = &cx.styles.heat_matrix;
     let (m, g) = (f.model, f.geo);
     let key = m.rows.rows()[i].key.clone();
-    let y = i as f32 * g.ch;
     let half = f32::midpoint(st.cell_gap, 0.0);
     let mut rf = facts::row(m, i);
     let mut x = g.body.x0;
@@ -641,15 +646,14 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         Rect::from_size(rx.round(), f32::midpoint(g.ch, -s).round(), s, s)
     };
     let next_row = f.next.and_then(|n| n.rows.position(&key).map(|j| (n, j)));
-    let mut cells = Vec::with_capacity(f.cols.1.saturating_sub(f.cols.0));
-    for c in f.cols.0..f.cols.1 {
+    let mut cells = Vec::with_capacity(f.slots.len());
+    for (k, &(c, x)) in f.slots.iter().enumerate() {
         let column = m.columns.rows()[c].key.0.clone();
         let cf = facts::cell(m, i, &column);
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), cx);
-        let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
-        let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(c - f.cols.0).copied().unwrap_or(true), cx);
+        let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(k).copied().unwrap_or(true), cx);
         let col_name = facts::column_head(m, c).name.drawn;
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
@@ -668,12 +672,11 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     PlacedRow { index: i, key, y, art, name, name_shown: Shown::of(name_look), art_unshown: rf.art, remove, cells, margin, spoken, stamp: Stamp::fresh() }
 }
 
-fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<'_>) -> Vec<PlacedColumn> {
+fn place_columns(model: &MatrixModel, geo: &Geo, slots: &[(usize, f32)], cx: &Ctx<'_>) -> Vec<PlacedColumn> {
     let st = &cx.styles.heat_matrix;
     let mut out = Vec::new();
-    for c in cols.0..cols.1 {
+    for &(c, x) in slots {
         let h = facts::column_head(model, c);
-        let x = c as f32 * geo.cw;
         let art = h.art.zip(geo.column_flag).map(|(a, (w, fh))| (Rect::from_size((x + f32::midpoint(geo.cw, -w)).round(), (geo.top + f32::midpoint(st.column_head_height, -fh)).round(), w, fh), a.clone()));
         let code = (art.is_none() && geo.cw >= st.flag_min_width).then(|| {
             let t = cx.fit_whole(h.short.unwrap_or(&h.name.drawn), st.head_font, fits(geo.cw - st.cell_gap));
@@ -775,7 +778,7 @@ pub fn parts_state(state: &MatrixState) -> BreakdownState {
 #[derive(Clone, PartialEq)]
 struct Context {
     geo: Geo,
-    cols: (usize, usize),
+    slots: Vec<(usize, f32)>,
     compact: Vec<bool>,
 }
 
@@ -850,7 +853,19 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     };
     let cols = window(scroll_x, viewport.0, geo.cw, m.columns.len());
     let rows_window = window(scroll_y, whole, geo.ch, m.rows.len());
-    let columns = place_columns(m, &geo, cols, cx);
+    let followed = m.spec.0.followed.as_ref();
+    let focused = state.list.focus.as_ref().filter(|_| state.list.keyboard);
+    let slots_of = |(first, end): (usize, usize), at: Option<usize>, focused: Option<usize>, pitch: f32, (scroll, view): (f32, f32)| -> Vec<(usize, f32)> {
+        let kept = at.and_then(|f| widget_core::list::kept_in_sight(f, pitch, first..end, |i| (i as f32 * pitch, pitch), (scroll, view)).filter(|&(at, _)| Some(at) != focused).map(|(at, top)| (at, f, top)));
+        (first..end).map(|i| kept.filter(|&(at, ..)| at == i).map_or((i, i as f32 * pitch), |(_, f, top)| (f, top))).collect()
+    };
+    let focused_column = focused.and_then(|t| match t {
+        MatrixTarget::Cell(_, c) | MatrixTarget::Column(c) => m.columns.position(&RowKey(c.clone())),
+        _ => None,
+    });
+    let slots = slots_of(cols, followed.and_then(|k| m.columns.position(k)), focused_column, geo.cw, (scroll_x, viewport.0));
+    let row_slots = slots_of(rows_window, followed.and_then(|k| m.rows.position(k)), focused.and_then(MatrixTarget::row).and_then(|k| m.rows.position(k)), geo.ch, (scroll_y, whole));
+    let columns = place_columns(m, &geo, &slots, cx);
     let margin_head = geo.margin.zip(m.spec.0.margin.as_ref()).map(|(r, mg)| {
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width()));
         (r.x1 - t.width, t)
@@ -861,8 +876,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         None => legend::Placed::default(),
     };
     let add = Some((geo.rows_extent, cx.shape(&format!("+ {ADD}"), TypeRole::Body, None)));
-    let compact: Vec<bool> = (cols.0..cols.1).map(|c| !full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx)).collect();
-    let ctx = Context { geo, cols, compact: compact.clone() };
+    let compact: Vec<bool> = slots.iter().map(|&(c, _)| !full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx)).collect();
+    let ctx = Context { geo, slots: slots.clone(), compact: compact.clone() };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
     let mut keep_ctx = false;
@@ -870,7 +885,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let mut prev_next = None;
     if let Some(p) = previous.filter(|_| reuse) {
         let pl = p.layout;
-        let same_ctx = Context { geo: pl.geo, cols: pl.cols, compact: pl.compact.clone() } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
+        let same_ctx = Context { geo: pl.geo, slots: pl.columns.iter().filter_map(|c| m.columns.position(&RowKey(c.key.clone())).map(|at| (at, c.x))).collect(), compact: pl.compact.clone() } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
         keep_ctx = same_ctx && p.model.spec == model.spec && pl.columns == columns;
         if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.legend_marks == legend_marks {
             stamps.0 = pl.chrome;
@@ -883,11 +898,12 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_model = Some(p.model);
         prev_next = p.next;
     }
-    let frame = Frame { model: m, next, geo: &geo, cols, census: &census, next_census: next_census.as_ref(), compact: &compact };
-    let mut visible = Vec::with_capacity(rows_window.1 - rows_window.0);
-    for i in rows_window.0..rows_window.1 {
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact };
+    let mut visible = Vec::with_capacity(row_slots.len());
+    for &(i, y) in &row_slots {
         let key = &m.rows.rows()[i].key;
         if let (true, Some(pm), Some(p)) = (keep_ctx, prev_model, old.remove(key))
+            && p.y == y
             && let Some(j) = pm.rows.position(key)
         {
             let next_columns = match (next, prev_next) {
@@ -902,7 +918,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
                 continue;
             }
         }
-        visible.push(place_row(&frame, i, cx));
+        visible.push(place_row(&frame, i, y, cx));
     }
     let order: Vec<RowKey> = m.rows.rows().iter().map(|r| r.key.clone()).collect();
     let entered_rows = seen_rows.map(|seen| order.iter().filter(|k| !seen.contains(*k)).cloned().collect()).unwrap_or_default();

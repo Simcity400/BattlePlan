@@ -509,6 +509,10 @@ fn the_matrix_shows_departed_identities_a_total_and_one_order_on_both_axes() {
     assert_eq!(margin_value(&model, &key(0)), Some(Value::known(Fixed::from(240))), "the Total is dealt across all opponents");
     let order = keys(&model.rows);
     assert_eq!(order, keys(&model.columns), "rows and columns share one order, so Self sits on the diagonal");
+    let outside = (0..COUNT).map(key).find(|k| !order.contains(&k.as_str())).expect("a country beyond the top four");
+    let following = view.options([("top".to_owned(), OptionValue::Count(Some(4))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from(outside.split('#').next().unwrap()))))]).unwrap();
+    let followed = project(&following, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside_10, 10).unwrap();
+    assert_eq!(followed.spec.0.followed, Some(RowKey::from(outside.as_str())), "the matrix names its Always Show row, so the layout keeps it in sight");
     let dealt: Vec<i128> = order.iter().map(|k| margin_value(&model, k).and_then(|v| v.measured()).map_or(0, |v| v.trunc())).collect();
     assert!(dealt.windows(2).all(|w| w[0] >= w[1]), "most casualties dealt first: {order:?} {dealt:?}");
     let tips = widget_models::heat::cell_tips(&model, model.rows.position(&RowKey::from(key(0).as_str())).unwrap(), &key(1));
