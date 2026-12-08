@@ -9,8 +9,8 @@ use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{BuildingBombingDamageCause, TableId};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const DIRECTION: ParamSpec = ParamSpec {
     name: "direction",
@@ -713,6 +713,13 @@ impl Fold for Bombing {
         taken
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        let taken = self.shown.take_changed(out);
+        self.prune();
+        self.settle_kept();
+        taken
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -725,6 +732,10 @@ impl Fold for Bombing {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

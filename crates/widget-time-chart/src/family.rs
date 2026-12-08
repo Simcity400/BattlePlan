@@ -79,6 +79,10 @@ impl Family for TimeChart {
         settle(model, layout, state)
     }
 
+    fn moved(model: &TimeChartModel) -> Option<&str> {
+        model.spec().moved.as_deref()
+    }
+
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);
@@ -93,6 +97,10 @@ impl Family for TimeChart {
         })
     }
 
+    fn total(model: &TimeChartModel, state: &ChartState) -> Option<widget_core::frame::Total> {
+        months::total(model, state.drill, crate::layout::window_of(model, state.zoom))
+    }
+
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
         state.drill.map(|year| vec![format!("{}{year}", months::YEAR)]).unwrap_or_default()
     }
@@ -105,12 +113,9 @@ impl Family for TimeChart {
         ChartState { root: year, drill: year.or(state.drill), ..state.clone() }
     }
 
-    fn holding(state: &ChartState, drill: &[String]) -> ChartState {
-        let year = drill.iter().find_map(|t| t.strip_prefix(months::YEAR)).and_then(|y| y.parse::<i32>().ok());
-        match year {
-            Some(year) if state.root.is_none_or(|root| root == year) => ChartState { drill: Some(year), ..state.clone() },
-            _ => state.clone(),
-        }
+    fn holding(state: &ChartState, drill: &[String]) -> Option<ChartState> {
+        let year = drill.iter().find_map(|t| t.strip_prefix(months::YEAR)).and_then(|y| y.parse::<i32>().ok())?;
+        Some(if state.root.is_none_or(|root| root == year) { ChartState { drill: Some(year), ..state.clone() } } else { state.clone() })
     }
 
     fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
@@ -236,7 +241,8 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
     match t {
         ChartTarget::Plot => true,
         ChartTarget::Hour(_) => false,
-        ChartTarget::Legend(_) | ChartTarget::LegendMore => legend(t),
+        ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
+        ChartTarget::LegendMore => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
@@ -285,7 +291,6 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
-    s.legend_from = s.legend_from.take().filter(|k| line(k) && model.role(k) != crate::model::Role::Tail);
     s.over = s.over.take().filter(|t| drawn(l, t));
     let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
     s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
@@ -369,8 +374,12 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Release { over, button: Button::Primary, .. } => {
             let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
-                Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
-                Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
+                Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
+                Some(ChartTarget::Legend(k)) => {
+                    let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));
+                }
+                Some(ChartTarget::Label(k)) => {
                     s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };
                 }
                 Some(ChartTarget::Marker(k)) => {

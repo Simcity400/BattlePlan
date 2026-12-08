@@ -2,23 +2,22 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use dataset::{ART, NAME, State};
-use game_model::calendar::game_date;
 use game_model::leader_career::{COMMAND_NAVY, GAIN_HELD_BEFORE, KIND_NAVY, experience_whole};
 use views::common::COUNTRY;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Side, Slice, Stepping, View};
-use widget_card::{ArtShape, CardBuilder, CardModel, named};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, RowKey, Valid};
-use widget_core::value::Reason;
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
-use widget_meter::Who as MeterWho;
-use widget_timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_models::card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
+use widget_data::value::Reason;
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
+use widget_models::timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::leader_career::{
-    ATTACK, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
-    PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SERVICE_BEFORE, SERVICE_SINCE, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE,
-    TRAITS_STATUS, WON,
+    ATTACK, CATEGORY, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
+    PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE, TRAITS_STATUS, WON,
 };
+use crate::leader_values::{self, SKILL_VALUES, TRAIT_VALUES};
+use crate::leaders::{LEADERS, SKILL_PARENT};
 use crate::leader_choices::{COMMANDER_OPTION, COUNTRY as CHOICE_COUNTRY, LEADER_CHOICES, SERVING};
 use crate::leader_commands::{
     LEADER_COMMAND_NAMES, LEADER_COMMANDS, command_kind_of, command_source_of, formation_row_key, is_trait_key, trait_class_of, trait_row_key,
@@ -42,11 +41,21 @@ pub const UNRESOLVED: &str = "unresolved";
 pub const TRAINING_LANE: &str = "training";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION];
+const TIMELINE_OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION, views::chart::LEGEND, views::chart::HIDDEN];
 
 const DOSSIER_READS: &[Read] = &[
     Read { dataset: &LEADER_CAREER, params: &[] },
     Read { dataset: &LEADER_CHOICES, params: &[] },
+    Read { dataset: &LEADERS, params: &[] },
+    Read { dataset: &TRAIT_VALUES, params: &[] },
+    Read { dataset: &SKILL_VALUES, params: &[] },
+    views::series::LABELS,
 ];
+
+pub const TRAITS_SECTION: &str = "traits";
+pub const BADGE_ALPHA_PERMILLE: u32 = 1540;
+pub const TRAINING_SECTION: &str = "training";
+
 
 const TIMELINE_READS: &[Read] = &[
     Read { dataset: &LEADER_COMMANDS, params: &[] },
@@ -101,24 +110,111 @@ fn xp_whole_value(value: &Value) -> Value {
     }
 }
 
-fn format_trait_item(name: &TextValue, date_hour: &Cell, held_before: bool) -> TextValue {
-    let base = match name {
-        TextValue::Known(t) => t.as_str().to_owned(),
-        TextValue::Partial { text, .. } => text.as_str().to_owned(),
-        other => return other.clone(),
-    };
-    let suffix = match whole_i64(date_hour).and_then(|h| i32::try_from(h).ok()) {
-        Some(hour) => {
-            let shown = game_date(hour).map_or_else(|| format_day(hour), |d| d.year.to_string());
-            if held_before { format!("{BEFORE} {shown}") } else { shown }
-        }
-        None => "date not recorded".to_owned(),
-    };
-    let joined = format!("{base} \u{00b7} {suffix}");
-    match name {
-        TextValue::Partial { reason: r, .. } => partial_text(&joined, r.clone()),
-        _ => known_text(&joined),
+fn read<'a>(beside: &'a Beside<'_>, dataset: &dataset::Descriptor) -> Option<&'a State> {
+    match beside.of(dataset) {
+        Some(Side::Read(state)) if state.missing.is_none() => Some(state),
+        _ => None,
     }
+}
+
+fn tone_of(cell: &Cell) -> Tone {
+    match known_str(cell) {
+        Some("good") => Tone::Positive,
+        Some("bad") => Tone::Negative,
+        _ => Tone::Default,
+    }
+}
+
+struct ValueRow {
+    label: TextValue,
+    value: TextValue,
+    tone: Tone,
+}
+
+fn value_row(t: &widget_data::model::Table, r: usize, scope: Option<usize>) -> Option<ValueRow> {
+    let at = |spec: &dataset::ColumnSpec| t.column(spec.key).map(|c| t.cell(r, c));
+    let name = at(&dataset::modifier_values::NAME).and_then(Cell::text).cloned()?;
+    let label = match (scope.map(|c| t.cell(r, c)).and_then(known_str), name.text()) {
+        (Some(scope), Some(name)) => known_text(&format!("{scope}: {}", name.as_str())),
+        _ => name,
+    };
+    let tone = at(&dataset::modifier_values::TONE).map_or(Tone::Default, tone_of);
+    match at(&dataset::modifier_values::TEXT).and_then(Cell::text).cloned() {
+        Some(TextValue::NotApplicable(_)) | None => {
+            let line = label.text().map(|t| t.as_str().to_owned());
+            match line.as_deref().and_then(|line| line.rsplit_once(": ")) {
+                Some((name, value)) => Some(ValueRow { label: known_text(name), value: known_text(value), tone }),
+                None => Some(ValueRow { label, value: TextValue::NotApplicable(reason(WRITTEN_IN_LINE)), tone }),
+            }
+        }
+        Some(value) => Some(ValueRow { label, value, tone }),
+    }
+}
+
+const WRITTEN_IN_LINE: &str = "The game writes this value into the line";
+
+const SHOWN_GROUPS: [&str; 6] = [leader_values::GROUP_SKILL, leader_values::GROUP_MODIFIER, leader_values::GROUP_NON_SHARED, leader_values::GROUP_TERRAIN, leader_values::GROUP_SUB_UNIT, leader_values::GROUP_PROXIMITY];
+
+fn trait_values(traits: Option<&State>, art: Option<&widget_data::Art>, name: &TextValue, category: Option<i64>) -> Vec<ValueRow> {
+    let Some(t) = traits.map(|s| &s.table) else { return Vec::new() };
+    let (Some(kind_c), Some(token_c), Some(art_c), Some(name_c), Some(parent_c), Some(group_c)) =
+        (t.column(leader_values::ROW_KIND.key), t.column(leader_values::TRAIT.key), t.column(leader_values::ART.key), t.column(leader_values::NAME.key), t.column(leader_values::PARENT.key), t.column(leader_values::GROUP.key))
+    else {
+        return Vec::new();
+    };
+    let found = (0..t.len()).find(|&r| known_str(t.cell(r, kind_c)) == Some(leader_values::ROW_TRAIT) && (art.is_some_and(|a| t.cell(r, art_c).art() == Some(a)) || (t.cell(r, name_c) == &Cell::Text(name.clone()) && name.text().is_some())));
+    let Some(token) = found.and_then(|r| known_str(t.cell(r, token_c))) else { return Vec::new() };
+    let own = match category {
+        Some(0) => Some(leader_values::GROUP_FIELD_MARSHAL),
+        Some(1) => Some(leader_values::GROUP_CORPS_COMMANDER),
+        _ => None,
+    };
+    let scope = t.column(leader_values::SCOPE.key);
+    let mut rows: Vec<(i64, ValueRow)> = (0..t.len())
+        .filter(|&r| known_str(t.cell(r, parent_c)) == Some(token))
+        .filter(|&r| known_str(t.cell(r, group_c)).is_some_and(|g| SHOWN_GROUPS.contains(&g) || Some(g) == own))
+        .filter_map(|r| Some((t.column(leader_values::ORDER.key).and_then(|c| whole_i64(t.cell(r, c))).unwrap_or(i64::MAX), value_row(t, r, scope)?)))
+        .collect();
+    rows.sort_by_key(|(order, _)| *order);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn skill_values(skills: Option<&State>, category: Option<i64>, skill: &str, level: Option<i64>) -> Vec<ValueRow> {
+    let (Some(t), Some(category), Some(level)) = (skills.map(|s| &s.table), category, level) else { return Vec::new() };
+    let prefix = format!("{category}/{skill}/{level}/");
+    let mut rows: Vec<(i64, ValueRow)> = (0..t.len())
+        .filter(|&r| t.rows()[r].key.as_str().starts_with(&prefix))
+        .filter_map(|r| Some((t.column(leader_values::ORDER.key).and_then(|c| whole_i64(t.cell(r, c))).unwrap_or(i64::MAX), value_row(t, r, None)?)))
+        .collect();
+    rows.sort_by_key(|(order, _)| *order);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn skill_sprite(leaders: Option<&State>, at: usize) -> Option<widget_data::Art> {
+    let t = &leaders?.table;
+    let row = t.position(&RowKey::new(format!("{SKILL_PARENT}/{at}")))?;
+    match t.cell(row, t.column(ART.key)?) {
+        Cell::Art(art) => Some(art.clone()),
+        _ => None,
+    }
+}
+
+fn country_name(labels: Option<&State>, tag: &str) -> Option<String> {
+    let t = &labels?.table;
+    let row = dataset::rows::holder(t, tag).ok().flatten()?;
+    t.cell(row, t.column(NAME.key)?).text().and_then(TextValue::text).map(|name| name.as_str().to_owned())
+}
+
+fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (k, ch) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
 }
 
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
@@ -135,196 +231,147 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     }
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
-    let (
-        parent_c,
-        kind_c,
-        name_c,
-        art_c,
-        rank_c,
-        flag_c,
-        lkind_c,
-        skill_c,
-        max_skill_c,
-        attack_c,
-        defense_c,
-        third_c,
-        fourth_c,
-        xp_c,
-        req_c,
-        fought_c,
-        won_c,
-        lost_c,
-        dkind_c,
-        dhour_c,
-        traits_status_c,
-        training_status_c,
-    ) = (
-        at(PARENT.key)?,
-        at(ROW_KIND.key)?,
-        at(NAME.key)?,
-        at(ART.key)?,
-        at(RANK.key)?,
-        at(FLAG.key)?,
-        at(LEADER_KIND.key)?,
-        at(SKILL.key)?,
-        at(MAX_SKILL.key)?,
-        at(ATTACK.key)?,
-        at(DEFENSE.key)?,
-        at(THIRD.key)?,
-        at(FOURTH.key)?,
-        at(EXPERIENCE.key)?,
-        at(REQUIRED.key)?,
-        at(FOUGHT.key)?,
-        at(WON.key)?,
-        at(LOST.key)?,
-        at(DATE_KIND.key)?,
-        at(DATE_HOUR.key)?,
-        at(TRAITS_STATUS.key)?,
-        at(TRAINING_STATUS.key)?,
-    );
-
+    let (parent_c, kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
+        (at(PARENT.key)?, at(ROW_KIND.key)?, at(NAME.key)?, at(ART.key)?, at(RANK.key)?, at(FLAG.key)?, at(LEADER_KIND.key)?, at(SKILL.key)?, at(MAX_SKILL.key)?);
+    let (attack_c, defense_c, third_c, fourth_c, xp_c, req_c, fought_c, won_c, lost_c) =
+        (at(ATTACK.key)?, at(DEFENSE.key)?, at(THIRD.key)?, at(FOURTH.key)?, at(EXPERIENCE.key)?, at(REQUIRED.key)?, at(FOUGHT.key)?, at(WON.key)?, at(LOST.key)?);
+    let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key)?, at(DATE_HOUR.key)?, at(TRAITS_STATUS.key)?, at(TRAINING_STATUS.key)?);
     let Some(row) = t.position(&RowKey::from(picked.key.as_str())) else {
         return Err(NOT_SERVING.to_owned());
     };
-    let name = cell_text(t.cell(row, name_c), "Commander name was not recorded");
-    let rank_tv = cell_text(t.cell(row, rank_c), "Commander rank was not recorded");
-    let rank_word = rank_tv.text().map_or("Commander", |text| text.as_str());
-    let skill_str = match (whole_i64(t.cell(row, skill_c)), whole_i64(t.cell(row, max_skill_c))) {
-        (Some(s), Some(m)) => format!("\u{2605} {s} / {m}"),
-        (Some(s), None) => format!("\u{2605} {s}"),
-        (None, _) => "skill not recorded".to_owned(),
-    };
-    let subtitle = format!("{rank_word} \u{00b7} {skill_str}");
+    let (leaders, trait_table, skill_table, labels) = (read(beside, &LEADERS), read(beside, &TRAIT_VALUES), read(beside, &SKILL_VALUES), read(beside, views::series::LABELS.dataset));
+    let category = t.column(CATEGORY.key).and_then(|c| whole_i64(t.cell(row, c)));
     let is_navy = whole_i64(t.cell(row, lkind_c)) == Some(i64::from(KIND_NAVY));
-    let comp_labels = if is_navy {
-        ["Attack", "Defense", "Maneuvering", "Coordination"]
+    let skills: [(&str, &str, &str, usize); 4] = if is_navy {
+        [("attack", "Attack", "attack", attack_c), ("defense", "Defense", "defense", defense_c), ("third", "Maneuvering", "maneuvering", third_c), ("fourth", "Coordination", "coordination", fourth_c)]
     } else {
-        ["Attack", "Defense", "Planning", "Logistics"]
-    };
-
-    let fought_val = cell_value(t.cell(row, fought_c), "Battle counts were not recorded");
-    let won_val = cell_value(t.cell(row, won_c), "Battle counts were not recorded");
-    let battles_figure = match (whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c))) {
-        (Some(w), Some(l)) => {
-            let open = whole_i64(t.cell(row, fought_c)).map_or(0, |f| f - w - l);
-            let unresolved = if open > 0 { format!(" \u{00b7} {open} {UNRESOLVED}") } else { String::new() };
-            match decided_share(w, l) {
-                Some(pct) => known_text(&format!("{w} won \u{00b7} {l} lost \u{00b7} {pct}%{unresolved}")),
-                None => known_text(&format!("{w} won \u{00b7} {l} lost \u{00b7} no results{unresolved}")),
-            }
-        }
-        _ => TextValue::NotRecorded(won_val.reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
+        [("attack", "Attack", "attack", attack_c), ("defense", "Defense", "defense", defense_c), ("third", "Planning", "planning", third_c), ("fourth", "Logistics", "logistics", fourth_c)]
     };
 
     let mut b = CardBuilder::new(hour, "Experience", Format::Integer);
-    b.art_shape(ArtShape::Portrait).strong_titles().meter_figure(widget_meter::Figure::OfMax).meter_max_label(NEEDED).meter_note_label(NEXT_LEVEL);
-    if let Cell::Art(flag) = t.cell(row, flag_c) {
-        b.flag(flag.clone());
-    }
-    for (&(key, col_idx), &label) in [("attack", attack_c), ("defense", defense_c), ("third", third_c), ("fourth", fourth_c)].iter().zip(&comp_labels) {
-        b.hero(key, label, Format::Integer, cell_value(t.cell(row, col_idx), "Skill component was not recorded"));
-    }
+    b.art_shape(ArtShape::Square).strong_titles().meter_figure(widget_models::meter::Figure::OfMax);
 
+    let rank = cell_text(t.cell(row, rank_c), "Commander rank was not recorded");
+    let tag = t.column(CAREER_COUNTRY.key).and_then(|c| known_str(t.cell(row, c)));
+    let country = tag.map(|tag| country_name(labels, tag).unwrap_or_else(|| tag.to_owned()));
+    let sub = match (rank.text(), country) {
+        (Some(rank), Some(country)) => known_text(&format!("{}{}{country}", rank.as_str(), widget_models::card::SUB_JOIN)),
+        (Some(rank), None) => known_text(rank.as_str()),
+        (None, _) => rank,
+    };
+    let battles = match (whole_i64(t.cell(row, fought_c)), whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c))) {
+        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_models::card::SUB_JOIN)),
+        _ => TextValue::NotRecorded(cell_value(t.cell(row, fought_c), "Battle counts were not recorded").reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
+    };
+    let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
+    let req = xp_whole_value(&cell_value(t.cell(row, req_c), "Experience needed for the next skill level was not recorded"));
+    let skill = whole_i64(t.cell(row, skill_c));
+    let max_skill = whole_i64(t.cell(row, max_skill_c));
+    let top = matches!((skill, max_skill), (Some(s), Some(m)) if s >= m);
     {
-        let mut head = b.item("leader", name).sub(known_text(&subtitle)).figure("Battles", battles_figure);
+        let (value, max) = if top && xp.measured().is_some() { (xp.clone(), xp.clone()) } else { (xp.clone(), req.clone()) };
+        let mut profile = b.profile(cell_text(t.cell(row, name_c), "Commander name was not recorded")).sub(sub).line(battles).meter("Experience", value, max);
         if let Cell::Art(portrait) = t.cell(row, art_c) {
-            head = head.art(portrait.clone());
+            profile = profile.art(portrait.clone());
         }
         if let Cell::Art(flag) = t.cell(row, flag_c) {
-            head = head.sub_flag(flag.clone());
+            profile = profile.sub_flag(flag.clone());
         }
-        let _ = head;
+        let _ = profile;
     }
 
-    match (whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c)), whole_i64(t.cell(row, fought_c))) {
-        (Some(w), Some(l), _) if w + l > 0 => {
-            let _ = b.meter(
-                "record",
-                Some(named("Record")),
-                MeterWho::named(&format!("{w} won \u{00b7} {l} lost")),
-                Value::known(Fixed::integer(i128::from(w))),
-                Value::known(Fixed::integer(i128::from(w + l))),
-            );
-        }
-        (Some(_), Some(_), Some(f)) => {
-            let text = if f > 0 { format!("{f} fought, none with a result yet") } else { "No battles yet".to_owned() };
-            b.list("record", Some(named("Record")), Vec::new(), known_text(&text));
-        }
-        _ => {
-            let why = fought_val.reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"));
-            b.list("record", Some(named("Record")), Vec::new(), TextValue::NotRecorded(why));
-        }
-    }
-
-    let service_item = match (known_str(t.cell(row, dkind_c)), whole_i64(t.cell(row, dhour_c)).and_then(|h| i32::try_from(h).ok())) {
-        (Some(SERVICE_SINCE), Some(h)) => Ok(known_text(&format!("Serving since {}", format_day(h)))),
-        (Some(SERVICE_BEFORE), Some(h)) => Ok(known_text(&format!("Serving {BEFORE} {}", format_day(h)))),
-        _ => Err(t.cell(row, dhour_c).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason("Service start was not recorded"))),
+    let experience_text = match (xp.measured().and_then(|f| i64::try_from(f.trunc()).ok()), req.measured().and_then(|f| i64::try_from(f.trunc()).ok())) {
+        (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped(x), grouped(r))),
+        (Some(x), None) => known_text(&grouped(x)),
+        _ => TextValue::NotRecorded(xp.reason().cloned().unwrap_or_else(|| reason("Commander experience was not recorded"))),
     };
-    match service_item {
-        Ok(item) => {
-            b.list("service", Some(named("Service")), vec![item], named("Service start"));
+    {
+        let mut badge = b.hero("skill", "Skill", Format::Integer, cell_value(t.cell(row, skill_c), "Commander skill was not recorded")).look(HeroLook::Badge);
+        if let Some(art) = skill_sprite(leaders, 0) {
+            badge = badge.art(dataset::art::badge(&dataset::art::alpha(BADGE_ALPHA_PERMILLE, &art)));
         }
-        Err(why) => {
-            b.list("service", Some(named("Service")), Vec::new(), TextValue::NotRecorded(why));
+        let maximum = max_skill.map_or_else(|| TextValue::NotRecorded(reason("The maximum skill was not recorded")), |m| known_text(&m.to_string()));
+        let _ = badge.tip_row(named("Maximum"), maximum, Tone::Default).tip_row(named("Experience"), experience_text, Tone::Default);
+    }
+    for (n, &(key, label, table_key, column)) in skills.iter().enumerate() {
+        let value = cell_value(t.cell(row, column), "Skill component was not recorded");
+        let level = whole_i64(t.cell(row, column));
+        let mut hero = b.hero(key, label, Format::Integer, value).look(HeroLook::Skill);
+        if let Some(art) = skill_sprite(leaders, n + 1) {
+            hero = hero.art(art);
         }
+        for v in skill_values(skill_table, category, table_key, level) {
+            hero = hero.tip_row(v.label, v.value, v.tone);
+        }
+        let _ = hero;
     }
 
-    let xp_raw = cell_value(t.cell(row, xp_c), "Commander experience was not recorded");
-    let req_raw = cell_value(t.cell(row, req_c), "Experience needed for the next skill level was not recorded");
-    let top = matches!((whole_i64(t.cell(row, skill_c)), whole_i64(t.cell(row, max_skill_c))), (Some(s), Some(m)) if s >= m);
-    let xp = xp_whole_value(&xp_raw);
-    if top && xp.measured().is_some() {
-        let _ = b.meter("experience", Some(named("XP")), MeterWho::named("Experience"), xp.clone(), xp).note(known_text(AT_HIGHEST));
-    } else {
-        let _ = b.meter("experience", Some(named("XP")), MeterWho::named("Experience"), xp, xp_whole_value(&req_raw));
-    }
 
-    let mut trait_items = Vec::new();
-    let mut training_rows: Vec<(String, TextValue, Value, Value)> = Vec::new();
+    let mut held = Vec::new();
+    let mut training = Vec::new();
     for r in 0..t.len() {
         if known_str(t.cell(r, parent_c)) != Some(picked.key.as_str()) {
             continue;
         }
         match known_str(t.cell(r, kind_c)) {
-            Some(ROW_TRAIT) => {
-                let tname = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);
-                trait_items.push(format_trait_item(&tname, t.cell(r, dhour_c), known_str(t.cell(r, dkind_c)) == Some(TRAIT_HELD_BEFORE)));
-            }
-            Some(ROW_TRAINING) => {
-                let tname = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);
-                let txp = cell_value(t.cell(r, xp_c), "Training experience was not recorded");
-                let treq = cell_value(t.cell(r, req_c), "Required trait experience was not recorded");
-                training_rows.push((t.rows()[r].key.as_str().to_owned(), tname, xp_whole_value(&txp), xp_whole_value(&treq)));
-            }
+            Some(ROW_TRAIT) => held.push(r),
+            Some(ROW_TRAINING) => training.push(r),
             _ => {}
         }
     }
-
     match t.cell(row, traits_status_c) {
         Cell::Text(TextValue::NotRecorded(why)) => {
-            b.list("traits", Some(named("Traits")), Vec::new(), TextValue::NotRecorded(why.clone()));
+            b.section(TRAITS_SECTION, named("Traits"));
+            b.list("traits-unread", None, Vec::new(), TextValue::NotRecorded(why.clone()));
         }
+        _ if held.is_empty() => {}
         _ => {
-            b.list("traits", Some(named("Traits")), trait_items, named("No traits"));
-        }
-    }
-
-    match t.cell(row, training_status_c) {
-        Cell::Text(TextValue::NotRecorded(why)) => {
-            b.list("training", Some(named("Training")), Vec::new(), TextValue::NotRecorded(why.clone()));
-        }
-        _ if training_rows.is_empty() => {
-            b.list("training", Some(named("Training")), Vec::new(), named("No traits in training"));
-        }
-        _ => {
-            for (at_idx, (rkey, tname, txp, treq)) in training_rows.into_iter().enumerate() {
-                let gutter = (at_idx == 0).then(|| named("Training"));
-                let _ = b.meter(&format!("training:{rkey}"), gutter, MeterWho::new(tname), txp, treq);
+            b.section(TRAITS_SECTION, named("Traits")).tally(known_text(&held.len().to_string()));
+            for r in held {
+                let name = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);
+                let art = t.cell(r, art_c).art().cloned();
+                let gained = match whole_i64(t.cell(r, dhour_c)).and_then(|h| i32::try_from(h).ok()) {
+                    Some(h) if known_str(t.cell(r, dkind_c)) == Some(TRAIT_HELD_BEFORE) => known_text(&format!("Held By {}", format_day(h))),
+                    Some(h) => known_text(&format!("Gained {}", format_day(h))),
+                    None => TextValue::NotRecorded(t.cell(r, dhour_c).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason("The trait's date was not recorded"))),
+                };
+                let values = trait_values(trait_table, art.as_ref(), &name, category);
+                let mut item = b.item(t.rows()[r].key.as_str(), name).look(ItemLook::Tile).sub(gained);
+                if let Some(art) = art {
+                    item = item.art(art);
+                }
+                for v in values {
+                    item = item.tip_row(v.label, v.value, v.tone);
+                }
+                let _ = item;
             }
         }
     }
-
+    match t.cell(row, training_status_c) {
+        Cell::Text(TextValue::NotRecorded(why)) => {
+            b.section(TRAINING_SECTION, named("Trait Experience"));
+            b.list("training-unread", None, Vec::new(), TextValue::NotRecorded(why.clone()));
+        }
+        _ if training.is_empty() => {}
+        _ => {
+            b.section(TRAINING_SECTION, named("Trait Experience")).tally(known_text(&training.len().to_string()));
+            for r in training {
+                let name = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);
+                let art = t.cell(r, art_c).art().cloned();
+                let txp = xp_whole_value(&cell_value(t.cell(r, xp_c), "Training experience was not recorded"));
+                let treq = xp_whole_value(&cell_value(t.cell(r, req_c), "Required trait experience was not recorded"));
+                let values = trait_values(trait_table, art.as_ref(), &name, category);
+                let mut item = b.item(t.rows()[r].key.as_str(), name).meter(txp, treq);
+                if let Some(art) = art {
+                    item = item.art(art);
+                }
+                for v in values {
+                    item = item.tip_row(v.label, v.value, v.tone);
+                }
+                let _ = item;
+            }
+        }
+    }
     b.build().map_err(|e| e.to_string())
 }
 
@@ -444,10 +491,10 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
         (Some(parent), Some(kind), Some(name), Some(xp), Some(req)) => (0..t.len())
             .filter(|&r| known_str(t.cell(r, parent)) == Some(key) && known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
             .map(|r| {
-                let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_core::missing::DASH.to_owned(), |n| n.as_str().to_owned());
+                let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |n| n.as_str().to_owned());
                 match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
                     (Some(x), Some(q)) if q > 0 => format!("{named} {}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64),
-                    _ => format!("{named} {}", widget_core::missing::DASH),
+                    _ => format!("{named} {}", widget_data::missing::DASH),
                 }
             })
             .collect(),
@@ -456,7 +503,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
     Career { standing: (!standing.is_empty()).then_some(standing), battles, training: (!training.is_empty()).then(|| known_text(&training.join(" \u{00b7} "))) }
 }
 
-fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_core::Art>, Option<TextValue>) {
+fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_data::Art>, Option<TextValue>) {
     let t = &picked.state.table;
     let name = picked.label(&crate::leader_choices::COMMANDER_CHOICES);
     let art = t.column(ART.key).and_then(|c| match t.cell(picked.row, c) {
@@ -529,6 +576,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     entries.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
 
     let mut b = TimelineBuilder::new(hour, first);
+    b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     b.legend(known_text("Command"), Some(Paint::Series(0)))
         .legend(known_text("Gained trait"), Some(Paint::Series(1)))
         .legend(known_text("Held trait"), Some(Paint::Series(2)));
@@ -641,7 +689,7 @@ pub static TIMELINE: View = View {
     label: "Timeline",
     family: Family::Timeline,
     reads: TIMELINE_READS,
-    options: OPTIONS,
+    options: TIMELINE_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Timeline(Stepping { project: project_timeline, step: step_timeline, trailing: |_| None }),
 };

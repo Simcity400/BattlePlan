@@ -6,9 +6,9 @@ use dataset::rows::{Population, reason};
 use dataset::definitions::{self, Definitions, FactionGoalDetails, Lexicon};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, RowKey};
-use widget_core::model::Column;
-use widget_core::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_data::model::{Cell, RowKey};
+use widget_data::model::Column;
+use widget_data::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 use crate::factions::{FACTION, key, text};
 
@@ -284,6 +284,10 @@ impl Fold for FactionGoals {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -293,6 +297,10 @@ impl Fold for FactionGoals {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

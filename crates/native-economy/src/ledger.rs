@@ -10,8 +10,8 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::{SharedMarketPool, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, TextValue, Value};
 
 use crate::market::{self, BASE, FIXED5};
 
@@ -252,7 +252,7 @@ fn with_others(name: Cell, others: usize) -> Cell {
     if others == 0 {
         return name;
     }
-    let more = |text: &widget_core::Text| widget_core::Text::new(format!("{} +{others}", text.as_str()));
+    let more = |text: &widget_data::Text| widget_data::Text::new(format!("{} +{others}", text.as_str()));
     match name {
         Cell::Text(TextValue::Known(text)) => Cell::Text(more(&text).map_or(TextValue::Known(text), TextValue::Known)),
         Cell::Text(TextValue::Partial { text, reason, bound }) => match more(&text) {

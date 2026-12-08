@@ -8,8 +8,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
 pub const NO_ROW: &str = "No focus row was recorded for this country";
@@ -121,6 +121,7 @@ pub struct Focuses {
     emitted: BTreeMap<u32, BTreeSet<u32>>,
     looked: HashMap<(String, bool, Option<String>), FocusLook>,
     stale: bool,
+    rebuilding: bool,
     refused: Option<String>,
     seen: u64,
     told: Scalars,
@@ -273,6 +274,7 @@ impl Focuses {
             emitted: BTreeMap::new(),
             looked: HashMap::new(),
             stale: true,
+            rebuilding: false,
             refused: None,
             seen: u64::MAX,
             told: Scalars::default(),
@@ -339,15 +341,11 @@ impl Focuses {
         let entry = self.track.get_or_insert_with(id, ProgressTrack::default);
         let same_focus = token.is_some() && entry.token.as_deref() == token;
         if !same_focus || !entry.contiguous {
+            let token = token.map(str::to_owned);
             let contiguous = token.is_some() && raw.is_some();
-            if !contiguous && !entry.contiguous && entry.token.as_deref() == token && entry.raw == raw && entry.gain.is_none() && entry.since.is_some() {
-                return;
+            if entry.since.is_none() || entry.token != token || entry.raw != raw || entry.gain.is_some() || entry.contiguous != contiguous {
+                *entry = ProgressTrack { token, raw, gain: None, contiguous, since: Some(hour) };
             }
-            entry.token = token.map(str::to_owned);
-            entry.raw = raw;
-            entry.gain = None;
-            entry.contiguous = token.is_some() && raw.is_some();
-            entry.since = Some(hour);
             return;
         }
         if let (Some(prev), Some(now)) = (entry.raw, raw) {
@@ -529,6 +527,10 @@ impl Focuses {
 
 impl Fold for Focuses {
     fn hour(&mut self, at: &Hour<'_>) {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
+        if rebuilding {
+            self.refused = None;
+        }
         if at.fresh {
             self.stale = true;
             self.seen = u64::MAX;
@@ -557,19 +559,23 @@ impl Fold for Focuses {
         let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
         self.seen = holding.version();
         let ids: Vec<u32> = if all { self.rows.keys().copied().chain(self.done.keys().map(|key| (key >> 32) as u32)).collect::<BTreeSet<_>>().into_iter().collect() } else { dirty.iter().copied().collect() };
-        for &id in &ids {
-            self.date(id, at.hour);
-            self.track_progress(id, at.hour);
-        }
-        self.dated.retain(|id, _| self.rows.contains_key(id));
-        self.track.retain(|id, _| self.rows.contains_key(id));
-        let still = self.stood_still(at.hour);
-        let ids: Vec<u32> = ids.into_iter().chain(still).collect::<BTreeSet<_>>().into_iter().collect();
-        if !all && ids.is_empty() && !holders_changed && !was_refused {
+        let ids: Vec<u32> = if rebuilding {
+            ids
+        } else {
+            for &id in &ids {
+                self.date(id, at.hour);
+                self.track_progress(id, at.hour);
+            }
+            self.dated.retain(|id, _| self.rows.contains_key(id));
+            self.track.retain(|id, _| self.rows.contains_key(id));
+            let still = self.stood_still(at.hour);
+            ids.into_iter().chain(still).collect::<BTreeSet<_>>().into_iter().collect()
+        };
+        if !rebuilding && !all && ids.is_empty() && !holders_changed && !was_refused {
             return;
         }
         let mut slots: BTreeSet<u32> = ids.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()).collect();
-        if all || holders_changed || was_refused {
+        if rebuilding || all || holders_changed || was_refused {
             slots.extend(holding.slots());
             slots.extend(self.emitted.keys().copied());
         }
@@ -604,6 +610,13 @@ impl Fold for Focuses {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.dated.settle();
+        self.track.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.dated.settle();
         self.track.settle();
@@ -613,6 +626,10 @@ impl Fold for Focuses {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -656,6 +673,37 @@ impl Fold for Focuses {
         let track = self.track.changed(TRACK, out, put_track);
         let keyed = self.keyed.changed(out);
         scalars && shown && dated && track && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.dated.export_by_key(DATED, out, put_dated) && self.track.export_by_key(TRACK, out, put_track)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, DATED, TRACK])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the national focuses' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("national focuses' fields", bytes, |r| r.opt(|r| Ok(r.str()?.to_string())))?;
+        self.told.import();
+        self.dated.import_by_key(DATED, records, dated_of)?;
+        self.track.import_by_key(TRACK, records, track_of)?;
+        self.stale = true;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let dated = self.dated.changed_by_key(DATED, out, put_dated);
+        let track = self.track.changed_by_key(TRACK, out, put_track);
+        scalars && dated && track
     }
 
     fn keys(&self) -> Option<&Keyed> {

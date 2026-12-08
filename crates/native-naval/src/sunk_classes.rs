@@ -11,8 +11,8 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::naval_losses::{CONVOYS, SHIPS};
 use replay_data::rows::{NavalLossTotalRow, SunkShipEntry, TableId};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::losses::{Count, FIELDS, Holder, LOST, LossTracker, NOT_COUNTING, PERIOD_PARAM, Period, SUNK_BY};
 
@@ -893,6 +893,11 @@ impl Fold for SunkClasses {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -908,6 +913,10 @@ impl Fold for SunkClasses {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -1,28 +1,31 @@
-use views::common::{COUNTRIES, FOLLOW};
-use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::flow::{Chosen, FlowLook, Heads, between};
 use views::series::LABELS;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::Valid;
-use widget_flow::FlowModel;
+use widget_data::model::Valid;
+use widget_models::flow::FlowModel;
 
 use crate::volunteers::{COL_DIVISIONS, NOT_RECORDED, VOLUNTEERS};
 
 pub const LOOK: FlowLook = FlowLook {
-    value: COL_DIVISIONS,
-    parts: Some("part:"),
     names: &dataset::countries::COUNTRIES,
-    label: "Divisions",
-    headers: ("Senders", "Hosts"),
+    heads: Heads { left: "Senders", right: "Hosts", out: "Sent", into: "Hosted" },
     unread: NOT_RECORDED,
-    unit: None,
+    tint: widget_models::flow::Tint::Own,
+    drill: None,
+    legend: true,
 };
+
+pub const UNIT: &str = "Divisions";
+
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
 fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    chosen_flow(&LOOK, &Chosen::of(options), state, beside, hour)
+    let flows = views::flow::rates(state, COL_DIVISIONS, Some("part:"), NOT_RECORDED)?;
+    views::flow::project(&LOOK, &Chosen::of(options), flows, beside, hour, UNIT)
 }
 
 pub static DEFAULT: View = View {
@@ -33,7 +36,7 @@ pub static DEFAULT: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[SHOWN, FOLLOW, COUNTRIES, BETWEEN],
+    options: &[TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
@@ -46,8 +49,8 @@ mod tests {
     use dataset::testing::{holder, snapshot};
     use replay_data::rows::{MilitaryAidRow, Recorded, TableId, TagNameRow};
     use views::{Beside, OptionValue, Side};
-    use widget_core::{Fixed, TextValue, Value};
-    use widget_flow::{col, edge_key};
+    use widget_data::{Fixed, TextValue, Value};
+    use widget_models::flow::{col, edge_key};
 
     use super::*;
     use crate::make_campaign;
@@ -88,7 +91,7 @@ mod tests {
         let model = project(&options, state, &dataset::rows::population(state), &beside, 0).unwrap();
 
         let node_name = |key: &str| {
-            let row = model.nodes.position(&widget_core::model::RowKey::from(key)).unwrap_or_else(|| panic!("missing node {key}"));
+            let row = model.nodes.position(&widget_data::model::RowKey::from(key)).unwrap_or_else(|| panic!("missing node {key}"));
             model.nodes.cell(row, model.nodes.column(col::NAME).unwrap()).text().cloned().unwrap()
         };
         assert_eq!(node_name("l:1").text().map(|t| t.as_str()), Some("KQA"));
@@ -116,9 +119,9 @@ mod tests {
         assert_eq!(edges_with(vec![countries(&["KQA", "KQB"]), between.clone()]), [key("l:1", "r:2")], "only forces between the chosen countries");
         assert!(edges_with(vec![countries(&["KQC"]), between]).is_empty(), "one chosen country has no forces between chosen countries");
         assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 3, "Countries shown folds the rest into others but reads every force");
-        assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "countries", "between"]);
+        assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "follow", "countries", "between", "legend", "hidden"]);
 
-        let refused = State::with_missing(widget_core::model::Table::default(), "Military aid not recorded");
+        let refused = State::with_missing(widget_data::model::Table::default(), "Military aid not recorded");
         assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.contains("Military aid not recorded")));
     }
 }

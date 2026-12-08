@@ -11,8 +11,8 @@ use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::LandBattleKey;
 use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
@@ -424,6 +424,7 @@ pub struct BattlesLog {
     counts: Kept<u128, (Arc<str>, u32)>,
     told: handover::Scalars,
     keyed: Keyed,
+    ends_stale: bool,
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
@@ -450,6 +451,7 @@ impl BattlesLog {
             counts: Kept::new(),
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
+            ends_stale: true,
         }
     }
 
@@ -535,14 +537,17 @@ impl Stream for BattlesLog {
         let progress = at.input(11);
 
         if let Some(why) = self.holding.refused() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
         }
         if !battles.complete() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(battles.refusal(TableId::LandBattles))));
             return;
         }
         if !ends.complete() {
+            self.ends_stale = true;
             self.out.dark(Dark::Blind(Arc::from(ends.refusal(TableId::LandBattleEnds))));
             return;
         }
@@ -556,22 +561,42 @@ impl Stream for BattlesLog {
         }
 
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
-        let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
-        for (row, key) in ends.rows() {
-            let (combat, result_only, start) = decode_end_key(key);
-            if result_only {
-                current_result_only.insert((combat, start));
-                if !self.active_result_only.contains_key(&(combat, start)) {
-                    new_ends.insert((combat, true, start), row);
+        if std::mem::take(&mut self.ends_stale) || ends.whole || ends.moved {
+            let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
+            for (row, key) in ends.rows() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    current_result_only.insert((combat, start));
+                    if !self.active_result_only.contains_key(&(combat, start)) {
+                        new_ends.insert((combat, true, start), row);
+                    }
+                } else if !self.seen_ends.contains_key(&(combat, start)) {
+                    new_ends.insert((combat, false, start), row);
                 }
-            } else if !self.seen_ends.contains_key(&(combat, start)) {
-                new_ends.insert((combat, false, start), row);
             }
-        }
-        self.active_result_only.retain(|key, _| current_result_only.contains(key));
-        for key in current_result_only {
-            if !self.active_result_only.contains_key(&key) {
-                self.active_result_only.insert(key, ());
+            self.active_result_only.retain(|key, _| current_result_only.contains(key));
+            for key in current_result_only {
+                if !self.active_result_only.contains_key(&key) {
+                    self.active_result_only.insert(key, ());
+                }
+            }
+        } else if !ends.quiet() {
+            for &(_, key) in ends.deleted() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    self.active_result_only.remove(&(combat, start));
+                }
+            }
+            for (row, key) in ends.touched() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    if !self.active_result_only.contains_key(&(combat, start)) {
+                        self.active_result_only.insert((combat, start), ());
+                        new_ends.insert((combat, true, start), row);
+                    }
+                } else if !self.seen_ends.contains_key(&(combat, start)) {
+                    new_ends.insert((combat, false, start), row);
+                }
             }
         }
 
@@ -619,11 +644,14 @@ impl Stream for BattlesLog {
             }
         }
         for (&(combat, start), &row) in &current_live {
-            if ended_this_hour.contains(&(combat, start)) {
+            if ended_this_hour.contains(&(combat, start)) || self.seen_ends.contains_key(&(combat, start)) {
                 continue;
             }
             let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
             let tracked = tracked_key(battle_key);
+            if self.tracked.get(&tracked).is_some_and(|held| held.ended) {
+                continue;
+            }
             let already_named = self.tracked.get(&tracked).is_some_and(|h| !h.ended && h.named.is_some());
             if !refresh_all && already_named && !touched_combats.contains(&combat) {
                 continue;
@@ -818,21 +846,12 @@ impl Stream for BattlesLog {
                 naming.number,
                 naming.province,
             ];
-            let (named, fixed) = (naming.key, naming.fixed);
+            let (named, _fixed) = (naming.key, naming.fixed);
 
-            match self.tracked.get(&tracked) {
+            match self.tracked.remove(&tracked) {
                 Some(held) => {
                     let (born, id, was_ended) = (held.born, held.id, held.ended);
                     let differs = held.cells != cells || held.named.as_ref() != Some(&named);
-                    if (!was_ended || differs)
-                        && let Some(held) = self.tracked.get_mut(&tracked)
-                    {
-                        held.ended = true;
-                        if differs {
-                            held.cells = cells.clone();
-                            held.named = fixed.then(|| named.clone());
-                        }
-                    }
                     if differs {
                         self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
@@ -845,9 +864,8 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
-                    self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true, named: fixed.then_some(named) });
+                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.out.born_closed(Birth { id, index, cells, children: Vec::new() });
                 }
             }
         }
@@ -880,6 +898,7 @@ impl Stream for BattlesLog {
     }
 
     fn gap(&mut self, hour: i32, why: &str) {
+        self.ends_stale = true;
         self.out.begin(hour);
         self.holding = Holding::default();
         self.out.dark(Dark::Gap(Arc::from(why)));
@@ -917,7 +936,9 @@ impl Stream for BattlesLog {
         self.live_keys.import(LIVE_KEYS, records, unit_of)?;
         self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
         self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)?;
-        self.counts.import(COUNTS, records, count_of)
+        self.counts.import(COUNTS, records, count_of)?;
+        self.ends_stale = true;
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

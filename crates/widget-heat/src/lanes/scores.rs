@@ -41,6 +41,7 @@ pub struct Column {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub lane: RowKey,
+    pub area: Rect,
     pub keys: Placed,
     pub peak: Option<(Point, ShapedText, String)>,
     pub peak_shown: Shown,
@@ -161,6 +162,7 @@ pub fn place(m: &LanesModel, next: Option<&LanesModel>, index: &Index, next_inde
     let spoken = (legend.entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>().join(", "), peak.as_ref().map_or_else(String::new, |p| format!("{PEAK} {}", p.spoken)));
     Some(Detail {
         lane: lane.clone(),
+        area: Rect::new(area.x0, area.y0, area.x1, plot.y1 + ships_h),
         keys,
         peak_shown: peak.as_ref().map_or(Shown::Exact, |p| Shown::of(p.look)),
         peak: peak_at,
@@ -174,6 +176,12 @@ pub fn place(m: &LanesModel, next: Option<&LanesModel>, index: &Index, next_inde
 }
 
 pub fn marks(d: &Detail, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
+    drawing(d, cx, out);
+    out.area(LaneTarget::Lane(d.lane.clone()), d.plot);
+    out.node(Node::new(Key::of(("heat-lanes", "scores", "node")), Role::Image, d.plot).name(d.spoken.0.clone()).value(d.spoken.1.clone(), d.spoken.1.clone()));
+}
+
+pub fn drawing(d: &Detail, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let st = &cx.styles.heat_lanes;
     let k = |part: &'static str| Key::of(("heat-lanes", "scores", part));
     legend::draw(out, k("keys"), &d.keys.marks, cx);
@@ -193,6 +201,4 @@ pub fn marks(d: &Detail, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     if let Some((at, t, ..)) = &d.ships {
         out.b.text(k("ships"), *at, t, muted);
     }
-    out.area(LaneTarget::Lane(d.lane.clone()), d.plot);
-    out.node(Node::new(k("node"), Role::Image, d.plot).name(d.spoken.0.clone()).value(d.spoken.1.clone(), d.spoken.1.clone()));
 }

@@ -1,0 +1,376 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use app_state::document::{Document, Stored};
+use app_state::library::Entry;
+use app_state::session::{Recording, RecordingId};
+use dashboard_live::{Delivery, Live, Request, Wanted};
+use dataset::Instance;
+
+use crate::pool::off_frame;
+
+pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
+pub const GONE: &str = "isn’t there any more";
+
+pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
+    off_frame();
+    crate::native::campaign(path).map_err(io::Error::other)
+}
+
+pub struct Reader {
+    pub id: RecordingId,
+    path: std::sync::RwLock<PathBuf>,
+    identity: Vec<u8>,
+    pub choices: std::collections::BTreeMap<u64, u64>,
+    countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
+    pub unheld: Arc<unheld::Unheld>,
+    native: crate::native::Native,
+}
+
+pub use app_base::ui_types::RecordedWith;
+
+impl Reader {
+    pub fn recorded_with(&self) -> RecordedWith {
+        let recorded = self.native.recorded();
+        RecordedWith {
+            game_version: recorded.identity.game_version.clone(),
+            format: recorded.format.version(),
+            mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
+            dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
+        }
+    }
+
+    pub fn native(&self) -> &crate::native::Native {
+        &self.native
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn revision(&self) -> String {
+        blake3::hash(&self.identity).to_hex().to_string()
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.native.reader().superseded() || self.native.shows_other_hidden_content()
+    }
+
+    pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
+        let chosen: Option<std::collections::BTreeMap<u64, u64>> = joins.iter().map(|(segment, parent)| Some((segment.parse().ok()?, parent.parse().ok()?))).collect();
+        self.id == *recording && self.revision() == revision && chosen.as_ref() == Some(&self.choices)
+    }
+
+    pub fn logs(&self, branch: u64) -> Result<Arc<Live>, String> {
+        self.native.live(branch)
+    }
+
+    pub fn map_source(&self) -> Result<(Arc<viewer::embed::on_reader::OnReader>, String), String> {
+        self.native.on_reader().map(|on| (on, self.revision()))
+    }
+
+    pub fn repoint(&self, path: PathBuf) {
+        *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
+    }
+
+    pub fn groups(&self, branch: u64) -> crate::groups::Held {
+        self.native.memberships(branch)
+    }
+
+    pub fn forget_failed_countries(&self) {
+        let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.as_ref().is_some_and(|(_, countries)| countries.is_err()) {
+            *held = None;
+        }
+    }
+
+    pub fn countries(&self, branch: u64) -> Result<Arc<crate::header::Countries>, String> {
+        off_frame();
+        if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && *held == branch
+        {
+            return countries.clone();
+        }
+        let countries = self.native.facts(branch).and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
+        countries
+    }
+
+    pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
+        off_frame();
+        self.native.live(branch)
+    }
+
+    pub fn cached_idea_presets(&self) -> Option<Vec<app_state::layout::PresetEntry>> {
+        self.countries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, result)| result.as_ref().ok())
+            .map(|countries| countries.idea_presets().to_vec())
+    }
+}
+
+pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
+
+pub const INSTANCE_LOCK: &str = "instance.lock";
+
+static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+pub fn lock_profile(data: &Path) -> Result<Option<std::fs::File>, String> {
+    std::fs::create_dir_all(data).map_err(|error| format!("Couldn’t prepare the data folder {}: {error}", data.display()))?;
+    let path = data.join(INSTANCE_LOCK);
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(format!("Couldn’t lock {}: {error}", path.display())),
+    }
+}
+
+pub fn hold_instance(data: &Path) -> Result<(), String> {
+    let file = lock_profile(data)?.ok_or_else(|| format!("{IN_USE}: {}", data.display()))?;
+    let _ = INSTANCE.set(file);
+    Ok(())
+}
+pub use app_base::publish::RECORDING_DESTINATION;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Guard(pub crate::publish::Protection);
+
+impl Guard {
+    pub fn check(&self, destination: &Path) -> Result<(), String> {
+        crate::publish::judge(&self.0, destination)
+    }
+}
+
+pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
+
+fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time::SystemTime>)> {
+    let handle = same_file::Handle::from_path(path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((handle, meta.len(), meta.modified().ok()))
+}
+
+pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    open_watched(path, joins, || Ok(()))
+}
+
+pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+    off_frame();
+    if !replay_files::recording_files::is_recording(path) {
+        return Err(NOT_A_RECORDING.into());
+    }
+    if !path.exists() {
+        return Err(format!("The recording {} {GONE}.", path.display()));
+    }
+    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
+    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| error.to_string())?;
+    between()?;
+    let read = open_native(path, id, joins);
+    if revision_of(path).as_ref() != Some(&before) {
+        return Err(CHANGED_WHILE_OPENING.to_owned());
+    }
+    read
+}
+
+pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    off_frame();
+    let once = || -> Result<(Recording, Reader), String> {
+        if !path.exists() {
+            return Err(format!("The recording {} {GONE}.", path.display()));
+        }
+        let id = recording_id(path).map_err(|error| error.to_string())?;
+        open_native(path, id, joins)
+    };
+    once().or_else(|_| once())
+}
+
+fn open_native(path: &Path, id: RecordingId, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), unheld: Arc::default(), native };
+    Ok((recording, reader))
+}
+
+pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
+    off_frame();
+    let unread = |error: io::Error| format!("{} {error}", app_state::library::UNREAD);
+    let named = |path: &Path| path.file_stem().or(path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+    let skipped = |path: PathBuf, why: String| Entry { id: RecordingId(String::new()), name: named(&path), path, unread: Some(why) };
+    let mut pending = vec![folder.to_owned()];
+    let mut entries = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let listing = match std::fs::read_dir(&directory) {
+            Ok(listing) => listing,
+            Err(error) if directory == folder => return Err(unread(error)),
+            Err(error) => {
+                entries.push(skipped(directory, error.to_string()));
+                continue;
+            }
+        };
+        for entry in listing {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    entries.push(skipped(directory.clone(), error.to_string()));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    entries.push(skipped(path, error.to_string()));
+                    continue;
+                }
+            };
+            if kind.is_symlink() || entry.file_name().to_string_lossy().starts_with('.') || hidden(&entry) {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && replay_files::recording_files::is_recording(&path) {
+                entries.push(match recording_id(&path) {
+                    Ok(id) => Entry { id, name: named(&path), path, unread: None },
+                    Err(error) => skipped(path, error.to_string()),
+                });
+            }
+        }
+    }
+    entries.sort_by_cached_key(|entry| entry.path.to_string_lossy().to_lowercase());
+    Ok(entries)
+}
+
+#[cfg(windows)]
+fn hidden(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    entry.metadata().is_ok_and(|metadata| metadata.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn hidden(_: &std::fs::DirEntry) -> bool {
+    false
+}
+
+pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<Option<String>, String> {
+    off_frame();
+    let failed = |why: String| format!("Couldn’t save the {}: {why}", T::NAME);
+    if let Some(folder) = path.parent() {
+        crate::publish::judge(&published.now(), path).map_err(failed)?;
+        std::fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
+    }
+    let lock = path.with_extension("lock");
+    crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
+}
+
+pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
+    off_frame();
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Stored<T>>(&bytes).map(|stored| Some(stored.0)).map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
+    off_frame();
+    live.deliver(asks, wanted)
+}
+
+pub fn answered(reader: &Reader, deliveries: Vec<Delivery>) -> Vec<Delivery> {
+    if reader.superseded() { Vec::new() } else { deliveries }
+}
+
+pub struct Documents {
+    pub settings: PathBuf,
+    pub layouts: PathBuf,
+    pub notes: PathBuf,
+}
+
+impl Documents {
+    pub fn under(config: &Path) -> Self {
+        Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json") }
+    }
+}
+
+pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file()
+}
+
+pub fn pick_program(title: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).pick_file()
+}
+
+pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()
+}
+
+pub fn pick_media(title: &str, name: &str, extension: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(extension.to_uppercase(), &[extension]).save_file()
+}
+
+pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    off_frame();
+    let dialog = rfd::FileDialog::new().set_title(title);
+    let dialog = match start.filter(|path| path.is_dir()) {
+        Some(start) => dialog.set_directory(start),
+        None => dialog,
+    };
+    dialog.pick_folder()
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("battleplan-scan-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("older")).unwrap();
+        folder
+    }
+
+    fn healthy(path: &Path, campaign: &[u8]) {
+        dashboard_base::test_fixtures::fixture_recording(path, campaign, 2);
+    }
+
+    #[test]
+    fn a_scan_lists_every_readable_recording_and_names_each_file_it_could_not_read() {
+        let folder = folder("bad-file");
+        healthy(&folder.join("north.battleplan"), b"campaign-north");
+        healthy(&folder.join("older").join("north.battleplan"), b"campaign-older");
+        let bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
+        std::fs::write(folder.join("truncated.battleplan"), &bytes[..bytes.len().min(64)]).unwrap();
+        let listed = list(&folder).expect("a folder holding one unreadable file is still listed");
+        let readable: Vec<_> = listed.iter().filter(|entry| entry.unread.is_none()).map(|entry| entry.path.clone()).collect();
+        assert_eq!(readable, [folder.join("north.battleplan"), folder.join("older").join("north.battleplan")], "both healthy recordings are listed: {listed:#?}");
+        let unread: Vec<_> = listed.iter().filter_map(|entry| entry.unread.as_ref().map(|why| (entry.name.clone(), why.clone()))).collect();
+        assert!(matches!(&unread[..], [(name, why)] if name == "truncated" && !why.is_empty()), "the truncated file is named with its reason: {unread:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn opening_a_recording_that_is_gone_names_it() {
+        let folder = folder("gone");
+        let gone = folder.join("left behind.battleplan");
+        let why = open(&gone, &Default::default()).err().expect("a missing file cannot open");
+        assert!(why.contains(&gone.display().to_string()) && why.contains(GONE), "{why}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod frame_blocking_tests {
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "touched on the frame thread")]
+    fn a_file_touched_inside_a_frame_fails_the_blocking_rule() {
+        let _in = app_base::pool::InFrame::enter();
+        let _ = super::list(&std::env::temp_dir());
+    }
+}

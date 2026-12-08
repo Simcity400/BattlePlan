@@ -7,8 +7,8 @@ use dataset::rows::{Population, count, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::air_statistics::{CHANNEL_COUNT, PAIRS, decimals, localisation_key, statistic_name};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::missions::region_name;
 
@@ -393,6 +393,10 @@ impl Fold for AirStatistics {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -402,6 +406,10 @@ impl Fold for AirStatistics {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

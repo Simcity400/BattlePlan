@@ -21,9 +21,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue};
-use widget_time_chart::{Answer, Form};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue};
+use widget_models::time_chart::{Answer, Form};
 
 
 struct Hours {
@@ -240,7 +240,7 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
     assert_eq!(model.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), [part_line("zq_g_foot"), part_line("zq_g_wheels"), unsplit.clone()], "the country's unit groups in the order of land.army's columns, without support companies, then the hours its parts are not known");
     assert_eq!(named(&model), ["Foot Troops", "Wheeled Troops", dataset::parts::UNSPLIT_NAME], "named from land.army's own part columns");
     assert_eq!(read(&model, &part_line("zq_g_foot"), 0), Some(Fixed::integer(8)));
-    assert!(matches!(model.answer(&RowKey::new(unsplit), UNRECONCILED as i32), Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("reconcile")), "an hour whose parts do not add up is not recorded, saying why");
+    assert!(matches!(model.answer(&RowKey::new(unsplit), UNRECONCILED as i32), Some(Answer::Listed { value: widget_data::Value::NotRecorded(why), .. }) if why.as_str().contains("reconcile")), "an hour whose parts do not add up is not recorded, saying why");
     assert!(matches!(model.answer(&RowKey::new(part_line("zq_g_foot")), UNRECONCILED as i32), Some(Answer::Absent { .. })), "and draws no group as if it were known");
     assert!(matches!(model.answer(&RowKey::new(part_line("zq_g_wheels")), hour), Some(Answer::Absent { .. })), "a group the country no longer fields is absent, not zero");
     let (early, mut edge) = make_slice(&mut line_source, 0, 8);
@@ -480,7 +480,7 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
 
 fn whole_at(state: &State, key: &str, column: &str) -> Option<i64> {
     let at = state.table.column(column)?;
-    state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().and_then(widget_core::Value::exact).and_then(|f| i64::try_from(f.trunc()).ok())
+    state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().and_then(widget_data::Value::exact).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
 fn name_at(state: &State, key: &str) -> Option<TextValue> {
@@ -546,7 +546,7 @@ fn campaign_slice(campaign: &Campaign, through: i32) -> Slice {
     Slice { window: Window::new(views::Base::Series(Box::new(read)), LOSSES_JAN_END, through, gains), through }
 }
 
-type Chart = widget_core::model::Valid<widget_time_chart::TimeChartModel>;
+type Chart = widget_data::model::Valid<widget_models::time_chart::TimeChartModel>;
 
 fn bar(model: &Chart, key: &str, at: i32) -> Option<i64> {
     match model.answer(&RowKey::new(key.to_owned()), at) {
@@ -580,12 +580,12 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     let beside = Beside::new(view.beside(), &sides);
     let model = (stepping.project)(&options("source", "fold", "KRR"), &slice, &beside, hour).unwrap();
     assert_eq!(model.spec().form, Form::Stacked);
-    assert_eq!(model.spec().months, Some(widget_time_chart::Months { fold: true, yearly: true }), "Fold unrecorded months and By Year columns are the defaults");
+    assert_eq!(model.spec().months, Some(widget_models::time_chart::Months { fold: true, yearly: true }), "Fold unrecorded months and By Year columns are the defaults");
     let monthly = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("columns".to_owned(), OptionValue::Choice(Arc::from("month")))]).unwrap();
     assert_eq!((stepping.project)(&monthly, &slice, &beside, hour).unwrap().spec().months.map(|m| m.yearly), Some(false), "Columns By Month draws every month");
     let last_year = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("window".to_owned(), OptionValue::Choice(Arc::from("year")))]).unwrap();
     assert_eq!(((stepping.trailing)(&last_year), (stepping.trailing)(&monthly)), (Some(365 * 24), None), "the Lines time menu's windows reach the month chart");
-    assert_eq!((stepping.project)(&last_year, &slice, &beside, hour).unwrap().spec().span, widget_time_chart::Span::Trailing { hours: 365 * 24 });
+    assert_eq!((stepping.project)(&last_year, &slice, &beside, hour).unwrap().spec().span, widget_models::time_chart::Span::Trailing { hours: 365 * 24 });
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["ground", "air", "navy"]);
     assert_eq!(model.name(&RowKey::new("air")).and_then(TextValue::text).map(|t| t.as_str()), Some("Air"));
@@ -709,13 +709,13 @@ fn equipment_campaign() -> Campaign {
     Campaign { facts, recording, stretches: vec![(0, LOSSES_JAN_END, LOSSES_FEB_START + 7)], span: Span::new(LOSSES_JAN_END, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
 }
 
-fn amount_at(state: &State, key: &str) -> Option<widget_core::Value> {
+fn amount_at(state: &State, key: &str) -> Option<widget_data::Value> {
     let at = state.table.column("amount")?;
     state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().cloned()
 }
 
-fn items(units: i128) -> Option<widget_core::Value> {
-    Some(widget_core::Value::known(Fixed::new(units, 5).unwrap()))
+fn items(units: i128) -> Option<widget_data::Value> {
+    Some(widget_data::Value::known(Fixed::new(units, 5).unwrap()))
 }
 
 #[test]
@@ -735,7 +735,7 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_rifle"))), Some("Rifles".to_owned()));
     assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_truck"))), Some("zq_truck".to_owned()), "a type with no localisation entry shows its key");
     assert!(
-        matches!(amount_at(&combat, &format!("s0/m{feb}/")), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        matches!(amount_at(&combat, &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
         "one army's month written after the latest read makes the whole month not recorded, though another army's month was read empty"
     );
 
@@ -790,7 +790,7 @@ fn a_retired_army_s_month_read_before_the_game_prunes_its_log_keeps_the_figure_r
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults()));
     let feb = month_bucket(written);
     assert!(
-        matches!(amount_at(&states[&written], &format!("s0/m{feb}/")), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        matches!(amount_at(&states[&written], &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
         "the month is unknown while it is written after the country's latest read"
     );
     for hour in [retired, LOSSES_FEB_START + 7] {
@@ -819,7 +819,7 @@ fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_mon
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["t:zq_rifle", "t:zq_truck"]);
     assert!(matches!(model.answer(&RowKey::new("t:zq_rifle"), jan_close), Some(Answer::At { value, .. }) if value.exact() == Fixed::new(250_000, 5).ok()));
-    assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
+    assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
     let none = (stepping.project)(&options, &slice, &beside, hour).unwrap();
     assert_eq!((none.keys().len(), none.spec().empty.as_deref()), (0, Some("Nothing lost in combat at this date.")), "a country with nothing in the ledger says so in a sentence");

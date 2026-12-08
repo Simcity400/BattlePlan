@@ -1,9 +1,9 @@
 use crate::appearance::Appearance;
-use crate::colour::Colour;
+use crate::colour::{Colour, Srgb8};
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
-    FocusRing, Followers, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_GRAIN, GLASS_HIGHLIGHT, GLASS_LEGIBLE, GLASS_SATURATION,
-    GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
+    FocusRing, Followers, GATE, GLASS_LEGIBLE, GLASS_SATURATION, GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space,
+    Strokes, TYPE_MIN_SIZE, TypeScale, glass_finish,
 };
 use crate::library::BackdropStyle;
 use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
@@ -11,6 +11,9 @@ use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, Theme};
 use crate::type_scale::{TypeStyle, Typography};
+
+pub const PROBE: Srgb8 = Srgb8::new(0x01, 0xfe, 0xa7);
+pub const PROBE_ALTERNATE: Srgb8 = Srgb8::new(0xfe, 0x01, 0xa7);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -48,6 +51,8 @@ impl Tokens {
         let colour = appearance.panels.applied(theme.colour());
         let elevation = Elevations::at(theme.mode(), scale, &colour);
         let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
+        let finish = glass_finish();
+        let live = crate::live::get();
         let materials = GlassSurface::ALL.map(|surface| {
             let spec = surface.spec();
             let tint = colour.get(spec.tint);
@@ -62,10 +67,10 @@ impl Tokens {
                 window,
                 legible,
                 rim: spec.rim,
-                grain: GLASS_GRAIN,
-                highlight: colour.get(GLASS_HIGHLIGHT),
-                edge: colour.get(GLASS_EDGE),
-                edge_width: stroke.get(GLASS_EDGE_WIDTH),
+                grain: finish.grain,
+                highlight: colour.get(finish.highlight),
+                edge: colour.get(finish.edge),
+                edge_width: stroke.get(finish.edge_width),
                 radius: radius.get(spec.radius),
                 shadow: elevation.get(spec.elevation),
             }
@@ -78,7 +83,7 @@ impl Tokens {
             sequential: theme.sequential().clone(),
             diverging: theme.diverging().clone(),
             type_scale: Typography::default().apply(&TypeScale::at(scale)),
-            type_min_size: scale.px(TYPE_MIN_SIZE),
+            type_min_size: scale.px(type_min_size()),
             typography: Typography::default(),
             diagnostics: Typography::default().diagnostics(&TypeScale::at(scale)),
             space: Space::at(scale),
@@ -90,10 +95,10 @@ impl Tokens {
             elevation,
             glass_saturation: GLASS_SATURATION,
             motion: appearance.motions(crate::live::get().map_or(MOTIONS, |live| live.motions)),
-            followers: appearance.followers(FOLLOWERS),
+            followers: appearance.followers(live.map_or(FOLLOWERS, |live| live.followers)),
             appearance,
             materials,
-            lens: LiquidGlass::resolve(&LENS, theme.mode(), scale, &colour, &elevation),
+            lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
         }
     }
 
@@ -101,11 +106,26 @@ impl Tokens {
         let base = TypeScale::at(self.scale);
         Self {
             type_scale: typography.apply(&base),
-            type_min_size: self.scale.px(TYPE_MIN_SIZE) * typography.interface,
+            type_min_size: self.scale.px(type_min_size()) * typography.interface,
             typography,
             diagnostics: typography.diagnostics(&base),
             ..self
         }
+    }
+
+    pub fn probing(&self, roles: &[ColourRole], series: &[usize]) -> Tokens {
+        let mut out = self.clone();
+        let sentinel = |held: Colour| Colour { srgb: if held.srgb == PROBE { PROBE_ALTERNATE } else { PROBE }, ..held };
+        for &role in roles {
+            let held = out.colour.get_mut(role);
+            *held = sentinel(*held);
+        }
+        for &slot in series {
+            if let Some(held) = out.series.slot_mut(slot) {
+                *held = sentinel(*held);
+            }
+        }
+        out
     }
 
     pub fn colour(&self, role: ColourRole) -> Colour {
@@ -121,6 +141,7 @@ impl Tokens {
 
     pub fn glass(&self, tier: GlassTier, surface: GlassSurface) -> GlassRecipe {
         let spec = surface.spec();
+        let finish = glass_finish();
         let (tint, blur, saturation) = match tier {
             GlassTier::Full | GlassTier::Lite => (self.colour(spec.tint), self.blur.get(spec.blur), self.glass_saturation),
             GlassTier::Flat => (self.colour(spec.flat_tint), 0.0, 1.0),
@@ -131,9 +152,9 @@ impl Tokens {
             tint,
             blur,
             saturation,
-            highlight: self.colour(GLASS_HIGHLIGHT),
-            edge: self.colour(GLASS_EDGE),
-            edge_width: self.stroke.get(GLASS_EDGE_WIDTH),
+            highlight: self.colour(finish.highlight),
+            edge: self.colour(finish.edge),
+            edge_width: self.stroke.get(finish.edge_width),
             radius: self.radius.get(spec.radius),
             shadow: self.elevation.get(spec.elevation),
         }
@@ -164,4 +185,8 @@ impl Tokens {
             if at > 0.0 { self.radius.get(role) / at } else { 1.0 }
         })
     }
+}
+
+fn type_min_size() -> f32 {
+    crate::live::get().map_or(TYPE_MIN_SIZE, |live| live.type_min_size)
 }

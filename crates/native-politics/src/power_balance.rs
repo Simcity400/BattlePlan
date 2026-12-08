@@ -9,8 +9,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::series::part_key;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 pub use crate::parties::{UNNAMED_PART, part_of};
 
@@ -542,6 +542,10 @@ impl Fold for PowerBalance {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -551,6 +555,10 @@ impl Fold for PowerBalance {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

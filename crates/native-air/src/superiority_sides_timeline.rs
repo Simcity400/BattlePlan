@@ -5,10 +5,10 @@ use dataset::chart_read;
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use views::series::{self, HOLDERS, Labels, VARIES};
 use views::{Beside, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Reason, TextValue, Value};
+use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;
@@ -16,7 +16,7 @@ use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_C
 use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
-pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::lanes::hidden(&crate::choices::STRATEGIC_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
+pub const OPTIONS: &[OptionSpec] = &[SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY_SIDES, params: &[] },
     HOLDERS,
@@ -286,7 +286,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     let (names, missing_name_why) = region_names(beside, &SUPERIORITY_SIDES);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
-    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
+    b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     for category in categories(&shown_sides, beside, hour) {
         b.category(category);
     }

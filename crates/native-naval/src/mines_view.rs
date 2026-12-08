@@ -6,9 +6,9 @@ use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_REGIONS, picked, pin_first, sea_region_label};
 use crate::mines::{COL_NAME, COL_REGION, COL_TOTAL, MINES, NEGATIVE_MINES, OVERFLOW_MINES, PART_PREFIX, mines_format, partial_region_name};
@@ -134,7 +134,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let mut row_parts: Vec<(Arc<str>, Value)> = Vec::with_capacity(part_cols.len());
         let mut any_chosen_activity = false;
         let mut filtered_sum = Fixed::ZERO;
-        let mut filtered_reason: Option<widget_core::Reason> = None;
+        let mut filtered_reason: Option<widget_data::Reason> = None;
 
         for (_, col_idx, key) in &part_cols {
             let value = value_cell(state.table.cell(row_idx, *col_idx), PART_MISSING);
@@ -258,8 +258,8 @@ mod tests {
     use crate::mines::{FIXED5, OWNER_EXTENT_SHORT, table_columns};
     use dataset::rows::count;
     use views::OptionValue;
-    use widget_bars::col;
-    use widget_core::model::{Column, RowKey, Table};
+    use widget_models::bars::col;
+    use widget_data::model::{Column, RowKey, Table};
 
     fn countries_state() -> State {
         let mut table = Table::new(vec![

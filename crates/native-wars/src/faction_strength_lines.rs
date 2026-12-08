@@ -1,8 +1,8 @@
 use views::series::{self, Labels, Lines, Look};
 use views::{Beside, Family, Gain, Options, Program, Side, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::faction_strength::ABSENT;
 use crate::faction_strength_race::{OPTIONS, READS, chosen};

@@ -38,7 +38,8 @@ pub(crate) fn hours(recording: &RecordingFile) -> u64 {
 pub(crate) fn table_name(recording: &RecordingFile, table: TableId) -> String {
     match table {
         TableId::Recorded(_) => table.recorded().map_or_else(|| format!("{table:?}"), |id| format!("{id:?}")),
-        TableId::Form(form) | TableId::Carry(form) => recording.root().forms.get(usize::from(form.0)).map_or_else(|| format!("{table:?}"), |decl| decl.name.clone()),
+        TableId::Form(form) => recording.root().forms.get(usize::from(form.0)).map_or_else(|| format!("{table:?}"), |decl| decl.name.clone()),
+        TableId::Carry(form) => recording.root().forms.get(usize::from(form.0)).map_or_else(|| format!("{table:?}"), |decl| format!("Carry({})", decl.name)),
     }
 }
 

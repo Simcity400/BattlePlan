@@ -15,8 +15,8 @@ use game_model::division_career::{
     single_side_country,
 };
 use replay_data::rows::{DivisionEventRow, SunkShipEntry, TableId, TagHolderRow};
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
-use widget_core::{Art, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::{Art, Text, TextValue, Value};
 
 use crate::division_log::{CREATED_LABEL, PlaceTables, event_status, place_key, place_name, place_of_key, place_query};
 use crate::division_name;

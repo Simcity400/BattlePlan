@@ -8,8 +8,8 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, NameOperands, TableId, TagHolderRow};
-use widget_core::model::Cell;
-use widget_core::{TextValue, Value};
+use widget_data::model::Cell;
+use widget_data::{TextValue, Value};
 
 use crate::division_name;
 use crate::template;

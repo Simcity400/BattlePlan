@@ -7,8 +7,8 @@ use dataset::handover;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, NAME, Seed, Shape, Shown, State, Stored};
 use game_model::calendar::game_date;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
 pub const INCOMPLETE_WARNING: &str = "Coverage is incomplete. Totals include measured clock intervals only.";
@@ -354,6 +354,10 @@ impl Fold for ClockFold {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -363,6 +367,10 @@ impl Fold for ClockFold {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

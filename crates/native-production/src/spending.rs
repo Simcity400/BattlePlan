@@ -11,8 +11,8 @@ use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
-use widget_core::model::{CodecError, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{CodecError, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
 
@@ -35,9 +35,9 @@ const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spe
     .decimals(5)
     .unit("IC");
 
-const COLUMNS: [ColumnSpec; 14] = {
+const COLUMNS: [ColumnSpec; 13] = {
     let [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key] = tree::categorised(SPENT);
-    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::CAN_REFIT, tree::CAN_CONVERT]
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::REWORKS]
 };
 
 pub static SPENDING: Descriptor = Descriptor {
@@ -53,7 +53,7 @@ pub static SPENDING: Descriptor = Descriptor {
     missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
 };
 
-const DEFINITION_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
+const DEFINITION_FIELDS: [&str; 5] = ["classifier_flags", "archetype_token", "equipment_token", "origin_link", "design"];
 const TOTAL_FIELDS: [&str; 4] = ["spent", "spent_reason", "unproven", "archetype"];
 const COUNTRY_FIELDS: [&str; 2] = ["spent", "spent_without_refits"];
 const COVERAGE_FIELDS: [&str; 2] = ["spending_unknown_from", "spending_reason"];
@@ -119,7 +119,7 @@ const STALE: u8 = 1;
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
     let mut cells = tree::categorised_cells(facts, key)?;
-    cells.extend(tree::moves_cells(&facts.definitions, key));
+    cells.push(tree::reworks_cell(&facts.definitions, key));
     Some(Named::Cells(cells))
 }
 
@@ -456,6 +456,7 @@ pub struct Spending {
     definitions: Arc<Definitions>,
     designs: Designs,
     kinds: Kinds,
+    targets: crate::rework::Targets,
     fields: Fields,
     shown: Shown<Id>,
     keyed: Keyed,
@@ -472,6 +473,7 @@ pub struct Spending {
     lines_unknown: Option<&'static str>,
     refused: bool,
     reread: bool,
+    kept_held: bool,
 }
 
 impl Spending {
@@ -483,6 +485,7 @@ impl Spending {
             definitions,
             names,
             kinds: Kinds::new(),
+            targets: crate::rework::Targets::default(),
             fields: Fields::new(),
             shown: Shown::new(tree::columns(&COLUMNS)),
             keyed: Keyed::default(),
@@ -499,6 +502,7 @@ impl Spending {
             lines_unknown: None,
             refused: true,
             reread: false,
+            kept_held: false,
         }
     }
 
@@ -537,7 +541,7 @@ impl Spending {
 
     fn lines_of(&self, id: u32) -> Vec<Line> {
         let mut keys: BTreeSet<(u64, u8)> = self.lines.get(&id).map(|lines| lines.keys().copied().collect()).unwrap_or_default();
-        keys.extend(self.banked.keys().filter(|&&(held, _, _)| held == id).map(|&(_, variant, purpose)| (variant, purpose)));
+        keys.extend(self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&(_, variant, purpose), _)| (variant, purpose)));
         keys.into_iter().filter_map(|(variant, purpose)| self.line(id, variant, purpose)).collect()
     }
 
@@ -561,7 +565,7 @@ impl Spending {
     }
 
     fn spends(&self, id: u32) -> bool {
-        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.keys().any(|&(held, _, _)| held == id)
+        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
     }
 
     fn refuse(&mut self, why: &str) {
@@ -654,7 +658,19 @@ impl Spending {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
                     let design = design_part(&mut self.designs, at, holders, variant);
-                    let kind = self.kinds.part(&self.names, &self.definitions, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
+                    let token = self.kinds.archetype(&definitions, *archetype, variant);
+                    let mut kind = self.kinds.part(&self.names, &self.definitions, &lexical, token);
+                    let targeted = kind.named.as_ref().and_then(|shared| match shared.key() {
+                        NameKey::List(keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
+                            let mut keys = keys.clone();
+                            keys.push(self.targets.key(&keys[1]));
+                            Some(dataset::keyed::SharedKey::new(NameKey::List(keys)))
+                        }
+                        _ => None,
+                    });
+                    if targeted.is_some() {
+                        kind.named = targeted;
+                    }
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
                         (None, None) => [unresolved(), kind, design],
@@ -788,6 +804,7 @@ impl Fold for Spending {
             }
         }
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
+        let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
         let (kinds_all, kinds_variants) = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
         let next_unknown = self.read_lines_unknown(at);
         let unknown_changed = next_unknown != self.lines_unknown;
@@ -798,6 +815,7 @@ impl Fold for Spending {
             || holders.renamed()
             || changed.all
             || kinds_all
+            || targets_changed
             || unknown_changed
             || totals.whole
             || totals.moved
@@ -819,20 +837,24 @@ impl Fold for Spending {
             for &(_, key) in totals.deleted() {
                 let id = (key >> 72) as u32;
                 let variant = (key >> 8) as u64;
+                let purpose = key as u8;
                 if let Some(map) = self.lines.get_mut(&id) {
-                    map.remove(&(variant, key as u8));
+                    map.remove(&(variant, purpose));
                     if map.is_empty() {
                         self.lines.remove(&id);
                     }
+                    self.held.remove(&(id, variant, purpose));
                     dirty_ids.insert(id);
                 }
             }
             for (slot, key) in totals.touched() {
                 let id = (key >> 72) as u32;
                 let line = self.read_line(&totals, slot, key);
+                let purpose = key as u8;
                 let map = self.lines.entry(id).or_default();
-                let entry_key = (line.variant, key as u8);
+                let entry_key = (line.variant, purpose);
                 if map.get(&entry_key) != Some(&line) {
+                    self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line.clone() });
                     map.insert(entry_key, line);
                     dirty_ids.insert(id);
                 }
@@ -843,6 +865,7 @@ impl Fold for Spending {
             for &(_, key) in countries.deleted() {
                 let id = key as u32;
                 if self.country_spent.remove(&id).is_some() {
+                    self.held_countries.remove(&id);
                     dirty_ids.insert(id);
                 }
             }
@@ -850,6 +873,7 @@ impl Fold for Spending {
                 let id = key as u32;
                 let next = countries.number(spent_col, slot);
                 if self.country_spent.insert(id, next) != Some(next) {
+                    self.held_countries.insert(id, next);
                     dirty_ids.insert(id);
                 }
             }
@@ -877,7 +901,6 @@ impl Fold for Spending {
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
         }
-        self.mirror();
         self.missed.remove(&STALE);
         let links = at.input(LINKS);
         for id in dirty_ids {
@@ -898,6 +921,12 @@ impl Fold for Spending {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
+        self.settle_kept();
+        taken
+    }
+
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        let taken = self.shown.take_changed(out);
         self.settle_kept();
         taken
     }
@@ -969,6 +998,50 @@ impl Fold for Spending {
         shown && held && countries && banked && banked_countries && missed && keyed
     }
 
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let held = !self.missed.contains_key(&STALE) || (self.held.export_packed(HELD, out, put_line) && self.held_countries.export_packed(HELD_COUNTRIES, out, put_spent));
+        held && self.banked.export_packed(BANKED, out, put_line) && self.banked_countries.export_packed(BANKED_COUNTRIES, out, put_spent) && self.missed.export_packed(MISSED, out, put_missed)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[HELD, HELD_COUNTRIES, BANKED, BANKED_COUNTRIES, MISSED])?;
+        self.held.import_packed(HELD, records, line_of)?;
+        self.held_countries.import_packed(HELD_COUNTRIES, records, spent_of)?;
+        self.banked.import_packed(BANKED, records, line_of)?;
+        self.banked_countries.import_packed(BANKED_COUNTRIES, records, spent_of)?;
+        self.missed.import_packed(MISSED, records, missed_of)?;
+        self.kept_held = self.missed.contains_key(&STALE);
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let banked = self.banked.changed_packed(BANKED, out, put_line);
+        let banked_countries = self.banked_countries.changed_packed(BANKED_COUNTRIES, out, put_spent);
+        let missed = self.missed.changed_packed(MISSED, out, put_missed);
+        let held = self.missed.contains_key(&STALE);
+        let was = std::mem::replace(&mut self.kept_held, held);
+        if !(banked && banked_countries && missed) {
+            return false;
+        }
+        if held {
+            let mut lines = None;
+            let mut countries = None;
+            if !self.held.export_packed(HELD, &mut |_, b| lines = Some(b.to_vec()), put_line) || !self.held_countries.export_packed(HELD_COUNTRIES, &mut |_, b| countries = Some(b.to_vec()), put_spent) {
+                return false;
+            }
+            out(handover::key(HELD, 0), lines.as_deref());
+            out(handover::key(HELD_COUNTRIES, 0), countries.as_deref());
+        } else if was {
+            out(handover::key(HELD, 0), None);
+            out(handover::key(HELD_COUNTRIES, 0), None);
+        }
+        true
+    }
+
     fn keys(&self) -> Option<&Keyed> {
         Some(&self.keyed)
     }
@@ -979,6 +1052,10 @@ impl Fold for Spending {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

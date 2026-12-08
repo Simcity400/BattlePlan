@@ -7,8 +7,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, S
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OutputPurpose, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country refitting, as world.countries shows it").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a refit line's row; on a source design's row, the key of its refit line");
@@ -393,12 +393,20 @@ impl Fold for RefitHistory {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

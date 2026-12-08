@@ -9,9 +9,9 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use views::{Family, Program, Read, View};
-use widget_bars::{Bind, Parts};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Fixed, Format, Reason, TextValue, Value};
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::air_force::{OWNERSHIP_PARAM, PARAMS, TOTAL_COLUMNS, counted, counted_by};
 
@@ -114,7 +114,7 @@ pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one fig
 
 fn mix(o: &views::Options) -> Bind {
     let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| Arc::from(NO_PARTS));
-    Bind { nothing, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
+    Bind { nothing, summed: true, unit: Some(Arc::from(counted_by(o).unit)), ..views::common::mixed(Bind::shares(PLANES.key, Parts::Prefix(PART.into())), o) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -839,6 +839,10 @@ impl Fold for AirForceParts {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -848,6 +852,10 @@ impl Fold for AirForceParts {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

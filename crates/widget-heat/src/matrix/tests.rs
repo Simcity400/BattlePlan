@@ -198,6 +198,7 @@ fn removed_column_has_no_tween_endpoint() {
     let a = d.layout.visible[0].cells.iter().find(|c| &*c.column == "A").unwrap();
     let CellLook::Ramp { t, .. } = a.look else { panic!("{:?}", a.look) };
     assert_eq!(t.to, t.from, "a cell the next reading does not hold switches at the reading; it is not tweened toward the absent default");
+    widget_frame::install();
     let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 300.0));
     p.set_body(widget_core::Body::Picture);
     p.set_model(now.clone(), Some(at(true, false)));
@@ -257,6 +258,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     b.column("A", Head::named("A")).column("B", Head::named("B"));
     b.row("r", Head::named("Ruritania")).cell("A", Entry::value(known(10))).cell("B", Entry::value(known(20))).margin(known(3));
     b.row("s", Head::named("Syldavia")).cell("A", Entry::value(known(30))).margin(known(5));
+    widget_frame::install();
     let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (900.0, 300.0));
     p.set_body(widget_core::Body::Picture);
     p.set_model(b.build().unwrap(), None);
@@ -661,6 +663,7 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
     let size = (520.0, 260.0);
     let step = |m: Valid<MatrixModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
     let first = small();
+    widget_frame::install();
     let mut probe = Panel::<HeatMatrix>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);
     probe.set_model(first.clone(), None);
@@ -712,6 +715,7 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
 fn an_unchanged_step_builds_nothing_and_one_changed_cell_rebuilds_one_row() {
     let kit = Kit::new();
     let cx = kit.cx();
+    widget_frame::install();
     let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (700.0, 500.0));
     p.set_body(widget_core::Body::Picture);
     let mk = |v: i64| {
@@ -948,6 +952,7 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
 }
 
 fn panel_of(m: Valid<MatrixModel>, size: (f32, f32), cx: &widget_core::Ctx<'_>) -> Panel<HeatMatrix> {
+    widget_frame::install();
     let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent { title: "Trade Flows".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, size);
     p.set_body(widget_core::Body::Picture);
     p.set_model(m, None);

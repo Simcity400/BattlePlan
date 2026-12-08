@@ -277,14 +277,14 @@ fn a_definition_before_a_failed_seed_cannot_shift_retry_reason_ids() {
     out.seed(&mut seed);
     let mut decoder = Decoder::default();
     decoder.hour(0, &seed).unwrap();
-    let mut failed = widget_core::model::Writer::default();
+    let mut failed = widget_data::model::Writer::default();
     failed.u8(9);
     failed.str("spurious");
     failed.u8(0);
     failed.str("a seed the hour does not hold");
     failed.u8(200);
     assert!(decoder.hour(10, &failed.bytes).is_err(), "a payload with a bad tag fails");
-    let mut valid = widget_core::model::Writer::default();
+    let mut valid = widget_data::model::Writer::default();
     valid.u8(9);
     valid.str("table incomplete");
     valid.u8(5);
@@ -480,7 +480,7 @@ fn a_history_window_refuses_an_unmarked_segment_seed() {
             out.present(7, 1, 0, false);
         }
     });
-    let mut bare = widget_core::model::Writer::default();
+    let mut bare = widget_data::model::Writer::default();
     bare.u8(0);
     bare.str("");
     hours[6].1 = bare.bytes;
@@ -509,7 +509,7 @@ fn a_cold_seed_preserves_the_order_of_runs_started_in_two_earlier_hours() {
 #[test]
 fn a_second_complete_history_seed_cannot_publish_a_key_from_the_first() {
     let mut encoder = crate::stream::Encoder::default();
-    let mut w = widget_core::model::Writer::default();
+    let mut w = widget_data::model::Writer::default();
     let open = |key| Record::Open { key, lane: 1, id: 0, known: false };
     for record in [Record::Seed { absent: Arc::from("") }, Record::Sight { absent: Arc::from("") }, open(9), Record::Seed { absent: Arc::from("") }, Record::Sight { absent: Arc::from("") }, open(2)] {
         encoder.encode(&mut w, &record);
@@ -521,7 +521,7 @@ fn a_second_complete_history_seed_cannot_publish_a_key_from_the_first() {
 #[test]
 fn a_history_seed_holding_a_close_is_refused_by_name() {
     let mut encoder = crate::stream::Encoder::default();
-    let mut w = widget_core::model::Writer::default();
+    let mut w = widget_data::model::Writer::default();
     for record in [Record::Seed { absent: Arc::from("") }, Record::Close { key: 9 }, Record::Sight { absent: Arc::from("") }] {
         encoder.encode(&mut w, &record);
     }

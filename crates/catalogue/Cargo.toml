@@ -49,6 +49,7 @@ replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
@@ -68,3 +69,4 @@ replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
+widget-models = { workspace = true, features = ["test-support"] }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
@@ -7,6 +8,7 @@ use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_labels};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
@@ -33,13 +35,14 @@ pub enum BarTarget {
     Part(RowKey, Arc<str>),
     Opponent(RowKey, Option<RowKey>),
     Head(Head),
+    Legend(Arc<str>),
 }
 
 impl BarTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
             BarTarget::Row(k) | BarTarget::Side(k, _) | BarTarget::Part(k, _) | BarTarget::Opponent(k, _) => Some(k),
-            BarTarget::Head(_) => None,
+            BarTarget::Head(_) | BarTarget::Legend(_) => None,
         }
     }
 }
@@ -48,6 +51,7 @@ impl BarTarget {
 pub struct BarsState {
     pub list: ListState<BarTarget>,
     pub sort: Option<(Head, Direction)>,
+    pub legend_open: bool,
 }
 
 pub fn sorted_by(spec: &BarsSpec, state: &BarsState) -> Option<(Head, Direction)> {
@@ -244,6 +248,16 @@ pub enum Mark {
     Rule { rect: Rect, role: ColourRole },
     Shown { field: Field, shown: Shown },
     Own(Option<BarTarget>),
+    From(Drill),
+    Leaving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drill {
+    pub from: Rect,
+    pub via: Rect,
+    pub tint: scene_marks::Tint,
+    pub out: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -398,7 +412,6 @@ pub struct Geo {
     pub right_name_w: f32,
     pub show_readout: bool,
     pub show_pair: bool,
-    pub value_inside: bool,
     pub short: bool,
     pub ranked: bool,
     pub gap: f32,
@@ -459,6 +472,8 @@ pub struct BarsLayout {
     pub ticks: Option<AxisTicks>,
     pub caption: Option<Rect>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
+    pub legend_at: LegendAt,
+    pub legend_note: Option<Rect>,
     pub foot: Option<Foot>,
     pub info: Option<(Rect, ShapedText)>,
     pub heads: Vec<HeadPlace>,
@@ -526,6 +541,9 @@ impl Rows<BarTarget> for RowsOf<'_> {
         if let BarTarget::Head(h) = target {
             return self.layout.heads.iter().any(|p| p.head == Some(*h)).then_some(0);
         }
+        if let BarTarget::Legend(id) = target {
+            return self.layout.legend.as_ref().is_some_and(|(_, entries)| entries.iter().any(|e| e.id.as_ref() == Some(id))).then_some(0);
+        }
         let slot = self.layout.index_of(self.model, target.row()?)?;
         let i = self.layout.model_row(slot);
         let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
@@ -541,7 +559,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
                 }
                 BarTarget::Side(..) => form == Form::Paired,
                 BarTarget::Opponent(_, opp) => form == Form::Split && held(c.opp_value) && cell(t, i, c.opp).key() == opp.as_ref(),
-                BarTarget::Head(_) => false,
+                BarTarget::Head(_) | BarTarget::Legend(_) => false,
             };
         valid.then_some(slot)
     }
@@ -671,7 +689,154 @@ fn scale_of(a: &AxisPlace) -> (f32, f32, f32, f32) {
     (a.origin, a.sign, a.target, a.scale())
 }
 
+#[derive(Clone, Copy)]
+struct Span0 {
+    rect: Rect,
+    per_unit: f32,
+    colour: Color,
+    gone: bool,
+    drill: Option<Drill>,
+}
+
+type Spans = HashMap<(RowKey, Arc<str>), Span0>;
+
+#[derive(Default)]
+struct Before {
+    spans: Spans,
+    into: Option<Arc<str>>,
+    out_of: Option<Arc<str>>,
+}
+
+fn before_of(previous: &Previous<'_, Bars>, model: &BarsModel) -> Before {
+    let spans = spans_of(&previous.layout, std::ptr::eq(previous.model, model));
+    let (Some(was), Some(is)) = (previous.model.spec.0.drill.as_ref(), model.spec.0.drill.as_ref()) else { return Before { spans, ..Before::default() } };
+    let step = |from: &widget_core::Drillable, to: &widget_core::Drillable| to.trail.last().and_then(|last| from.parts.iter().find(|(_, into)| into.ids == last.ids)).map(|(key, _)| Arc::clone(key));
+    Before { spans, into: step(was, is), out_of: step(is, was) }
+}
+
+fn names(part: &str, drill_key: Option<&Arc<str>>) -> bool {
+    drill_key.is_some_and(|d| part == &**d || part.strip_prefix(crate::model::col::PART) == Some(&**d))
+}
+type Drawn = (Arc<str>, Rect, Color);
+
+fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
+    let mut out = HashMap::new();
+    let (origin, per_unit) = l.axes.first().map_or((0.0, 1.0), |a| (a.origin, a.sign * a.scale()));
+    let on_screen = |r: Rect| Rect::new(origin + r.x0 * per_unit, r.y0, origin + r.x1 * per_unit, r.y1);
+    let drill_on_screen = |d: Drill| Drill { from: on_screen(d.from), via: on_screen(d.via), ..d };
+    for p in &l.visible {
+        let mut owner: Option<(&Arc<str>, bool, Option<Drill>)> = None;
+        for m in &p.marks {
+            let (rect, colour) = match m {
+                Mark::Own(Some(BarTarget::Part(_, part))) => {
+                    owner = Some((part, false, None));
+                    continue;
+                }
+                Mark::Own(_) => {
+                    owner = None;
+                    continue;
+                }
+                Mark::Leaving => {
+                    owner = owner.map(|(part, _, d)| (part, true, d));
+                    continue;
+                }
+                Mark::From(d) => {
+                    owner = owner.map(|(part, gone, _)| (part, gone, Some(drill_on_screen(*d)).filter(|_| same_model)));
+                    continue;
+                }
+                Mark::Bar { axis: 0, rect, colour, .. } => (rect, *colour),
+                Mark::Hatched { axis: 0, rect, hatch } => (rect, hatch.line),
+                _ => continue,
+            };
+            if let Some((part, gone, drill)) = owner {
+                out.insert((p.key.clone(), Arc::clone(part)), Span0 { rect: on_screen(rect.from), per_unit, colour, gone, drill });
+            }
+        }
+    }
+    out
+}
+
+fn under(part: &str, of: &str) -> bool {
+    part.len() > of.len() && part.starts_with(of) && part.as_bytes()[of.len()] == b'/'
+}
+
+fn union(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects.reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
+}
+
+type Gone = (Arc<str>, Rect, Option<Drill>, Color);
+
+fn drills(before: &Before, row: &RowKey, now: &[Drawn], origin: f32) -> (HashMap<Arc<str>, Drill>, Vec<Gone>) {
+    let mut drills = HashMap::new();
+    let Some(whole) = union(now.iter().map(|d| d.1)) else { return (drills, Vec::new()) };
+    let here = |r: Rect, per_unit: f32| {
+        let (a, b) = if per_unit == 0.0 { (r.x0, r.x1) } else { ((r.x0 - origin) / per_unit, (r.x1 - origin) / per_unit) };
+        Rect::new(a.min(b), r.y0, a.max(b), r.y1)
+    };
+    let all: Vec<(&Arc<str>, Span0)> = before
+        .spans
+        .iter()
+        .filter(|((r, _), _)| r == row)
+        .map(|((_, k), s)| (k, Span0 { rect: here(s.rect, s.per_unit), drill: s.drill.map(|d| Drill { from: here(d.from, s.per_unit), via: here(d.via, s.per_unit), ..d }), ..*s }))
+        .collect();
+    let old: Vec<(&Arc<str>, Span0)> = all.iter().copied().filter(|(_, s)| !s.gone).collect();
+    let had = |k: &str| old.iter().any(|(o, _)| ***o == *k);
+    let edge = |rect: Rect, right: bool| {
+        let x = if right { whole.x1 } else { whole.x0 };
+        Rect::new(x, rect.y0, x, rect.y1)
+    };
+    let (mut widened, mut closed) = (None, None);
+    for (at, (part, _, colour)) in now.iter().enumerate() {
+        if let Some((_, s)) = old.iter().find(|(o, _)| **o == *part) {
+            if let Some(d) = s.drill {
+                drills.insert(part.clone(), d);
+            }
+            continue;
+        }
+        let parent = old.iter().filter(|(o, _)| under(part, o)).max_by_key(|(o, _)| o.len()).or_else(|| old.iter().find(|(o, _)| names(o, before.into.as_ref())));
+        let closing = names(part, before.out_of.as_ref());
+        let below = |o: &str| under(o, part) || closing && !now.iter().any(|(n, _, _)| **n == *o);
+        if let Some((_, a)) = parent {
+            drills.insert(part.clone(), Drill { from: a.rect, via: whole, tint: a.colour.tint_over(*colour), out: false });
+            widened = widened.or(Some(a.rect));
+        } else if let Some(r) = union(old.iter().filter(|(o, _)| below(o)).map(|(_, s)| s.rect)) {
+            let widest = old.iter().filter(|(o, _)| below(o)).max_by(|a, b| a.1.rect.width().total_cmp(&b.1.rect.width())).map_or(*colour, |(_, s)| s.colour);
+            drills.insert(part.clone(), Drill { from: r, via: r, tint: widest.tint_over(*colour), out: true });
+            closed = closed.or(Some(at));
+        }
+    }
+    if let Some(p) = closed {
+        for (at, (part, rect, _)) in now.iter().enumerate() {
+            if !had(part) && !drills.contains_key(part) {
+                let z = edge(*rect, at > p);
+                drills.insert(part.clone(), Drill { from: z, via: z, tint: scene_marks::UNTINTED, out: true });
+            }
+        }
+    }
+    let kept = |o: &str| names(o, before.into.as_ref()) || now.iter().any(|(n, _, _)| **n == *o || under(n, o) || under(o, n));
+    let mut leaving: Vec<Gone> = all.iter().filter(|(o, s)| s.gone && !now.iter().any(|(n, _, _)| n == *o)).map(|(o, s)| (Arc::clone(o), s.rect, s.drill, s.colour)).collect();
+    if let Some(w) = widened {
+        leaving.extend(old.iter().filter(|(o, _)| !kept(o)).map(|(o, s)| {
+            let squeezed = edge(s.rect, s.rect.x0 >= w.x1);
+            (Arc::clone(o), squeezed, Some(Drill { from: s.rect, via: squeezed, tint: scene_marks::UNTINTED, out: false }), s.colour)
+        }));
+    }
+    leaving.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    (drills, leaving)
+}
+
+fn leave(r: &mut Row<'_, '_>, row: &RowKey, leaving: Vec<Gone>, radius: f32) {
+    for (part, rect, drill, colour) in leaving {
+        r.marks.push(Mark::Own(Some(BarTarget::Part(row.clone(), part))));
+        r.marks.push(Mark::Leaving);
+        r.marks.extend(drill.map(Mark::From));
+        r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(rect), colour, corners: Corners::SQUARE, radius, sign: Sign::Any });
+        r.marks.push(Mark::Own(None));
+    }
+}
+
 fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+    let before = previous.as_ref().map(|p| before_of(p, model)).unwrap_or_default();
     let next = tween_to(model, next);
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
@@ -739,9 +904,13 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
     let mixed = form == Form::Shares;
-    let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none();
-    let keyed = matches!(form, Form::Shares | Form::Stacked) || keyed_race;
-    let on_top = mixed || keyed_race;
+    let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
+    let keyed = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;
+    let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
+    let side = keyed && legend_at == LegendAt::Side;
+    let on_top = keyed && legend_at != LegendAt::Bottom;
+    let side_gap = cx.styles.legend.entry_gap;
+    let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - cx.styles.legend.side_width - side_gap).max(body.x0), body.y1) } else { body };
     if keyed {
         cols.fold(t, shown, usize::try_from(st.part_count).unwrap_or(usize::MAX), Paint::Role(st.other_part_mark));
     }
@@ -755,12 +924,13 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let has_caption = !headed && (spec.caption.is_some() || form == Form::StackedPair);
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if keyed {
-        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry { label: crate::facts::OTHER.to_owned(), colour: p.resolve(cx.tokens), hatched: false, dash: None, pattern: Pattern::Solid });
+        let other = cols.other_paint.filter(|_| !cols.other.is_empty()).map(|p| LegendEntry::new(crate::facts::OTHER, p.resolve(cx.tokens)).toggles(Arc::from(widget_core::legend_toggle::OTHER_ID), &spec.hidden));
         cols.parts
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens)), hatched: false, dash: None, pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid } }
+                let art = spec.part_art.iter().find(|(key, _)| *key == column.key).map(|(_, art)| art.clone());
+                LegendEntry { pattern: if spec.hatched.contains(&column.key) { Pattern::Hatched } else { Pattern::Solid }, ..LegendEntry::new(column.label.to_string(), column.paint.map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens))) }.toggles(column.key.clone(), &spec.hidden).art(art)
             })
             .chain(other)
             .collect()
@@ -770,12 +940,21 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let unit_said = spec.unit.as_deref().map(|unit| if mixed && !spec.counts { format!("{SHARE_OF} {unit}") } else { unit.to_owned() });
     let keyed_readout = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
     let note = if keyed_race { keyed_readout } else { unit_said.as_deref().filter(|_| !mixed) };
-    let legend_h = if legend_entries.is_empty() && note.is_none() || !keyed {
+    let fold_lines = if side {
+        ((h - st.pad_top - st.pad_bottom) / cx.styles.legend.row_height).floor() as usize
+    } else if h >= cx.styles.legend.wrap_min_height {
+        1 + 1
+    } else {
+        1
+    };
+    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { plot_body.width() }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
+    let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
+    let legend_h = if band.is_empty() && note.is_none() || !keyed {
         0.0
     } else {
-        legend_height(&legend_entries, body.width(), h, note, cx)
+        legend_height(band, plot_body.width(), h, note, cx)
     };
-    let foot_h = if mixed && unit_said.is_some() {
+    let foot_h = if (mixed || spec.tracks) && unit_said.is_some() {
         st.share_unit_height
     } else if headed && (spec.foot.is_some() || spec.unit.is_some()) {
         st.foot_height
@@ -837,7 +1016,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         _ => {
             let any = |c: Option<usize>| c.is_some_and(|c| (0..shown).any(|i| !matches!(t.cell(i, c), Cell::Empty)));
             let has_media = any(cols.art) || any(cols.opp_art);
-            geometry(model, &cols, shown, body, w, has_media, cx, &mut name_widths)
+            geometry(model, &cols, shown, plot_body, plot_body.width() + pad2, has_media, cx, &mut name_widths)
         }
     };
 
@@ -944,10 +1123,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         })
     });
     let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
-    let legend = (legend_h > 0.0).then(|| match on_top {
-        true => (Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h), legend_entries),
-        false => (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries),
-    });
+    let band_rect = Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h);
+    let legend_note = (side && legend_h > 0.0).then_some(band_rect);
+    let legend = match legend_at {
+        LegendAt::Side if keyed && !legend_entries.is_empty() => Some((Rect::new((geo.right + side_gap).min(body.x1), rows_top, body.x1, rows_bottom), legend_entries)),
+        LegendAt::Side => None,
+        LegendAt::Top => (legend_h > 0.0).then_some((band_rect, legend_entries)),
+        LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries)),
+    };
     let below = if on_top || headed { foot_h } else { legend_h };
     let foot = if headed {
         let top = rows_top + extent.min(viewport);
@@ -1011,8 +1194,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, tops[i]));
         visible.push(match taken {
             Taken::Whole(p) => p,
-            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, state, cx, Some(p)),
-            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, state, cx, None),
+            Taken::Head(p) => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, at, tops[i], body, &geo, &axes, bar_h, (state, &before), cx, None),
         });
         i += 1;
     }
@@ -1036,6 +1219,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         ticks,
         caption,
         legend,
+        legend_at,
+        legend_note,
         foot,
         info,
         heads,
@@ -1280,6 +1465,13 @@ fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize
     widest
 }
 
+fn widest_value(t: &Table, col: Option<usize>, shown: usize, short: bool, role: TypeRole, cx: &Ctx<'_>) -> f32 {
+    let Some(c) = col else { return 0.0 };
+    let fmt = &t.columns()[c].format;
+    let style = cx.ty(role);
+    (0..shown).filter_map(|i| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, fmt, short).drawn, &style)).fold(0.0, f32::max)
+}
+
 fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let style = cx.ty(cx.styles.bars.share_total_font);
@@ -1481,18 +1673,20 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                     g.plot_left = name_x + g.name_w + st.name_gap;
                 }
             } else {
-                g.value_inside = w < st.value_inside_below;
-                let inside = g.value_inside;
                 let usable = ((right - name_x) * st.race_plot_ratio).round();
-                let gutter = |short: bool| if inside { 0.0 } else { (st.value_gap + sample_value_width(t, cols.value, shown, sample, short, st.value_font, cx)).ceil() };
+                let gutter = |short: bool| (st.value_gap + widest_value(t, cols.value, shown, short, st.value_font, cx)).ceil();
                 let plot = |gutter: f32, name_w: f32| right - gutter - (name_x + name_w + st.name_gap);
                 g.short = plot(gutter(false), g.name_w) < usable;
                 g.gutter_right = gutter(g.short);
                 if plot(g.gutter_right, g.name_w) < usable {
                     g.name_w = g.name_w.min((right - g.gutter_right - usable - st.name_gap - name_x).max(st.race_name_min)).round();
                 }
+                let room = (right - g.gutter_right - st.name_gap - name_x).max(0.0);
+                if g.name_w + st.min_plot > room {
+                    g.name_w = g.name_w.min((room * (1.0 - st.race_plot_ratio)).floor());
+                }
                 g.plot_left = name_x + g.name_w + st.name_gap;
-                g.plot_right = (right - g.gutter_right).max(g.plot_left + st.min_plot);
+                g.plot_right = (right - g.gutter_right).max(g.plot_left);
             }
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
@@ -1598,7 +1792,7 @@ fn place(
     g: &Geo,
     axes: &[AxisPlace],
     bar_h: f32,
-    state: &BarsState,
+    (state, before): (&BarsState, &Before),
     cx: &Ctx<'_>,
     earlier: Option<Placed>,
 ) -> Placed {
@@ -1641,7 +1835,7 @@ fn place(
             if focused {
                 r.marks.push(Mark::Focus { rect: band });
             }
-            if matches!(spec.form, Form::Net | Form::Paired) && !last {
+            if st.show_row_rules && matches!(spec.form, Form::Net | Form::Paired) && !last {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
             let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));
@@ -1670,9 +1864,8 @@ fn place(
             let spoken_name = match who_name {
                 Some(f) => {
                     if g.name_w > 0.0 {
-                        if let Some(shaped) = cx.fit_words(&f.drawn, st.name_font, g.name_w) {
-                            r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
-                        }
+                        let shaped = cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w));
+                        r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     }
                     f.spoken
@@ -1719,6 +1912,9 @@ fn place(
                 let min = f64::from(a.data(st.min_bar));
                 let len = |x: f64| if x > 0.0 { x.max(min) } else { 0.0 };
                 let by = r.bar_y(bar_h);
+                if spec.tracks {
+                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, a.target, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
+                }
                 if !parts.is_empty() && facts.withheld.is_none() {
                     let of = |total: f64| move |p: &Part<'_>| p.count.amount().map(|m| if total > 0.0 { (m.max(0.0) / total).clamp(0.0, 1.0) } else { 0.0 });
                     let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, of(now)(p))).collect();
@@ -1728,12 +1924,18 @@ fn place(
                     let rest = (unread || value.value().reason().is_some()) && (end.0 < ends_at.0 || end.1 < ends_at.1);
                     let gap = f64::from(a.data(st.segment_gap));
                     let count = spans.len();
+                    let drawn: Vec<Drawn> = spans.iter().filter_map(|s| s.index.map(|k| (parts[k].key.clone(), s.rect(by, bar_h, 0.0).from, s.paint.map_or(colour, |p| p.resolve(cx.tokens))))).collect();
+                    let (drilled, leaving) = drills(before, &key, &drawn, a.origin);
+                    leave(&mut r, &key, leaving, radius);
                     for (k, s) in spans.iter().enumerate() {
                         let last = k + 1 == count && !rest;
                         let colour = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                         let corners = if last { Corners::ROUND_RIGHT } else { Corners::SQUARE };
                         r.marks.push(Mark::Own(s.index.map(|k| BarTarget::Part(key.clone(), parts[k].key.clone()))));
+                        if let Some(d) = s.index.and_then(|k| drilled.get(&parts[k].key)) {
+                            r.marks.push(Mark::From(*d));
+                        }
                         match s.index.filter(|&k| spec.hatched.contains(&parts[k].key)) {
                             Some(_) => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, colour, radius) }),
                             None => r.marks.push(Mark::Bar { axis: 0, rect, colour, corners, radius, sign: Sign::Any }),
@@ -1789,9 +1991,15 @@ fn place(
                     let text = cx.shape(&drawn, value_style, None);
                     let label_w = text.width;
                     let end_px = a.px(end.from);
-                    let outside = !g.value_inside && end_px + st.value_gap + label_w <= g.right;
+                    let fits_outside = end_px + st.value_gap + label_w <= g.right;
+                    let fits_inside = end_px - g.plot_left >= label_w + st.value_inside_pad + st.value_inside_pad;
+                    let put_outside = match st.value_placement {
+                        scene_style::BarsValuePlacement::Auto => fits_outside || !fits_inside,
+                        scene_style::BarsValuePlacement::Outside => true,
+                        scene_style::BarsValuePlacement::Inside => !fits_inside,
+                    };
                     let lead = if f.look == Look::Zero { muted } else { ink };
-                    if outside || end_px - g.plot_left < label_w + st.value_inside_pad + st.value_inside_pad {
+                    if put_outside {
                         let shifted = widget_core::ctx::shifted(text, st.value_gap);
                         let x0 = end_px + st.value_gap;
                         r.text(Some(0), end, shifted, lead, (x0, x0 + label_w));
@@ -1851,6 +2059,9 @@ fn place(
                 let rest = (unread || whole.value().reason().is_some()) && (end.0 < len_now || end.1 < len_next);
                 let gap = f64::from(a.data(st.segment_gap));
                 let count = spans.len();
+                let drawn: Vec<Drawn> = spans.iter().filter_map(|s| s.index.map(|k| (parts[k].key.clone(), s.rect(by, bar_h, 0.0).from, s.paint.map_or(colour, |p| p.resolve(cx.tokens))))).collect();
+                let (drilled, leaving) = drills(before, &key, &drawn, a.origin);
+                leave(&mut r, &key, leaving, radius);
                 for (k, s) in spans.iter().enumerate() {
                     let (first, last) = (k == 0, k + 1 == count && !rest);
                     let pc = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
@@ -1872,6 +2083,9 @@ fn place(
                         continue;
                     };
                     r.marks.push(Mark::Own(Some(BarTarget::Part(key.clone(), p.key.clone()))));
+                    if let Some(d) = drilled.get(&p.key) {
+                        r.marks.push(Mark::From(*d));
+                    }
                     match spec.hatched.contains(&p.key) {
                         true => r.marks.push(Mark::Hatched { axis: 0, rect, hatch: widget_core::paint::hatch_in(cx, pc, radius) }),
                         false => r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any }),
@@ -2234,8 +2448,8 @@ pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], areas: &[(BarTarget, Rec
         Mark::Bar { rect, .. } | Mark::Hatched { rect, .. } | Mark::Outline { rect, .. } => tween(rect),
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
-        Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
-        Mark::Shown { .. } | Mark::Own(_) => true,
+        Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } | Mark::From(Drill { from: rect, .. }) => rect_finite(rect),
+        Mark::Shown { .. } | Mark::Own(_) | Mark::Leaving => true,
     };
     marks.iter().all(mark) && labels.iter().all(rect_finite) && areas.iter().all(|(_, r)| rect_finite(r))
 }

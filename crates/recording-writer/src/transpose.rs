@@ -75,6 +75,7 @@ struct Place {
     shape: Shape,
     ordinals: Vec<Ordinal>,
     read: Vec<Ordinal>,
+    appended_before: u64,
 }
 
 impl Place {
@@ -104,6 +105,7 @@ pub struct Transposer {
     strings_next: u32,
     apart: Vec<(usize, Hour)>,
     texts: Texts,
+    begun: bool,
     scratch: Vec<[u8; 8]>,
     text_changes: Vec<(Key, Option<u32>)>,
 }
@@ -153,15 +155,16 @@ impl Transposer {
         }
         let places = tables
             .iter()
-            .map(|table| Place { store: table.store, index: run.declare(table.spec.clone()), shape: table.spec.shape, ordinals: Vec::new(), read: Vec::new() })
+            .map(|table| Place { store: table.store, index: run.declare(table.spec.clone()), shape: table.spec.shape, ordinals: Vec::new(), read: Vec::new(), appended_before: 0 })
             .collect();
         let strings = run.declare(strings);
         let texts = Texts::declared(run.declare(texts));
-        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts, scratch: Vec::new(), text_changes: Vec::new() })
+        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts, begun: false, scratch: Vec::new(), text_changes: Vec::new() })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
         let mut transposer = Transposer::declare(forms, run, tables)?;
+        transposer.begun = true;
         transposer.strings_next = store.strings().next();
         transposer.apart = apart;
         transposer.texts.learn(store)?;
@@ -260,7 +263,8 @@ impl Transposer {
     }
 
     pub fn hour(&mut self, store: &Store, run: &mut RunWriter, hour: Hour) -> io::Result<()> {
-        let whole = store.first_of_run();
+        let begins = !std::mem::replace(&mut self.begun, true);
+        let whole = store.first_of_run() || begins;
         let log = store.log();
         let strings = store.strings();
         self.text_changes.clear();
@@ -289,7 +293,10 @@ impl Transposer {
                 if let Some(standing) = standing {
                     table.standing(standing);
                 }
-                let first = view.appended_from().unwrap_or(table.rows());
+                if whole {
+                    place.appended_before = view.appended_from().map_or(0, |from| from.saturating_sub(table.rows()));
+                }
+                let first = view.appended_from().map_or(table.rows(), |from| from - place.appended_before);
                 for slot in 0..held.appended {
                     let key = view.key(slot).ok_or_else(|| invalid(format!("log table {} appended a row with no key", place.store)))?;
                     let cells = row(&view, kinds, strings, slot, scratch)?;

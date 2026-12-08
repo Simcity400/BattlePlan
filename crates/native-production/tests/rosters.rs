@@ -12,9 +12,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, View};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
-use widget_table::{TableModel, TableState};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::table::TableModel;
 
 const KQA: u32 = 200;
 const KQB: u32 = 201;
@@ -375,20 +375,20 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production Lines", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
-    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
     let pos_a = model.rows().position(&RowKey::new(row_a.as_str())).unwrap();
     let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
     assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
     let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
-    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of requested");
+    assert_eq!(model.look(factories).kind, widget_models::table::Kind::OutOf, "factories read as assigned of requested");
     assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
     let at = model.rows().position(&RowKey::new(row_a)).unwrap();
-    let widget_table::TableCell::Who(design) = model.rows().cell(at, 1) else { panic!("the first column names the design") };
+    let widget_models::table::TableCell::Who(design) = model.rows().cell(at, 1) else { panic!("the first column names the design") };
     assert_eq!(design.sub, Some(TextValue::Known(Text::new("Zeqq carbine").unwrap())), "the design's name is drawn over its equipment type");
-    let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
+    let widget_models::table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
     assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(15)))));
-    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Max Factories", &widget_table::TipFigure::Value(Value::known(Fixed::from(20)), widget_core::Format::Integer))], "the assignable maximum is a hover fact");
+    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Max Factories", &widget_models::table::TipFigure::Value(Value::known(Fixed::from(20)), widget_data::Format::Integer))], "the assignable maximum is a hover fact");
 }
 
 #[test]
@@ -436,13 +436,13 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
     assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
-    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
     let state = model.columns().iter().position(|c| &*c.key == designs::STATE.key).unwrap();
-    assert_eq!(model.look(state).kind, widget_table::Kind::Status, "a design's state is a status dot");
-    for (key, word, tone) in [(&carbine_key, "Current", widget_table::Tone::Positive), (&cannon_key, "Obsolete", widget_table::Tone::Muted)] {
-        let widget_table::TableCell::Status(status) = model.rows().cell(model.rows().position(&RowKey::from(key.as_str())).unwrap(), state) else { panic!("state is a status cell") };
-        assert_eq!((status.word.text().map(Text::as_str), status.mark, status.tone), (Some(word), widget_table::StatusMark::Dot, tone), "the dot speaks its state");
+    assert_eq!(model.look(state).kind, widget_models::table::Kind::Status, "a design's state is a status dot");
+    for (key, word, tone) in [(&carbine_key, "Current", widget_models::table::Tone::Positive), (&cannon_key, "Obsolete", widget_models::table::Tone::Muted)] {
+        let widget_models::table::TableCell::Status(status) = model.rows().cell(model.rows().position(&RowKey::from(key.as_str())).unwrap(), state) else { panic!("state is a status cell") };
+        assert_eq!((status.word.text().map(Text::as_str), status.mark, status.tone), (Some(word), widget_models::table::StatusMark::Dot, tone), "the dot speaks its state");
     }
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
@@ -495,7 +495,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial Organisations", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
-    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
     for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");

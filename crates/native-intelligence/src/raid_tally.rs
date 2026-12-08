@@ -1,15 +1,15 @@
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::raids::{self, ABSENT, RAIDS};
 
 pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[("both", "Both"), ("launched", "Launched"), ("succeeded", "Succeeded")], default: "both" } };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::follow(false), views::chart::days(365), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[] }, HOLDERS];
 
 const LAUNCHED: Look = Look { measure: "Raids Launched", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };

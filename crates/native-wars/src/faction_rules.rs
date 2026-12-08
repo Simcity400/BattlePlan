@@ -8,8 +8,8 @@ use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::faction_pools::reject_scripted;
@@ -747,6 +747,12 @@ impl Fold for FactionRules {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.tracked.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -758,6 +764,10 @@ impl Fold for FactionRules {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

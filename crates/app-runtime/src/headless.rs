@@ -1,0 +1,316 @@
+pub mod draw;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::script::{self, Action};
+use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
+
+pub struct Offscreen {
+    pub texture: wgpu::Texture,
+}
+
+impl Offscreen {
+    pub fn new(gpu: &Gpu, size: [u32; 2]) -> Self {
+        let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("battleplan offscreen"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self { texture }
+    }
+
+    pub fn shot(&self, gpu: &Gpu) -> Result<app_capture::Shot, String> {
+        read(gpu, &self.texture)
+    }
+}
+
+pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_capture::Shot, String> {
+    {
+        let (width, height) = (texture.width(), texture.height());
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("battleplan readback"),
+            size: u64::from(stride * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
+            texture.size(),
+        );
+        gpu.queue().submit([encoder.finish()]);
+        let (sent, mapped) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
+        gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+        mapped.recv().map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+        let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        {
+            let data = buffer.slice(..).get_mapped_range().map_err(|error| error.to_string())?;
+            for row in data.chunks(stride as usize).take(height as usize) {
+                for texel in row[..(width * 4) as usize].chunks_exact(4) {
+                    let [a, b, c, _] = [texel[0], texel[1], texel[2], texel[3]];
+                    rgba.extend_from_slice(&if bgra { [c, b, a, u8::MAX] } else { [a, b, c, u8::MAX] });
+                }
+            }
+        }
+        buffer.unmap();
+        Ok(app_capture::Shot { width, height, rgba })
+    }
+}
+
+pub const PRESS_FRAMES: u32 = 8;
+
+pub struct Run<'a> {
+    pub woken: &'a Woken,
+    pub script: &'a Path,
+    pub shot: Option<&'a Path>,
+    pub snapshot: Option<&'a Path>,
+    pub size: [u32; 2],
+    pub pixels_per_point: f32,
+}
+
+pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    output_snapshot(shell, path)
+}
+
+fn output_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+fn unconfirmed(path: &Path, warning: Option<String>) {
+    if let Some(warning) = warning {
+        eprintln!("battleplan: {}: {}: {warning}", crate::shell::UNCONFIRMED, path.display());
+    }
+}
+
+pub fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    output_shot(shell, shot, path)
+}
+
+fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+pub const POPOUT_SIZE: [u32; 2] = [640, 360];
+
+pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
+    shell.enable_trace();
+    let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
+    let steps = script::parse(&text)?;
+    let mut target = Offscreen::new(shell.gpu(), run.size);
+    let mut window = Window { minimised: false, occluded: false, size: run.size };
+    let (mut app, mut events) = (Vec::new(), Vec::new());
+    let failing = std::cell::Cell::new(0u32);
+    let drawing = std::cell::Cell::new(true);
+    let mut pointer = egui::Pos2::ZERO;
+    let popout: std::cell::RefCell<Option<(app_state::Token, Offscreen)>> = std::cell::RefCell::new(None);
+    let mut measured = crate::measure::Session::default();
+    let peak = measured.peak();
+    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
+        let mut dt = dt;
+        loop {
+            let end = crate::input::turn_end(events);
+            let input = FrameInput { dt, redraw: run.woken.take(), pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let turned = if failing.get() > 0 {
+                failing.set(failing.get() - 1);
+                shell.turn(input, window, |_| None).0
+            } else if !drawing.get() {
+                shell.turn(input, window, |_| None).0
+            } else {
+                shell.turn_offscreen(input, window, &target.texture).0
+            };
+            if turned == Turn::DeviceLost {
+                let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
+                shell.replace_gpu(gpu)?;
+                *target = Offscreen::new(shell.gpu(), window.size);
+                if let Some((_, held)) = popout.borrow_mut().as_mut() {
+                    *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
+                }
+            }
+            for ask in shell.take_popout() {
+                match ask {
+                    app_state::map::PopOutEffect::Make { token } => {
+                        *popout.borrow_mut() = Some((token, Offscreen::new(shell.gpu(), POPOUT_SIZE)));
+                        app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
+                    }
+                    app_state::map::PopOutEffect::NextMonitor { token } => app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why: crate::popout::ONE_MONITOR.into() })),
+                    app_state::map::PopOutEffect::Drop { .. } => *popout.borrow_mut() = None,
+                }
+            }
+            if let Some((_, held)) = popout.borrow().as_ref() {
+                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: run.pixels_per_point, focused: false, visible: drawing.get(), events: Vec::new() };
+                if shell.popout_turn(frame, Some(&held.texture)).drawn {
+                    shell.popout_drawn += 1;
+                }
+            }
+            if !app.is_empty() {
+                dt = 0.0;
+                continue;
+            }
+            if events.is_empty() {
+                return Ok(());
+            }
+            dt = 0.0;
+        }
+    };
+    let play = || -> Result<(), String> {
+    for step in steps {
+        let action = script::action(step)?;
+        script::allow(&action, shell.explicit_data())?;
+        match action {
+            Action::App(event) => app.push(*event),
+            Action::DownOn(label) => {
+                let at = shell.pressable(&label, shell.find(&label))?;
+                pointer = at;
+                events.extend(script::down(at));
+            }
+            Action::MoveBy { dx, dy } => {
+                pointer += egui::vec2(dx, dy);
+                events.push(egui::Event::PointerMoved(pointer));
+            }
+            Action::UpHere => events.extend(script::up(pointer)),
+            Action::Press(label) => {
+                let mut at = shell.find(&label);
+                for _ in 0..PRESS_FRAMES {
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    let now = shell.find(&label);
+                    if now.is_some() && now == at {
+                        break;
+                    }
+                    at = now;
+                }
+                let at = shell.pressable(&label, at)?;
+                events.extend(script::click(at, egui::PointerButton::Primary));
+            }
+            Action::A11yClick(label) => {
+                let mut id = shell.find_node_id(&label);
+                for _ in 0..PRESS_FRAMES {
+                    if id.is_some() {
+                        break;
+                    }
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    id = shell.find_node_id(&label);
+                }
+                let target_node = id.ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
+                events.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                }));
+            }
+            Action::HoldFiles(held) => shell.hold_files(held),
+            Action::HoldPool(held) => shell.hold_pool(held),
+            Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
+            Action::Rename([from, to]) => shell.rename(&from, &to)?,
+            Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
+            Action::Scratch(folder) => shell.set_scratch(folder),
+            Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
+            Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
+            Action::Say(text) => script::say(&text)?,
+            Action::WaitInput => script::wait_input()?,
+            Action::FailWrites(writes) => shell.fail_writes(writes),
+            Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
+            Action::FailJobs(jobs) => shell.fail_jobs(jobs),
+            Action::Scramble(seed) => shell.scramble(seed),
+            Action::Timeout(turns) => failing.set(turns),
+            Action::Draw(on) => drawing.set(on),
+            Action::Until { label, frames } => {
+                let mut left = frames;
+                while shell.find(&label).is_none() {
+                    if left == 0 {
+                        return Err(format!("“{label}” did not appear within {frames} frames."));
+                    }
+                    left -= 1;
+                    app.push(app_state::app::AppEvent::Tick(0.0));
+                    turn(&mut shell, &mut target, &window, 1.0 / 60.0, &mut app, &mut events)?;
+                }
+            }
+            Action::Resize(size) => {
+                window.size = size;
+                target = Offscreen::new(shell.gpu(), size);
+            }
+            Action::Input(more) => events.extend(more),
+            Action::RetryWidget(index) => {
+                shell.retry_widget(index);
+            }
+            Action::Frames { count, dt } => {
+                for _ in 0..count {
+                    turn(&mut shell, &mut target, &window, dt, &mut app, &mut events)?;
+                }
+            }
+            Action::Settle => {
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                shell.settle();
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+            }
+            Action::Visible(on) => window.minimised = !on,
+            Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
+            Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
+            Action::PopOutLost => {
+                if let Some((token, _)) = popout.borrow().as_ref() {
+                    app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: *token, why: crate::map::POPOUT_STOPPED.into() }));
+                }
+            }
+            Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
+            Action::Snapshot(path) => write_snapshot(&shell, &path)?,
+            Action::Measure(step) => {
+                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
+                    app.extend(more);
+                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    crate::measure::sample_memory(&peak, shell);
+                    turned
+                };
+                match step {
+                    script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
+                    script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
+                    script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
+                    script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
+                    script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
+                }
+            }
+        }
+        if shell.exiting() {
+            break;
+        }
+    }
+    if !app.is_empty() || !events.is_empty() {
+        turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+    }
+    Ok(())
+    };
+    let played = play().and_then(|()| measured.print());
+    let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
+    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
+    let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
+    shell.shutdown();
+    let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+}
+
+#[derive(Default)]
+pub struct Woken(Arc<std::sync::atomic::AtomicBool>);
+
+impl Woken {
+    pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let woken = Arc::clone(&self.0);
+        Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}

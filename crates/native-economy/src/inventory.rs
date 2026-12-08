@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use dataset::fold::{self, Dataset, Input, Seed, Stored};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use replay_data::rows::{SharedMarketPool, SharedMarketPriceLevels, TableId};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, Column, RowKey};
 
 use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 

@@ -8,9 +8,9 @@ use replay_data::rows::{CountryFuelConsumerRow, TableId};
 use timeline::Span;
 use views::series::part_key;
 use views::{Beside, Program, Side};
-use widget_bars::col as bars_col;
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_models::bars::col as bars_col;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::fuel_branches::{self, FUEL_BRANCHES, NO_REQUEST, received_share};
 use crate::fuel_branches_view::{BARS_VIEW, NONE_REQUESTED, PROMPT, TIME_VIEW};
@@ -105,7 +105,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let slot = keys[0].split_once('/').map(|(slot, _)| slot.to_owned()).expect("a bar is keyed by its consumer row, slot/index");
     assert_eq!(keys, ["0", "1", "2", "4"].map(|index| format!("{slot}/{index}")), "KRR's branches in consumer order, each keyed by KRR's consumer row");
-    let link = model.rows.column(widget_bars::col::ACTION).unwrap();
+    let link = model.rows.column(widget_models::bars::col::ACTION).unwrap();
     assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::fuel_branches_view::DETAIL)), "every branch bar opens the branch fuel window");
     let of = |key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(format!("{slot}/{key}").as_str())).unwrap(), model.rows.column(col).unwrap()).clone();
     assert_eq!(of("0", bars_col::VALUE), value(19_200_000, 5));
@@ -113,11 +113,14 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::ZERO)));
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
     assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
+    assert_eq!((of("0", bars_col::READOUT), of("0", bars_col::READOUT_NOTE)), (known("192"), known("Need 240")), "each branch names what it used and what it needed");
+    assert_eq!(of("2", bars_col::READOUT_NOTE), known(crate::fuel_branches_view::NO_NEED));
+    assert!(model.spec.0.tracks && model.spec.0.axis == widget_models::bars::AxisChoice::Off, "use is drawn on its need track, not against a value axis");
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
-    assert_eq!(model.spec.0.axis_format, widget_core::Format::Integer, "whole fuel by default, as the old app showed");
+    assert_eq!(model.spec.0.axis_format, widget_data::Format::Integer, "whole fuel by default, as the old app showed");
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
     let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
-    assert_eq!(three.spec.0.axis_format, widget_core::Format::Number(widget_core::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
+    assert_eq!(three.spec.0.axis_format, widget_data::Format::Number(widget_data::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
     assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(19_200_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
@@ -219,7 +222,7 @@ fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_a
     use crate::fuel::{self, CAPACITY_PART, FUEL_PART};
     use crate::fuel_view::{AREA, CAPACITY, DECIMALS, DEFAULT, PROMPT};
     use views::OptionValue;
-    use widget_time_chart::{Answer, Interpolation, Role};
+    use widget_models::time_chart::{Answer, Interpolation, Role};
 
     let campaign = fuel_stock_campaign();
     let countries = baked_countries(&campaign);
@@ -293,7 +296,7 @@ fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_a
     let no_cap_keys: Vec<String> = no_cap.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(no_cap_keys, ["part0"]);
     assert!(!no_cap.spec().area);
-    let fmt_dec = widget_core::format_value(&line_value(&no_cap, "part0", 0), &no_cap.spec().format, &widget_core::FormatOptions::default()).unwrap();
+    let fmt_dec = widget_data::format_value(&line_value(&no_cap, "part0", 0), &no_cap.spec().format, &widget_data::FormatOptions::default()).unwrap();
     assert_eq!(fmt_dec.drawn, "50,000.000");
     assert_eq!(fmt_dec.exact, "50,000.000030517578125");
 
@@ -312,8 +315,8 @@ fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_a
             assert_eq!(lo, Fixed::from_ratio(i128::from(STOCK_A), 32_768).unwrap());
             assert_eq!(hi, Fixed::from_ratio(i128::from(STOCK_B), 32_768).unwrap());
             let fmt = &coarse.spec().format;
-            assert_eq!(widget_core::format_value(&Value::known(lo), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
-            assert_eq!(widget_core::format_value(&Value::known(hi), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
+            assert_eq!(widget_data::format_value(&Value::known(lo), fmt, &widget_data::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
+            assert_eq!(widget_data::format_value(&Value::known(hi), fmt, &widget_data::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
         }
         other => panic!("unexpected coarse fuel answer: {other:?}"),
     }

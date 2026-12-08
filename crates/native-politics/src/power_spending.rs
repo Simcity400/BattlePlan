@@ -9,8 +9,8 @@ use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const CURRENCY: ParamSpec = ParamSpec {
     name: "currency",
@@ -624,16 +624,16 @@ fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
         PowerCause::Advisor | PowerCause::AdvisorRemoval => ("advisors", "Advisors", 1),
         PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => ("decisions", "Decisions", 2),
         PowerCause::Diplomacy | PowerCause::JoinWar => ("diplomacy", "Diplomacy", 3),
-        PowerCause::WarJustification => ("warJustification", "War justification", 4),
+        PowerCause::WarJustification => ("warJustification", "War Justification", 4),
         PowerCause::Focus | PowerCause::FocusRefund => ("focus", "Focus", 5),
-        PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script effects", 6),
+        PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script Effects", 6),
         PowerCause::Autonomy => ("autonomy", "Autonomy", 7),
-        PowerCause::SpyMaster => ("spyMaster", "Spy master", 8),
+        PowerCause::SpyMaster => ("spyMaster", "Spy Master", 8),
         PowerCause::ScientistRecruitment | PowerCause::ScientistFaction => ("scientists", "Scientists", 9),
-        PowerCause::ScorchedEarth => ("scorchedEarth", "Scorched earth", 0),
-        PowerCause::PrideOfFleet => ("prideOfFleet", "Pride of the fleet", 1),
+        PowerCause::ScorchedEarth => ("scorchedEarth", "Scorched Earth", 0),
+        PowerCause::PrideOfFleet => ("prideOfFleet", "Pride Of The Fleet", 1),
         PowerCause::Blockade => ("blockade", "Blockade", 2),
-        PowerCause::MioPolicy => ("mioPolicy", "Organisation policies", 3),
+        PowerCause::MioPolicy => ("mioPolicy", "Organisation Policies", 3),
         PowerCause::Medal => ("medals", "Medals", 4),
         PowerCause::Console => ("console", "Console", 5),
         PowerCause::ResetSetup => ("setup", "Setup", 6),
@@ -645,14 +645,14 @@ fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
         PowerCause::LeaderAssignment => ("assignments", "Assignments", 5),
         PowerCause::LeaderRecruitment => ("recruitment", "Recruitment", 6),
         PowerCause::Raid => ("raids", "Raids", 7),
-        PowerCause::AirAction => ("airActions", "Air actions", 8),
-        PowerCause::PreferredTactic => ("tactics", "Preferred tactics", 9),
-        PowerCause::OfficerUpgrade => ("officerUpgrades", "Officer upgrades", 7),
-        PowerCause::CaptainUpgrade => ("captainUpgrades", "Captain upgrades", 8),
-        PowerCause::TimedActivity => ("timedActivities", "Timed activities", 9),
-        PowerCause::DailyGain => ("dailyDeficit", "Daily deficit", 4),
-        PowerCause::CapCorrection => ("capCorrection", "Cap correction", 5),
-        PowerCause::NotIdentified => (OTHER_CATEGORY, "Other spending", SERIES_SLOTS),
+        PowerCause::AirAction => ("airActions", "Air Actions", 8),
+        PowerCause::PreferredTactic => ("tactics", "Preferred Tactics", 9),
+        PowerCause::OfficerUpgrade => ("officerUpgrades", "Officer Upgrades", 7),
+        PowerCause::CaptainUpgrade => ("captainUpgrades", "Captain Upgrades", 8),
+        PowerCause::TimedActivity => ("timedActivities", "Timed Activities", 9),
+        PowerCause::DailyGain => ("dailyDeficit", "Daily Deficit", 4),
+        PowerCause::CapCorrection => ("capCorrection", "Cap Correction", 5),
+        PowerCause::NotIdentified => (OTHER_CATEGORY, "Other Spending", SERIES_SLOTS),
     }
 }
 
@@ -812,6 +812,30 @@ impl Said {
     }
 }
 
+const BUILT_IN: &[&str] = &[
+    "Other Spending",
+    "Organisation Upkeep",
+    "Daily Costs",
+    "Ability Upkeep",
+    "Daily Deficit",
+    "War Justification",
+    "Script Effects",
+    "Spy Master",
+    "Scorched Earth",
+    "Pride Of The Fleet",
+    "Organisation Policies",
+    "Air Actions",
+    "Preferred Tactics",
+    "Officer Upgrades",
+    "Captain Upgrades",
+    "Timed Activities",
+    "Cap Correction",
+];
+
+fn retitled(text: &str) -> &str {
+    BUILT_IN.iter().copied().find(|label| label.eq_ignore_ascii_case(text)).unwrap_or(text)
+}
+
 fn put_said(said: &Said, w: &mut Writer) {
     said.text.encode(w);
     said.key.put(w);
@@ -826,11 +850,11 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
         return TextValue::decode(&mut Reader::new(bytes)).ok();
     }
     Some(match key.list() {
-        [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(text),
+        [NameKey::Code(SAID_KNOWN), NameKey::Recorded(text)] => known_text(retitled(text)),
         [NameKey::Code(SAID_MISSING), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
         [NameKey::Code(SAID_LOOKED), NameKey::Spelling(key)] => facts.names.text(key),
         [NameKey::Code(SAID_LOOKED_WITH), NameKey::Spelling(key), NameKey::Recorded(arg)] => facts.names.text_with(key, &[("ARG", Arg::Text(arg))]),
-        [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, fallback),
+        [NameKey::Code(SAID_GOT_OR), NameKey::Spelling(key), NameKey::Recorded(fallback)] => got_or(&facts.names, key, retitled(fallback)),
         [NameKey::Code(SAID_COUNTRY), NameKey::Recorded(tag), NameKey::Hour(hour)] => {
             let [name, ..] = facts.identities.at(tag, *hour).cells();
             country_text(&name)
@@ -843,7 +867,7 @@ fn said_text(facts: &Facts, key: &NameKey) -> Option<TextValue> {
     })
 }
 
-fn category_art(cat_id: &str, name: &TextValue) -> Option<widget_core::Art> {
+fn category_art(cat_id: &str, name: &TextValue) -> Option<widget_data::Art> {
     game_model::power_spending::category_icon(cat_id).map(|icon| dataset::art::text_icon(icon, name.text().map_or(cat_id, Text::as_str)))
 }
 
@@ -878,6 +902,7 @@ pub struct PowerSpending {
     emitted: HashMap<u32, Vec<RowId>>,
     dirty: BTreeSet<u32>,
     refused: bool,
+    rebuilding: bool,
     population: Option<Population>,
     told: Scalars,
     keyed: Keyed,
@@ -897,6 +922,7 @@ impl PowerSpending {
             emitted: HashMap::new(),
             dirty: BTreeSet::new(),
             refused: false,
+            rebuilding: false,
             population: None,
             told: Scalars::default(),
             keyed: Keyed::default(),
@@ -1237,7 +1263,7 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: Said::known("Other spending"),
+                    category_name: Said::known("Other Spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
@@ -1252,7 +1278,7 @@ impl PowerSpending {
             return (
                 ResolvedItem {
                     category_id: OTHER_CATEGORY.to_owned(),
-                    category_name: Said::known("Other spending"),
+                    category_name: Said::known("Other Spending"),
                     category_paint: None,
                     kind: None,
                     item_key: None,
@@ -1280,9 +1306,9 @@ impl PowerSpending {
         let (category_id, category_name, category_paint) = match cause {
             Some(PowerCause::DailyGain) if kind == PowerItemRow::COST => match component.and_then(|c| PowerDailyCostKind::try_from(c as u8).ok()) {
                 Some(PowerDailyCostKind::MioResearch | PowerDailyCostKind::MioProduction) => {
-                    ("organisationUpkeep".to_owned(), Said::known("Organisation upkeep"), Some(Paint::Series(8)))
+                    ("organisationUpkeep".to_owned(), Said::known("Organisation Upkeep"), Some(Paint::Series(8)))
                 }
-                _ => ("dailyCosts".to_owned(), Said::known("Daily costs"), Some(Paint::Series(7))),
+                _ => ("dailyCosts".to_owned(), Said::known("Daily Costs"), Some(Paint::Series(7))),
             },
             Some(known_cause) => {
                 let (id, fallback, slot_paint) = cause_category(known_cause);
@@ -1325,7 +1351,7 @@ impl PowerSpending {
                     category_paint,
                     kind: None,
                     item_key: None,
-                    item_name: Said::known("Ability upkeep"),
+                    item_name: Said::known("Ability Upkeep"),
                     note: None,
                 },
                 true,
@@ -1371,7 +1397,7 @@ impl PowerSpending {
         };
 
         let item_name = if self.currency == PowerCurrency::Command as u8 && cause == Some(PowerCause::DailyGain) {
-            Said::known("Daily deficit")
+            Said::known("Daily Deficit")
         } else if object_kind == PowerObjectKind::Organisation
             && let Some(reference) = object_reference
         {
@@ -1607,6 +1633,7 @@ impl PowerSpending {
 
 impl Fold for PowerSpending {
     fn hour(&mut self, at: &Hour<'_>) {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             self.ordinal_meta.clear();
         }
@@ -1617,6 +1644,87 @@ impl Fold for PowerSpending {
         let days = at.input(DAYS);
         let gains = at.input(GAINS);
         let holders = at.holders();
+
+        if rebuilding {
+            if !coverage.complete() {
+                let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
+                self.refuse(&why);
+                return;
+            }
+            let mut seen_this_hour: BTreeSet<u32> = BTreeSet::new();
+            for (_, key) in coverage.rows() {
+                seen_this_hour.insert(key as u32);
+            }
+            if payments.complete() {
+                for (row_slot, key) in payments.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour == at.hour && currency == self.currency && payments.number(self.fields.pay[2], row_slot).unwrap_or(0) > 0 {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if days.complete() {
+                for (row_slot, key) in days.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour != at.hour || currency != self.currency {
+                        continue;
+                    }
+                    let count_days = days.number(self.fields.day[2], row_slot).unwrap_or(0);
+                    let count_payments = days.number(self.fields.day[3], row_slot).unwrap_or(0);
+                    let credits = days.number(self.fields.day[7], row_slot).unwrap_or(0);
+                    if (count_days > 0 || count_payments > 0 || credits > 0) && !(count_payments <= 0 && credits > 0) {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if gains.complete() {
+                for (row_slot, key) in gains.rows() {
+                    let holder = (key >> 72) as u32;
+                    let row_hour = (key >> 40) as u32 as i32;
+                    let currency = ((key >> 32) & 0xff) as u8;
+                    if row_hour != at.hour || currency != self.currency {
+                        continue;
+                    }
+                    let gained_raw = gains.number(self.fields.gain[0], row_slot);
+                    let capped_raw = gains.number(self.fields.gain[1], row_slot);
+                    let count_days = gains.number(self.fields.gain[2], row_slot).unwrap_or(0);
+                    let unknown_days = gains.number(self.fields.gain[3], row_slot).unwrap_or(0);
+                    let unmatched = gains.number(self.fields.gain[4], row_slot).unwrap_or(0);
+                    if !(count_days <= 0 && unknown_days <= 0 && unmatched <= 0 && gained_raw == Some(0) && capped_raw == Some(0)) {
+                        seen_this_hour.insert(holder);
+                    }
+                }
+            }
+            if let Some(why) = holders.holding().refused() {
+                self.refuse(why);
+                return;
+            }
+            self.refused = false;
+            self.shown.refuse(None);
+            let slots: Vec<u32> = self.holders.keys().copied().collect();
+            for slot in slots {
+                self.sync_slot(slot, holders);
+            }
+            let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+            let unresolved = holders.holding().unresolved();
+            let next_pop = Population {
+                unplaced,
+                refused: match (unplaced > 0, unresolved) {
+                    (true, Some(why)) => Some(reason(&why)),
+                    (true, None) => Some(reason(UNPLACED_WHY)),
+                    (false, Some(why)) => Some(reason(&why)),
+                    (false, None) => None,
+                },
+                ..Population::default()
+            };
+            self.population = Some(next_pop.clone());
+            self.shown.populate(next_pop);
+            return;
+        }
 
         let gain_table_gap = (!gains.complete()).then(|| gains.refusal(TableId::PowerSpendGains));
 
@@ -1877,6 +1985,14 @@ impl Fold for PowerSpending {
         taken
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.holders.settle();
+        self.ordinal_meta.settle();
+        let taken = self.shown.take_changed(out);
+        self.prune();
+        taken
+    }
+
     fn settle(&mut self) -> bool {
         self.holders.settle();
         self.ordinal_meta.settle();
@@ -1887,6 +2003,10 @@ impl Fold for PowerSpending {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1930,6 +2050,36 @@ impl Fold for PowerSpending {
         let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
         let keyed = self.keyed.changed(out);
         scalars && shown && holders && ordinals && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.holders.export_by_key(HOLDERS, out, put_holder) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, HOLDERS, ORDINALS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the power spending's loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.holders.import_by_key(HOLDERS, records, holder_of)?;
+        self.ordinal_meta.import_by_key(ORDINALS, records, resolved_of)?;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let holders = self.holders.changed_by_key(HOLDERS, out, put_holder);
+        let ordinals = self.ordinal_meta.changed_by_key(ORDINALS, out, put_resolved);
+        scalars && holders && ordinals
     }
 
     fn keys(&self) -> Option<&Keyed> {

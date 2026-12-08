@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Bound, Fixed, Format, Reason, Value};
+use widget_data::model::{Cell, Column, RowKey, Table};
+use widget_data::{Bound, Fixed, Format, Reason, Value};
 
 use crate::{Descriptor, Identities, State};
 

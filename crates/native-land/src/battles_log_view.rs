@@ -5,9 +5,9 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Bound, Format, Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Bound, Format, Text, TextValue, Value};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::battles_log::{self, BATTLES_LOG};
 
@@ -94,7 +94,7 @@ fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
     let Cell::Text(side) = cell else { return TextValue::NotRecorded(reason(MISSING_CELL)) };
     let Some(raw) = side.text() else { return side.clone() };
     let mut names: Vec<String> = Vec::new();
-    let mut why: Option<widget_core::Reason> = match side {
+    let mut why: Option<widget_data::Reason> = match side {
         TextValue::Partial { reason, .. } => Some(reason.clone()),
         _ => None,
     };

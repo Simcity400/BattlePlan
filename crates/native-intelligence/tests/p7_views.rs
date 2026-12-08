@@ -18,11 +18,11 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::tooltip::TipValue;
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
-use widget_heat::{Entry, MatrixModel};
-use widget_meter::col as mcol;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::tooltip::TipValue;
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::heat::{Entry, MatrixModel};
+use widget_models::meter::col as mcol;
 
 fn identities() -> Identities {
     let mut identities = Identities::default();
@@ -190,7 +190,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
 
     let tip = |row: &str, column: &str| {
         let i = model.rows.position(&RowKey::from(row)).unwrap();
-        widget_heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
+        widget_models::heat::cell_tips(&model, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
     };
     assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
     assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
@@ -251,21 +251,21 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     let beside = Beside::new(view.beside(), &sides);
     let labelled = views::series::label_state(&raw_state, &beside);
     let pop = dataset::rows::population(&labelled);
-    let keys = |model: &widget_bars::BarsModel| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
+    let keys = |model: &widget_models::bars::BarsModel| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
 
     let opts = view.options([]).unwrap();
     assert_eq!(opts.choice("count"), "both", "the old default shows launches and successes together");
     let both = project(&opts, &labelled, &pop, &beside, 2).unwrap();
     assert_eq!(keys(&both), ["MNN#1", "KRR#0"], "Menn launched 2 raids vs Korr's 1: Both ranks by launches");
-    assert_eq!(both.spec.0.form, widget_bars::Form::Race);
-    let value = both.rows.column(widget_bars::col::VALUE).unwrap();
-    let readout = both.rows.column(widget_bars::col::READOUT).unwrap();
+    assert_eq!(both.spec.0.form, widget_models::bars::Form::Race);
+    let value = both.rows.column(widget_models::bars::col::VALUE).unwrap();
+    let readout = both.rows.column(widget_models::bars::col::READOUT).unwrap();
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
     assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
-        let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
+        let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_models::bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
         both.rows.cell(row, at).value().cloned()
     };
     assert_eq!((part(0, "Succeeded"), part(0, "Other Launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
@@ -273,7 +273,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
 
     let launched = project(&view.options([("count".to_owned(), OptionValue::Choice("launched".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
     assert_eq!(keys(&launched), ["MNN#1", "KRR#0"]);
-    assert!(launched.rows.columns().iter().all(|c| !c.key.starts_with(widget_bars::col::PART)), "one count draws plain bars");
+    assert!(launched.rows.columns().iter().all(|c| !c.key.starts_with(widget_models::bars::col::PART)), "one count draws plain bars");
     let succeeded = project(&view.options([("count".to_owned(), OptionValue::Choice("succeeded".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
     assert_eq!(keys(&succeeded), ["KRR#0"], "only a country with a counted success enters the race of successes");
 }
@@ -387,8 +387,8 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert!(states[&19].missing.is_some());
     assert_eq!(cell(&states[&21], "0>1", "status"), &known_text(STATUS_BROKEN));
 
-    let seen = |hour: i64| Cell::Value(Value::partial(Fixed::from(hour), widget_core::value::Reason::new(decryption::SEEN_LATE).unwrap(), Bound::Partial));
-    let none = |why: &str| Cell::Value(Value::NotApplicable(widget_core::value::Reason::new(why).unwrap()));
+    let seen = |hour: i64| Cell::Value(Value::partial(Fixed::from(hour), widget_data::value::Reason::new(decryption::SEEN_LATE).unwrap(), Bound::Partial));
+    let none = |why: &str| Cell::Value(Value::NotApplicable(widget_data::value::Reason::new(why).unwrap()));
     assert_eq!((cell(h0, "0>1", "started"), cell(h0, "0>1", "broken-at")), (&seen(0), &none(decryption::NOT_BROKEN)), "an attempt already under way at the run's first hour began no later than that hour, and is not broken yet");
     assert_eq!((cell(h0, "0>2", "started"), cell(h0, "0>2", "broken-at")), (&seen(0), &seen(0)));
     assert_eq!((cell(h6, "0>1", "started"), cell(h6, "0>1", "broken-at")), (&seen(0), &seen(6)), "broken at hour 6, but whether it was broken at hour 5 is not known, so no later than hour 6");
@@ -424,8 +424,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["decrypting", "0>1", "paused", "1>0", "broken", "0>2"]);
     let note_col = model.rows.column(mcol::NOTE).unwrap();
-    assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 bonus days"));
-    let day = widget_core::date::format_day;
+    assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 Bonus Days"));
+    let day = widget_data::date::format_day;
     let text_at = |row: &str, column: usize| model.rows.cell(model.rows.position(&RowKey::from(row)).unwrap(), column).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     let fact_col = |label: &str| model.rows.columns().iter().position(|c| c.key.starts_with(mcol::FACT) && &*c.label == label).unwrap_or_else(|| panic!("no {label} fact"));
     let chip_col = model.rows.column(mcol::CHIP).expect("broken ciphers are chips");
@@ -463,7 +463,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     assert!(!census_missing, "a pair with no row on an hour that was read is empty, never Not Recorded");
     let tip = |row: &str, column: &str| {
         let i = mmodel.rows.position(&RowKey::from(row)).unwrap();
-        widget_heat::cell_tips(&mmodel, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
+        widget_models::heat::cell_tips(&mmodel, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
     };
     let status = |s: &str| ("Status".to_owned(), TipValue::Text(s.into()));
     let broken = tip("KRR#0", "PQQ#2");
@@ -555,7 +555,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     assert_eq!(entry_at(&m1, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
     let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
-    let tips = widget_heat::cell_tips(&m1, i, "MNN#1");
+    let tips = widget_models::heat::cell_tips(&m1, i, "MNN#1");
     let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels, ["Controlled States", "Controlled Strength", "Core Strength", "Strongest State"], "a cell's hover gives every other measure of the pair");
     assert_eq!(tips[0].value, TipValue::Figure("4".into()));

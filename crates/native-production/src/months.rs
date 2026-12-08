@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::{DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCoverageRow, TableId};
 use views::series::part_key;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::spending::{DEFINITIONS_INPUT, Kinds, NOT_RECORDED, unknown};
 
@@ -138,14 +138,6 @@ fn part_of(purpose: OutputPurpose) -> u32 {
     }
 }
 
-struct Line {
-    key: u128,
-    id: u32,
-    variant: u64,
-    part: u32,
-    spent: Amount,
-}
-
 #[derive(Default)]
 struct Acc {
     sum: i128,
@@ -173,6 +165,14 @@ impl Acc {
 
 pub type Amount = Result<i64, Arc<str>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Contrib {
+    Ignored,
+    Sum(i128),
+    Err(bool, Arc<str>),
+    Unresolved,
+}
+
 pub struct Counting {
     scope: Scope,
     holding: Holding,
@@ -186,8 +186,8 @@ pub struct Counting {
     month: Option<i64>,
     month_first: i64,
     observed: Option<i64>,
-    last: Kept<u128, Amount>,
-    last_ctx: Kept<u32, Arc<str>>,
+    last: HashMap<u128, Amount>,
+    last_ctx: HashMap<u32, Arc<str>>,
     last_all: Option<Arc<str>>,
     base: Kept<u128, Amount>,
     base_ctx: Kept<u32, Arc<str>>,
@@ -198,7 +198,17 @@ pub struct Counting {
     carried_all: Option<Arc<str>>,
     continued: Option<i64>,
     joining: bool,
+    rebuilding: bool,
     told: Scalars,
+    told_last: Option<Option<Vec<u8>>>,
+    told_last_ctx: Option<Option<Vec<u8>>>,
+    tally_ready: bool,
+    prev_all: Option<Arc<str>>,
+    contribs: HashMap<u128, (u32, u32, Contrib)>,
+    id_counts: BTreeMap<(u32, u32), usize>,
+    id_sums: BTreeMap<(u32, u32), i128>,
+    id_errs: BTreeMap<(u32, u32), BTreeMap<(bool, u128), Arc<str>>>,
+    id_unres: BTreeMap<(u32, u32), HashSet<u128>>,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -209,6 +219,7 @@ const BASE_CTX: u8 = handover::OWN + 4;
 const REPAIRS: u8 = handover::OWN + 5;
 const CARRIED: u8 = handover::OWN + 6;
 pub const CLAIMED: [u8; 7] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS, CARRIED];
+pub const KEPT_CLAIMED: [u8; 5] = [SCALARS, BASE, BASE_CTX, REPAIRS, CARRIED];
 pub const FIRST_FREE: u8 = handover::OWN + 7;
 
 pub type Tally = BTreeMap<(u32, u32), Amount>;
@@ -288,8 +299,8 @@ impl Counting {
             month: None,
             month_first: 0,
             observed: None,
-            last: Kept::new(),
-            last_ctx: Kept::new(),
+            last: HashMap::new(),
+            last_ctx: HashMap::new(),
             last_all: Some(Arc::from(STRETCH_START)),
             base: Kept::new(),
             base_ctx: Kept::new(),
@@ -300,8 +311,27 @@ impl Counting {
             carried_all: None,
             continued: None,
             joining: false,
+            rebuilding: false,
             told: Scalars::default(),
+            told_last: None,
+            told_last_ctx: None,
+            tally_ready: false,
+            prev_all: None,
+            contribs: HashMap::new(),
+            id_counts: BTreeMap::new(),
+            id_sums: BTreeMap::new(),
+            id_errs: BTreeMap::new(),
+            id_unres: BTreeMap::new(),
         }
+    }
+
+    fn invalidate_tally(&mut self) {
+        self.tally_ready = false;
+        self.contribs.clear();
+        self.id_counts.clear();
+        self.id_sums.clear();
+        self.id_errs.clear();
+        self.id_unres.clear();
     }
 
     fn reset(&mut self) {
@@ -324,12 +354,14 @@ impl Counting {
         self.base_ctx.clear();
         self.base_all = Some(Arc::from(STRETCH_START));
         self.joining = false;
+        self.invalidate_tally();
     }
 
     fn forget_carried(&mut self) {
         self.carried.clear();
         self.carried_all = None;
         self.continued = None;
+        self.invalidate_tally();
     }
 
     pub fn joining(&self) -> bool {
@@ -344,7 +376,7 @@ impl Counting {
             self.carried_all = self.last_all.clone().or_else(|| self.base_all.clone());
         }
         let mut carried: HashMap<u128, Amount> = self.carried.iter().map(|(&key, amount)| (key, amount.clone())).collect();
-        for (&key, now) in self.last.iter() {
+        for (&key, now) in &self.last {
             let so_far = match (now, self.base_of(key, (key >> 72) as u32)) {
                 (Ok(now), Ok(base)) => now.checked_sub(base).ok_or_else(|| Arc::from(TOO_LARGE)),
                 (Err(why), _) => Err(Arc::clone(why)),
@@ -356,6 +388,7 @@ impl Counting {
         merge(&mut self.carried, carried);
         self.continued = self.continued.or(self.observed);
         self.joining = true;
+        self.invalidate_tally();
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -375,16 +408,17 @@ impl Counting {
         self.base.clear();
         self.base_ctx.clear();
         self.base_all = None;
+        self.invalidate_tally();
     }
 
     fn roll(&mut self) {
         self.base.clear();
-        for (&key, amount) in self.last.iter() {
+        for (&key, amount) in &self.last {
             self.base.insert(key, amount.clone());
         }
         self.last.clear();
         self.base_ctx.clear();
-        for (&id, why) in self.last_ctx.iter() {
+        for (&id, why) in &self.last_ctx {
             self.base_ctx.insert(id, Arc::clone(why));
         }
         self.last_ctx.clear();
@@ -412,6 +446,7 @@ impl Counting {
         self.last.clear();
         self.last_ctx.clear();
         self.last_all = Some(Arc::clone(&why));
+        self.invalidate_tally();
         why
     }
 
@@ -425,6 +460,7 @@ impl Counting {
                 self.zero();
             } else if self.observed.is_some() {
                 self.base_all = Some(Arc::from(RESTARTED));
+                self.invalidate_tally();
             }
             self.observed = observed;
         }
@@ -432,36 +468,175 @@ impl Counting {
         (from <= i64::from(hour)).then(|| Arc::from(unknown(row.and_then(|r| coverage.number(self.unknown_reason, r)).and_then(|c| u8::try_from(c).ok()).unwrap_or(0))))
     }
 
-    fn lines(&mut self, totals: &In<'_>, countries: &In<'_>, all: Option<Arc<str>>) -> Vec<Line> {
-        let mut lines = Vec::new();
-        let mut last = HashMap::new();
-        let mut last_ctx = HashMap::new();
-        let mut rows = totals.rows();
-        rows.sort_unstable_by_key(|&(_, key)| key);
-        for (row, key) in rows {
+    fn read_spent(&self, totals: &In<'_>, countries: &In<'_>, row: u32, id: u32, all: &Option<Arc<str>>) -> Amount {
+        match (all, countries.find(u128::from(id))) {
+            (Some(why), _) => Err(Arc::clone(why)),
+            (None, None) => Err(Arc::from(NOT_RECORDED)),
+            (None, Some(_)) => totals.number(self.spent, row).ok_or_else(|| Arc::from(unknown(totals.number(self.reason, row).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))),
+        }
+    }
+
+    fn contrib_of(&self, key: u128, definitions: &In<'_>) -> (u32, u32, Contrib) {
+        let id = (key >> 72) as u32;
+        let variant = (key >> 8) as u64;
+        let part = part_of(OutputPurpose::from_raw(key as u8).unwrap_or_default());
+        let (carried_only, change) = match self.last.get(&key) {
+            Some(spent) => {
+                let carried = self.carried.get(&key).cloned().unwrap_or(Ok(0));
+                let delta = match (spent, self.base_of(key, id), carried) {
+                    (Ok(now), Ok(base), Ok(carried)) => Ok(i128::from(*now) - i128::from(base) + i128::from(carried)),
+                    (Err(why), _, _) => Err(Arc::clone(why)),
+                    (_, Err(why), _) | (_, _, Err(why)) => Err(why),
+                };
+                (false, delta)
+            }
+            None => match self.carried.get(&key) {
+                Some(amount) => (true, amount.clone().map(i128::from)),
+                None => return (id, part, Contrib::Ignored),
+            },
+        };
+        let domain = self.scope.domain();
+        let kind = self.kinds.domain(definitions, variant);
+        let contrib = match kind {
+            Some(kind) if kind != domain => Contrib::Ignored,
+            Some(_) => match change {
+                Ok(sum) => Contrib::Sum(sum),
+                Err(why) => Contrib::Err(carried_only, why),
+            },
+            None if change != Ok(0) => Contrib::Unresolved,
+            None => Contrib::Ignored,
+        };
+        (id, part, contrib)
+    }
+
+    fn remove_contrib(&mut self, key: u128, id: u32, part: u32, contrib: Contrib) {
+        let pair = (id, part);
+        match contrib {
+            Contrib::Ignored => {}
+            Contrib::Sum(v) => {
+                if let Some(count) = self.id_counts.get_mut(&pair) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.id_counts.remove(&pair);
+                        self.id_sums.remove(&pair);
+                    } else if let Some(sum) = self.id_sums.get_mut(&pair) {
+                        *sum -= v;
+                    }
+                }
+            }
+            Contrib::Err(carried_only, _) => {
+                if let Some(count) = self.id_counts.get_mut(&pair) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.id_counts.remove(&pair);
+                        self.id_sums.remove(&pair);
+                    }
+                }
+                if let Some(errs) = self.id_errs.get_mut(&pair) {
+                    errs.remove(&(carried_only, key));
+                    if errs.is_empty() {
+                        self.id_errs.remove(&pair);
+                    }
+                }
+            }
+            Contrib::Unresolved => {
+                if let Some(unres) = self.id_unres.get_mut(&pair) {
+                    unres.remove(&key);
+                    if unres.is_empty() {
+                        self.id_unres.remove(&pair);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_contrib(&mut self, key: u128, id: u32, part: u32, contrib: Contrib) {
+        let pair = (id, part);
+        match contrib {
+            Contrib::Ignored => {}
+            Contrib::Sum(v) => {
+                *self.id_counts.entry(pair).or_default() += 1;
+                *self.id_sums.entry(pair).or_default() += v;
+            }
+            Contrib::Err(carried_only, why) => {
+                *self.id_counts.entry(pair).or_default() += 1;
+                self.id_errs.entry(pair).or_default().insert((carried_only, key), why);
+            }
+            Contrib::Unresolved => {
+                self.id_unres.entry(pair).or_default().insert(key);
+            }
+        }
+    }
+
+    fn update_key(&mut self, key: u128, definitions: &In<'_>) {
+        if let Some((id, part, old)) = self.contribs.remove(&key) {
+            self.remove_contrib(key, id, part, old);
+        }
+        let (id, part, next) = self.contrib_of(key, definitions);
+        if next != Contrib::Ignored {
+            self.add_contrib(key, id, part, next.clone());
+            self.contribs.insert(key, (id, part, next));
+        }
+    }
+
+    fn rebuild_all(&mut self, totals: &In<'_>, countries: &In<'_>, definitions: &In<'_>, all: &Option<Arc<str>>) {
+        self.last.clear();
+        self.last_ctx.clear();
+        self.invalidate_tally();
+        for (row, key) in totals.rows() {
             let id = (key >> 72) as u32;
-            let purpose = OutputPurpose::from_raw(key as u8).unwrap_or_default();
-            let spent = match (&all, countries.find(u128::from(id))) {
-                (Some(why), _) => Err(Arc::clone(why)),
-                (None, None) => Err(Arc::from(NOT_RECORDED)),
-                (None, Some(_)) => totals.number(self.spent, row).ok_or_else(|| Arc::from(unknown(totals.number(self.reason, row).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))),
-            };
-            last.insert(key, spent.clone());
-            lines.push(Line { key, id, variant: (key >> 8) as u64, part: part_of(purpose), spent });
+            let spent = self.read_spent(totals, countries, row, id, all);
+            if all.is_none() && countries.find(u128::from(id)).is_none() {
+                self.last_ctx.insert(id, Arc::from(NOT_RECORDED));
+            }
+            self.last.insert(key, spent);
         }
-        for (_, key) in countries.rows() {
-            if let Some(why) = &all {
-                last_ctx.insert(key as u32, Arc::clone(why));
+        if let Some(why) = all {
+            for (_, key) in countries.rows() {
+                self.last_ctx.insert(key as u32, Arc::clone(why));
             }
         }
-        for line in &lines {
-            if all.is_none() && countries.find(u128::from(line.id)).is_none() {
-                last_ctx.insert(line.id, Arc::from(NOT_RECORDED));
+        let keys: Vec<u128> = self.last.keys().copied().chain(self.carried.keys().copied().filter(|k| !self.last.contains_key(k))).collect();
+        for key in keys {
+            self.update_key(key, definitions);
+        }
+        self.prev_all.clone_from(all);
+        self.tally_ready = true;
+    }
+
+    fn build_tally(&self) -> Tally {
+        let mut accs: BTreeMap<(u32, u32), Acc> = BTreeMap::new();
+        for &(id, part) in self.id_counts.keys() {
+            let sum = self.id_sums.get(&(id, part)).copied().unwrap_or(0);
+            let err = self.id_errs.get(&(id, part)).and_then(|m| m.values().next()).cloned();
+            for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
+                let acc = accs.entry((slot, part)).or_default();
+                acc.sum += sum;
+                if let Some(why) = &err {
+                    acc.why.get_or_insert_with(|| Arc::clone(why));
+                }
             }
         }
-        merge(&mut self.last, last);
-        merge(&mut self.last_ctx, last_ctx);
-        lines
+        for &(id, part) in self.id_unres.keys() {
+            for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
+                accs.entry((slot, part)).or_default().add(Err(Arc::from(UNRESOLVED)));
+            }
+        }
+        if self.scope == Scope::Dockyards {
+            for (&id, sum) in self.repairs.iter() {
+                for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
+                    let amount = match (&self.repairs_all, sum) {
+                        (Some(why), _) => Err(Arc::clone(why)),
+                        (None, sum) => sum.clone(),
+                    };
+                    accs.entry((slot, REPAIR)).or_default().add(amount);
+                }
+            }
+            for acc in accs.iter_mut().filter(|((_, part), _)| *part == REPAIR).map(|(_, acc)| acc) {
+                acc.sum = rounded(acc.sum);
+            }
+        }
+        accs.into_iter().map(|(key, acc)| (key, acc.amount())).collect()
     }
 
     fn count_repairs(&mut self, rates: &In<'_>) {
@@ -494,66 +669,14 @@ impl Counting {
         }
     }
 
-    fn tally(&mut self, lines: &[Line], definitions: &In<'_>) -> Tally {
-        let domain = self.scope.domain();
-        let mut accs: BTreeMap<(u32, u32), Acc> = BTreeMap::new();
-        let mut unresolved: BTreeSet<(u32, u32)> = BTreeSet::new();
-        let read: BTreeSet<u128> = lines.iter().map(|line| line.key).collect();
-        let only_carried: Vec<Line> = self
-            .carried
-            .iter()
-            .filter(|(key, _)| !read.contains(key))
-            .map(|(&key, amount)| Line { key, id: (key >> 72) as u32, variant: (key >> 8) as u64, part: part_of(OutputPurpose::from_raw(key as u8).unwrap_or_default()), spent: amount.clone() })
-            .collect();
-        for (line, carried_only) in lines.iter().map(|line| (line, false)).chain(only_carried.iter().map(|line| (line, true))) {
-            let change = if carried_only {
-                line.spent.clone().map(i128::from)
-            } else {
-                let carried = self.carried.get(&line.key).cloned().unwrap_or(Ok(0));
-                match (&line.spent, self.base_of(line.key, line.id), carried) {
-                    (Ok(now), Ok(base), Ok(carried)) => Ok(i128::from(*now) - i128::from(base) + i128::from(carried)),
-                    (Err(why), _, _) => Err(Arc::clone(why)),
-                    (_, Err(why), _) | (_, _, Err(why)) => Err(why),
-                }
-            };
-            let kind = self.kinds.domain(definitions, line.variant);
-            let slots: Vec<u32> = self.holding.slots_of_id(line.id).filter(|&slot| self.holding.held(slot)).collect();
-            match kind {
-                Some(kind) if kind != domain => {}
-                Some(_) => {
-                    for &slot in &slots {
-                        accs.entry((slot, line.part)).or_default().add(change.clone());
-                    }
-                }
-                None if change != Ok(0) => unresolved.extend(slots.iter().map(|&slot| (slot, line.part))),
-                None => {}
-            }
-        }
-        for key in unresolved {
-            accs.entry(key).or_default().add(Err(Arc::from(UNRESOLVED)));
-        }
-        if self.scope == Scope::Dockyards {
-            for (&id, sum) in self.repairs.iter() {
-                for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
-                    let amount = match (&self.repairs_all, sum) {
-                        (Some(why), _) => Err(Arc::clone(why)),
-                        (None, sum) => sum.clone(),
-                    };
-                    accs.entry((slot, REPAIR)).or_default().add(amount);
-                }
-            }
-            for acc in accs.iter_mut().filter(|((_, part), _)| *part == REPAIR).map(|(_, acc)| acc) {
-                acc.sum = rounded(acc.sum);
-            }
-        }
-        accs.into_iter().map(|(key, acc)| (key, acc.amount())).collect()
-    }
-
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Tally, Arc<str>> {
+        let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             if self.joining { self.restart() } else { self.reset() }
         }
-        let _ = self.kinds.touched_definitions(&at.input(DEFINITIONS));
+        let definitions = at.input(DEFINITIONS);
+        let defs_all = definitions.whole || definitions.moved;
+        let defs_variants = self.kinds.touched_definitions(&definitions);
         let (month, first) = month_of(at.hour);
         if self.month.is_some_and(|m| m != month) {
             self.roll();
@@ -561,7 +684,7 @@ impl Counting {
         self.month = Some(month);
         self.month_first = first;
         self.holding.update(&at.input(0), &at.input(1));
-        if self.scope == Scope::Dockyards {
+        if self.scope == Scope::Dockyards && !rebuilding {
             self.count_repairs(&at.input(RATES));
         }
         if let Some(why) = self.holding.refused() {
@@ -576,11 +699,46 @@ impl Counting {
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);
         self.last_all.clone_from(&all);
-        let lines = self.lines(&at.input(TOTALS), &at.input(COUNTRIES), all);
-        Ok(self.tally(&lines, &at.input(DEFINITIONS)))
+        let (totals, countries) = (at.input(TOTALS), at.input(COUNTRIES));
+        let full = !self.tally_ready || defs_all || totals.whole || totals.moved || countries.whole || countries.moved || !countries.quiet() || all != self.prev_all;
+        if full {
+            self.rebuild_all(&totals, &countries, &definitions, &all);
+        } else {
+            let mut dirty_keys: HashSet<u128> = HashSet::new();
+            if !totals.quiet() {
+                for &(_, key) in totals.deleted() {
+                    if self.last.remove(&key).is_some() {
+                        dirty_keys.insert(key);
+                    }
+                }
+                for (row, key) in totals.touched() {
+                    let id = (key >> 72) as u32;
+                    let spent = self.read_spent(&totals, &countries, row, id, &all);
+                    if all.is_none() && countries.find(u128::from(id)).is_none() {
+                        self.last_ctx.insert(id, Arc::from(NOT_RECORDED));
+                    }
+                    if self.last.insert(key, spent.clone()) != Some(spent) {
+                        dirty_keys.insert(key);
+                    }
+                }
+            }
+            if !defs_variants.is_empty() {
+                let vset: HashSet<u64> = defs_variants.into_iter().collect();
+                for &key in self.last.keys().chain(self.carried.keys()) {
+                    if vset.contains(&((key >> 8) as u64)) {
+                        dirty_keys.insert(key);
+                    }
+                }
+            }
+            for key in dirty_keys {
+                self.update_key(key, &definitions);
+            }
+        }
+        Ok(self.build_tally())
     }
 
     pub fn gap(&mut self) {
+        self.rebuilding = false;
         self.reset();
     }
 
@@ -596,25 +754,71 @@ impl Counting {
     }
 
     pub fn settle(&mut self) {
-        self.last.settle();
-        self.last_ctx.settle();
         self.base.settle();
         self.base_ctx.settle();
         self.repairs.settle();
         self.carried.settle();
     }
 
-    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.last.export(LAST, out, put_amount)
-            && self.last_ctx.export(LAST_CTX, out, put_why)
-            && self.base.export(BASE, out, put_amount)
-            && self.base_ctx.export(BASE_CTX, out, put_why)
-            && self.repairs.export(REPAIRS, out, put_repair)
-            && self.carried.export(CARRIED, out, put_amount)
+    fn hash_blob<K: StateKey + Ord + Copy, V>(map: &HashMap<K, V>, put: impl Fn(&V, &mut Writer)) -> Option<Vec<u8>> {
+        if map.is_empty() {
+            return None;
+        }
+        let mut entries: Vec<(K, &V)> = map.iter().map(|(&k, v)| (k, v)).collect();
+        entries.sort_unstable_by_key(|&(k, _)| k);
+        Some(handover::bytes(|w| {
+            w.usize(entries.len());
+            for (k, v) in entries {
+                k.put(w);
+                put(v, w);
+            }
+        }))
     }
 
-    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+    fn export_hash<K: StateKey + Ord + Copy, V>(part: u8, map: &HashMap<K, V>, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) {
+        if let Some(blob) = Self::hash_blob(map, put) {
+            out(handover::key(part, 0), blob.as_slice());
+        }
+    }
+
+    fn changed_hash<K: StateKey + Ord + Copy, V>(
+        part: u8,
+        map: &HashMap<K, V>,
+        told: &mut Option<Option<Vec<u8>>>,
+        out: &mut dyn FnMut(u128, Option<&[u8]>),
+        put: impl Fn(&V, &mut Writer),
+    ) -> bool {
+        let now = Self::hash_blob(map, put);
+        let Some(was) = told.as_mut() else {
+            *told = Some(now);
+            return false;
+        };
+        if was.as_ref() != now.as_ref() {
+            out(handover::key(part, 0), now.as_deref());
+            *was = now;
+        }
+        true
+    }
+
+    fn import_hash<K: StateKey + Eq + Hash, V>(part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<HashMap<K, V>, String> {
+        let mut map = HashMap::new();
+        for (_, bytes) in handover::of(records, part) {
+            let entries = handover::read("spending months map", bytes, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((K::take(r)?, take(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (k, v) in entries {
+                map.insert(k, v);
+            }
+        }
+        Ok(map)
+    }
+
+    fn import_scalars(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the spending months' loose fields are not one record".to_owned());
@@ -631,8 +835,26 @@ impl Counting {
         self.carried_all = carried_all;
         self.continued = continued;
         self.told.import();
-        self.last.import(LAST, records, amount_of)?;
-        self.last_ctx.import(LAST_CTX, records, why_of)?;
+        self.told_last = None;
+        self.told_last_ctx = None;
+        self.invalidate_tally();
+        Ok(())
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        Self::export_hash(LAST, &self.last, out, put_amount);
+        Self::export_hash(LAST_CTX, &self.last_ctx, out, put_why);
+        self.base.export(BASE, out, put_amount)
+            && self.base_ctx.export(BASE_CTX, out, put_why)
+            && self.repairs.export(REPAIRS, out, put_repair)
+            && self.carried.export(CARRIED, out, put_amount)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.import_scalars(records)?;
+        self.last = Self::import_hash(LAST, records, amount_of)?;
+        self.last_ctx = Self::import_hash(LAST_CTX, records, why_of)?;
         self.base.import(BASE, records, amount_of)?;
         self.base_ctx.import(BASE_CTX, records, why_of)?;
         self.repairs.import(REPAIRS, records, repair_of)?;
@@ -641,13 +863,40 @@ impl Counting {
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
-        let last = self.last.changed(LAST, out, put_amount);
-        let last_ctx = self.last_ctx.changed(LAST_CTX, out, put_why);
+        let last = Self::changed_hash(LAST, &self.last, &mut self.told_last, out, put_amount);
+        let last_ctx = Self::changed_hash(LAST_CTX, &self.last_ctx, &mut self.told_last_ctx, out, put_why);
         let base = self.base.changed(BASE, out, put_amount);
         let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
         let repairs = self.repairs.changed(REPAIRS, out, put_repair);
         let carried = self.carried.changed(CARRIED, out, put_amount);
         scalars && last && last_ctx && base && base_ctx && repairs && carried
+    }
+
+    pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.base.export_packed(BASE, out, put_amount)
+            && self.base_ctx.export_packed(BASE_CTX, out, put_why)
+            && self.repairs.export_by_key(REPAIRS, out, put_repair)
+            && self.carried.export_packed(CARRIED, out, put_amount)
+    }
+
+    pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.import_scalars(records)?;
+        self.base.import_packed(BASE, records, amount_of)?;
+        self.base_ctx.import_packed(BASE_CTX, records, why_of)?;
+        self.repairs.import_by_key(REPAIRS, records, repair_of)?;
+        self.carried.import_packed(CARRIED, records, amount_of)?;
+        self.rebuilding = true;
+        Ok(())
+    }
+
+    pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let base = self.base.changed_packed(BASE, out, put_amount);
+        let base_ctx = self.base_ctx.changed_packed(BASE_CTX, out, put_why);
+        let repairs = self.repairs.changed_by_key(REPAIRS, out, put_repair);
+        let carried = self.carried.changed_packed(CARRIED, out, put_amount);
+        scalars && base && base_ctx && repairs && carried
     }
 }
 
@@ -713,5 +962,22 @@ impl Stream for Months {
         let counting = self.counting.changed(out);
         let series = self.out.changed(handover::SERIES, out);
         counting && series
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.counting.export_kept(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &KEPT_CLAIMED)?;
+        self.counting.import_kept(records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.counting.changed_kept(out)
     }
 }

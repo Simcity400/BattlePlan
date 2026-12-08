@@ -4,9 +4,9 @@ use game_model::air_statistics::PAIRS;
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, RatioTone, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, RatioTone, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::region_label;

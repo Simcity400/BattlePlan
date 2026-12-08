@@ -10,7 +10,7 @@ use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::store::Store;
 use replay_data::{BranchId, Hour, format::FormatVersion, scope::CaptureMode};
 use replay_frame::frame::{DecodedFrame, SharedView, cells_view, not_selected, stored_frame};
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 pub const HANDED_OVER: &str = "The engagement history could not hand its state over at the stop, so it is not written for the rest of this run";
 
@@ -72,6 +72,9 @@ fn table_changed_for_engaged(
         || !held.inserted.is_empty()
         || !held.deleted.is_empty()
         || !held.witnessed.is_empty()
+        || !held.touched.is_empty()
+        || held.appended != 0
+        || !held.forgotten.is_empty()
     {
         return true;
     }
@@ -122,11 +125,12 @@ fn cached_frame(
             continue;
         }
         let index = id.index();
+        let table = store.view(index);
         let stale = first
             || cache[slot].is_none()
+            || matches!(table.status(), replay_columnar::manifest::Status::Truncated { .. })
             || log.get(index).is_none_or(|held| table_changed_for_engaged(id, held));
         if stale {
-            let table = store.view(index);
             cache[slot] = Some(cells_view(id, &table, table.status(), table.view(), CaptureMode::Full, format)?.into());
             if SNAPSHOT_TABLES.contains(&id) {
                 snapshot_dirty = true;
@@ -183,7 +187,14 @@ impl EngagedForm {
 
     pub fn compute(&mut self, hour: &HourIn<'_>) -> Option<BTreeMap<u128, i64>> {
         let State::Folding { fold, loaded, cached, cached_inputs, .. } = &mut self.state else { return None };
-        let built = cached_frame(hour.store, hour.branch, hour.hour, hour.first, cached).ok();
+        let built = match cached_frame(hour.store, hour.branch, hour.hour, hour.first, cached) {
+            Ok(built) => Some(built),
+            Err(_) => {
+                cached.clear();
+                *cached_inputs = None;
+                None
+            }
+        };
         let read = match built.as_ref() {
             Some((frame, snapshot_dirty)) => {
                 let sides = (0..fold::KINDS).map(|kind| fold::sides_of(kind, frame)).collect::<io::Result<Vec<_>>>().ok();
@@ -194,6 +205,9 @@ impl EngagedForm {
                     }
                     cached_inputs.clone()
                 } else {
+                    if *snapshot_dirty {
+                        *cached_inputs = None;
+                    }
                     None
                 };
                 let witness = sides.as_ref().filter(|_| inputs.is_some()).and_then(|(frame, _)| fold::witness(*frame).ok());

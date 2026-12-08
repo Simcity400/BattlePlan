@@ -10,8 +10,8 @@ use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const COL_OWNER: &str = "owner";
 pub const COL_LOCAL: &str = "local";
@@ -1199,6 +1199,12 @@ impl Fold for Projects {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.first_state.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.first_state.settle();
         self.keyed.settle();
@@ -1207,6 +1213,10 @@ impl Fold for Projects {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -1589,6 +1599,12 @@ impl Fold for ProjectNames {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.seen.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.seen.settle();
         self.keyed.settle();
@@ -1597,6 +1613,10 @@ impl Fold for ProjectNames {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -7,9 +7,9 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Bound, Format, Text, TextValue, Value};
-use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Bound, Format, Text, TextValue, Value};
+use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 
 use crate::agencies::AGENCIES;
 use crate::operative_pairs::PAIRS;
@@ -24,7 +24,7 @@ const NAMES: &str = "Names";
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
 const CAPACITY: &str = "Operatives";
 const NO_AGENCY: &str = "No Agency";
-const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 const SPIES_FLOOR: i128 = 3;
 const NO_AGENCIES: &str = "The intelligence agencies are not known at this hour";
 
@@ -205,8 +205,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
-    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_core::Fixed::ZERO, widget_core::Fixed::integer(most)));
-    b.empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options));
+    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
+    b.empty("No active espionage networks at this date.").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     let agencies = capacities(beside);
     for end in &ends {
         b.column(&end.key, end.head.clone());

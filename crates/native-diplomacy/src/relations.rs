@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Se
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
@@ -637,6 +637,10 @@ impl Fold for Relations {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -645,6 +649,10 @@ impl Fold for Relations {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -668,8 +676,8 @@ mod tests {
     use dataset::Facts;
     use dataset::testing::{holder, snapshot};
     use replay_data::rows::{CountryLinkRow, RelationOpinionRow, SliceReadRow, TableId, TagNameRow};
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::{Fixed, Value};
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::{Fixed, Value};
 
     fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
         let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?}"));

@@ -3,9 +3,9 @@ use views::matrix::{MatrixLook, ORDER, Rank, Ranking, matrix};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::LABELS;
 use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_core::model::Valid;
-use widget_core::{Fixed, Format, NumberFormat};
-use widget_heat::{MatrixModel, Scale};
+use widget_data::model::Valid;
+use widget_data::{Fixed, Format, NumberFormat};
+use widget_models::heat::{MatrixModel, Scale};
 
 use crate::relations::{COL_OPINION, NOT_READ, RELATIONS};
 
@@ -38,7 +38,7 @@ pub const LOOK: MatrixLook = MatrixLook {
     round: None,
 };
 
-const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     matrix(&LOOK, Ranking::Look, options, state, beside, hour)
@@ -65,9 +65,9 @@ mod tests {
     use crate::relations::table_columns;
     use dataset::rows::{count, reason};
     use views::{OptionValue, Side};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Format, Text, TextValue, Value};
-    use widget_heat::{Entry, MatrixModel};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, Format, Text, TextValue, Value};
+    use widget_models::heat::{Entry, MatrixModel};
 
     fn missing_role_paint() -> Paint {
         use crate::make_campaign;
@@ -183,8 +183,8 @@ mod tests {
         assert_eq!(axes(vec![("countries".to_owned(), removed), ("countryOrder".to_owned(), saved)]), ["KQC#2", "KQA#0"], "a removed country leaves both axes");
         let model = project(&DEFAULT.options([]).unwrap(), &state, &Population::default(), &beside, 100).unwrap();
         let i = model.rows.position(&RowKey::from("KQA#0")).unwrap();
-        let tips = widget_heat::cell_tips(&model, i, "KQB#1");
-        assert!(tips.iter().any(|t| t.label == "Bexmark's Opinion Of Zedland" && t.value == widget_core::tooltip::TipValue::Figure("\u{2212}12".into())), "the hover gives the other side's opinion: {tips:?}");
+        let tips = widget_models::heat::cell_tips(&model, i, "KQB#1");
+        assert!(tips.iter().any(|t| t.label == "Bexmark's Opinion Of Zedland" && t.value == widget_data::tooltip::TipValue::Figure("\u{2212}12".into())), "the hover gives the other side's opinion: {tips:?}");
     }
 
     #[test]

@@ -3,8 +3,8 @@ use dataset::art;
 use replay_data::rows::{LendLeaseAgreementRow, TableId};
 use timeline::Span;
 use views::{Beside, Program};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Direction, Fixed, Value};
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Direction, Fixed, Value};
 
 use super::*;
 use crate::lend_lease::{DATASET, Fuel, LAST_UNKNOWN, NO_DELIVERY, last_delivery};

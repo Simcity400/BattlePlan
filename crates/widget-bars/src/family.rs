@@ -38,15 +38,21 @@ impl Family for Bars {
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
-        if matches!(list.focus, Some(BarTarget::Head(_))) {
+        if matches!(list.focus, Some(BarTarget::Head(_) | BarTarget::Legend(_))) {
             list.focus.clone_from(&state.list.focus);
         }
         let mut sort = state.sort;
+        let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {
             match e {
                 ListEvent::Activate(BarTarget::Head(head)) => {
-                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort }, head);
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open }, head);
+                }
+                ListEvent::Activate(BarTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
+                ListEvent::Activate(BarTarget::Legend(id)) => {
+                    let ids = layout.legend.as_ref().map(|(_, entries)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
                 }
                 ListEvent::Activate(BarTarget::Part(_, part)) if drill_of(model, &part).is_some() => {
                     if let Some(into) = drill_of(model, &part) {
@@ -71,15 +77,19 @@ impl Family for Bars {
                 }
             }
         }
-        (BarsState { list, sort }, intents)
+        (BarsState { list, sort, legend_open }, intents)
     }
 
-    fn total(model: &BarsModel) -> Option<&widget_core::frame::Total> {
-        model.spec.0.total.as_ref()
+    fn total(model: &BarsModel, _: &BarsState) -> Option<widget_core::frame::Total> {
+        model.spec.0.total.clone()
     }
 
     fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {
         model.spec.0.drill.as_ref()
+    }
+
+    fn kept(model: &BarsModel) -> Option<(i32, &widget_core::drill::Kept)> {
+        model.spec.0.kept.as_ref().map(|k| (model.hour, k))
     }
 
     fn hover(state: &BarsState) -> Option<BarTarget> {
@@ -101,7 +111,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -165,10 +175,14 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .into_iter()
         .map(|(about, row)| {
             let row = match &about {
-                facts::About::Part(k) => match facts.part_paint(k) {
-                    Some(paint) => row.swatch(paint),
-                    None => row,
-                },
+                facts::About::Part(k) => {
+                    let art = model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone());
+                    let row = row.art(art);
+                    match facts.part_paint(k) {
+                        Some(paint) => row.swatch(paint),
+                        None => row,
+                    }
+                }
                 _ => row,
             };
             if lit(&about) { row.tone(Tone::Positive) } else { row }

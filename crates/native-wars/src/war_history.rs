@@ -11,8 +11,8 @@ use dataset::stream_out::HistoryOut;
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::war_overview::{self, Capitulated, GoalCountry, NameArguments, NameKeys, WarGoal};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::contributions::WAR;
@@ -1154,6 +1154,11 @@ impl Fold for WarLabels {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.settle_kept();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -1164,6 +1169,10 @@ impl Fold for WarLabels {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

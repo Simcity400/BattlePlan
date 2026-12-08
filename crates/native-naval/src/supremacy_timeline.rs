@@ -10,17 +10,17 @@ use replay_data::rows::NavalRegionControlRow;
 use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Drillable, Fixed, Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_data::{Drillable, Fixed, Format, Reason, TextValue, Value};
+use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::supremacy::{COL_ENEMY_SHIPS, COL_NAME, COL_OWN_SHIPS, COL_REGION, SUPREMACY, partial_region_name, series_key};
 use crate::supremacy_shares::CHOOSE_PROMPT;
 
 pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
-pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::lanes::hidden(&SEA_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
+pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::chart::HIDDEN, views::chart::WINDOW, views::chart::LEGEND];
 const FRIENDLY_CONTROL: &str = "Friendly Control";
 const CONTESTED_CONTROL: &str = "Contested Control";
 const ENEMY_CONTROL: &str = "Enemy Control";
@@ -394,7 +394,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     };
 
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options)).scored(DOMINANCE);
+    b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options)).scored(DOMINANCE);
     if let Some((region, ..)) = &drilled
         && let Some(slot) = stints.iter().find(|(_, a, z)| *a <= hour && hour <= *z).map(|(slot, ..)| *slot)
         && let Some((own, enemy)) = ships_at(beside, slot, *region)
@@ -570,9 +570,9 @@ mod tests {
     use replay_data::rows::NavalRegionControlRow;
     use timeline::Span;
     use views::{Base, OptionValue, Side, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_heat::Tile;
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
+    use widget_models::heat::Tile;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))

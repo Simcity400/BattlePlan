@@ -11,8 +11,8 @@ use game_model::operatives::{
     skill_progress, terminal,
 };
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
@@ -505,7 +505,7 @@ impl Operatives {
         };
         let day = match member.captured_hour {
             None | Some(NULL_CAPTURE_HOUR) => not(NO_CAPTURE_DATE),
-            Some(hour) => Text::new(widget_core::date::format_day(hour).as_str()).map_or_else(|_| not(NO_CAPTURE_DATE), |day| Cell::Text(TextValue::Known(day))),
+            Some(hour) => Text::new(widget_data::date::format_day(hour).as_str()).map_or_else(|_| not(NO_CAPTURE_DATE), |day| Cell::Text(TextValue::Known(day))),
         };
         [captor, day]
     }
@@ -757,6 +757,10 @@ impl Fold for Operatives {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -766,6 +770,10 @@ impl Fold for Operatives {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

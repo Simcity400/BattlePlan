@@ -9,8 +9,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const ARMY: u8 = game_model::leader_career::KIND_ARMY;
 pub const NAVY: u8 = game_model::leader_career::KIND_NAVY;
@@ -45,15 +45,15 @@ pub static LEADERS: Descriptor = Descriptor {
     version: 6,
     title: "Commanders by country",
     shape: Shape::Table,
-    key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
+    key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition, or that commands a formation (the game shows no hidden commander at the head of an army)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[ParamSpec { name: "force", choices: &["army", "navy"], default: "army", meaning: "Whether the table holds the army's generals and field marshals or the navy's admirals" }],
-    missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
+    missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition and that commands no formation, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
 };
 
-pub(crate) const LEADER_FIELDS: [&str; 12] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visible_state"];
+pub(crate) const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visible_state", "formation_reference"];
 const BATTLE_FIELDS: [&str; 3] = ["fought", "won", "lost"];
 const TRAIT_DATE_FIELDS: [&str; 4] = ["first_hour", "first_class", "gained_hour", "spelling"];
 
@@ -119,9 +119,10 @@ pub struct Leader {
     pub skill: Option<i64>,
     pub components: [i64; 4],
     pub scripted: bool,
+    pub commanding: bool,
 }
 
-pub(crate) fn read_leader(table: &In<'_>, fields: &[usize; 12], slot: u32) -> Leader {
+pub(crate) fn read_leader(table: &In<'_>, fields: &[usize; 13], slot: u32) -> Leader {
     let n = |at: usize| table.number(fields[at], slot).unwrap_or(0);
     let shown_unconditionally = matches!(
         table.opaque::<Recorded<Option<u8>>>(fields[11], slot),
@@ -136,6 +137,7 @@ pub(crate) fn read_leader(table: &In<'_>, fields: &[usize; 12], slot: u32) -> Le
         skill: (n(5) != 0).then(|| n(6)),
         components: [n(7), n(8), n(9), n(10)],
         scripted: !shown_unconditionally,
+        commanding: table.number(fields[12], slot).is_some_and(|formation| formation != 0),
     }
 }
 
@@ -151,7 +153,7 @@ impl Leader {
     pub fn shown(&self, force: u8) -> Standing {
         if self.kind != force || self.owner == 0 || (self.kind == ARMY && self.category < 2 && self.captured) {
             Standing::Hidden
-        } else if self.scripted {
+        } else if self.scripted && !self.commanding {
             Standing::Scripted
         } else {
             Standing::Shown
@@ -196,7 +198,7 @@ pub fn person(names: &Names, character: Option<Person<'_>>) -> TextValue {
     match character {
         None => TextValue::NotRecorded(reason(NO_CHARACTER)),
         Some(Person { name, .. }) if !name.is_empty() => match std::str::from_utf8(name) {
-            Ok(text) => widget_core::Text::new(text.trim()).map_or_else(|_| TextValue::NotRecorded(reason("The character's stored name is blank")), TextValue::Known),
+            Ok(text) => widget_data::Text::new(text.trim()).map_or_else(|_| TextValue::NotRecorded(reason("The character's stored name is blank")), TextValue::Known),
             Err(_) => TextValue::NotRecorded(reason("The character's stored name is not text")),
         },
         Some(Person { token: [], .. }) => TextValue::NotRecorded(reason(AUTHORED_NAME)),
@@ -294,7 +296,7 @@ pub struct Leaders {
     withheld: BTreeMap<u64, Standing>,
     skill_icons: [Option<Art>; 5],
     skills_written: bool,
-    fields: [usize; 12],
+    fields: [usize; 13],
     character: [usize; 2],
     token: usize,
     portraits: usize,
@@ -594,6 +596,10 @@ impl Fold for Leaders {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -603,6 +609,10 @@ impl Fold for Leaders {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -615,5 +625,19 @@ impl Fold for Leaders {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ARMY, Leader, Standing};
+
+    #[test]
+    fn a_commander_shown_on_a_condition_counts_as_shown_while_it_commands_a_formation() {
+        let leader = Leader { owner: 1, kind: ARMY, category: 0, captured: false, character: 1, skill: Some(3), components: [1; 4], scripted: true, commanding: false };
+        assert_eq!(leader.shown(ARMY), Standing::Scripted, "a role whose visible trigger decides is withheld");
+        assert_eq!(Leader { commanding: true, ..leader }.shown(ARMY), Standing::Shown, "the game shows no hidden commander at the head of an army");
+        assert_eq!(Leader { scripted: false, ..leader }.shown(ARMY), Standing::Shown);
+        assert_eq!(Leader { captured: true, commanding: true, ..leader }.shown(ARMY), Standing::Hidden, "a captured field marshal or general stays hidden");
     }
 }

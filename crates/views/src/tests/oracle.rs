@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use dataset::stream::{Dark, Reading as Stored};
-use widget_core::model::RowKey;
-use widget_core::{Fixed, Value};
-use widget_time_chart::{Answer, Composition, Darkness, TimeChartModel};
+use widget_data::model::RowKey;
+use widget_data::{Fixed, Value};
+use widget_models::time_chart::{Answer, Composition, Darkness, TimeChartModel};
 
 use super::{Played, score_look, series_hours};
 

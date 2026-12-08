@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use dataset::catalogue::PART;
-use widget_bars::{Bind, Parts};
-use widget_core::model::Valid;
-use widget_core::{Direction, Format, NumberFormat};
-use widget_table::TableModel;
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::Valid;
+use widget_data::{Direction, Format, NumberFormat};
+use widget_models::table::TableModel;
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
@@ -32,8 +32,8 @@ pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Split Bars Into Parts", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
 const OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 const MIX_MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..MEASURE };
-const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]];
-const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
+const MIX_OPTIONS: &[OptionSpec] = &[MIX_MEASURE, COUNT_FOR, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1], crate::chart::LEGEND, crate::chart::HIDDEN];
+const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(BY_TYPE.name), crate::chart::HIDDEN];
 pub const READ: Read = Read {
     dataset: &dataset::catalogue::ARMY,
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
@@ -76,13 +76,13 @@ fn labelled(base: Bind, measured: &Measured, o: &Options) -> Bind {
 fn race(o: &Options) -> Bind {
     let measured = measured(o);
     let base = if o.toggle(BY_TYPE.name) { Bind::race_with_parts(measured.column, Parts::Prefix(Arc::from(PART))) } else { Bind::race(measured.column) };
-    Bind { ranks: true, ..labelled(base, &measured, o) }
+    Bind { ranks: true, summed: true, ..labelled(base, &measured, o) }
 }
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
     let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
-    Bind { nothing, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
+    Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
 pub static RACE: View = View {
@@ -136,7 +136,10 @@ fn table_look(options: &Options) -> TableLook {
 }
 
 fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&table_look(options), options, state, population, hour)
+    let model = table(&table_look(options), options, state, population, hour)?;
+    let measured = measured(options);
+    let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
+    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
 }
 
 pub static TABLE: View = View {

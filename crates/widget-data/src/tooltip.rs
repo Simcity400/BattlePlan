@@ -1,0 +1,183 @@
+use scene_marks::Rect;
+
+use crate::art::Art;
+use crate::format::{Formatted, Look};
+use crate::model::Paint;
+use crate::value::{NO_VALUE, Reason};
+
+pub const EXACT_VALUE: &str = "";
+pub const PINNED: &str = "Pinned";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Tone {
+    #[default]
+    Default,
+    Positive,
+    Negative,
+    Muted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TipValue {
+    Figure(String),
+    Partial { figure: String, reason: Reason },
+    NotRecorded(Reason),
+    NotApplicable(Reason),
+    Pending(Reason),
+    Text(String),
+}
+
+pub fn exact_of(formatted: &Formatted) -> Option<&str> {
+    let figure = matches!(formatted.look, Look::Figure | Look::Zero);
+    (figure && formatted.unabbreviated != formatted.drawn).then_some(formatted.unabbreviated.as_str())
+}
+
+impl TipValue {
+    pub fn of(formatted: &Formatted) -> TipValue {
+        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::from(NO_VALUE));
+        let shown = || formatted.drawn.clone();
+        match (formatted.look, &formatted.reason) {
+            (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
+            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: shown(), reason: reason.clone() },
+            (Look::NotRecorded, _) => TipValue::NotRecorded(reason()),
+            (Look::NotApplicable, _) => TipValue::NotApplicable(reason()),
+            (Look::Pending, _) => TipValue::Pending(reason()),
+        }
+    }
+
+    pub fn unit(self, unit: Option<&str>) -> TipValue {
+        let Some(unit) = unit.filter(|u| !u.is_empty()) else { return self };
+        match self {
+            TipValue::Figure(f) => TipValue::Figure(format!("{f} {unit}")),
+            TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure} {unit}"), reason },
+            other => other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TipRow {
+    pub label: String,
+    pub value: TipValue,
+    pub exact: Option<String>,
+    pub swatch: Option<Paint>,
+    pub art: Option<Art>,
+    pub tone: Tone,
+    pub hour: Option<i32>,
+    pub indent: bool,
+    pub divider: bool,
+    pub strong: bool,
+}
+
+impl TipRow {
+    pub fn new(label: impl Into<String>, value: TipValue) -> Self {
+        Self { label: label.into(), value, exact: None, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false }
+    }
+
+    pub fn of(label: impl Into<String>, formatted: &Formatted) -> Self {
+        Self { exact: exact_of(formatted).map(str::to_owned), ..Self::new(label, TipValue::of(formatted)) }
+    }
+
+    pub fn unit(self, unit: Option<&str>) -> Self {
+        let suffix = unit.filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
+        Self { value: self.value.unit(unit), exact: self.exact.map(|e| e + &suffix), ..self }
+    }
+
+    pub fn at(self, hour: i32) -> Self {
+        Self { hour: Some(hour), ..self }
+    }
+
+    pub fn swatch(self, swatch: Paint) -> Self {
+        Self { swatch: Some(swatch), ..self }
+    }
+
+    pub fn art(self, art: Option<Art>) -> Self {
+        Self { art, ..self }
+    }
+
+    pub fn tone(self, tone: Tone) -> Self {
+        Self { tone, ..self }
+    }
+
+    pub fn strong(self) -> Self {
+        Self { strong: true, ..self }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tooltip {
+    pub title: String,
+    pub art: Option<Art>,
+    pub sub: Option<String>,
+    pub hour: Option<i32>,
+    pub pinned: bool,
+    pub rows: Vec<TipRow>,
+    pub note: Option<String>,
+    pub anchor: Rect,
+}
+
+impl Tooltip {
+    pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
+        Self { title: title.into(), art: None, sub: None, hour, pinned: false, rows, note: None, anchor }
+    }
+
+    pub fn art(self, art: Option<Art>) -> Self {
+        Self { art, ..self }
+    }
+
+    pub fn sub(self, sub: Option<String>) -> Self {
+        Self { sub, ..self }
+    }
+
+    pub fn note(self, note: Option<String>) -> Self {
+        Self { note, ..self }
+    }
+
+    pub fn lines(&self) -> Vec<TipRow> {
+        self.rows
+            .iter()
+            .flat_map(|row| {
+                let exact = row.exact.as_ref().map(|e| TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) });
+                std::iter::once(TipRow { exact: None, ..row.clone() }).chain(exact)
+            })
+            .collect()
+    }
+
+    pub fn row_hour(&self, row: &TipRow) -> Option<i32> {
+        row.hour.filter(|&h| self.hour != Some(h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TipRow, TipValue, Tooltip};
+    use crate::fact::Share;
+    use crate::fixed::Fixed;
+    use crate::value::Value;
+    use scene_marks::Rect;
+
+    #[test]
+    fn an_abbreviated_figure_adds_its_full_figure_at_the_measures_precision_and_a_full_figure_adds_nothing() {
+        let compact = |value: Fixed, format: &crate::Format| crate::format::format_value(&Value::known(value), format, &crate::format::FormatOptions { compact: true, ..Default::default() }).unwrap();
+        let ic = Fixed::new(63_206_882_317, 5).unwrap();
+        let short = TipRow::of("IC", &compact(ic, &crate::Format::Integer)).unit(Some("IC"));
+        assert_eq!((short.value.clone(), short.exact.as_deref()), (TipValue::Figure("632K IC".into()), Some("632,068 IC")), "632K adds the full figure in whole IC, never the recorded decimals");
+        let full = TipRow::of("IC", &crate::fact::printed(&Value::known(ic), &crate::Format::Integer)).unit(Some("IC"));
+        assert_eq!((full.value.clone(), full.exact.clone()), (TipValue::Figure("632,068 IC".into()), None), "a figure printed in full adds nothing");
+        let tenths = TipRow::of("Gap", &crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1));
+        assert_eq!((tenths.value, tenths.exact), (TipValue::Figure("17.2".into()), None), "a figure at the measure's own decimals adds no further digits");
+        let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
+        assert_eq!(TipRow::of("Alpha", eighth.text()).exact, None, "nor does a share");
+        let tip = Tooltip::new("t", None, vec![short, full], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
+        assert_eq!(lines, [("IC".to_owned(), TipValue::Figure("632K IC".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("632,068 IC".into())), ("IC".to_owned(), TipValue::Figure("632,068 IC".into()))], "the full figure sits under its own row");
+    }
+
+    #[test]
+    fn a_row_names_its_own_hour_only_where_it_differs_from_the_heading() {
+        let tip = Tooltip::new("Factories", Some(100), vec![TipRow::new("Ardenia", TipValue::Figure("133".into())).at(100), TipRow::new("Borvia", TipValue::Figure("92".into())).at(64), TipRow::new("Calder", TipValue::Figure("52".into()))], Rect::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [None, Some(64), None]);
+        let undated = Tooltip { hour: None, ..tip };
+        assert_eq!(undated.rows.iter().map(|r| undated.row_hour(r)).collect::<Vec<_>>(), [Some(100), Some(64), None]);
+    }
+}

@@ -13,9 +13,9 @@ use replay_data::rows::{AirLossEventRow, AirLossTotalRow, CountryLinkRow, Record
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, Form, Head, RatioTone, col as bars_col, project as project_bars};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::bars::{Bind, Form, Head, RatioTone, col as bars_col, project as project_bars};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
@@ -232,11 +232,11 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
     assert_eq!(losses_view::RANK_BY.label, "Rank By");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(taken_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"], "a country through its slots draws its own losses and enemy losses together");
-    let named = |model: &widget_time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
-    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy Losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
-    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own Losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
+    let named = |model: &widget_models::time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
+    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy Losses".to_owned()), widget_models::time_chart::Role::Primary, Paint::Series(0)));
+    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own Losses".to_owned()), widget_models::time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
     let at = |key: &str| match taken_model.answer(&RowKey::from(key), 1) {
-        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("{key}: {other:?}"),
     };
     assert_eq!(
@@ -245,9 +245,9 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
         "the hour's hover lists every line, so it gives both losses of each country at the date"
     );
     match taken_model.answer(&RowKey::from("KRR~part0"), 1) {
-        Some(widget_time_chart::Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
+        Some(widget_models::time_chart::Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
             assert_eq!(value.measured(), Some(Fixed::new(800_000, 5).unwrap()));
-            let spoken = widget_core::fact::printed(&value, &taken_model.spec.0.format).spoken;
+            let spoken = widget_data::fact::printed(&value, &taken_model.spec.0.format).spoken;
             assert_eq!(spoken, "8", "an hour with unattributed losses is said as its plain number, never at least or its reason");
             assert!(value.reason().is_some_and(|r| r.as_str().ends_with(UNATTRIBUTED)), "the reading keeps its reason by type: {value:?}");
         }
@@ -320,13 +320,13 @@ fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_ch
     }
 }
 
-fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {
+fn bar_cell<'m>(model: &'m widget_models::bars::BarsModel, key: &str, col: &str) -> &'m Cell {
     let row = model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("bar row {key} missing"));
     let col = model.rows.column(col).unwrap_or_else(|| panic!("bar column {col} missing"));
     model.rows.cell(row, col)
 }
 
-fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
+fn bar_keys(model: &widget_models::bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
@@ -502,7 +502,7 @@ fn air_losses_carried_across_a_load_that_gave_the_country_a_new_object_stay_on_t
     });
     let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
     let last = &states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()))[&9];
-    assert_eq!((last.population.unplaced, last.population.refused.as_ref().map(widget_core::Reason::as_str)), (0, None), "the earlier object's link names the country's slot, so its losses are placed");
+    assert_eq!((last.population.unplaced, last.population.refused.as_ref().map(widget_data::Reason::as_str)), (0, None), "the earlier object's link names the country's slot, so its losses are placed");
     assert_eq!(cell(last, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "the losses banked by the earlier object carry on under the country");
 }
 

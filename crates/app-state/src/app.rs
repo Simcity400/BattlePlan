@@ -25,12 +25,54 @@ use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Cam
 use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MapPage {
+    #[default]
+    Graphics,
+    Layers,
+    Sound,
+    VisualMods,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "SectionWire")]
 pub enum Section {
     Folders,
     Appearance,
-    Map,
+    Map(MapPage),
     About,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SectionWire {
+    Paged(PagedSection),
+    Plain(PlainSection),
+}
+
+#[derive(Deserialize)]
+enum PagedSection {
+    Folders,
+    Appearance,
+    Map(MapPage),
+    About,
+}
+
+#[derive(Deserialize)]
+enum PlainSection {
+    Map,
+}
+
+impl From<SectionWire> for Section {
+    fn from(wire: SectionWire) -> Self {
+        match wire {
+            SectionWire::Paged(PagedSection::Folders) => Section::Folders,
+            SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
+            SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
+            SectionWire::Paged(PagedSection::About) => Section::About,
+            SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +425,13 @@ impl App {
 
     pub fn pages(&self) -> &Pages {
         &self.pages
+    }
+
+    pub fn set_grid(&mut self, grid: GridMetrics) {
+        if self.grid != grid {
+            self.grid = grid;
+            self.changes.count += 1;
+        }
     }
 
     pub fn set_recording_presets(&mut self, presets: Vec<crate::layout::PresetEntry>) {
@@ -1261,10 +1310,10 @@ impl App {
             if times.is_empty() || times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign }
         });
         let base = match change {
-            Change::Settings(next) => next,
+            Change::Settings(next) => *next,
             _ => current.clone(),
         };
-        Change::Settings(crate::layout::Placement { reads, time: carried, ..base })
+        Change::Settings(Box::new(crate::layout::Placement { reads, time: carried, ..base }))
     }
 
     fn assign(&mut self, id: PlacementId, path: PathBuf) -> Outcome<AppEffect> {

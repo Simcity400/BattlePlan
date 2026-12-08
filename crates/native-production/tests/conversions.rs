@@ -10,8 +10,8 @@ use replay_data::rows::{
     VariantDefinitionRow,
 };
 use timeline::Span;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const OLD: u64 = 1001;

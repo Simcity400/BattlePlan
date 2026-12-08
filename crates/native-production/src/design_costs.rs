@@ -7,8 +7,8 @@ use dataset::handover::Kept;
 use dataset::rows::reason;
 use game_model::production_detail::PURPOSE_NEW;
 use replay_data::rows::{EquipmentLossTotalRow, ProductionCoverageRow, TableId};
-use widget_core::model::{CodecError, Reader, Writer};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{CodecError, Reader, Writer};
+use widget_data::{Bound, Fixed, Value};
 
 const TOTAL_FIELDS: [&str; 3] = ["units", "inexact_rows", "spent"];
 const COVERAGE_FIELDS: [&str; 2] = ["units_unknown_from", "spending_unknown_from"];
@@ -316,6 +316,21 @@ impl DesignCosts {
     pub(crate) fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let bank = self.bank.changed(first, out);
         let first_cost = self.first_cost.changed(first + Banked::<u32, 4>::PARTS, out, put_cost);
+        bank && first_cost
+    }
+
+    pub(crate) fn export_kept(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.bank.export_kept(first, out) && self.first_cost.export_by_key(first + Banked::<u32, 4>::PARTS, out, put_cost)
+    }
+
+    pub(crate) fn import_kept(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.bank.import_kept(first, records)?;
+        self.first_cost.import_by_key(first + Banked::<u32, 4>::PARTS, records, cost_of)
+    }
+
+    pub(crate) fn changed_kept(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let bank = self.bank.changed_kept(first, out);
+        let first_cost = self.first_cost.changed_by_key(first + Banked::<u32, 4>::PARTS, out, put_cost);
         bank && first_cost
     }
 }

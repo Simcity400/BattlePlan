@@ -494,7 +494,15 @@ class Gen:
         self.appearance()
         self.themes()
         self.families()
+        self.compiled()
         return "\n".join(self.out).rstrip() + "\n"
+
+    def compiled(self):
+        text = compact(self.t)
+        if '"##' in text:
+            fail('tokens.json: holds the text "##, which the compiled copy cannot carry in a raw string')
+        self.w()
+        self.w(f'pub(crate) const COMPILED_TOKENS: &str = r##"{text}"##;')
 
     def colours(self):
         t = self.t
@@ -524,6 +532,13 @@ class Gen:
         self.w("        match role {")
         for r in roles:
             self.w(f"            ColourRole::{pascal(r)} => self.{snake(r)},")
+        self.w("        }")
+        self.w("    }")
+        self.w()
+        self.w("    pub fn get_mut(&mut self, role: ColourRole) -> &mut Colour {")
+        self.w("        match role {")
+        for r in roles:
+            self.w(f"            ColourRole::{pascal(r)} => &mut self.{snake(r)},")
         self.w("        }")
         self.w("    }")
         self.w()
@@ -862,12 +877,15 @@ class Gen:
         self.w()
         self.w("impl Grid {")
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
+        self.w("        let d = crate::live::get().map_or(&GRID, |live| &live.grid);")
         self.w("        Self {")
-        self.w(f"            row: scale.px({size(g['row'], 'grid.row')}),")
-        self.w(f"            gap: scale.px({size(g['gap'], 'grid.gap', zero=True)}),")
+        self.w("            row: scale.px(d.row),")
+        self.w("            gap: scale.px(d.gap),")
         self.w("        }")
         self.w("    }")
         self.w("}")
+        self.w()
+        self.w(f"pub(crate) const GRID: Grid = Grid {{ row: {size(g['row'], 'grid.row')}, gap: {size(g['gap'], 'grid.gap', zero=True)} }};")
         self.w()
 
     def control_density(self):
@@ -883,6 +901,10 @@ class Gen:
             fail("controlDensity.scale: give compact <= normal <= comfortable")
         self.w(f"pub const CONTROL_DENSITY: Density = Density::{pascal(choice)};")
         self.w(f"pub const CONTROL_DENSITY_SCALE: f32 = {scales[choice][1]};")
+        self.w()
+        self.w("pub(crate) fn control_density() -> f32 {")
+        self.w("    crate::live::get().map_or(CONTROL_DENSITY_SCALE, |live| live.control_density)")
+        self.w("}")
         self.w()
 
     def strokes(self):
@@ -910,7 +932,20 @@ class Gen:
         f = self.t["focusRing"]
         width = self.role("StrokeRole", f["width"], "focusRing.width")
         radius = self.role("RadiusRole", f["rowRadius"], "focusRing.rowRadius")
-        self.w(f"pub(crate) const FOCUS_RING_WIDTH: StrokeRole = {width};")
+        self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
+        self.w("pub(crate) struct FocusRingDesign {")
+        self.w("    pub width: StrokeRole,")
+        self.w("    pub offset: f32,")
+        self.w("    pub gap: f32,")
+        self.w("    pub row_radius: RadiusRole,")
+        self.w("    pub colour: ColourRole,")
+        self.w("    pub gap_colour: ColourRole,")
+        self.w("}")
+        self.w()
+        self.w(
+            f"pub(crate) const FOCUS_RING: FocusRingDesign = FocusRingDesign {{ width: {width}, offset: {real(f['offset'], 'focusRing.offset')}, gap: {real(f['gap'], 'focusRing.gap')}, "
+            f"row_radius: {radius}, colour: {self.role('ColourRole', f['colour'], 'focusRing.colour')}, gap_colour: {self.role('ColourRole', f['gapColour'], 'focusRing.gapColour')} }};"
+        )
         self.w()
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w("pub struct FocusRing {")
@@ -924,13 +959,14 @@ class Gen:
         self.w()
         self.w("impl FocusRing {")
         self.w("    pub(crate) fn at(scale: Scale, strokes: &Strokes, radii: &Radii) -> Self {")
+        self.w("        let d = crate::live::get().map_or(&FOCUS_RING, |live| &live.focus_ring);")
         self.w("        Self {")
-        self.w("            width: strokes.get(FOCUS_RING_WIDTH),")
-        self.w(f"            offset: scale.px({real(f['offset'], 'focusRing.offset')}),")
-        self.w(f"            gap: scale.px({real(f['gap'], 'focusRing.gap')}),")
-        self.w(f"            row_radius: radii.get({radius}),")
-        self.w(f"            colour: {self.role('ColourRole', f['colour'], 'focusRing.colour')},")
-        self.w(f"            gap_colour: {self.role('ColourRole', f['gapColour'], 'focusRing.gapColour')},")
+        self.w("            width: strokes.get(d.width),")
+        self.w("            offset: scale.px(d.offset),")
+        self.w("            gap: scale.px(d.gap),")
+        self.w("            row_radius: radii.get(d.row_radius),")
+        self.w("            colour: d.colour,")
+        self.w("            gap_colour: d.gap_colour,")
         self.w("        }")
         self.w("    }")
         self.w("}")
@@ -992,6 +1028,7 @@ class Gen:
         if BACKDROP in roles:
             fail(f"glass.surfaces.{BACKDROP}: {BACKDROP} names the bare backdrop a pairing may lie on; a glass surface takes another name")
         self.role_enum("GlassSurface", roles)
+        self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w("pub(crate) struct GlassSpec {")
         for k in ("tint", "flat_tint"):
             self.w(f"    pub {k}: ColourRole,")
@@ -1004,35 +1041,51 @@ class Gen:
         self.w("}")
         self.w()
         self.w("impl GlassSurface {")
-        self.w("    pub(crate) const fn spec(self) -> GlassSpec {")
-        self.w("        match self {")
-        for r in roles:
-            spec, where = surfaces[r], f"glass.surfaces.{r}"
-            saturation = ", ".join(bounded(spec["saturation"][m], f"{where}.saturation.{m}", low=0, high=4) for m in MODES)
-            self.w(f"            Self::{pascal(r)} => GlassSpec {{")
-            self.w(f"                tint: {self.role('ColourRole', spec['tint'], where)},")
-            self.w(f"                flat_tint: {self.role('ColourRole', spec['flatTint'], where)},")
-            self.w(f"                blur: {self.role('BlurRole', spec['blur'], where)},")
-            self.w(f"                saturation: [{saturation}],")
-            self.w(f"                rim: {bounded(spec['rim'], f'{where}.rim', low=0, high=1)},")
-            self.w(f"                solid: {'true' if spec['solid'] else 'false'},")
-            self.w(f"                radius: {self.role('RadiusRole', spec['radius'], where)},")
-            self.w(f"                elevation: {self.role('ElevationRole', spec['elevation'], where)},")
-            self.w("            },")
-        self.w("        }")
+        self.w("    pub(crate) fn spec(self) -> GlassSpec {")
+        self.w("        crate::live::get().map_or(&GLASS_SPECS, |live| &live.glass)[self as usize]")
         self.w("    }")
         self.w("}")
         self.w()
+        self.w(f"pub(crate) const GLASS_SPECS: [GlassSpec; {len(roles)}] = [")
+        for r in roles:
+            spec, where = surfaces[r], f"glass.surfaces.{r}"
+            saturation = ", ".join(bounded(spec["saturation"][m], f"{where}.saturation.{m}", low=0, high=4) for m in MODES)
+            self.w("    GlassSpec {")
+            self.w(f"        tint: {self.role('ColourRole', spec['tint'], where)},")
+            self.w(f"        flat_tint: {self.role('ColourRole', spec['flatTint'], where)},")
+            self.w(f"        blur: {self.role('BlurRole', spec['blur'], where)},")
+            self.w(f"        saturation: [{saturation}],")
+            self.w(f"        rim: {bounded(spec['rim'], f'{where}.rim', low=0, high=1)},")
+            self.w(f"        solid: {'true' if spec['solid'] else 'false'},")
+            self.w(f"        radius: {self.role('RadiusRole', spec['radius'], where)},")
+            self.w(f"        elevation: {self.role('ElevationRole', spec['elevation'], where)},")
+            self.w("    },")
+        self.w("];")
+        self.w()
         b = g["backdrop"]
         self.w(f"pub(crate) const GLASS_SATURATION: f32 = {real(g['saturation'], 'glass.saturation')};")
-        self.w(f"pub(crate) const GLASS_HIGHLIGHT: ColourRole = {self.role('ColourRole', g['highlight'], 'glass.highlight')};")
-        self.w(f"pub(crate) const GLASS_EDGE: ColourRole = {self.role('ColourRole', g['edge'], 'glass.edge')};")
-        self.w(f"pub(crate) const GLASS_EDGE_WIDTH: StrokeRole = {self.role('StrokeRole', g['edgeWidth'], 'glass.edgeWidth')};")
+        self.w()
+        self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
+        self.w("pub(crate) struct GlassFinish {")
+        self.w("    pub highlight: ColourRole,")
+        self.w("    pub edge: ColourRole,")
+        self.w("    pub edge_width: StrokeRole,")
+        self.w("    pub grain: f32,")
+        self.w("}")
+        self.w()
+        self.w(
+            f"pub(crate) const GLASS_FINISH: GlassFinish = GlassFinish {{ highlight: {self.role('ColourRole', g['highlight'], 'glass.highlight')}, edge: {self.role('ColourRole', g['edge'], 'glass.edge')}, "
+            f"edge_width: {self.role('StrokeRole', g['edgeWidth'], 'glass.edgeWidth')}, grain: {bounded(g['grain'], 'glass.grain', low=0, high=3.9)} }};"
+        )
+        self.w()
+        self.w("pub(crate) fn glass_finish() -> GlassFinish {")
+        self.w("    crate::live::get().map_or(GLASS_FINISH, |live| live.glass_finish)")
+        self.w("}")
+        self.w()
         if not g["legible"]:
             fail("glass.legible: empty; the material keeps at least one text role legible")
         legible = ", ".join(self.role("ColourRole", r, "glass.legible") for r in g["legible"])
         self.w(f"pub(crate) const GLASS_LEGIBLE: [ColourRole; {len(g['legible'])}] = [{legible}];")
-        self.w(f"pub(crate) const GLASS_GRAIN: f32 = {bounded(g['grain'], 'glass.grain', low=0, high=3.9)};")
         self.w(f"pub(crate) const BACKDROP_CANVAS: ColourRole = {self.role('ColourRole', b['canvas'], 'glass.backdrop')};")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in b["lights"])
         self.w(f"pub(crate) const BACKDROP_LIGHTS: [ColourRole; {len(b['lights'])}] = [{lights}];")
@@ -1158,6 +1211,20 @@ class Gen:
             body = ", ".join(f"{name}: ms(self.{role}.{name})" if name in durations else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
             self.w(f"            {role}: {pascal(e['role'])} {{ {body} }},")
         self.w("        }")
+        self.w("    }")
+        self.w()
+        self.w("    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {")
+        self.w("        r.followers()?;")
+        self.w("        Ok(Self {")
+        for e in entries:
+            owner = f"followers.{e['role']}"
+            keys = list(declared[e["role"]])
+            reads = ", ".join(f"{name}: {self.reading(owner, key, ty, variants)}" for key, (name, ty, _, variants) in zip(keys, bodies[e["role"]]))
+            self.w(f"            {snake(e['role'])}: {{")
+            self.w(f"                let t = r.follower({json.dumps(e['role'])}, &[{', '.join(json.dumps(k) for k in keys)}])?;")
+            self.w(f"                {pascal(e['role'])} {{ {reads} }}")
+            self.w("            },")
+        self.w("        })")
         self.w("    }")
         self.w("}")
         self.w()
@@ -1368,6 +1435,10 @@ class Gen:
                 fail(f"{where}: {value!r} is not a per-density size with keys {', '.join(DENSITIES)}")
             body = "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}')}" for d in DENSITIES) + " }"
             return "ByDensity", f"{body}.at(scale)" if scaled else body
+        if base == "bool":
+            if not isinstance(value, bool):
+                fail(f"{where}: {shown(value)} is not true or false")
+            return "bool", "true" if value else "false"
         if not is_number(value):
             fail(f"{where}: {shown(value)} is not a number")
         if base in ("ms", "count"):
@@ -1389,7 +1460,7 @@ class Gen:
         kind = self.kind_of(owner, key)
         base, _, sub = kind.partition(":") if isinstance(kind, str) else ("", "", "")
         if base in ("size", "size0"):
-            return "scale.px({} * CONTROL_DENSITY_SCALE)" if sub == "control" else "scale.px({})"
+            return "scale.px({} * control_density())" if sub == "control" else "scale.px({})"
         return "{}.at(scale)" if base == "density" else "{}"
 
     def reading(self, owner, key, ty, variants):
@@ -1412,6 +1483,8 @@ class Gen:
             return f"t.role({k}, &{enum}::ALL, {enum}::name)?"
         if base == "density":
             return f"t.density({k})?"
+        if base == "bool":
+            return f"t.flag({k})?"
         if base in ("ms", "count"):
             return f"t.whole({k})?"
         return f"t.real({k})?"
@@ -1536,6 +1609,17 @@ def split_top(text):
             start = i + 1
     parts.append(text[start:])
     return parts
+
+
+def compact(value):
+    """JSON text of a source as read, its numbers written as they were."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{compact(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(compact(v) for v in value) + "]"
+    if isinstance(value, Decimal):
+        return str(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def generator(root):

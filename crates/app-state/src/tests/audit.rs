@@ -374,7 +374,7 @@ impl Oracle {
                         self.ledger.insert(shown, current);
                     }
                 }
-                AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::AddBelow { .. }) if before.kind == "viewing" => {
+                AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::Add(_) | PagesEvent::AddRooted { .. }) if before.kind == "viewing" => {
                     self.ledger.insert(shown, current);
                 }
                 AppEvent::Pages(PagesEvent::ResetPages) => self.ledger = ledger(app.pages().document()),
@@ -534,7 +534,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         32 => {
             let Some(placement) = app.pages().placements().first().cloned() else { return AppEvent::Pages(PagesEvent::Edit) };
             let zoom = [0, 150, 100][pick as usize % 3];
-            AppEvent::Frames(crate::frame::FramesEvent::Set(placement.id, crate::layout::Change::Settings(Placement { zoom, ..placement })))
+            AppEvent::Frames(crate::frame::FramesEvent::Set(placement.id, crate::layout::Change::Settings(Box::new(Placement { zoom, ..placement }))))
         }
         33 => AppEvent::Files(FilesEvent::Retry),
         34 => [AppEvent::Leave(Leave::Restart), AppEvent::Leaving(LeavingEvent::Save), AppEvent::Leaving(LeavingEvent::Stay)][pick as usize % 3].clone(),

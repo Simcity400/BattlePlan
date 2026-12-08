@@ -10,8 +10,8 @@ use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, TableId};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Text, TextValue};
 
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, base_cost, folder_ordinals, progress_thousandths, resolve_technology};
 
@@ -867,6 +867,12 @@ impl Fold for Technologies {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.seen.settle();
+        self.keyed.settle();
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.seen.settle();
         self.keyed.settle();
@@ -875,6 +881,10 @@ impl Fold for Technologies {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

@@ -3,11 +3,11 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::catalogue::FACTORY_GROUPS;
 use dataset::factories::FACTORY_TYPES;
-use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
-use widget_core::model::{Cell, Paint};
-use widget_core::missing::DASH;
-use widget_core::value::Direction;
-use widget_core::{Reason, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
+use widget_data::model::{Cell, Paint};
+use widget_data::missing::DASH;
+use widget_data::value::Direction;
+use widget_data::{Reason, TextValue, Value};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
 use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View};
@@ -77,7 +77,7 @@ fn race(o: &Options) -> Bind {
         (None, true) => (Measure::RaceParts { value: total, parts: groups(o) }, Vec::new()),
         (None, false) => (Measure::Race { value: total }, Vec::new()),
     };
-    Bind { ranks: true, hatched, detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
+    Bind { ranks: true, hatched, summed: true, unit: Some(Arc::from(UNIT)), detail: Some(Arc::from(DETAIL)), ..countries(Bind::new(measure), o) }
 }
 
 const UNIT: &str = "Factories";
@@ -85,8 +85,8 @@ const UNIT: &str = "Factories";
 fn mix(o: &Options) -> Bind {
     let unit = Some(Arc::from(UNIT));
     match damaged(o, true) {
-        Some((parts, hatched)) => Bind { hatched, unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
-        None => Bind { unit, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
+        Some((parts, hatched)) => Bind { hatched, unit, summed: true, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), parts), o) },
+        None => Bind { unit, summed: true, detail: Some(Arc::from(DETAIL)), ..crate::common::mixed(Bind::shares(&total(o), groups(o)), o) },
     }
 }
 
@@ -98,7 +98,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(SPLIT.name), crate::chart::HIDDEN],
     choose: None,
     program: Program::Bars(race),
 };
@@ -111,14 +111,14 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1]],
+    options: &[MODE, TYPES, TOP, FOLLOW, COUNTRIES, crate::chart::MIX_CHART[0], crate::chart::MIX_CHART[1], crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: None,
     program: Program::Bars(mix),
 };
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";
 
-fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
+fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_data::model::Valid<BarsModel>, String> {
     let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
     let table = &state.table;
     let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;

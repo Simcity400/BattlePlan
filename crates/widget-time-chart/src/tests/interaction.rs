@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn shown_panel(kit: &Kit, m: TimeChartModel, size: (f32, f32)) -> widget_core::Panel<TimeChart> {
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "V".into(), ..widget_core::FrameContent::default() };
+    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(m).unwrap(), None);
@@ -142,10 +143,6 @@ fn a_selected_line_that_is_removed_leaves_no_selection_behind() {
     let _ = keyed(&kit, &mut panel, Nav::Down);
     let _ = keyed(&kit, &mut panel, Nav::Down);
     assert_eq!(panel.state().line, Some(RowKey::from("B")));
-    let (_, _, hits) = panel.layout().unwrap().legend.clone().unwrap();
-    let b = hits.iter().find(|(t, _)| *t == ChartTarget::Legend(RowKey::from("B"))).unwrap().1;
-    click(&kit, &mut panel, b.centre());
-    assert_eq!(panel.state().focus, Some(RowKey::from("B")));
     shown(&kit, &mut panel, three(&["A", "C"]));
     let s = panel.state().clone();
     assert!(s.focus.is_none() && s.line.is_none(), "keys that name no line are cleared: {s:?}");
@@ -282,9 +279,6 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
         Some(ChartTarget::Gap(k)) => l.gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Plot) => true,
     };
-    if let Some(k) = s.legend_from.as_ref().filter(|k| !line(k)) {
-        return Err(format!("the legend pages from {k:?}, which is not in the model"));
-    }
     if !drawn {
         return Err(format!("the pointer names {:?}, which is not drawn", s.over));
     }
@@ -328,6 +322,7 @@ proptest! {
         let kit = Kit::new();
         let steps = script_steps(script, &edits, false, (w, h));
         let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+        widget_frame::install();
         let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (w, h));
         panel.set_body(widget_core::Body::Picture);
         let mut t = 0;
@@ -362,11 +357,12 @@ fn first_entry(panel: &widget_core::Panel<TimeChart>) -> Option<RowKey> {
 }
 
 #[test]
-fn the_legend_pages_by_key_across_a_reorder() {
+fn more_opens_the_legend_to_every_entry_across_a_reorder_and_fewer_folds_it() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut keys: Vec<String> = (0..40).map(|e| format!("C{e:02}")).collect();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (420.0, 300.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);
@@ -375,12 +371,18 @@ fn the_legend_pages_by_key_across_a_reorder() {
     let _ = panel.press(&cx, more.centre(), widget_core::Button::Primary);
     let _ = panel.release(&cx, more.centre(), widget_core::Button::Primary);
     panel.rebuild(&cx, Fades::NONE);
-    let paged = first_entry(&panel).unwrap();
-    assert_ne!(paged, RowKey::from("C00"));
+    let listed = |panel: &widget_core::Panel<TimeChart>| panel.layout().unwrap().legend.as_ref().unwrap().2.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+    assert_eq!(listed(&panel), keys.len(), "More opens the legend to every series, each one a toggle");
     keys.rotate_left(3);
     panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
-    assert_eq!(first_entry(&panel), Some(paged), "the page starts at the same series after the lines reorder");
+    assert_eq!(listed(&panel), keys.len(), "and it stays open when the lines reorder");
+    let fewer = panel.layout().unwrap().legend.as_ref().unwrap().2.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).expect("a Fewer control");
+    let _ = panel.press(&cx, fewer.centre(), widget_core::Button::Primary);
+    let _ = panel.release(&cx, fewer.centre(), widget_core::Button::Primary);
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(listed(&panel) < keys.len(), "Fewer folds it back");
+    assert!(first_entry(&panel).is_some());
 }
 
 fn marked(hour: i32, markers: &[(&str, i32, bool)]) -> TimeChartModel {

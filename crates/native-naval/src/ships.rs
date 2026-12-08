@@ -8,8 +8,8 @@ use dataset::fold::{self, Holders, Hour, In, Input};
 use dataset::rows::reason;
 use game_model::naval_yards::{share_hundredths, ship_maximum};
 use replay_data::rows::{ShipCounterInputs, TableId};
-use widget_core::model::Cell;
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::Cell;
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub const INPUTS: [Input; 4] = [
     Input { table: TableId::Ships, columns: &["strength", "name", "class_id", "task_force"], keyed: true },

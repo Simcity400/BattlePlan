@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, S
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Fixed, Format, NumberFormat, Value};
 
 pub const DECIMALS: u8 = 5;
 pub const INDUSTRY_RECEIVED: &str = "industry-received";
@@ -212,6 +212,10 @@ impl Fold for LendLeaseBalance {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -221,6 +225,10 @@ impl Fold for LendLeaseBalance {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

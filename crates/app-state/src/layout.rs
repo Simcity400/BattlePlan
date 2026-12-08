@@ -165,6 +165,8 @@ pub struct Placement {
     pub table: Box<crate::table::TableChoices>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub root: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +202,7 @@ pub enum OptionKind {
     Countries,
     Row { unset: Unset },
     Rows { unset: Unset },
+    Keys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +224,7 @@ pub struct When {
 pub enum Is {
     Choices(Vec<String>),
     Toggle(bool),
+    OffOrHidden,
 }
 
 impl When {
@@ -228,6 +232,7 @@ impl When {
         match (&self.is, value) {
             (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
             (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
+            (Is::OffOrHidden, OptionValue::Toggle(on)) => !on,
             _ => false,
         }
     }
@@ -242,7 +247,31 @@ pub struct ViewEntry {
     pub size: Size,
     pub options: Vec<OptionEntry>,
     pub times: Vec<TimeKind>,
+    pub totals: Option<String>,
     pub map: bool,
+}
+
+const TIME_ORDER: [TimeKind; 4] = [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range];
+
+impl ViewEntry {
+    pub fn times_for(&self, options: &BTreeMap<String, OptionValue>) -> Vec<TimeKind> {
+        let totals = self.totals.as_ref().is_some_and(|name| Catalogue::shown(self, options).iter().any(|option| option.name == *name));
+        if !totals {
+            return self.times.clone();
+        }
+        TIME_ORDER.into_iter().filter(|kind| self.times.contains(kind) || matches!(kind, TimeKind::Campaign | TimeKind::Range)).collect()
+    }
+}
+
+pub fn kept_time(time: TimeMode, times: &[TimeKind]) -> TimeMode {
+    if times.contains(&time.kind()) {
+        return time;
+    }
+    match time {
+        TimeMode::Range { to, .. } if times.contains(&TimeKind::Pin) => TimeMode::Pin(to),
+        _ if times.contains(&TimeKind::Follow) => TimeMode::Follow,
+        _ => TimeMode::Campaign,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -289,7 +318,8 @@ pub enum Change {
     Map(crate::map::MapToggles),
     MapChoice(crate::map_settings::MapChange),
     Table(crate::table::TableChoices),
-    Settings(Placement),
+    Folded(Vec<String>),
+    Settings(Box<Placement>),
 }
 
 pub const NEW_PAGE: &str = "New Page";
@@ -340,7 +370,7 @@ impl OptionKind {
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
             OptionKind::Row { .. } => OptionValue::Row(None),
-            OptionKind::Rows { .. } => OptionValue::Rows(Vec::new()),
+            OptionKind::Rows { .. } | OptionKind::Keys => OptionValue::Rows(Vec::new()),
         }
     }
 
@@ -355,7 +385,7 @@ impl OptionKind {
             (OptionKind::Country, OptionValue::NoCountry) => true,
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
-            (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
+            (OptionKind::Rows { .. } | OptionKind::Keys, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
     }
@@ -401,16 +431,20 @@ impl Catalogue {
         self.place_preset(self.preset(id)?, placement_id, cell)
     }
 
+    pub fn default_cell(&self, view: &ViewRef) -> Option<Cell> {
+        let size = self.view(view)?.size;
+        Some(Cell { x: 0, y: 0, w: size.w.clamp(1, COLUMNS), h: size.h.max(1) })
+    }
+
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         let entry = self.view(view)?;
-        let w = entry.size.w.clamp(1, COLUMNS);
         Some(Placement {
             id,
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
             root: Vec::new(),
-            cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
+            cell: cell.or_else(|| self.default_cell(view))?,
             title: None,
             zoom: 100,
             countries: Countries::Follow,
@@ -421,6 +455,7 @@ impl Catalogue {
             reads: Reads::Shown,
             map: crate::map::MapToggles::default(),
             table: Box::default(),
+            folded: Vec::new(),
         })
     }
 
@@ -444,7 +479,7 @@ impl Catalogue {
         if placement.countries.group().is_some() && Self::countries_option(entry).is_none() {
             return Some(GROUP_UNAVAILABLE.into());
         }
-        if !entry.times.contains(&placement.time.kind()) {
+        if !entry.times_for(&placement.options).contains(&placement.time.kind()) {
             return Some(UNSUPPORTED_TIME.into());
         }
 
@@ -456,7 +491,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (by_shown, value))| (!by_shown && when.is == Is::OffOrHidden) || when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }
@@ -571,9 +606,7 @@ impl Catalogue {
                 for option in &entry.options {
                     next.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
                 }
-                if !entry.times.contains(&next.time.kind()) {
-                    next.time = if entry.times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign };
-                }
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
                 next.view = view;
                 return Ok(self.fitted(next));
             }
@@ -584,10 +617,11 @@ impl Catalogue {
                     return Err(Refusal::new(UNOFFERED));
                 }
                 next.options.insert(name, value);
+                next.time = kept_time(next.time, &entry.times_for(&next.options));
             }
             Change::Countries(countries) => next.countries = countries,
             Change::Time(time) => {
-                if self.view(&placement.view).is_some_and(|entry| !entry.times.contains(&time.kind())) {
+                if self.view(&placement.view).is_some_and(|entry| !entry.times_for(&placement.options).contains(&time.kind())) {
                     return Err(Refusal::new(UNSUPPORTED_TIME));
                 }
                 next.time = time;
@@ -607,12 +641,14 @@ impl Catalogue {
                 }
                 next.table = Box::new(table);
             }
+            Change::Folded(folded) => next.folded = folded,
             Change::Settings(settings) => {
+                let settings = *settings;
                 if settings.view != next.view {
                     next = self.one_change(&next, Change::View(settings.view.clone()))?;
                 }
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value));
-                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table)];
+                let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Map(settings.map), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
                     let changed = self.one_change(&next, change.clone())?;
                     if changed != next {
@@ -783,6 +819,13 @@ impl PagesDocument {
 }
 
 impl PagesDocument {
+    fn cards(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements.filter(|p| p.view.kind == "war-goals") {
+            placement.options.remove("targetNames");
+        }
+    }
+
     fn produced(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements.filter(|p| p.view.kind == "equipment-produced") {
@@ -805,9 +848,70 @@ impl PagesDocument {
     }
 }
 
+const FLOWS: &[(&str, &str)] = &[("trade-flows", "flow"), ("production-licences", "default"), ("volunteers", "default")];
+
+impl PagesDocument {
+    fn flows(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if !FLOWS.iter().any(|(kind, view)| placement.view.kind == *kind && placement.view.view == *view) {
+                continue;
+            }
+            if matches!(placement.options.get("top"), None | Some(OptionValue::Count(None))) {
+                placement.options.insert("top".to_owned(), OptionValue::Count(Some(10)));
+            }
+            let totals = match placement.view.kind.as_str() {
+                "trade-flows" => matches!(placement.options.get("measure"), Some(OptionValue::Choice(m)) if m == "ic"),
+                "production-licences" => true,
+                _ => false,
+            };
+            if !totals {
+                placement.time = match placement.time {
+                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                    TimeMode::Campaign => TimeMode::Follow,
+                    kept => kept,
+                };
+            }
+        }
+    }
+}
+
+const OLD_FOLLOW_MODES: &[(&str, &str, bool, u32)] = &[
+    ("air-kills-losses", "lines", true, 21),
+    ("naval-losses", "lines", true, 14),
+    ("navy-size", "lines", true, 14),
+    ("stability", "default", true, 21),
+    ("occupation-trend", "lines", true, 21),
+    ("raid-tally", "lines", false, 365),
+    ("command-power", "default", false, 365),
+    ("nuclear-arsenal", "lines", false, 365),
+    ("occupation-trend", "mix", false, 365),
+    ("political-power", "default", false, 365),
+];
+const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
+
+impl PagesDocument {
+    fn live_windows(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            let Some(&(_, _, recent_default, days_default)) = OLD_FOLLOW_MODES.iter().find(|(kind, view, ..)| placement.view.kind == *kind && placement.view.view == *view) else { continue };
+            let recent = match placement.options.remove("playback") {
+                Some(OptionValue::Choice(mode)) => mode == "Recent window",
+                _ => recent_default,
+            };
+            let days = match placement.options.remove("days") {
+                Some(OptionValue::Count(Some(days))) => days,
+                _ => days_default,
+            };
+            let window = if recent { LIVE_WINDOWS.into_iter().min_by_key(|(_, length)| length.abs_diff(days)).map_or("start", |(window, _)| window) } else { "start" };
+            placement.options.insert("window".to_owned(), OptionValue::Choice(window.to_owned()));
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 11;
+    const VERSION: u32 = 14;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -822,6 +926,15 @@ impl Document for PagesDocument {
         }
         if from < 11 {
             self.matrices();
+        }
+        if from < 12 {
+            self.cards();
+        }
+        if from < 13 {
+            self.flows();
+        }
+        if from < 14 {
+            self.live_windows();
         }
         self
     }
@@ -1028,29 +1141,23 @@ pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> 
     compact(fixed)
 }
 
-pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
-    placement.cell.x = 0;
-    placement.cell.y = placed_at(placements.iter().map(|placed| bottom(placed.cell)).max().unwrap_or(0), placement.cell.h);
-    placements.push(placement);
-    compact(placements)
+pub fn first_free(placements: &[Placement], w: u16, h: u16) -> Cell {
+    let (w, h) = (w.clamp(1, COLUMNS), h.max(1));
+    let mut rows: Vec<u16> = placements.iter().map(|placed| bottom(placed.cell)).collect();
+    rows.push(0);
+    rows.sort_unstable();
+    rows.dedup();
+    let free = |cell: Cell| placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    rows.iter()
+        .filter(|&&y| y.checked_add(h).is_some())
+        .find_map(|&y| (0..=COLUMNS - w).map(|x| Cell { x, y, w, h }).find(|&cell| free(cell)))
+        .unwrap_or(Cell { x: 0, y: placed_at(rows.last().copied().unwrap_or(0), h), w, h })
 }
 
-pub fn add_below(placements: Vec<Placement>, source: PlacementId, mut placement: Placement) -> Option<Vec<Placement>> {
-    let above = placements.iter().find(|placed| placed.id == source)?.cell;
-    let y = placed_at(bottom(above), placement.cell.h);
-    placement.cell = Cell { x: above.x, y, w: above.w, h: placement.cell.h };
-    let (shift, id) = (placement.cell.h, placement.id);
-    let mut placements: Vec<Placement> = placements
-        .into_iter()
-        .map(|mut placed| {
-            if placed.cell.y >= y {
-                placed.cell.y = placed_at(placed.cell.y.saturating_add(shift), placed.cell.h);
-            }
-            placed
-        })
-        .collect();
+pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
+    placement.cell = first_free(&placements, placement.cell.w, placement.cell.h);
     placements.push(placement);
-    Some(settle(placements, id))
+    placements
 }
 
 pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {

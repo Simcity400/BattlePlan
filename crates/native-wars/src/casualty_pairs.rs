@@ -7,8 +7,8 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::casualties::{Identity, fold_pairs};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Format, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Format, Value};
 
 use crate::casualty_lives::BranchLives;
 use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties, one_record, put_why, why_of};
@@ -267,6 +267,12 @@ impl Fold for CasualtyPairs {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.lives.settle();
+        self.book.settle();
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -278,6 +284,10 @@ impl Fold for CasualtyPairs {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

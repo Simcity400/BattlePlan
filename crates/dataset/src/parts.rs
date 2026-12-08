@@ -1,5 +1,5 @@
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Art, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Art, TextValue, Value};
 
 use crate::descriptor::{COMPOSITION, CellKind, ColumnSpec};
 

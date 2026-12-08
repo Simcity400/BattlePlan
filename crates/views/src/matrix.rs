@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
-use widget_core::model::{Cell, RowKey, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_heat::{Category, Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
+use widget_data::model::{Cell, RowKey, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::heat::{Category, Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP};
 use crate::pairs::{self, Pairs};
@@ -24,8 +24,7 @@ pub static ORDER_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const ORDER: OptionSpec = OptionSpec { name: widget_heat::MATRIX_ORDER, label: "Country Order", kind: OptionKind::Rows(&ORDER_CHOICES) };
-pub const HIDDEN: OptionSpec = crate::lanes::hidden(&ORDER_CHOICES);
+pub const ORDER: OptionSpec = OptionSpec { name: widget_models::heat::MATRIX_ORDER, label: "Country Order", kind: OptionKind::Rows(&ORDER_CHOICES) };
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rank {
@@ -261,7 +260,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
                 let spec = &state.table.columns()[c];
                 Part { key: Arc::from(&*spec.key), name: TextValue::from_option(Some(&spec.label), reason(look.unread)), value: rounded(pairs::value(state, pair, c, look.unread)) }
             })
-            .filter(|p| !p.value.exact().is_some_and(widget_core::Fixed::is_zero))
+            .filter(|p| !p.value.exact().is_some_and(widget_data::Fixed::is_zero))
             .collect()
     };
     let figure_of = |pair: usize, found: &[Part]| -> Value {
@@ -282,7 +281,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         _ => HashMap::new(),
     };
     let mut b = MatrixBuilder::new(hour, (look.scale)());
-    b.legend(crate::chart::legend_at(options)).hidden(&crate::lanes::hidden_ids(options));
+    b.legend(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     if let Some(f) = look.figure {
         b.figure(f);
     }

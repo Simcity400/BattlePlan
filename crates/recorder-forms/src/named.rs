@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dataset::keyed::{NameKey, Named};
 use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
-use widget_core::TextValue;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::TextValue;
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 
 pub const UNRESOLVED: &str = "names not resolved";
 
@@ -109,6 +109,7 @@ const BUILT: &str = "A spending source, purpose, equipment type, design or build
 const LINE: &str = "A production line's design, its category and its organisation's icon are named and pictured from the design's definition and the organisation's sprites, which this row keeps none of";
 const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
 const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
+const LICENSED_DESIGN: &str = "A licensed design is named and pictured from its kept design key, which this row keeps none of";
 const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -169,7 +170,7 @@ const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveCh
 
 const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
 const CATEGORISED_PARTS: [&str; 7] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key"];
-const SPENT_PARTS: [&str; 9] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "can-refit", "can-convert"];
+const SPENT_PARTS: [&str; 8] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "reworks"];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
@@ -288,6 +289,7 @@ pub const NAMINGS: &[Naming] = &[
         native_politics::feed::child_named,
     ),
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
+    resolved(naming("economy.licence-totals", None, LICENSED_DESIGN), Some(native_economy::licences::COL_DESIGN), &[native_economy::licences::COL_DESIGN, native_economy::licences::COL_ART], native_economy::licences::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
     resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &SPENT_PARTS, native_production::spending::named),
@@ -298,7 +300,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks"],
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks", dataset::ART.key],
         native_production::detail::produced::named,
     ),
 ];
@@ -381,7 +383,7 @@ pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
     let why = dataset::fold::reason(&format!("{UNRESOLVED}: {why}"));
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
-        CellKind::Value => Cell::Value(widget_core::Value::NotRecorded(why)),
+        CellKind::Value => Cell::Value(widget_data::Value::NotRecorded(why)),
         CellKind::Paint | CellKind::Art => Cell::Empty,
     }
 }
@@ -593,7 +595,7 @@ pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identi
 #[cfg(test)]
 mod tests {
     use dataset::{Identities, Identity};
-    use widget_core::model::Cell;
+    use widget_data::model::Cell;
 
     use super::{Shared, named, vacant};
 

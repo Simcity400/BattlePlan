@@ -9,9 +9,9 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
-use widget_bars::{Bind, Parts};
-use widget_core::model::{Cell, Column, Paint};
-use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
+use widget_models::bars::{Bind, Parts};
+use widget_data::model::{Cell, Column, Paint};
+use widget_data::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
 
 use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
@@ -31,7 +31,7 @@ pub const GROUPING: OptionSpec = OptionSpec {
 };
 
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
-const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
@@ -92,7 +92,7 @@ pub static MIX: View = View {
 
 fn mix(o: &Options) -> Bind {
     let m = crate::navy::measured(o);
-    Bind { detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { summed: true, detail: Some(Arc::from(crate::navy::DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::mixed(Bind::shares(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 const NOT_COUNTED: &str = "The ships of a class were not recorded at this hour";
@@ -473,6 +473,10 @@ impl Fold for NavyClasses {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
 
     fn settle(&mut self) -> bool {
 
@@ -482,6 +486,10 @@ impl Fold for NavyClasses {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {

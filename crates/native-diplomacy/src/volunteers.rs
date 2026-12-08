@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::{MilitaryAidRow, TableId, TagHolderRow};
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Fixed, Format, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
@@ -285,6 +285,10 @@ impl Fold for Volunteers {
         self.shown.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -293,6 +297,10 @@ impl Fold for Volunteers {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -315,8 +323,8 @@ mod tests {
     use dataset::Facts;
     use dataset::testing::snapshot;
     use replay_data::rows::{MilitaryAidRow, Recorded, TableId, TagHolderRow};
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::{Fixed, Value};
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::{Fixed, Value};
 
     fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
         let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?}"));

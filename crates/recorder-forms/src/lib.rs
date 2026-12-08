@@ -21,8 +21,9 @@ use dataset::{Descriptor, Facts, Identities, Instance, Kind, Names, Registration
 use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Join, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
-use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
+use widget_data::model::{CodecError, Reader as WireReader, Writer as WireWriter};
 
+use crate::back::{ReplayJob, Replayer};
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
 use crate::decl::{Decl, Shape};
@@ -140,10 +141,14 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 
 impl RecordedForms {
     pub fn new(facts: Facts) -> RecordedForms {
+        RecordedForms::keeping(facts, |_, _| true)
+    }
+
+    fn keeping(facts: Facts, keep: impl Fn(&'static Decl, Registration) -> bool) -> RecordedForms {
         let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts };
         let mut datasets = Vec::new();
         for decl in decl::written() {
-            let Some(registration) = registration(decl.name) else { continue };
+            let Some(registration) = registration(decl.name).filter(|&registration| keep(decl, registration)) else { continue };
             for instance in instances(registration.descriptor()) {
                 datasets.push(Recorded {
                     decl,
@@ -281,18 +286,25 @@ impl RecordedForms {
         dataset.withheld = Some(why.to_owned());
     }
 
-    pub(crate) fn inherit(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, join: &Join, read: Hour, first: Hour) -> Result<(), String> {
+    fn series_name(dataset: &Recorded) -> Option<String> {
+        match &dataset.writer {
+            Writer::Series(_) => Some(dataset.name.clone()),
+            Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => Some(format!("{}{SERIES}", dataset.name)),
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => None,
+        }
+    }
+
+    fn inherit_non_series(dataset: &mut Recorded, tables: &mut FormTables<'_>, (file, parent): (&RecordingFile, &Replayer), join: &Join, read: Hour, first: Hour) -> Result<(), String> {
         let gaps = carry::gaps(read, first);
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let series_name = match &mut dataset.writer {
+        match &mut dataset.writer {
             Writer::History(history) => {
                 if gaps.is_empty() {
-                    history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
+                    history.carry_spans(carry::parent_spans(file, parent.dir(), &dataset.name, read)?);
                 }
-                return Ok(());
             }
             Writer::Log(_) => {
-                let (reader, line) = logs::opened(file, join.parent)?;
+                let (reader, line) = parent.opened();
                 let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
@@ -301,22 +313,30 @@ impl RecordedForms {
                 if let Writer::Log(log) = &mut dataset.writer {
                     log.inherit((reader, line), logs::Inherited { parent: join.parent, read, form, table });
                 }
-                return Ok(());
             }
-            Writer::Series(_) => dataset.name.clone(),
-            Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => format!("{}{SERIES}", dataset.name),
-            Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => return Ok(()),
-        };
-        let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
+            Writer::Series(_) | Writer::Chain { .. } | Writer::Charted(_) | Writer::Counts(_) | Writer::Withheld => {}
+        }
+        Ok(())
+    }
+
+    fn inherit_series(
+        dataset: &mut Recorded,
+        tables: &mut FormTables<'_>,
+        series_name: &str,
+        read: Hour,
+        first: Hour,
+        lines: (std::collections::BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>),
+    ) {
+        let gaps = carry::gaps(read, first);
+        let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
         let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed);
         let table = tables.declare(state_spec(TableId::Form(gone), &[(ColumnKind::Number, Class::Rare)]));
         dataset.tables.push((table, false));
-        let inherited = streams::Inherited { lines, dark, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
+        let inherited = streams::Inherited { lines: lines.0, dark: lines.1, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
         match &mut dataset.writer {
             Writer::Series(series) | Writer::Chain { series: Some(series), .. } | Writer::Charted(series) => series.inherit(inherited),
             Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => {}
         }
-        Ok(())
     }
 
     fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
@@ -325,8 +345,7 @@ impl RecordedForms {
             (Folding::Chain(fold), Writer::Charted(series)) => {
                 fold.settle();
                 if first || hour.rem_euclid(24) == 23 {
-                    bytes.clear();
-                    fold.take_day(bytes);
+                    fold.settle_day();
                 }
                 let fault = fold.fault().map(str::to_owned);
                 match (fault, fold.series()) {
@@ -346,13 +365,13 @@ impl RecordedForms {
                 }
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
+                let reseeded = std::mem::take(reseed);
                 let changed = fold.take_changed(chain.delta_buf());
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
                     None => {
                         if first || hour.rem_euclid(24) == 23 {
-                            bytes.clear();
-                            fold.take_day(bytes);
+                            fold.settle_day();
                         }
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
@@ -361,9 +380,12 @@ impl RecordedForms {
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
-                            if first {
+                            if first || reseeded {
                                 bytes.clear();
                                 out.seed(bytes);
+                            }
+                            if reseeded {
+                                series.restart();
                             }
                             series.hour(tables, hour, bytes, name)?;
                         }
@@ -374,9 +396,13 @@ impl RecordedForms {
             (Folding::Stream(stream), writer) => {
                 bytes.clear();
                 stream.take(bytes);
-                if first {
+                let reseeded = std::mem::take(reseed);
+                if first || reseeded {
                     bytes.clear();
                     stream.seed(bytes);
+                }
+                if let (true, Writer::Series(series)) = (reseeded, &mut *writer) {
+                    series.restart();
                 }
                 match writer {
                     Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
@@ -406,7 +432,9 @@ impl Forms for RecordedForms {
     fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
         self.driver.begin_run();
         self.last = None;
-        for dataset in &mut self.datasets {
+        let facts = &self.facts;
+        let mut carried_indices: Vec<usize> = Vec::new();
+        for (idx, dataset) in self.datasets.iter_mut().enumerate() {
             Self::declare(dataset, tables);
             if let Some(why) = dataset.decl.not_live {
                 Self::withhold(dataset, tables, why);
@@ -414,27 +442,117 @@ impl Forms for RecordedForms {
             }
             dataset.withheld = None;
             dataset.reseed = false;
-            dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
-            if dataset.carry.is_none() {
-                continue;
-            }
-            let outcome = match (&begin.start.join, begin.committed) {
-                (None, _) => Ok(()),
-                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|(records, read)| {
-                    dataset.fold.import(&records)?;
-                    dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
-                    for hour in carry::gaps(read, begin.start.first) {
-                        dataset.fold.gap(hour);
+            dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+            let Some(carry) = dataset.carry.as_mut() else { continue };
+            carry.reaches(dataset.fold.reach());
+            carried_indices.push(idx);
+        }
+        match (&begin.start.join, begin.committed) {
+            (None, _) => {
+                for idx in carried_indices {
+                    if let Some(carry) = &self.datasets[idx].carry {
+                        carry.seeded(tables, Ok(()));
                     }
-                    Self::inherit(dataset, tables, file, join, read, begin.start.first)
-                }),
-                (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
-            };
-            if outcome.is_err() {
-                dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+                }
             }
-            if let Some(carry) = &dataset.carry {
-                carry.seeded(tables, outcome);
+            (Some(join), Some(file)) if join.carried => match Replayer::open(file, join.parent) {
+                Err(why) => {
+                    for idx in carried_indices {
+                        if let Some(carry) = &self.datasets[idx].carry {
+                            carry.seeded(tables, Err(why.clone()));
+                        }
+                    }
+                }
+                Ok(parent) => {
+                    let asks: Vec<(usize, String, Option<u32>)> = carried_indices
+                        .iter()
+                        .map(|&idx| (idx, self.datasets[idx].name.clone(), self.datasets[idx].fold.reach()))
+                        .collect();
+                    let read_results: Vec<(usize, Result<(carry::Handed, Hour), String>)> = parent
+                        .reader()
+                        .spread(asks, |(idx, name, reach)| (idx, carry::parent_records(file, parent.dir(), join, &name, reach)));
+                    let mut outcomes: Vec<Option<Result<Hour, String>>> = vec![None; self.datasets.len()];
+                    let mut kept_spans: Vec<(usize, Hour, Hour)> = Vec::new();
+                    for (idx, result) in read_results {
+                        match result {
+                            Err(why) => outcomes[idx] = Some(Err(why)),
+                            Ok((carry::Handed::Whole(records), read)) => {
+                                outcomes[idx] = Some(self.datasets[idx].fold.import(&records).map(|()| read));
+                            }
+                            Ok((carry::Handed::Kept(kept), read)) => match self.datasets[idx].fold.import_kept(&kept.records) {
+                                Ok(()) => {
+                                    outcomes[idx] = Some(Ok(read));
+                                    kept_spans.push((idx, kept.from, read));
+                                }
+                                Err(why) => outcomes[idx] = Some(Err(why)),
+                            },
+                        }
+                    }
+                    if !kept_spans.is_empty() {
+                        let span_map: std::collections::HashMap<usize, (Hour, Hour)> = kept_spans.iter().map(|&(idx, from, through)| (idx, (from, through))).collect();
+                        let replay_jobs: Vec<ReplayJob<'_>> = self
+                            .datasets
+                            .iter_mut()
+                            .enumerate()
+                            .filter_map(|(idx, dataset)| {
+                                let &(from, through) = span_map.get(&idx)?;
+                                Some(ReplayJob { registration: dataset.registration, fold: &mut dataset.fold, from, through })
+                            })
+                            .collect();
+                        if let Err(why) = parent.replay_batch(facts, replay_jobs) {
+                            for (idx, _, _) in kept_spans {
+                                outcomes[idx] = Some(Err(why.clone()));
+                            }
+                        }
+                    }
+                    let mut series_asks: Vec<(usize, String, Hour)> = Vec::new();
+                    for &idx in &carried_indices {
+                        if let Some(Ok(read)) = outcomes[idx] {
+                            let dataset = &mut self.datasets[idx];
+                            dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
+                            for hour in carry::gaps(read, begin.start.first) {
+                                dataset.fold.gap(hour);
+                            }
+                            if let Some(series_name) = Self::series_name(dataset) {
+                                series_asks.push((idx, series_name, read));
+                            } else if let Err(why) = Self::inherit_non_series(dataset, tables, (file, &parent), join, read, begin.start.first) {
+                                outcomes[idx] = Some(Err(why));
+                            }
+                        }
+                    }
+                    if !series_asks.is_empty() {
+                        let pairs: Vec<(&str, Hour)> = series_asks.iter().map(|(_, name, read)| (name.as_str(), *read)).collect();
+                        let opened = parent.opened();
+                        let answers = carry::parent_lines_batch(&opened, join.parent, &pairs);
+                        for ((idx, series_name, read), answer) in series_asks.into_iter().zip(answers) {
+                            match answer {
+                                Ok(lines) => Self::inherit_series(&mut self.datasets[idx], tables, &series_name, read, begin.start.first, lines),
+                                Err(why) => outcomes[idx] = Some(Err(why)),
+                            }
+                        }
+                    }
+                    for idx in carried_indices {
+                        let outcome = match outcomes[idx].take() {
+                            Some(Ok(_)) => Ok(()),
+                            Some(Err(why)) => {
+                                let dataset = &mut self.datasets[idx];
+                                dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                Err(why)
+                            }
+                            None => Ok(()),
+                        };
+                        if let Some(carry) = &self.datasets[idx].carry {
+                            carry.seeded(tables, outcome);
+                        }
+                    }
+                }
+            },
+            (Some(_), _) => {
+                for idx in carried_indices {
+                    if let Some(carry) = &self.datasets[idx].carry {
+                        carry.seeded(tables, Err(carry::NOT_CARRIED.to_owned()));
+                    }
+                }
             }
         }
         self.engaged.begin_run(begin, tables);
@@ -452,12 +570,13 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| dataset.fold.changed_with(put));
+                let kept = carry.kept();
+                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
                 if !applied {
                     if hour.first || self.resumed {
-                        let _ = dataset.fold.changed_with(&mut |_, _| {});
+                        let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
                     }
-                    carry.hour(tables, dataset.fold.records());
+                    carry.hour(tables, if kept { dataset.fold.kept() } else { dataset.fold.records() });
                 }
             }
         }
@@ -537,9 +656,12 @@ impl Forms for RecordedForms {
         }
         let last = r.opt(save::hour_of).map_err(save::codec)?;
         self.driver.resume(&mut r).map_err(save::codec)?;
+        let facts = &self.facts;
+        let mut open_asks: Vec<(usize, u32, String, Option<u32>)> = Vec::new();
         for _ in 0..r.usize().map_err(save::codec)? {
             let name = r.str().map_err(save::codec)?;
-            let dataset = self.datasets.iter_mut().find(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
+            let idx = self.datasets.iter().position(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
+            let dataset = &mut self.datasets[idx];
             dataset.tables = r
                 .list(|r| Ok((u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?, r.u8()? != 0)))
                 .map_err(save::codec)?;
@@ -563,7 +685,7 @@ impl Forms for RecordedForms {
                 Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
                 Writer::Charted(series) => {
                     series.load(&mut r).map_err(save::codec)?;
-                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
                     dataset.reseed = true;
                     continue;
                 }
@@ -575,20 +697,66 @@ impl Forms for RecordedForms {
                 Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                 Writer::Withheld => {}
             }
-            let records = match r.u8().map_err(save::codec)? {
+            let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+            let reach = fold.reach();
+            let stopped = |why: String| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name));
+            match r.u8().map_err(save::codec)? {
                 0 => return Err(save::invalid(format!("{} cannot be continued after a stop: its fold keeps no state it can hand over", dataset.name))),
-                1 => save::records_of(&mut r).map_err(save::codec)?,
+                1 => {
+                    let records = save::records_of(&mut r).map_err(save::codec)?;
+                    fold.import(&records).map_err(stopped)?;
+                    dataset.fold = fold;
+                    if let Some(carry) = &mut dataset.carry {
+                        carry.reaches(reach);
+                        carry.resume(Some(&records));
+                        dataset.reseed = reach.is_some();
+                    }
+                }
                 2 => {
                     let table = carry.ok_or_else(|| save::invalid(format!("{}: saved state names a carry table that was not recorded", dataset.name)))?;
-                    carry::open_records(committed, table, &dataset.name).map_err(save::invalid)?
+                    dataset.fold = fold;
+                    open_asks.push((idx, table, dataset.name.clone(), reach));
                 }
                 tag => return Err(save::codec(CodecError::BadTag(tag))),
-            };
-            let mut fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
-            fold.import(&records).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
-            dataset.fold = fold;
-            if let Some(carry) = &mut dataset.carry {
-                carry.resume(Some(&records));
+            }
+        }
+        if !open_asks.is_empty() {
+            let open = committed.root().open.first().ok_or_else(|| save::invalid("no open run holds carried state".to_owned()))?;
+            let replayer = Replayer::open(committed, open.run).map_err(save::invalid)?;
+            let dir = replayer.dir();
+            let (open_run, open_through) = (open.run, open.through);
+            let results: Vec<(usize, Option<u32>, Result<carry::Open, String>)> = replayer
+                .reader()
+                .spread(open_asks, |(idx, table, name, reach)| (idx, reach, carry::open_records_in(committed, dir, open_run, open_through, table, &name, reach)));
+            let mut kept_spans: std::collections::HashMap<usize, (Hour, Hour)> = std::collections::HashMap::new();
+            for (idx, reach, result) in results {
+                let open = result.map_err(save::invalid)?;
+                let dataset = &mut self.datasets[idx];
+                let stopped = |why: String| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name));
+                match open.handed {
+                    carry::Handed::Whole(records) => dataset.fold.import(&records).map_err(stopped)?,
+                    carry::Handed::Kept(kept) => {
+                        dataset.fold.import_kept(&kept.records).map_err(stopped)?;
+                        kept_spans.insert(idx, (kept.from, open.through));
+                    }
+                }
+                if let Some(carry) = &mut dataset.carry {
+                    carry.reaches(reach);
+                    carry.resume(Some(&open.written));
+                    dataset.reseed = reach.is_some();
+                }
+            }
+            if !kept_spans.is_empty() {
+                let replay_jobs: Vec<ReplayJob<'_>> = self
+                    .datasets
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(idx, dataset)| {
+                        let &(from, through) = kept_spans.get(&idx)?;
+                        Some(ReplayJob { registration: dataset.registration, fold: &mut dataset.fold, from, through })
+                    })
+                    .collect();
+                replayer.replay_batch(facts, replay_jobs).map_err(save::invalid)?;
             }
         }
         self.engaged.load(&mut r)?;

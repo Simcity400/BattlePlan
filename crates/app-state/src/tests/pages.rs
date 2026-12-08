@@ -10,7 +10,7 @@ pub fn view(kind: &str) -> ViewRef {
 }
 
 pub fn catalogue() -> Catalogue {
-    let entry = |kind: &str, min: Size, size: Size, options: Vec<OptionEntry>, times: Vec<TimeKind>| ViewEntry {
+    let entry = |kind: &str, min: Size, size: Size, options: Vec<OptionEntry>, times: Vec<TimeKind>| ViewEntry { totals: None,
         view: view(kind),
         title: kind.to_uppercase(),
         category: "Army".into(),
@@ -97,7 +97,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
-        32 => PagesEvent::AddBelow { source: id, view: some_view },
+        32 => PagesEvent::AddRooted { source: id, root: vec!["r:land".into()], title: "Land".into() },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -442,20 +442,36 @@ fn a_narrow_window_stacks_the_one_stored_arrangement_at_full_width_in_reading_or
 }
 
 #[test]
-fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
+fn add_takes_the_first_free_slot_reading_down_and_moves_nothing_else() {
     let catalogue = catalogue();
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
-    let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(6, 0, 6, 8)), place(3, cell(0, 4, 6, 4))];
-    let career = catalogue.placement(&view("bars"), PlacementId(4), None).unwrap();
-    let below = layout::add_below(grid, PlacementId(1), career).unwrap();
-    let at = |id| below.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
-    assert_eq!(at(4), cell(0, 4, 6, 8), "the new widget takes its source's column and width, at the default height");
-    assert_eq!((at(2).y, at(3).y), (0, 12), "what sat below the source moves down; the column beside it stays");
-    grid_holds(&below);
+    let grid = vec![place(1, cell(0, 0, 12, 2)), place(2, cell(0, 2, 4, 6)), place(3, cell(8, 2, 4, 6)), place(4, cell(0, 8, 12, 4))];
+    let sized = |id, w, h| Placement { cell: cell(0, 0, w, h), ..catalogue.placement(&view("bars"), PlacementId(id), None).unwrap() };
+    let added = layout::add(grid.clone(), sized(5, 4, 6));
+    assert_eq!(added.last().unwrap().cell, cell(4, 2, 4, 6), "a 4-wide widget fills the 4-wide gap in the second row");
+    assert_eq!(&added[..4], &grid[..], "nothing else moves");
+    grid_holds(&added);
+    let wide = layout::add(grid.clone(), sized(5, 6, 3));
+    assert_eq!(wide.last().unwrap().cell, cell(0, 12, 6, 3), "wider than every gap: the bottom, at column 0");
+    assert_eq!(&wide[..4], &grid[..]);
+    assert_eq!(layout::add(Vec::new(), sized(1, 20, 0)).last().unwrap().cell, cell(0, 0, 12, 1), "a size is held inside the grid");
+
     let mut pages = pages();
-    let source = pages.placements()[0].id;
-    assert!(matches!(pages.step(PagesEvent::AddBelow { source, view: view("table") }).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
+    let before = pages.placements().to_vec();
+    assert!(matches!(pages.step(PagesEvent::Add(view("table"))).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
+    let size = catalogue.default_cell(&view("table")).unwrap();
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&before, size.w, size.h), "the catalogue's default size, in the first free slot");
+    assert_eq!(&pages.placements()[..before.len()], &before[..]);
+    pages.step(PagesEvent::Edit);
+    let drafted = pages.placements().to_vec();
+    let bars = catalogue.default_cell(&view("bars")).unwrap();
+    assert!(pages.step(PagesEvent::Add(view("bars"))).effects().is_empty(), "while editing it lands in the draft");
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&drafted, bars.w, bars.h));
+    pages.step(PagesEvent::Picker);
+    let picking = pages.placements().to_vec();
+    pages.step(PagesEvent::AddPreset(PresetId("bars:divisions".into())));
+    assert_eq!(pages.placements().last().unwrap().cell, layout::first_free(&picking, bars.w, bars.h), "a ready-made takes the same rule");
 }
 
 #[test]
@@ -488,8 +504,8 @@ fn narrowing_a_layout_with_three_valid_tall_widgets_keeps_every_bottom_represent
         let arranged = layout::arranged(&grid, width, GridMetrics { row: 26.0, gap: 6.0 });
         assert!(arranged.widgets.iter().all(|widget| widget.cell.y.checked_add(widget.cell.h).is_some()), "{width}: {:?}", arranged.widgets.iter().map(|w| w.cell).collect::<Vec<_>>());
     }
-    let below = layout::add_below(grid, PlacementId(1), place(4, 0)).unwrap();
-    assert!(below.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{below:?}");
+    let added = layout::add(grid, place(4, 0));
+    assert!(added.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{added:?}");
 }
 
 #[test]
@@ -757,18 +773,140 @@ fn equipment_produced_saved_before_version_10_reads_with_its_period_root_and_cou
 }
 
 #[test]
-fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
+fn war_goals_saved_before_version_12_drop_show_names_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: "default".into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let country = OptionValue::Country(Some("GER".into()));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![at("war-goals", 1, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))]), at("national-focus", 2, &[("country", country.clone()), ("targetNames", OptionValue::Toggle(true))])];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":11", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
+    assert_eq!(got, [vec![("country".to_owned(), country.clone())], vec![("country".to_owned(), country), ("targetNames".to_owned(), OptionValue::Toggle(true))]], "War Goals drops Show Names, which names always show now; other widgets keep what they hold");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 12 is read as it is");
+}
+
+#[test]
+fn line_views_saved_before_version_14_trade_the_old_follow_mode_for_the_nearest_live_window_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let (recent, grow) = (choice("Recent window"), choice("Grow to now"));
+    let days = |n: u32| OptionValue::Count(Some(n));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("naval-losses", "lines", 1, &[("playback", recent.clone()), ("days", days(14)), ("log", OptionValue::Toggle(true))]),
+        at("political-power", "default", 2, &[("playback", recent.clone()), ("days", days(120))]),
+        at("stability", "default", 3, &[("playback", recent), ("days", days(400))]),
+        at("raid-tally", "lines", 4, &[("playback", grow), ("days", days(30))]),
+        at("stability", "default", 5, &[]),
+        at("command-power", "default", 6, &[]),
+        at("army-size", "race", 7, &[("days", days(30))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":12", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<Vec<(String, OptionValue)>> = read.pages[0].layouts[0].placements.iter().map(|p| p.options.clone().into_iter().collect()).collect();
+    let window = |w: &str| ("window".to_owned(), choice(w));
+    assert_eq!(got, [
+        vec![("log".to_owned(), OptionValue::Toggle(true)), window("month")],
+        vec![window("quarter")],
+        vec![window("year")],
+        vec![window("start")],
+        vec![window("month")],
+        vec![window("start")],
+        vec![("days".to_owned(), days(30))],
+    ], "a recent window becomes the nearest Live window, growing to now becomes From Campaign Start, an unset mode keeps the view's old default, and other views keep what they hold");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 14 is read as it is");
+}
+
+#[test]
+fn flows_saved_before_version_13_show_ten_countries_and_a_rate_only_measure_leaves_whole_campaign_and_ranges_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)], time: TimeMode| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        time,
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let top = |n: Option<u32>| ("top", OptionValue::Count(n));
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("trade-flows", "flow", 1, &[top(None)], TimeMode::Campaign),
+        at("trade-flows", "flow", 2, &[top(Some(15)), ("measure", choice("ic"))], TimeMode::Range { from: 10, to: 40 }),
+        at("volunteers", "default", 3, &[("follow", OptionValue::Country(Some("ITA".into())))], TimeMode::Range { from: 10, to: 40 }),
+        at("production-licences", "default", 4, &[top(None)], TimeMode::Pin(30)),
+        at("trade-flows", "matrix", 5, &[top(None)], TimeMode::Campaign),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":12", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(Vec<(String, OptionValue)>, TimeMode)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.options.clone().into_iter().collect(), p.time)).collect();
+    let want = |options: &[(&str, OptionValue)], time: TimeMode| (options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>(), time);
+    assert_eq!(got, [
+        want(&[top(Some(10))], TimeMode::Follow),
+        want(&[("measure", choice("ic")), top(Some(15))], TimeMode::Range { from: 10, to: 40 }),
+        want(&[("follow", OptionValue::Country(Some("ITA".into()))), top(Some(10))], TimeMode::Pin(40)),
+        want(&[top(Some(10))], TimeMode::Pin(30)),
+        want(&[top(None)], TimeMode::Campaign),
+    ], "an unset count shows ten, a chosen count and Always Show stay, and a measure counted only as a rate leaves Whole Campaign for Live and a range for its end; the IC measure keeps its range as a total; other views stay");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 13 is read as it is");
+}
+
+#[test]
+fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reloads_with_it() {
     use crate::document::Stored;
     let mut pages = pages();
     let source = pages.placements()[0].clone();
+    let before = pages.placements().to_vec();
     let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
     assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
     let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
     assert_ne!(added.id, source.id);
     assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
-    assert!(added.cell.y >= source.cell.y + source.cell.h && added.cell.x == source.cell.x, "directly below its source");
+    let size = catalogue().default_cell(&source.view).unwrap();
+    assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "the view's default size, in the first free slot, as every add");
     assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
     let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
     assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+}
+
+#[test]
+fn a_flow_measure_counted_as_a_total_offers_whole_campaign_and_ranges_and_a_rate_only_one_leaves_them() {
+    let measure = OptionEntry { name: "measure".into(), label: "Measure".into(), kind: OptionKind::Choice { choices: vec!["units".into(), "ic".into()], default: "units".into() }, single_country: false, when: None };
+    let period = OptionEntry {
+        name: "flow-period".into(),
+        label: "Period".into(),
+        kind: OptionKind::Choice { choices: vec!["rate".into(), "total".into()], default: "rate".into() },
+        single_country: false,
+        when: Some(layout::When { option: "measure".into(), is: layout::Is::Choices(vec!["ic".into()]) }),
+    };
+    let entry = ViewEntry { totals: Some("flow-period".into()), view: view("flows"), title: "Flows".into(), category: "Economy".into(), min: Size { w: 3, h: 4 }, size: Size { w: 6, h: 8 }, options: vec![measure, period], times: vec![TimeKind::Follow, TimeKind::Pin], map: false };
+    let catalogue = Catalogue { views: vec![entry.clone()], presets: Vec::new(), pages: Vec::new() };
+    let placement = catalogue.placement(&view("flows"), PlacementId(1), None).unwrap();
+    let ic = BTreeMap::from([("measure".to_owned(), OptionValue::Choice("ic".into()))]);
+    assert_eq!(entry.times_for(&placement.options), [TimeKind::Follow, TimeKind::Pin], "units are a rate: Live and Pin only");
+    assert_eq!(entry.times_for(&ic), [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "IC is also counted over a period");
+    assert!(catalogue.changed(&placement, Change::Time(TimeMode::Campaign)).is_err(), "Whole Campaign is refused for a rate");
+    let totalled = catalogue.changed(&placement, Change::Option("measure".into(), OptionValue::Choice("ic".into()))).unwrap();
+    let ranged = catalogue.changed(&totalled, Change::Time(TimeMode::Range { from: 10, to: 40 })).unwrap();
+    assert_eq!(ranged.time, TimeMode::Range { from: 10, to: 40 });
+    let back = catalogue.changed(&ranged, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap();
+    assert_eq!(back.time, TimeMode::Pin(40), "a rate-only measure keeps the range's end as a pinned date");
+    let whole = catalogue.changed(&totalled, Change::Time(TimeMode::Campaign)).unwrap();
+    assert_eq!(catalogue.changed(&whole, Change::Option("measure".into(), OptionValue::Choice("units".into()))).unwrap().time, TimeMode::Follow, "and Whole Campaign becomes Live");
 }

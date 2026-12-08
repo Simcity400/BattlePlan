@@ -5,10 +5,10 @@ use dataset::{ART, NAME};
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Bound, Format, Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Bound, Format, Text, TextValue, Value};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::division_choices::{
     AWARDS, CASUALTIES, COUNTRY, DIVISION_CHOICES_DESC, DIVISION_OPTION, EXPERIENCE, FLAG, KILLED, LAST_SEEN, LEVEL_NAME, MEDALS, REMOVED, SERVING, TEMPLATE,

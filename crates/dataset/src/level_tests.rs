@@ -4,7 +4,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use timeline::Span;
-use widget_core::model::series::flag;
+use widget_data::model::series::flag;
 
 use crate::level::{self, Bucket, Held, LEVELS, LevelReader, Sum, bucket_of};
 use crate::stream::{Dark, Decoder, Reading};
@@ -383,11 +383,11 @@ fn retrying_a_refused_optional_seed_preserves_the_builders_reason_table() {
     for (hour, bytes) in &stream[..9] {
         builder.hour(*hour, bytes).unwrap();
     }
-    let mut bare = widget_core::model::Writer::default();
+    let mut bare = widget_data::model::Writer::default();
     bare.u8(0);
     bare.str(ABSENT);
     assert!(builder.hour(9, &bare.bytes).is_err(), "a bare seed is refused");
-    let mut valid = widget_core::model::Writer::default();
+    let mut valid = widget_data::model::Writer::default();
     valid.u8(5);
     valid.u64(2);
     valid.u64(1);
@@ -396,7 +396,7 @@ fn retrying_a_refused_optional_seed_preserves_the_builders_reason_table() {
 
 #[test]
 fn a_binary_scaled_series_above_9223_round_trips_exactly_through_hours_every_level_and_chart_reads() {
-    use widget_core::{Fixed, Scale};
+    use widget_data::{Fixed, Scale};
 
     let scale = Scale::Binary(15);
     let v_lo = -20_000 * 32_768 - 1;

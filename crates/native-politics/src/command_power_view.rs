@@ -2,16 +2,16 @@ use views::chart;
 use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::{Format, NumberFormat};
-use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_data::{Format, NumberFormat};
+use widget_data::model::Valid;
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PART};
 
 pub const MAXIMUM: OptionSpec = OptionSpec { name: "ceiling", label: "Maximum", kind: OptionKind::Toggle { default: true } };
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
-const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::follow(false), chart::days(365), MAXIMUM, AREA, chart::END_LABELS, DECIMALS, chart::FROM, chart::TO, chart::LOG];
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::WINDOW, MAXIMUM, AREA, chart::END_LABELS, DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 const BOTH_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
 const BOTH_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
@@ -35,7 +35,7 @@ fn parts(options: &Options) -> &'static Parts {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     if series::single_country_tag(options).is_some() {
-        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+        widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
     series::chart(&look(options), &Lines::each(options, beside, parts(options)), slice, hour)
 }

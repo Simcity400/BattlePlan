@@ -2,9 +2,9 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT, State, TAG};
 use views::common::{COUNTRIES, FOLLOW};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Format, NumberFormat, TextValue, Value};
-use widget_table::{BarsMode, Kind, TableBuilder, TableModel, Who};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Format, NumberFormat, TextValue, Value};
+use widget_models::table::{BarsMode, Kind, TableBuilder, TableModel, Who};
 
 use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS, VICTORY_POINTS};
 

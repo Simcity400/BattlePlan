@@ -36,11 +36,16 @@ impl Family for Meters {
 
     fn reduce(model: &MeterModel, layout: &MeterLayout, state: &MeterState, input: &Input<MeterTarget>, cx: &Ctx<'_>) -> (MeterState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut folded = state.folded.clone();
         let mut intents = Vec::new();
         for e in events {
             match e {
                 ListEvent::Activate(target) => {
                     let row = target.row();
+                    if model.rows.position(row).is_some_and(|i| is_heading(&model.rows, &layout.cols, i)) {
+                        folded = MeterState { list: state.list.clone(), folded }.toggled(row).folded;
+                        continue;
+                    }
                     if let Some(i) = model.rows.position(row)
                         && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str()))
                     {
@@ -52,7 +57,7 @@ impl Family for Meters {
                 }
             }
         }
-        (MeterState { list }, intents)
+        (MeterState { list, folded }, intents)
     }
 
     fn hover(state: &MeterState) -> Option<MeterTarget> {
@@ -74,7 +79,7 @@ impl Family for Meters {
     }
 
     fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {
-        MeterState { list: state.list.settled(&layout.rows(model)) }
+        MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }
 
     fn pinned(state: &MeterState, target: &MeterTarget) -> bool {
@@ -102,7 +107,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let named = |n: Option<&TextValue>| n.map(name_of);
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
-        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
+        if let Some(f) = f.as_ref().filter(|f| f.look.is_missing() || f.reason.is_some()) {
             rows.insert(0, TipRow::of(label, f));
         }
     }

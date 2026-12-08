@@ -1,12 +1,12 @@
 use dataset::State;
-use widget_bars::{BarsDelta, BarsModel};
-use widget_breakdown::{BreakdownDelta, BreakdownModel};
-use widget_card::{CardDelta, CardModel};
-use widget_core::model::{Model, Valid};
-use widget_flow::{FlowDelta, FlowModel};
-use widget_heat::{MatrixDelta, MatrixModel};
-use widget_meter::{MeterDelta, MeterModel};
-use widget_table::{TableModel, TableModelDelta};
+use widget_models::bars::{BarsDelta, BarsModel};
+use widget_models::breakdown::{BreakdownDelta, BreakdownModel};
+use widget_models::card::{CardDelta, CardModel};
+use widget_data::model::{Model, Valid};
+use widget_models::flow::{FlowDelta, FlowModel};
+use widget_models::heat::{MatrixDelta, MatrixModel};
+use widget_models::meter::{MeterDelta, MeterModel};
+use widget_models::table::{TableModel, TableModelDelta};
 
 use crate::{Beside, Options, PerHour, Population};
 

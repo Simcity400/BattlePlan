@@ -6,10 +6,10 @@ use game_model::diplomacy::{incoming_first_pact, is_mutual_pact, pact_kind_order
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Base, Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_core::model::{Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Text, TextValue};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::pacts::{PACT_KINDS, PACTS, pact_expires, pact_first, pact_kind, pact_second};
 
@@ -264,7 +264,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
                         b.run(&lane_key, &id, run.start, run.end.map(|e| e.max(run.start)))
                     };
                     entry = entry.label(kind_name.clone()).since(since(&run)).until(until(&run));
-                    if let Some(day) = pact_expires(run.id).and_then(|hour| Text::new(widget_core::date::format_day(hour)).ok()) {
+                    if let Some(day) = pact_expires(run.id).and_then(|hour| Text::new(widget_data::date::format_day(hour)).ok()) {
                         entry = entry.fact(EXPIRES, TextValue::Known(day));
                     }
                     if let Some(paint) = kind_paint {
@@ -325,9 +325,9 @@ mod tests {
     use dataset::stream_out::HistoryOut;
     use game_model::diplomacy::{EMBARGO, GUARANTEE, NON_AGGRESSION_PACT};
     use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Art, Reason, Text, TextValue};
-    use widget_timeline::{Kind, L, kind_of};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Art, Reason, Text, TextValue};
+    use widget_models::timeline::{Kind, L, kind_of};
 
     use super::*;
     use crate::pacts::{pact_id, pact_key, pact_lane};
@@ -412,19 +412,19 @@ mod tests {
         assert_eq!(kind_of(&model.lanes.rows()[guar_out]), Some(Kind::Heading));
 
         let nap_lane = format!("pact:{NON_AGGRESSION_PACT}:mut:2");
-        let start_at = widget_timeline::RUNS.iter().position(|c| *c == widget_timeline::col::START).unwrap();
-        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(EXPIRES), "an agreement's end date is a hover fact of its run");
+        let start_at = widget_models::timeline::RUNS.iter().position(|c| *c == widget_models::timeline::col::START).unwrap();
+        assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(EXPIRES), "an agreement's end date is a hover fact of its run");
         let mut expires: Vec<(String, Cell)> = model
             .runs
             .rows()
             .filter(|r| r.key.as_str().starts_with(&nap_lane))
-            .map(|r| (format!("{:?}", r.cells[start_at]), r.cells[widget_timeline::RUNS.len()].clone()))
+            .map(|r| (format!("{:?}", r.cells[start_at]), r.cells[widget_models::timeline::RUNS.len()].clone()))
             .collect();
         expires.sort_by(|a, b| a.0.cmp(&b.0));
-        let day = |hour: i32| Cell::Text(TextValue::Known(Text::new(widget_core::date::format_day(hour)).unwrap()));
+        let day = |hour: i32| Cell::Text(TextValue::Known(Text::new(widget_data::date::format_day(hour)).unwrap()));
         assert_eq!(expires.iter().map(|(_, fact)| fact.clone()).collect::<Vec<_>>(), [day(100), day(200)], "a renewed end date splits the run where it changes, each piece with its own date");
         let guarantee = model.runs.rows().find(|r| r.key.as_str().starts_with(&format!("pact:{GUARANTEE}:out:2"))).expect("guarantee run");
-        assert!(!matches!(guarantee.cells[widget_timeline::RUNS.len()], Cell::Text(_)), "an agreement without an end date shows no Expires row");
+        assert!(!matches!(guarantee.cells[widget_models::timeline::RUNS.len()], Cell::Text(_)), "an agreement without an end date shows no Expires row");
 
         let missing_partner = model.lanes.position(&RowKey::new(format!("pact:{GUARANTEE}:out:9"))).expect("partner 9 lane");
         assert!(matches!(model.lanes.cell(missing_partner, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));

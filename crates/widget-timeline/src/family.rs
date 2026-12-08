@@ -74,6 +74,10 @@ impl Family for Timeline {
                     }
                 }
                 ListEvent::Activate(TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) => {}
+                ListEvent::Activate(TimelineTarget::Legend(id)) => {
+                    let ids = layout.legend.as_ref().map(|(_, entries, _)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, id.as_str()));
+                }
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
                     toggle(model, &mut next, &lane);
                 }
@@ -227,7 +231,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
     lane.unshown = l.placed(target.lane()).map(|p| p.unshown.clone()).unwrap_or_default();
     let band = l.lane_rect(line);
     match target {
-        TimelineTarget::Toggle(_) => None,
+        TimelineTarget::Toggle(_) | TimelineTarget::Legend(_) => None,
         TimelineTarget::Blank(key, first) => {
             let (from, to) = l.blank(model, key, *first)?;
             let status = lane.blank?;

@@ -9,8 +9,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_bars::{BarsModel, Bind, Parts};
-use widget_core::model::{Cell, Table, Valid};
+use widget_models::bars::{BarsModel, Bind, Parts};
+use widget_data::model::{Cell, Table, Valid};
 
 pub const DETAIL: &str = "naval:management";
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
@@ -82,7 +82,7 @@ pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INP
 
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open());
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES];
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
 pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Option(MEASURE.name)), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
 
 pub struct Measured {
@@ -99,7 +99,7 @@ pub fn measured(options: &Options) -> Measured {
 
 fn race_bind(o: &Options) -> Bind {
     let m = measured(o);
-    Bind { ranks: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { ranks: true, summed: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
@@ -126,8 +126,8 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
+    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
 }
 
 const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];

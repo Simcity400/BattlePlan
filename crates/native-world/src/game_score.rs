@@ -5,12 +5,12 @@ use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use views::series::{self, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
+use widget_models::bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
 use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
-use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
-use widget_table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
-use widget_time_chart::TimeChartModel;
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
+use widget_models::time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
 use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
@@ -41,7 +41,7 @@ const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show Score Parts",
 const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort By Faction", kind: OptionKind::Toggle { default: false } };
 
 const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
-const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES];
+const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
 pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
@@ -162,7 +162,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
