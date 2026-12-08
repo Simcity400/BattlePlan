@@ -169,7 +169,6 @@ pub fn plate_id() -> egui::Id {
     egui::Id::new("full screen overlay")
 }
 
-/// The transport's five speed steps, as the top bar draws them: a click picks a level, arrows step it.
 fn speed_steps(m: &mut Menu<'_>, steps: &crate::frame::Steps, open: bool, acts: &mut Vec<Act>) {
     use app_state::speeds::SpeedEvent;
     let c = m.kit.c;

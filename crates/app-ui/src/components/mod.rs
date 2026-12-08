@@ -1146,9 +1146,6 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
     pressed
 }
 
-/// The centred loading plate over a loading map: the empty states' plate with a turning arc in its tile.
-/// `loading` is the parts still loading (empty when the loader names none), `None` once loaded; the plate
-/// rises in as the empty states do and fades out, holding the last parts while it goes.
 pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
     let c = &kit.c;
     let parts_key = id.with("loading parts");
