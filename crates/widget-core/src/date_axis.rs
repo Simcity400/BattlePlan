@@ -133,9 +133,10 @@ pub fn label(step: Step, date: GameDate, with_year: bool, short: bool) -> String
     }
 }
 
-pub fn widest(step: Step, short: bool) -> String {
+pub fn widest(step: Step, short: bool, measure: impl Fn(&str) -> f32) -> f32 {
     let sample = GameDate { year: 1940, month: 9, day: 28, hour: 19 };
-    label(step, sample, true, short)
+    let new_year = GameDate { month: 1, day: 1, hour: 1, ..sample };
+    measure(&label(step, sample, false, short)).max(measure(&label(step, new_year, false, short)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -156,7 +157,7 @@ pub struct Axis {
 
 pub fn label_step_for(axis: Axis, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Step {
     let per_hour = f64::from(axis.width) / f64::from((axis.to - axis.from).max(1));
-    label_step(per_hour, axis.finest, |s| measure(&widest(s, axis.short)), &ladder(st), st.tick_gap)
+    label_step(per_hour, axis.finest, |s| widest(s, axis.short, measure), &ladder(st), st.tick_gap)
 }
 
 pub fn ticks_at(axis: Axis, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
@@ -179,14 +180,12 @@ pub fn ticks_at(axis: Axis, step: Step, measure: &impl Fn(&str) -> f32, st: &Dat
         .map(|hour| {
             let major = year_start(hour);
             let text = labelled.contains(&hour).then(|| game_date(hour)).flatten().and_then(|d| {
-                let text = label(step, d, shown_year != Some(d.year), axis.short);
                 let x = ((f64::from(hour) - from) * per_hour) as f32;
-                let w = measure(&text);
-                (x >= right + st.tick_gap && x + w <= axis.width).then(|| {
-                    right = x + w;
-                    shown_year = Some(d.year);
-                    text
-                })
+                let fits = |text: &String| x >= right + st.tick_gap && x + measure(text) <= axis.width;
+                let text = Some(label(step, d, shown_year != Some(d.year), axis.short)).filter(&fits).or_else(|| Some(label(step, d, false, axis.short)).filter(&fits))?;
+                right = x + measure(&text);
+                shown_year = Some(d.year);
+                Some(text)
             });
             DateTick { hour, label: text, major }
         })
@@ -223,8 +222,11 @@ mod tests {
         assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");
         let years = Axis { from: hour(1936, 1, 1), to: hour(1940, 6, 1), width: 520.0, finest: Unit::Day, short: false };
         let t = ticks(years, &measure, &st);
-        assert_eq!(t.iter().filter_map(|t| t.label.clone()).collect::<Vec<_>>(), ["1936", "1937", "1938", "1939", "1940"]);
-        assert!(t.iter().any(|t| t.label.is_none() && !t.major), "finer marks sit between the labelled years");
+        assert_eq!(t.iter().filter_map(|t| t.label.clone()).collect::<Vec<_>>(), ["1936", "Jul", "1937", "Jul", "1938", "Jul", "1939", "Jul", "1940"], "half years fit at 520 px");
+        assert!(t.iter().any(|t| t.label.is_none() && !t.major), "finer marks sit between the labels");
+        let month = Axis { from: hour(1940, 12, 3), to: hour(1941, 1, 2), width: 195.0, finest: Unit::Day, short: false };
+        let days: Vec<String> = ticks(month, &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert!(days.iter().any(|d| d.contains("Dec")), "a month at 195 px keeps its day labels: {days:?}");
     }
 
     #[test]

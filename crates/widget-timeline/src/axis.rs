@@ -14,7 +14,7 @@ pub struct Tick {
 pub fn step_for(_span: Span, scale: Scale, short: bool, cx: &Ctx<'_>) -> Step {
     let font = cx.ty(cx.styles.timeline.tick_font);
     let ladder = date_axis::ladder(&cx.styles.date_axis);
-    date_axis::label_step(scale.coarse().recip(), Unit::Day, |s| cx.text.width(&date_axis::widest(s, short), &font), &ladder, cx.styles.date_axis.tick_gap)
+    date_axis::label_step(scale.coarse().recip(), Unit::Day, |s| date_axis::widest(s, short, |text| cx.text.width(text, &font)), &ladder, cx.styles.date_axis.tick_gap)
 }
 
 pub fn ticks(span: Span, step: Step, plot: (f32, f32), short: bool, cx: &Ctx<'_>) -> Vec<Tick> {
