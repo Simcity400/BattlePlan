@@ -890,7 +890,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
         response.ctx.data_mut(|data| data.remove::<bool>(armed));
         return response;
     }
-    let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
+    let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
     let ready = response.ctx.data_mut(|data| {
         let held = data.get_temp_mut_or(armed, moved);
         *held |= moved;
