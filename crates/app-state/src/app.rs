@@ -160,6 +160,8 @@ pub enum AppEvent {
     MapBorrowed(bool),
     Visible(bool),
     Width(u32),
+    #[serde(skip)]
+    TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
 }
 
@@ -186,7 +188,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::FoldersChecked { .. } => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -225,6 +227,7 @@ impl AppEvent {
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
+            AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
         }
     }
@@ -264,6 +267,7 @@ pub struct App {
     input: Input,
     details: Details,
     width: u32,
+    timeline_span: Option<playback_clock::Extent>,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     map: Map,
     popout: PopOut,
@@ -340,6 +344,7 @@ impl App {
             input: Input::default(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
+            timeline_span: None,
             headers: BTreeMap::new(),
             map: Map::default(),
             popout: PopOut::default(),
@@ -1155,7 +1160,7 @@ impl App {
                 let map = matches!(target, crate::export::Target::Map);
                 let place = map.then(|| self.map.kept().place).flatten();
                 let options = if map { self.map_options(MapSurface::Page) } else { ViewerOptions::default() };
-                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: options };
+                let framed = crate::export::Framed { hour, place, viewport: None, drill: None, map: Box::new(options), span: self.timeline_span, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1288,6 +1293,13 @@ impl App {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 self.width = width;
+                Outcome::none()
+            }
+            AppEvent::TimelineSpan(span) => {
+                if self.timeline_span == span {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.timeline_span = span;
                 Outcome::none()
             }
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
