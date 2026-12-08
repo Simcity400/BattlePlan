@@ -62,7 +62,6 @@ pub struct FindState {
     battle: Option<(u32, bool)>,
     pending_battle: Option<(u32, bool)>,
     focused: Option<u32>,
-    missed: Option<u32>,
 }
 
 impl FindState {
@@ -95,7 +94,6 @@ impl FindState {
     pub fn focus(&mut self, province: Option<u32>) {
         if self.focused != province {
             self.focused = province;
-            self.missed = None;
             self.pending = province.map(Target::Province).or(self.pending);
         }
     }
@@ -103,7 +101,6 @@ impl FindState {
     pub fn focus_battle(&mut self, battle: Option<(u32, bool)>) {
         if self.battle != battle {
             self.battle = battle;
-            self.missed = None;
             self.pending_battle = battle.or(self.pending_battle);
         }
     }
@@ -112,17 +109,10 @@ impl FindState {
         let (province, naval) = self.pending_battle.take()?;
         let counters = &document.content.counters;
         let anchor = if naval { counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL) } else { counters.anchor(province, viewer_foundation::unit_rules::DEFENDING).or_else(|| counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL)) };
-        let Some(point) = anchor.map(|at| [at[0], at[2]]).or_else(|| document.province_geometry.centroid(province)) else {
-            self.missed = Some(province);
-            return None;
-        };
+        let point = anchor.map(|at| [at[0], at[2]]).or_else(|| document.province_geometry.centroid(province))?;
         let width = document.map.width as f32;
         let turns = ((camera_x - point[0]) / width).round();
         Some([point[0] + turns * width, point[1]])
-    }
-
-    pub fn missed(&self) -> Option<String> {
-        self.missed.map(|id| format!("Province {id} is not in the recording's map layout, so the map is not centred on it."))
     }
 
     pub fn close(&mut self) {
@@ -163,14 +153,9 @@ impl FindState {
             Target::Country { capital } => state(capital?)?.map(|value| value as f32),
             Target::State(id) => state(id)?.map(|value| value as f32),
             Target::Province(id) => {
-                let Some(point) = document.province_geometry.centroid(id) else {
-                    self.missed = Some(id);
-                    return None;
-                };
-                point
+                document.province_geometry.centroid(id)?
             }
         };
-        self.missed = None;
         let width = document.map.width as f32;
         let turns = ((camera_x - point[0]) / width).round();
         Some([point[0] + turns * width, point[1]])

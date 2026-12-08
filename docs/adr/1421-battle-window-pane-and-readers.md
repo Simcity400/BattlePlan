@@ -1,4 +1,4 @@
-# 1419. The battle window: the game's window at its own size beside a pane read from the battle's own hours
+# 1421. The battle window: the game's window at its own size beside a pane read from the battle's own hours
 
 ## Context
 

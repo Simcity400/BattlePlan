@@ -470,6 +470,37 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown() {
+    app_shell::install();
+    let run = Run::new("full-screen-frame");
+    let recording = run.recording("campaign");
+    let (hidden, shown) = (run.path("hidden.png"), run.path("shown.png"));
+    let steps = script([vec![
+        app(json!({ "Load": recording })),
+        json!("settle"),
+        app(json!({ "Go": "Map" })),
+        json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }),
+        json!({ "full-screen": true }),
+        frames(3),
+        json!("settle"),
+        json!({ "shot": hidden }),
+        json!({ "move": { "x": 640.0, "y": 1.0 } }),
+        frames(10),
+        json!("settle"),
+        json!({ "snapshot": run.path("shown.json") }),
+        json!({ "shot": shown }),
+    ]]);
+    run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
+    assert!(labels(&run.snapshot("shown.json")).iter().any(|label| label == app_shell::frame::input::EXIT_FULL_SCREEN), "the plate is shown when the second frame is taken");
+    let read = |path: &str| app_harness::Shot::read_png(std::path::Path::new(path)).expect("the frame reads back");
+    let (before, after) = (read(&hidden), read(&shown));
+    assert!(before == after, "the controls plate never reaches the map window's frame, so a capture of it is pixel-equal with and without the plate");
+    let canvas = &before.rgba[..4];
+    assert!(before.rgba.chunks_exact(4).all(|pixel| pixel == canvas), "with no map picture the frame is the canvas alone: the map's failure panel, like the loading state, is drawn in the capture-excluded window");
+}
+
 #[test]
 fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
     app_shell::install();
