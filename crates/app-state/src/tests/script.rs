@@ -229,6 +229,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Save(SaveAs::Update),
             PagesEvent::Save(SaveAs::New),
             PagesEvent::AddRooted { source: id, root: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() },
+            PagesEvent::ResetOverrides(crate::widget_defaults::Key::AlwaysShow),
         ]
         .map(AppEvent::Pages),
     );
@@ -280,6 +281,11 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
             ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
             ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),
+            ExportEvent::Seek(40),
+            ExportEvent::Frame(crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }),
+            ExportEvent::Refix(crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }),
+            ExportEvent::ResetFraming,
+            ExportEvent::Reframe(crate::export::Gesture { from: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 }, drag: None, notches: 1, at: [0.25, 0.5], frame: [1920, 1080] }),
             ExportEvent::Advanced(true),
             ExportEvent::Preview,
             ExportEvent::PreviewWhole,
@@ -539,7 +545,7 @@ fn the_snapshot_names_are_a_contract() {
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
     assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
-    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
+    assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets", "expanded"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
     assert_eq!(value["settings"]["appearance"]["theme"], serde_json::json!(crate::settings::DEFAULT_THEME));
