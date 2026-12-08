@@ -5631,6 +5631,7 @@ dependencies = [
  "game-base",
  "game-model",
  "proptest",
+ "rayon",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
