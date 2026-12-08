@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use scene_marks::{Corners, Key, Rect, Stamp};
 
-use crate::facts;
-use crate::layout::{self, BreakdownLayout, Cx, Mark, colour_of, dimmed, key, on_fill, segments, text_mark};
-use crate::level::{Colour, Piece, Shown};
+use crate::breakdown::facts;
+use crate::breakdown::layout::{self, BreakdownLayout, Cx, Mark, colour_of, dimmed, key, on_fill, segments, text_mark};
+use crate::breakdown::level::{Colour, Piece, Shown};
 
 pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
     let cx = c.cx;
@@ -95,11 +95,11 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             top += st.bracket_height + st.bracket_gap;
         }
     }
-    let detail_h = crate::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
+    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
     let list_rect = Rect::new(content.x0, top, content.x1, (content.y1 - detail_h).max(top));
     if !details.is_empty() {
         let r = Rect::new(content.x0, list_rect.y1, content.x1, content.y1);
-        crate::detail::draw(c, &details, r, &mut marks);
+        crate::breakdown::detail::draw(c, &details, r, &mut marks);
     }
     if has_bar {
         let (list, entries) = layout::list(c, list_rect, &layout::columns(c.size, c.model.spec.0.form));

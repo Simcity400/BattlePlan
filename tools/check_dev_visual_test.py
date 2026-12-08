@@ -1,0 +1,115 @@
+"""Targeted dev-app drawing, registration and rebuild-reach checks."""
+
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+TOOLS = Path(__file__).resolve().parent
+drawing = runpy.run_path(str(TOOLS / "check-visual-drawing.py"))
+build = runpy.run_path(str(TOOLS / "check-build-dependencies.py"))
+
+
+class DevVisual(unittest.TestCase):
+    def test_scan_finds_multiline_drawing_in_a_new_untracked_file_without_ripgrep(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            path = Path("crates/runtime/src/new.rs")
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text("fn draw(b: &mut\n SceneBuilder) { b.rect(key, r, style); }")
+            with patch("shutil.which", return_value=None):
+                candidates = drawing["candidates"](root)
+            self.assertIn(path, candidates)
+            self.assertIn("move the drawing", drawing["check"](root, candidates, set(), {})[0])
+
+    def test_production_drawing_signals_survive_line_breaks_but_ignore_input_comments_strings_and_tests(self):
+        source = '''
+        fn draw(ui: &mut egui::Ui) {
+            let _ = r##"MenuItem::new() /* literal */"##;
+            /* SceneBuilder::new() /* nested */ */
+            out.b
+                .rect(key, bounds, fill);
+            tree.new_leaf(style);
+            let ink = cx.styles.frame;
+            MenuItem :: new(name);
+            ui.button(name);
+        }
+        #[cfg(test)]
+        mod fixtures { fn example() { let _ = "}"; egui::Button::new("a"); } }
+        fn route(e: egui::Event, bounds: scene_marks::Rect) { send(e, bounds); }
+        '''
+        kinds = [kind for kind, _, _ in drawing["sites"](source)]
+        self.assertCountEqual(kinds, ["scene", "layout", "style", "egui", "egui", "menu"])
+
+    def test_existing_runtime_sites_do_not_grant_a_file_an_exemption(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = Path("crates/runtime/src/shell.rs")
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text("ui.button(label);\nui.label(name);")
+            baseline = {path.as_posix(): {"ui.button(": 1}}
+            self.assertEqual(drawing["check"](root, [path], {"runtime"}, {}), [])
+            self.assertIn("remove the obsolete entry", drawing["check"](root, [path], {"runtime"}, baseline)[0])
+            error, = drawing["check"](root, [path], set(), baseline)
+            self.assertIn("shell.rs:2", error)
+            self.assertIn("move the drawing to a registered visual leaf", error)
+
+    def test_registration_optimisation_and_intervening_crates_are_checked_independently(self):
+        graph = {"app-dev": {"leaf", "dev-dylib-runtime"}, "dev-dylib-runtime": {"heavy"},
+                 "heavy": set(), "leaf": set(), "shipping-app": {"leaf"}}
+        profile = {"leaf": {"opt-level": 0}}
+        check = build["visual_boundaries"]
+        self.assertEqual(check(graph, {"leaf"}, profile), [])
+        self.assertIn("register this editable crate", check(graph, set(), profile)[0])
+        for wrong in ({}, {"leaf": {"opt-level": 1}}):
+            self.assertIn("[profile.dev-app.package.leaf] opt-level = 0", check(graph, {"leaf"}, wrong)[0])
+        graph["heavy"].add("leaf")
+        self.assertIn("dev-dylib-runtime -> heavy -> leaf", "\n".join(check(graph, {"leaf"}, profile)))
+        graph["heavy"].clear()
+        graph["app-dev"].add("adapter")
+        graph["adapter"] = {"leaf"}
+        self.assertIn("adapter -> leaf", "\n".join(check(graph, {"adapter", "leaf"}, profile)))
+        graph["native-world"] = {"adapter"}
+        self.assertIn("native-world -> adapter: keep visual leaves out of heavy crates",
+                      "\n".join(check(graph, {"adapter", "leaf"}, profile)))
+
+    def test_manifest_graph_includes_renamed_build_and_conditional_edges_but_excludes_test_only_reach(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers=["crates/*"]\n'
+                                             '[workspace.dependencies]\npaint={package="leaf",path="crates/leaf"}\n')
+            for name, spec in {"leaf": "", "app-dev": "[dependencies]\nheavy={path='../heavy'}\n",
+                               "heavy": "[target.'cfg(all())'.build-dependencies]\npaint.workspace=true\n",
+                               "tests-only": "[dev-dependencies]\npaint.workspace=true\n"}.items():
+                folder = root / "crates" / name
+                folder.mkdir(parents=True)
+                (folder / "Cargo.toml").write_text(f'[package]\nname="{name}"\n' + spec)
+            normal, all_targets = build["workspace_graph"](root)
+            self.assertEqual(build["affected"](normal, "leaf"), ["app-dev", "heavy", "leaf"])
+            self.assertEqual(all_targets["tests-only"], {"leaf"})
+
+    def test_link_feature_really_enables_the_group_and_its_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.toml").write_text('[workspace.dependencies]\ngroup={package="dev-dylib-runtime",path="crates/dev-dylib-runtime"}\n')
+            for name in ("app-dev", "dev-dylib-runtime"):
+                (root / "crates" / name).mkdir(parents=True)
+            app = root / "crates/app-dev/Cargo.toml"
+            group = root / "crates/dev-dylib-runtime/Cargo.toml"
+            app.write_text('[features]\nlink=["dep:group"]\n[dependencies]\ngroup={workspace=true,optional=true}\n')
+            group.write_text('[lib]\ncrate-type=["dylib"]\n[features]\nlink=[]\n[dependencies]\nheavy={optional=true}\n')
+            check = lambda: build["dylib_links"](root, {"app-dev", "dev-dylib-runtime"})
+            errors = "\n".join(check())
+            self.assertIn("enable group/link", errors)
+            self.assertIn("enable dep:heavy", errors)
+            app.write_text(app.read_text().replace("dep:group", "group/link"))
+            group.write_text(group.read_text().replace("link=[]", 'link=["members"]\nmembers=["dep:heavy"]'))
+            self.assertEqual(check(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
