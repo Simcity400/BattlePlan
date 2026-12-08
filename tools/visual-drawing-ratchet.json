@@ -309,48 +309,6 @@
     "tokens.radius": 1,
     "tokens.type_scale": 2
   },
-  "crates/recorder-app/src/kit.rs": {
-    ".painter(": 1,
-    ".rect_filled(": 1,
-    "RichText::": 2,
-    "egui::Frame": 2,
-    "egui::Label": 2,
-    "egui::Painter": 1,
-    "styles.chrome": 1,
-    "styles.frame": 1,
-    "tokens.colour": 3,
-    "tokens.motion": 1,
-    "tokens.radius": 1,
-    "tokens.space": 5,
-    "tokens.type_scale": 2,
-    "ui.add(": 2,
-    "ui.allocate_exact_size(": 1,
-    "ui.label(": 2
-  },
-  "crates/recorder-app/src/shots.rs": {
-    "egui::CentralPanel::": 2,
-    "egui::Frame": 1,
-    "ui.label(": 1
-  },
-  "crates/recorder-app/src/view.rs": {
-    ".circle_filled(": 1,
-    ".painter(": 2,
-    ".rect_stroke(": 1,
-    "egui::Button": 1,
-    "egui::Frame": 2,
-    "egui::Label": 2,
-    "egui::Layout": 8,
-    "egui::ScrollArea::": 1,
-    "ui.add(": 6,
-    "ui.allocate_exact_size(": 2,
-    "ui.horizontal(": 13,
-    "ui.label(": 10,
-    "ui.vertical(": 3
-  },
-  "crates/recorder-app/src/window.rs": {
-    "egui::CentralPanel::": 1,
-    "ui.vertical(": 1
-  },
   "crates/scene-marks/src/scene.rs": {
     "&mutSceneBuilder": 1
   },
