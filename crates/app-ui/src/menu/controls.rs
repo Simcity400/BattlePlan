@@ -10,6 +10,7 @@ use crate::components::{self as kit_ui, Kind as ButtonKind, MenuItem, PopoverHea
 use crate::icons::Icon;
 
 pub const CLEAR_SEARCH: &str = "Clear Search";
+pub const KEY_NONE: &str = "No Key";
 
 pub struct Flip {
     pub response: Response,
@@ -419,12 +420,85 @@ impl Menu<'_> {
             if let Some(hint) = shown {
                 m.text(hint, TypeRole::Label, c.overlay_quiet_ink);
             }
+            if let Some(key) = item.key.filter(|_| !item.disabled) {
+                m.keycaps(key, chrome_controls::Density::Menu, &[]);
+            }
         });
         access::option(&response, item.label, item.checked, availability);
-        if let Some(hint) = shown {
-            self.ctx().accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(hint));
+        let spoken = item.key.filter(|_| !item.disabled).map(|key| key.to_string()).or_else(|| shown.map(str::to_owned));
+        if let Some(shortcut) = spoken {
+            self.ctx().accesskit_node_builder(response.id, |node| node.set_keyboard_shortcut(shortcut));
         }
         response
+    }
+
+    pub fn keycaps(&mut self, chord: app_state::keys::Chord, density: chrome_controls::Density, matched: &[bool]) {
+        let c = self.kit.c;
+        let caps = chrome_controls::metrics::keycap(&c, density);
+        self.boxed(Style { flex_shrink: 0.0, ..row(caps.gap) }, |m| {
+            for (at, part) in chord.parts().iter().enumerate() {
+                let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
+                let held = m.add(face, Kind::Keycap { lit: false, opacity: 1.0 });
+                let ink = chrome_controls::keycap::ink(&c, matched.get(at).copied().unwrap_or(false));
+                m.inside(held, |m| m.text(part, chrome_controls::keycap::font(&c, density, part), ink));
+            }
+        });
+    }
+
+    pub fn key_group(&mut self, id: Id, chord: app_state::keys::Chord, name: &str, matched: &[bool], opacity: f32) -> Response {
+        let c = self.kit.c;
+        let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
+        let (response, ()) = self.hit(id, Look::KeyGroup, Sense::click(), Style { flex_shrink: 0.0, ..row(caps.gap) }, |m, response| {
+            let lit = response.hovered() || focus::ring(response);
+            for (at, part) in chord.parts().iter().enumerate() {
+                let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
+                let held = m.add(face, Kind::Keycap { lit, opacity });
+                let ink = chrome_controls::keycap::ink(&c, matched.get(at).copied().unwrap_or(false));
+                m.inside(held, |m| m.fading(part, chrome_controls::keycap::font(&c, chrome_controls::Density::Regular, part), ink, opacity));
+            }
+        });
+        access::button(&response, name, Availability::Open);
+        response
+    }
+
+    pub fn key_field(&mut self, id: Id, held: &[String], placeholder: &str, refused: Option<&str>, opacity: f32) -> (Response, bool) {
+        let c = self.kit.c;
+        let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
+        let field = self.kit.field();
+        let style = Style { size: Size { width: length(caps.field_width), height: length(field.height) }, flex_shrink: 0.0, padding: pad(field.pad_x.min(caps.pad_x), 0.0), ..row(caps.gap) };
+        let mut cleared = false;
+        let (response, ()) = self.hit(id, Look::KeyField { refused: refused.is_some() }, Sense::click(), style, |m, _| {
+            if refused.is_some() {
+                m.icon(Icon::Alert, c.catalogue_clear_glyph_size, c.warning_ink, false);
+            }
+            if held.is_empty() {
+                m.fading(placeholder, c.field_font, c.quiet_ink, opacity);
+            } else {
+                for part in held {
+                    let face = Style { size: Size { width: auto(), height: length(caps.height) }, min_size: Size { width: length(caps.min_width), height: length(caps.height) }, padding: pad(caps.pad_x, 0.0), flex_shrink: 0.0, ..centred(row(0.0)) };
+                    let at = m.add(face, Kind::Keycap { lit: false, opacity: 1.0 });
+                    m.inside(at, |m| m.text(part, chrome_controls::keycap::font(&c, chrome_controls::Density::Regular, part), c.overlay_ink));
+                }
+                m.text("…", c.field_font, c.quiet_ink);
+            }
+            m.filler();
+            let size = c.catalogue_clear_size;
+            let (clear, ()) = m.hit(id.with("clear"), Look::Bare, Sense::click(), centred(fixed(size, size)), |m, response| {
+                let ink = if response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink };
+                m.icon(Icon::Close, c.catalogue_clear_glyph_size, ink, false);
+            });
+            access::button(&clear, KEY_NONE, Availability::Open);
+            cleared = clear.clicked();
+        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, placeholder));
+        if let Some(why) = refused {
+            self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+        }
+        let response = match refused {
+            Some(why) => kit_ui::on_hover_tooltip(response, &self.kit, why, false),
+            None => response,
+        };
+        (response, cleared)
     }
 
     pub fn disclosure<R>(&mut self, id: Id, label: &str, expanded: bool, height: Height, trailing: impl FnOnce(&mut Self) -> R) -> (Response, R) {
@@ -717,7 +791,7 @@ impl Menu<'_> {
         response
     }
 
-    pub fn search(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: &str) -> Search {
+    pub fn search(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: Option<app_state::keys::Chord>) -> Search {
         let c = self.kit.c;
         let hit = id.with("search");
         let holding = !text.is_empty();
@@ -729,6 +803,9 @@ impl Menu<'_> {
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0));
         let field = self.put_clipped(slot, edit);
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+        if let Some(hint) = hint {
+            self.ctx().accesskit_node_builder(field.id, |node| node.set_keyboard_shortcut(hint.to_string()));
+        }
         if band.clicked() {
             field.request_focus();
         }
@@ -749,9 +826,8 @@ impl Menu<'_> {
                     });
                     access::button(&clear, CLEAR_SEARCH, Availability::Open);
                     cleared = clear.clicked();
-                } else if !hint.is_empty() {
-                    let at = m.add(Style { size: Size { width: auto(), height: length(c.catalogue_kbd_height) }, padding: pad(c.catalogue_kbd_pad_x, 0.0), ..centred(row(0.0)) }, Kind::Shape { fill: None, line: Some(c.control_line), radius: m.kit.tokens.radius.get(scene_style::RadiusRole::Mark), corners: scene_marks::Corners::ROUND });
-                    m.inside(at, |m| m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: hint.to_owned(), role: TypeRole::Micro, ink: c.overlay_quiet_ink, lines: Lines::One, dim: false }));
+                } else if let Some(hint) = hint {
+                    m.keycaps(hint, chrome_controls::Density::Menu, &[]);
                 }
             });
         });

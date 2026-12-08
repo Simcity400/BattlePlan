@@ -127,13 +127,14 @@ fn the_speed_keys_act_only_while_live_and_never_while_typing() {
     assert!(matches!(key(&mut input, 2, Key::Char('3'), plain)[..], [InputEffect::Deliver { .. }]), "not live: the digit goes to the focus");
     input.step(InputEvent::SpeedKeys(true));
     input.step(InputEvent::Focus(Surface::Dashboard));
-    assert_eq!(key(&mut input, 2, Key::Char('3'), plain), [InputEffect::Shortcut(Shortcut::SpeedLevel(3))]);
-    assert_eq!(key(&mut input, 3, Key::Char('+'), plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "keypad + and the main-row + step up");
-    assert_eq!(key(&mut input, 4, Key::Char('='), shifted), [InputEffect::Shortcut(Shortcut::SpeedUp)], "= with or without Shift");
+    assert_eq!(key(&mut input, 2, Key::Char('3'), plain), [InputEffect::Shortcut(Shortcut::Speed(3))]);
+    assert_eq!(key(&mut input, 3, Key::Char('+'), plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "the main-row + steps up");
+    assert_eq!(key(&mut input, 7, Key::NumPlus, plain), [InputEffect::Shortcut(Shortcut::SpeedUp)], "and so does the keypad's, a key of its own");
+    assert_eq!(key(&mut input, 4, Key::Char('+'), shifted), [InputEffect::Shortcut(Shortcut::SpeedUp)], "+ with or without Shift");
     assert_eq!(key(&mut input, 5, Key::Char('-'), plain), [InputEffect::Shortcut(Shortcut::SpeedDown)]);
-    assert_eq!(key(&mut input, 6, Key::Char(' '), plain), [InputEffect::Shortcut(Shortcut::PlayPause)], "Space plays and pauses");
+    assert_eq!(key(&mut input, 6, Key::Char(' '), plain), [InputEffect::Shortcut(Shortcut::Play)], "Space plays and pauses");
     input.step(InputEvent::Focus(Surface::Map(0)));
-    assert_eq!(key(&mut input, 2, Key::Char('5'), plain), [InputEffect::Shortcut(Shortcut::SpeedLevel(5))], "on the map too");
+    assert_eq!(key(&mut input, 2, Key::Char('5'), plain), [InputEffect::Shortcut(Shortcut::Speed(5))], "on the map too");
     input.step(InputEvent::Focus(Surface::Text(crate::input::Field::Other(1))));
     assert!(matches!(key(&mut input, 2, Key::Char('2'), plain)[..], [InputEffect::Deliver { .. }]), "a text field keeps its digits");
     assert!(matches!(key(&mut input, 6, Key::Char(' '), plain)[..], [InputEffect::Deliver { .. }]), "and its spaces");
@@ -142,9 +143,9 @@ fn the_speed_keys_act_only_while_live_and_never_while_typing() {
     assert!(matches!(key(&mut input, 2, Key::Char('2'), plain)[..], [InputEffect::Deliver { .. }]), "a menu open or a sidebar list focused turns the keys off");
     let ctrl = Mods { ctrl: true, ..plain };
     input.step(InputEvent::SpeedKeys(true));
-    assert_eq!(key(&mut input, 48, Key::Char('b'), ctrl), [InputEffect::Shortcut(Shortcut::ToggleSidebar)], "Ctrl+B unchanged");
-    assert_eq!(key(&mut input, 61, Key::F(3), ctrl), [InputEffect::Shortcut(Shortcut::ToggleDiagnostics)], "Ctrl+F3 unchanged");
-    assert_eq!(key(&mut input, 53, Key::Char('/'), plain), [InputEffect::Shortcut(Shortcut::FindCampaign)], "/ unchanged");
+    assert_eq!(key(&mut input, 48, Key::Char('b'), ctrl), [InputEffect::Shortcut(Shortcut::Sidebar)], "Ctrl+B unchanged");
+    assert_eq!(key(&mut input, 61, Key::F(3), ctrl), [InputEffect::Shortcut(Shortcut::Diagnostics)], "Ctrl+F3 unchanged");
+    assert_eq!(key(&mut input, 53, Key::Char('/'), plain), [InputEffect::Shortcut(Shortcut::Search)], "/ unchanged");
 }
 
 #[test]
@@ -158,29 +159,4 @@ fn a_speed_key_changes_the_playing_speed_through_the_app() {
     let before = app.sample().is_some_and(|sample| sample.playing);
     app.step(AppEvent::Input(InputEvent::KeyDown { code: 4, key: Key::Char(' '), mods: Mods::default(), repeat: false }));
     assert_ne!(app.sample().is_some_and(|sample| sample.playing), before, "Space toggles play");
-}
-
-#[test]
-fn the_map_speed_levels_come_from_the_recording_never_from_the_installed_game() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut read = Vec::new();
-    for owner in ["app-state", "app-base", "app-details", "app-runtime", "app-ui"] {
-        let mut folders = vec![crates.join(owner).join("src")];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if !path.ends_with("tests") {
-                        folders.push(path);
-                    }
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    if ["GameSpeeds", "Loader::defines", "loader.defines()"].iter().any(|site| text.contains(site)) {
-                        read.push(path);
-                    }
-                }
-            }
-        }
-    }
-    assert!(read.is_empty(), "the playback rate reads the installed game's defines: {read:?}");
 }

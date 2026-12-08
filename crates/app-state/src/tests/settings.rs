@@ -168,3 +168,22 @@ fn a_theme_s_style_round_trips_and_is_refused_by_name_outside_what_the_app_draws
     let chosen = Settings { appearance: crate::settings::Appearance { theme: "theme-1".into(), ..value.appearance.clone() }, ..value };
     assert_eq!(chosen.without_theme("theme-1").appearance.theme, crate::settings::DEFAULT_THEME, "deleting the chosen theme goes back to BattlePlan");
 }
+
+#[test]
+fn a_version_5_document_reads_with_no_key_overrides_and_saves_only_the_overrides() {
+    use crate::document::{Document, Stored};
+    use crate::keys::{self, Action, GameDefaults};
+    let text = serde_json::to_string(&Stored(Settings::default())).unwrap();
+    assert!(!text.contains("\"keys\""), "no overrides, no keys field: {text}");
+    let older = text.replacen(&format!("\"version\":{}", Settings::VERSION), "\"version\":5", 1);
+    let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
+    assert!(read.keys.is_empty());
+    let mut value = Settings::default();
+    value.keys = keys::set(&value.keys, &GameDefaults::new(), Action::Search, vec!["Ctrl+K".parse().unwrap()]);
+    value.keys = keys::set(&value.keys, &GameDefaults::new(), Action::Sidebar, vec!["Ctrl+B".parse().unwrap()]);
+    value.keys = keys::set(&value.keys, &GameDefaults::new(), Action::CameraNext, Vec::new());
+    let saved = serde_json::to_string(&Stored(value.clone())).unwrap();
+    assert!(saved.contains("\"keys\":{\"app.search\":[\"Ctrl+K\"],\"camera.next\":[]}"), "only the changes are written, a cleared action as none: {saved}");
+    assert_eq!(serde_json::from_str::<Stored<Settings>>(&saved).unwrap().0, value);
+    assert_eq!(value.check(), Ok(()));
+}

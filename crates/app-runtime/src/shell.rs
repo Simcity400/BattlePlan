@@ -552,6 +552,9 @@ pub struct Shell {
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     run_diagnostics: bool,
+    keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
+    game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
+    campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -1143,6 +1146,9 @@ impl Shell {
             diagnostics_shown: false,
             diagnostics_visit: 0,
             run_diagnostics,
+            keybinds: None,
+            game_buttons: crate::input::CampaignRead::default(),
+            campaign_keybinds: crate::input::CampaignRead::default(),
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -1814,6 +1820,7 @@ impl Shell {
         self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.passes.end(Pass::Panes);
+        self.keys_pass();
         self.follow_map_tiles();
         let place = self.app.map_place();
         let tile = match place {
@@ -2158,7 +2165,7 @@ impl Shell {
                     if self.battles.hit_of(id, key) == Some(crate::details::battle::Hit::Scrub) {
                         if let Some(held) = self.battles.get_mut(id) {
                             held.focus = Some(crate::details::battle::Hit::Scrub);
-                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false);
+                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false, false);
                         }
                         self.redraw = true;
                     }
@@ -2337,6 +2344,11 @@ impl Shell {
             },
             "failures": failures,
             "detailWindows": { "windows": census.windows, "retainedTargets": census.targets, "gpuBytes": census.gpu_bytes, "cpuBytes": census.cpu_bytes },
+            "gameKeys": match self.campaign_keybinds.held().or(self.keybinds.as_ref().map(|(_, read)| read)) {
+                Some(Ok(read)) => serde_json::json!({ "notices": read.notices }),
+                Some(Err(why)) => serde_json::json!({ "notRead": why }),
+                None => serde_json::Value::Null,
+            },
         });
         serde_json::to_string_pretty(&report).unwrap_or_default()
     }
@@ -2745,6 +2757,28 @@ impl Shell {
         dashboard_core::protocol::MapOptions { country, country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
+    fn keys_pass(&mut self) {
+        let folders = self.app.folders();
+        let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
+        if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
+            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+            self.keybinds = Some((wanted, read));
+        }
+        let Some((_, installed)) = &self.keybinds else { return };
+        let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.clone());
+        let read = self.map.game_buttons();
+        let buttons = self.game_buttons.follow(campaign.as_deref(), read);
+        let layered = self.map.game_keybinds();
+        let keybinds = self.campaign_keybinds.follow(campaign.as_deref(), layered).unwrap_or(installed);
+        let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
+        let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
+        if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
+            self.drain([AppEvent::GameKeys(game)].into());
+        }
+        let keys = crate::input::viewer_keys(self.app.keymap(), &self.app.settings().value().keys);
+        self.map.keys(&keys);
+    }
+
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, at: MapAt<'_>) {
         viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
         let covered = self.chrome_covered();
@@ -3078,7 +3112,9 @@ impl Shell {
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
-                presentation.expand = Some(if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand });
+                let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
+                presentation.expand = Some(expand);
+                presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
             }
             for placement in &placements {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
@@ -3597,12 +3633,13 @@ impl Shell {
         });
         let ours = chrome.drawn_bounds();
         let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
+        let full_screen_keys = self.app.keymap().chords(Shortcut::FullScreen).to_vec();
         for event in &frame.events {
             let pointer = match event {
                 egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
                 _ => None,
             };
-            if open && !pointer.is_some_and(over_ours) && !matches!(event, egui::Event::Key { key: egui::Key::F11, .. }) {
+            if open && !pointer.is_some_and(over_ours) && !crate::input::names_key(event, &full_screen_keys) {
                 self.map.input(in_map_points(event.clone(), 1.0 / zoom));
             }
         }
@@ -4225,8 +4262,9 @@ impl Shell {
                 }
             }
             _ => {
+                let play = app_state::keys::Chord::of(crate::input::key(key), crate::input::mods(modifiers)).is_some_and(|chord| self.app.keymap().chords(app_state::keys::Action::Play).contains(&chord));
                 if let Some(held) = self.battles.get_mut(id) {
-                    held.key(key, modifiers.shift);
+                    held.key(key, modifiers.shift, play);
                 }
             }
         }
@@ -5079,17 +5117,8 @@ impl Shell {
     fn route(&mut self, event: egui::Event) {
         if let egui::Event::Text(text) = &event
             && let Some(typed) = self.routing.shortcut_text.take()
-            && text.chars().eq([typed])
+            && text.chars().map(|ch| ch.to_ascii_lowercase()).eq([typed])
         {
-            return;
-        }
-        if let egui::Event::Key { key: egui::Key::F11, pressed, .. } = &event
-            && self.app.page() == Location::Map
-            && self.app.map_place() == Some(MapSurface::Page)
-        {
-            if *pressed {
-                self.window_asks.push(crate::chrome::WindowAsk::FullScreen(self.full_screen != Some(FullScreen::Main)));
-            }
             return;
         }
         self.chrome.note_input(std::slice::from_ref(&event));
@@ -5365,10 +5394,6 @@ impl Shell {
                     let input = dashboard_engine::Input::Key { nav: widget_core::Nav::Char('c'), mods, time_ms };
                     intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
-            }
-            egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt && !modifiers.shift => {
-                let placement = focused.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement).or(self.app.expanded());
-                expand = placement.map(app_state::frame::Expand::Toggle);
             }
             egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } if self.app.expanded().is_some() && focused.is_none_or(|at| self.dashboard.drilled(at).is_none()) => {
                 expand = Some(app_state::frame::Expand::Restore);
@@ -6345,11 +6370,28 @@ impl Shell {
                     self.map.release_input();
                 }
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => {
-                self.routing.shortcut_text = Some('/');
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::Search)) => {
+                self.routing.shortcut_text = self.app.keymap().chords(Shortcut::Search).iter().find_map(|chord| match chord.key {
+                    app_state::keys::Key::Char(ch) if !chord.ctrl && !chord.alt => Some(ch),
+                    _ => None,
+                });
                 self.chrome.focus_search();
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::FullScreen)) => {
+                if self.app.page() == Location::Map && self.app.map_place() == Some(MapSurface::Page) {
+                    self.window_asks.push(crate::chrome::WindowAsk::FullScreen(self.full_screen != Some(FullScreen::Main)));
+                }
+            }
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::Expand)) => {
+                let focused = match self.app.input().focus() {
+                    Surface::Widget(placement) => Some(placement),
+                    _ => None,
+                };
+                if let Some(placement) = focused.or(self.app.expanded()) {
+                    queue.push_back(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
+                }
+            }
+            AppEffect::Input(InputEffect::Shortcut(_)) => {}
             AppEffect::Exit => {
                 self.cancel_opening();
                 self.exit = true;

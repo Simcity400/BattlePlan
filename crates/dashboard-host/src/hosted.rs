@@ -363,6 +363,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         back: None,
         exported,
         expand: presentation.expand.filter(|_| exported.is_none() && !presentation.editing),
+        expand_key: presentation.expand_key.clone(),
     }
 }
 

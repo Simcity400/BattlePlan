@@ -27,6 +27,7 @@ pub mod embed;
 use viewer_playback::engaged_index;
 pub mod game_windows;
 pub mod host;
+pub mod keys;
 mod map;
 use viewer_playback::map_views;
 use viewer_playback::perf_log;

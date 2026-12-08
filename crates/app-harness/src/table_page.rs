@@ -262,6 +262,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         back: None,
         exported: None,
         expand: None,
+        expand_key: None,
     }
 }
 

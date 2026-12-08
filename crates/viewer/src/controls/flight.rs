@@ -1,7 +1,6 @@
 
 use super::{Frame, approach};
 use dashboard_core::protocol::GamepadButton;
-use eframe::egui::Key;
 use std::f32::consts::{PI, TAU};
 use viewer_gpu::camera::{Camera, Free, Lens, PITCH_LIMIT, Pose, WATER_HEIGHT};
 use viewer_aircraft::aircraft::GroundContact;
@@ -206,25 +205,24 @@ impl Flight {
         }
         let size = airframe.size;
         let pad = &frame.pad;
-        if frame.pressed.contains(&Key::V) || pad.pressed(GamepadButton::North) {
+        if frame.pressed_action(crate::keys::FLY_VIEW) || pad.pressed(GamepadButton::North) {
             self.view = match self.view {
                 View::Chase => View::Nose,
                 View::Nose => View::Chase,
             };
         }
-        let free_look = frame.held(Key::C);
+        let free_look = frame.held_action(crate::keys::FLY_FREE_LOOK);
         let mouse = if free_look { [0.0; 2] } else { frame.look };
-        let turn = (frame.axis(Key::A, Key::D)
-            + frame.axis(Key::ArrowLeft, Key::ArrowRight)
+        let turn = (frame.axis_action(crate::keys::FLY_TURN_LEFT, crate::keys::FLY_TURN_RIGHT)
             + pad.left[0])
             .clamp(-1.0, 1.0);
-        let climb = (frame.axis(Key::ArrowDown, Key::ArrowUp) + pad.left[1]).clamp(-1.0, 1.0);
+        let climb = (frame.axis_action(crate::keys::FLY_DIVE, crate::keys::FLY_CLIMB) + pad.left[1]).clamp(-1.0, 1.0);
         let lead = wrap(self.aim[0] - self.yaw) + turn * STEER_RATE[0] * dt + mouse[0] * MOUSE_AIM;
         self.aim[0] = wrap(self.yaw + lead.clamp(-MAX_LEAD, MAX_LEAD));
         self.aim[1] = (self.aim[1] + climb * STEER_RATE[1] * dt - mouse[1] * MOUSE_AIM)
             .clamp(-MAX_PITCH, MAX_PITCH);
         let throttle =
-            (frame.axis(Key::S, Key::W) + pad.triggers[1] - pad.triggers[0]).clamp(-1.0, 1.0);
+            (frame.axis_action(crate::keys::FLY_THROTTLE_DOWN, crate::keys::FLY_THROTTLE_UP) + pad.triggers[1] - pad.triggers[0]).clamp(-1.0, 1.0);
         self.throttle = (self.throttle + throttle * THROTTLE_RATE * dt).clamp(0.0, 1.0);
         let boost = frame.modifiers.ctrl
             || pad.held(GamepadButton::South)

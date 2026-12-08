@@ -211,6 +211,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::MovePage(page.clone(), Shift::To(0)),
             PagesEvent::DeletePage(page),
             PagesEvent::ResetPages,
+            PagesEvent::ResetOverrides(crate::widget_defaults::Key::Top),
             PagesEvent::Edit,
             PagesEvent::Done,
             PagesEvent::Discard,
@@ -277,6 +278,11 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Edit(ExportConfig { quality: crate::export::Quality::Standard, framing: crate::export::Framing::Viewport, ..config }),
             ExportEvent::Edit(ExportConfig { crop: crate::export::Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 }, follow_pinned: true, date_stamp: false, audio: true, ..config }),
             ExportEvent::Viewport([1600, 900]),
+            ExportEvent::Seek(40),
+            ExportEvent::Frame(crate::map::Place { x: 100.0, z: 200.0, height: 300.0 }),
+            ExportEvent::Refix(crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }),
+            ExportEvent::Reframe(crate::export::Gesture { from: crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }, drag: Some(([10.0, 10.0], [20.0, 15.0])), notches: 1, at: [20.0, 15.0], frame: [1600, 900] }),
+            ExportEvent::ResetFraming,
             ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
             ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
@@ -441,7 +447,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) | AppEvent::Expand(_) => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Tick(_) | AppEvent::Speeds(_) | AppEvent::Expand(_) | AppEvent::GameKeys(_) | AppEvent::RecordingKey(_) => return None,
     })
 }
 
