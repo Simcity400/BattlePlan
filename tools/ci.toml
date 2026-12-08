@@ -100,15 +100,31 @@ name = "label-case"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/**/*.rs", "tools/check-label-case.py"]
+inputs = ["crates/**/*.rs", "tools/check-label-case.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-label-case.py"]
+
+[[job]]
+name = "ui-copy"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "tools/check-ui-copy.py", "tools/check-label-case.py"]
+command = ["{python}", "tools/check-ui-copy.py"]
+
+[[job]]
+name = "visual-drawing"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/**/*.rs", "Cargo.toml", "tools/check-visual-drawing.py", "tools/check_support.py", "tools/dev_visual.py", "tools/visual-drawing-ratchet.json"]
+command = ["{python}", "tools/check-visual-drawing.py"]
 
 [[job]]
 name = "widget-literals"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/widget-*/**", "crates/app-base/src/**", "crates/app-ui/src/**", "crates/app-shell/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json"]
+inputs = ["Cargo.toml", "crates/**/*.rs", "tools/dev_visual.py", "tools/check-widget-literals.py", "tools/check_support.py", "tools/widget-literals-ratchet.json", "tools/controls-ratchet.json"]
 command = ["{python}", "tools/check-widget-literals.py"]
 
 [[job]]
@@ -125,7 +141,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
+inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-suppressions.py", "--against", "{base}"]
 
 [[job]]
@@ -135,7 +151,7 @@ tier = "check"
 kind = "files"
 toolchain = "python"
 inputs = ["crates/**", "tools/**", "docs/**", "*.md"]
-shared = ["tools/check-citations.py"]
+shared = ["tools/check-citations.py", "tools/check_support.py"]
 command = ["{python}", "tools/check-citations.py", "{files}"]
 whole = ["{python}", "tools/check-citations.py"]
 
@@ -144,7 +160,7 @@ name = "build-dependencies"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-build-dependencies.py"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "tools/check-build-dependencies.py", "tools/check_support.py", "tools/dev_visual.py"]
 command = ["{python}", "tools/check-build-dependencies.py"]
 
 [[job]]

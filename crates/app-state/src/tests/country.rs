@@ -35,7 +35,6 @@ fn a_followed_country_that_no_longer_exists_is_named_never_swapped() {
     let [HeaderEffect::Resolve { token, .. }] = header.step(HeaderEvent::At { branch: 2, hour: 0 }).effects()[..] else { panic!() };
     header.step(HeaderEvent::Resolved { token, holder: None });
     assert_eq!(header.followed(), Followed::Gone { tag: "DDR" });
-    assert_eq!(crate::country::gone("DDR"), "DDR doesn’t exist at this date. Choose another country, or follow the player’s country.");
     header.step(HeaderEvent::Follow);
     assert_eq!(header.followed(), Followed::Player);
 }

@@ -40,6 +40,7 @@ pub struct TimelineState {
     pub list: ListState<TimelineTarget>,
     pub zoom: Option<Zoom>,
     pub flipped: Vec<RowKey>,
+    pub legend_open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,7 +260,7 @@ pub struct TimelineLayout {
     pub placed: Vec<Placed>,
     pub index: Index,
     pub axis: Decor,
-    pub axis_step: Option<(i32, i32)>,
+    pub axis_step: Option<(i32, widget_core::date_axis::Step)>,
     pub gaps: Decor,
     pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
     pub playhead: Decor,
@@ -616,6 +617,9 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let compact = compact(model, body, cx);
     let (mut lines, vis, extent, any_outcome, places) = lines(model, state, compact, cx);
     let entries = legend_entries(model, cx);
+    let key_at = if entries.is_empty() { LegendAt::Top } else { model.spec.0.placed.shown(widget_core::paint::wide(body, cx)) };
+    let fold_w = if key_at == LegendAt::Side { cx.styles.legend.side_width.min(body.width().max(0.0)) } else { body.width().max(0.0) };
+    let entries = widget_core::paint::legend_fit(entries, fold_w, (widget_core::paint::legend_lines(key_at, body.height(), cx), state.legend_open), None, key_at, cx);
     let index = match previous.as_mut() {
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
         None => Index::build(model),
@@ -663,7 +667,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, geo.compact, cx))));
     let axis = match axis_b {
         Some(a) if same_view => a,
-        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
+        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), chip_rect), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, whole, scroll, &placed), gaps_b);
     let playhead = Decor::keep(playhead_marks(&ctx, chip), playhead_b);
@@ -861,7 +865,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     };
     let mut names = Vec::new();
     if let Some(a) = lane.flag {
-        picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), st.flag_radius, "art", &mut names);
+        picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "art", &mut names);
     } else if let Some(a) = lane.icon {
         picture(&mut m, &mut x, a, (st.icon_size, st.icon_size), st.icon_radius, "art", &mut names);
     } else if let Some(p) = lane.swatch {
@@ -904,7 +908,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             m.push(Mark::Text { origin: Tween::from(Point::new(sx.round(), y)), text: sep, ink: cx.ink(st.sub_ink) });
             let mut px = sx + w + st.pair_gap;
             if let Some(a) = lane.pair_flag {
-                picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), st.flag_radius, "pair art", &mut names);
+                picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "pair art", &mut names);
             }
             if pair_named {
                 let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);
@@ -1487,7 +1491,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
     out
 }
 
-fn axis_marks(c: &Context<'_, '_>, step: i32, chip: Option<Rect>) -> Vec<Mark> {
+fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Option<Rect>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     if c.scale.is_none() {

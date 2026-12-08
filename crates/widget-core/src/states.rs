@@ -184,7 +184,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         .actions
         .iter()
         .map(|a| {
-            let t = cx.shape(&a.label(), kit.button_font, None);
+            let t = cx.shape(a.label(), kit.button_font, None);
             let w = (btn_pad + t.width + btn_pad).ceil();
             (t, w)
         })

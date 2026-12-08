@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::{BandEdges, BandStyle, Color, Key, Node, Point, Rect, RectStyle, Role as NodeRole, ShapedText, Stamp, Tween};
 use scene_style::TypeRole;
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::Summary;
 use widget_core::model::{Paint, RowKey};
@@ -117,7 +117,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
     let legend_w = if placed == LegendAt::Side { side_w } else { body.width() };
-    let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * st.legend_height;
+    let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * cx.styles.legend.row_height;
     let full = body;
     let (body, legend_rect) = match placed {
         LegendAt::Top => (Rect::new(full.x0, full.y0 + legend_h, full.x1, full.y1), Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
@@ -386,7 +386,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             if let Some(a) = &q.art {
                 let b = &cx.styles.bars;
                 let r = Rect::from_size(x, (q.head.centre().y - f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-                art(out, k.child("flag"), r, a, b.flag_radius, cx);
+                flag(out, k.child("flag"), r, a, cx);
                 x = r.x1 + b.flag_gap;
             }
             out.b.text(k.child("name"), Point::new(x.round(), baseline(q.head.y0, q.head.height(), &q.name)), &q.name, cx.ink(st.panel_name_ink));

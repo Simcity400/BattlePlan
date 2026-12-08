@@ -37,6 +37,11 @@ class Check(unittest.TestCase):
         files = {"docs/adr/1001-cache.md": "# 1001\n", "tools/a.py": '"""ADR 1001 and ADR 1402 item 5."""\n'}
         self.assertEqual(run(files), ["tools/a.py: adr-number: ADR 1402 has no file in docs/adr/"])
 
+    def test_two_adrs_may_not_share_a_number_but_a_lettered_one_or_an_old_series_may(self):
+        files = {name: "" for name in ("docs/adr/1418-cutover.md", "docs/adr/1418-foot.md", "docs/adr/1418b-cache.md", "docs/adr/1419-map.md",
+                                        "docs/adr/1393-host.md", "docs/adr/1393-viewer.md")}
+        self.assertEqual(run(files), ["docs/adr/1418-foot.md: adr-duplicate: ADR 1418 is already docs/adr/1418-cutover.md; take the next free number"])
+
     def test_markdown_outside_the_adrs_is_refused_except_the_named_few(self):
         files = {name: "" for name in ("README.md", "AGENTS.md", ".github/pull_request_template.md", "docs/adr/0001-a.md",
                                         "vendor/x/README.md", "crates/a/notes.md")}

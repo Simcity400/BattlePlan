@@ -23,9 +23,12 @@ pub mod export {
     pub use app_ui::export_dialog as dialog;
 }
 
+#[path = "../../dashboard-host/src/widgets.rs"]
+mod widgets;
+
 pub fn install() {
     widget_frame::install();
-    dashboard_host::install();
+    widgets::install();
     app_details_ui::install();
     viewer_tooltip::install();
     app_ui::install();

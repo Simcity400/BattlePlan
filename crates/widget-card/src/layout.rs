@@ -266,7 +266,7 @@ pub struct Head {
 pub struct CardLayout {
     pub body: Rect,
     pub cols: Cols,
-    pub meter_cols: widget_meter::Cols,
+    pub meter_cols: crate::meter::Cols,
     pub geo: Geo,
     pub head: Head,
     pub head_top: f32,
@@ -520,7 +520,7 @@ fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_
             (RowFacts::Item(i), RowKind::Item) => i.meter.as_ref(),
             _ => None,
         })
-        .map(|f| widget_meter::row::figure_width(f, cx))
+        .map(|f| crate::meter::row::figure_width(f, cx))
         .fold(0.0f32, f32::max);
     base.max(w.ceil())
 }
@@ -772,7 +772,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns() && p.model.meters.rows.columns() == model.meters.rows.columns() && p.model.meters.spec == model.meters.spec)
         .map(|p| Prior { model: p.model, next: p.next, geo: p.layout.geo, rows: p.layout.visible, head: p.layout.head });
     let cols = Cols::of(t);
-    let meter_cols = widget_meter::Cols::of(&model.meters.rows);
+    let meter_cols = crate::meter::Cols::of(&model.meters.rows);
     let head = head_layout(model, next, body, state, prior.as_ref(), cx);
     let head_top = st.pad_top;
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
@@ -804,7 +804,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let figures = (widest(&facts, RowKind::Meter, st.meter_figure, cx), widest(&facts, RowKind::Item, st.item_meter_figure, cx));
     let geo = Geo { meter_figure: figures.0, item_meter_figure: figures.1, ..base_geo };
 
-    let next_cols = next.map(|n| widget_meter::Cols::of(&n.meters.rows));
+    let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
     let next_meters = next.zip(next_cols.as_ref()).map(|(n, c)| Meters { model: &n.meters, cols: c });
 
     let (mut kept, before) = match prior {
@@ -842,7 +842,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         let later = next_meters.as_ref().and_then(|nm| {
             let k = mk?;
             let j = nm.model.rows.position(k)?;
-            Some(widget_meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
+            Some(crate::meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
         });
         let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled), cx);
         let date = match f {

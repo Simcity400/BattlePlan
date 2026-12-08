@@ -73,13 +73,13 @@ fn a_menu_fits_its_widest_row_and_stacks_rows_in_order_without_overlap() {
     let rows: Vec<_> = ids().into_iter().map(|id| sheet.laid.get(id).expect("every row is laid out").rect).collect();
     assert!(sheet.laid.size.0 >= kit.c.widget_menu_min_width, "a menu is never narrower than its minimum");
     let widest = Mono.width(LABELS[2], &kit.tokens.type_scale.get(scene_style::TypeRole::Body));
-    assert!(sheet.laid.size.0 >= widest + kit.c.menu_row_pad_x * 2.0, "the menu fits its widest label: {} for {widest}", sheet.laid.size.0);
+    assert!(sheet.laid.size.0 >= widest + kit.menu.pad_x * 2.0, "the menu fits its widest label: {} for {widest}", sheet.laid.size.0);
     for pair in rows.windows(2) {
         assert!(pair[1].y0 >= pair[0].y1 - 0.5, "rows stack downward without overlap: {pair:?}");
         assert!((pair[0].width() - pair[1].width()).abs() < 0.5, "rows share the menu's width");
     }
     assert!(rows[2].y0 - rows[1].y1 >= kit.hairline() + kit.c.menu_separator_pad_y, "the separator sits between the second and third rows");
-    assert!(sheet.laid.size.1 >= rows[3].y1 + kit.c.popover_pad - 0.5, "the plate holds its last row and its padding: {} for a last row ending at {}", sheet.laid.size.1, rows[3].y1);
+    assert!(sheet.laid.size.1 >= rows[3].y1 + kit.menu.popover_pad - 0.5, "the plate holds its last row and its padding: {} for a last row ending at {}", sheet.laid.size.1, rows[3].y1);
     for placed in sheet.laid.items.iter().filter(|placed| matches!(placed.kind, Kind::Text { .. })) {
         let row = rows.iter().find(|row| placed.rect.x0 >= row.x0 && placed.rect.x1 <= row.x1 + 0.5 && placed.rect.y0 < row.y1 && placed.rect.y1 > row.y0).expect("each label sits in its row");
         assert!(placed.rect.y0 >= row.y0 - 0.5 && placed.rect.y1 <= row.y1 + 0.5, "a row's label stays inside its row: {:?} in {:?}", placed.rect, row);
@@ -142,7 +142,7 @@ fn escape_closes_the_menu_and_returns_focus_to_its_opener() {
 fn a_long_list_lays_out_only_its_shown_rows_and_clips_half_shown_ones() {
     let kit = kit();
     let text = Text { tokens: &kit.tokens, measure: &Mono };
-    let row = kit.c.picker_row_height;
+    let row = kit.menu.picker_row_height;
     let list = Id::new("list");
     let mut nodes = vec![Node { key: Id::new("root"), parent: None, style: build::column(0.0), kind: Kind::Box }];
     let offset = row * 100.5;
@@ -220,7 +220,7 @@ fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
     let frame = |time: f64, events: Vec<egui::Event>| {
         let mut button = egui::Rect::NOTHING;
         ctx.run_ui(input(time, events), |ui| {
-            let draw = |m: &mut Menu<'_>| m.ghost(ghost, crate::icons::Icon::Plus, "Add Bars", false, 28.0, 16.0).rect;
+            let draw = |m: &mut Menu<'_>| m.icon_button(ghost, crate::icons::Icon::Plus, "Add Bars", false, chrome_controls::Availability::Open).rect;
             button = if modal_open {
                 modal(ui.ctx(), &kit, &shape, draw).inner
             } else {
@@ -381,9 +381,38 @@ fn a_hint_sits_right_aligned_on_its_label_line_at_every_menu_width_and_the_label
             let hint = texts.iter().find(|(text, _)| text == "F2").map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{width}: the hint is laid in its row: {texts:?}"));
             let label = texts.iter().find(|(text, _)| text != "F2").map(|(_, rect)| *rect).expect("the label");
             assert!((hint.centre().y - label.centre().y).abs() < 1.0, "{width}: the hint shares the label's line: {hint:?} {label:?}");
-            assert!(label.x1 <= hint.x0 + 0.5 && rect.x1 - hint.x1 <= kit.c.menu_row_pad_x + 0.5, "{width}: the hint sits at the row's right end after the label: {label:?} {hint:?} in {rect:?}");
+            assert!(label.x1 <= hint.x0 + 0.5 && rect.x1 - hint.x1 <= kit.menu.pad_x + 0.5, "{width}: the hint sits at the row's right end after the label: {label:?} {hint:?} in {rect:?}");
         }
     }
+}
+
+#[test]
+fn a_checked_and_an_unchecked_choice_keep_their_hints_in_one_column() {
+    let (ctx, kit) = (ctx(), kit());
+    let id = Id::new("choice menu");
+    let rows = [Id::new("on"), Id::new("off")];
+    let frame = |time: f64| {
+        ctx.run_ui(input(time, Vec::new()), |ui| {
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+            let _ = popover(ui.ctx(), &kit, PopoverConfig::new(id, anchor, "Choices").width(240.0), |m| {
+                m.item_as(rows[0], &MenuItem::new("Fielded Manpower").hint("Men").checked(true));
+                m.item_as(rows[1], &MenuItem::new("Equipment Value").hint("IC").checked(false));
+            });
+        })
+        .textures_delta
+        .clear();
+        sheets(&ctx).into_iter().find(|sheet| sheet.id == id).expect("the menu is shown")
+    };
+    frame(0.0);
+    let sheet = frame(0.1);
+    let hint_right = |row: Id, hint: &str| {
+        let rect = sheet.laid.get(row).expect("the row").rect;
+        sheet.laid.items.iter().find_map(|placed| match &placed.kind {
+            Kind::Text { text, .. } if text == hint && placed.rect.y0 >= rect.y0 - 0.5 && placed.rect.y1 <= rect.y1 + 0.5 => Some(placed.rect.x1),
+            _ => None,
+        }).expect("the hint is in its row")
+    };
+    assert!((hint_right(rows[0], "Men") - hint_right(rows[1], "IC")).abs() < 0.5, "an unchecked choice keeps the check slot, so its hint does not shift");
 }
 
 #[test]

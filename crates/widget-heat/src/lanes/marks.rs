@@ -1,5 +1,5 @@
 use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role, Tween};
-use widget_core::art::art;
+use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
@@ -168,7 +168,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     for (rect, id, hidden) in &l.legend_marks.hits {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
-        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { crate::legend::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
+        let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
         out.node(widget_core::legend_toggle::node(key, *rect, label, *hidden));
     }
     let grid = cx.ink(st.grid_rule);
@@ -273,7 +273,7 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         return;
     }
     if let Some((r, a)) = &p.art {
-        art(out, k("art"), *r, a, st.flag_radius, cx);
+        flag(out, k("art"), *r, a, cx);
     }
     if let Some((x, band, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);

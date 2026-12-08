@@ -748,37 +748,18 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if n == 0 {
             return (Vec::new(), Vec::new(), 0.0, None);
         }
-        let mut entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden)).collect();
-        let mut targets: Vec<ChartTarget> = all.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
+        let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden)).collect();
+        let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let room = if placed == LegendAt::Side { legend_space.1 } else { f32::midpoint(legend_space.1, 0.0) };
-        let most = ((room / st.legend_height).floor() as usize).max(1);
-        let short = usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1);
-        let folds = spec.months.is_some() && narrow && n > short + 1 || rows(&entries) > most;
-        let mut hidden = None;
-        if folds && state.legend_open {
-            entries.push(widget_core::paint::legend_fewer());
-            targets.push(ChartTarget::LegendMore);
-        } else if folds {
-            let fits = |shown: usize| {
-                let mut e = entries[..shown].to_vec();
-                e.push(widget_core::paint::legend_more(n - shown));
-                rows(&e) <= most
-            };
-            let mut lo = if spec.months.is_some() && narrow { short.min(n - 1) } else { 1 };
-            let mut hi = if spec.months.is_some() && narrow { lo } else { n - 1 };
-            while lo < hi {
-                let mid = lo.midpoint(hi + 1);
-                if fits(mid) { lo = mid } else { hi = mid - 1 }
-            }
-            entries.truncate(lo);
-            entries.push(widget_core::paint::legend_more(n - lo));
-            hidden = Some(Shown::of(crate::facts::hidden(n - lo).look));
-            targets.truncate(lo);
-            targets.push(ChartTarget::LegendMore);
-        }
-        let cap = if state.legend_open { ((legend_space.1 / st.legend_height).floor() as usize).max(1) } else { most };
-        let h = rows(&entries).min(cap) as f32 * st.legend_height;
+        let most = widget_core::paint::legend_lines(placed, legend_space.1, cx);
+        let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
+        let entries = widget_core::paint::legend_fold(entries, legend_space.0, (most, state.legend_open), short, None, placed, cx);
+        let folds = entries.last().is_some_and(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more));
+        let shown = if folds { entries.len() - 1 } else { n };
+        let hidden = (shown < n).then(|| Shown::of(crate::facts::hidden(n - shown).look));
+        let targets: Vec<ChartTarget> = all.iter().take(shown).map(|k| ChartTarget::Legend((*k).clone())).chain(folds.then_some(ChartTarget::LegendMore)).collect();
+        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most };
+        let h = rows(&entries).min(cap) as f32 * row_h;
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
@@ -1166,7 +1147,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
 
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
-    let fresh_ticks = if months.is_some() { Vec::new() } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), st) };
+    let fresh_ticks = if months.is_some() { Vec::new() } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),

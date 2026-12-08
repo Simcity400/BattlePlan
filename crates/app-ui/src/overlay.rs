@@ -385,11 +385,8 @@ impl Overlay {
         if let Some(transport) = transport {
             speed_steps(m, &transport.steps, transport.open, acts);
             let id = plate_id().with("speed");
-            let (response, ()) = m.hit(id, Look::Button(crate::components::Kind::Quiet), Sense::click(), Style { size: Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m, _| {
-                m.text(&transport.speed, TypeRole::Data, c.overlay_ink);
-                m.icon(Icon::ChevronDown, c.menu_icon_size, c.overlay_quiet_ink, false);
-            });
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, transport.open, crate::frame::input::SPEED));
+            let open = kit_ui::popover_is_open(&m.ctx(), speed_id());
+            let response = m.quiet_trigger(id, crate::frame::input::SPEED, &transport.speed, TypeRole::Data, open, kit_ui::Availability::held_if(!transport.open, ""));
             if response.clicked() && transport.open {
                 kit_ui::popover_toggle(&response.ctx, speed_id(), Some(response.id));
             }
@@ -416,7 +413,7 @@ impl Overlay {
         m.row(c.menu_item_gap, |m| {
             m.text(&edges(timeline.extent.first), TypeRole::Label, c.overlay_quiet_ink);
             m.slot(scrubber_id(), |ui| {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(SCRUBBER_WIDTH, c.button_small_height.max(KNOB_HELD + 4.0)), Sense::click_and_drag());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(SCRUBBER_WIDTH, kit.button(kit_ui::Size::Small).height.max(KNOB_HELD + 4.0)), Sense::click_and_drag());
                 let now = ui.input(|input| input.time);
                 let scrub = Scrub { rect, extent: timeline.extent, c: &c };
                 let hour_at = |x: f32| scrub.hour_at(x);
@@ -587,14 +584,7 @@ fn rule(m: &mut Menu<'_>) {
 }
 
 fn ghost(m: &mut Menu<'_>, id: egui::Id, icon: Icon, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    let c = m.kit.c;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (response, ()) = m.hit(id, Look::Segment { selected }, sense, build::centred(build::fixed(c.button_small_height, c.button_small_height)), |m, response| {
-        let ink = if selected || response.hovered() || response.has_focus() { c.overlay_ink } else { c.overlay_quiet_ink };
-        m.icon(icon, c.menu_icon_size, ink, !enabled);
-    });
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label));
-    kit_ui::on_hover_tooltip(response, &m.kit, label, false)
+    m.icon_toggle(id, icon, label, selected, kit_ui::Availability::held_if(!enabled, ""))
 }
 
 pub struct Scrub<'a> {

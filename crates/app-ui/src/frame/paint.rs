@@ -7,7 +7,7 @@ use widget_core::date::Part;
 use widget_core::out::Out;
 
 use super::layout::{Face, Hover, Ink, Kind, Laid, Placed, Zone};
-use super::line::{self, LEVELS, Scale, View};
+use super::line::{self, Scale, View};
 use super::{Ctl, Look, Model, Timeline, half, mid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -91,6 +91,10 @@ impl Painter<'_> {
 
     fn colour(&self, role: ColourRole) -> Color {
         self.cx.ink(role)
+    }
+
+    fn kit(&self) -> chrome_controls::scene::Paint<'_> {
+        chrome_controls::scene::Paint { c: self.c, tokens: self.cx.tokens, scale: self.s, opacity: 1.0 }
     }
 
     fn ink(&self, ink: Ink) -> Color {
@@ -310,14 +314,6 @@ impl Painter<'_> {
                     _ => self.text_in(&mut out.b, key, text, *role, placed.rect, pose, colour),
                 }
             }
-            Kind::UpDown => {
-                let r = self.r(placed.rect);
-                let colour = self.ink(Ink::Faint);
-                let w = r.width();
-                let (top, bottom) = (Rect::new(r.x0, r.y0, r.x1, r.y0 + w), Rect::new(r.x0, r.y1 - w, r.x1, r.y1));
-                widget_core::icons::draw(out, key.child("up"), top, widget_core::icons::Icon::ChevronUp, colour);
-                widget_core::icons::draw(out, key.child("down"), bottom, widget_core::icons::Icon::ChevronDown, colour);
-            }
             Kind::Ring(progress) => {
                 let r = self.r(placed.rect);
                 let stroke = self.c.bar_ring_stroke * self.s;
@@ -352,7 +348,7 @@ impl Painter<'_> {
             }
             Kind::Art { art } => {
                 let r = pose.rect(self.r(placed.rect));
-                widget_core::art::art(out, key, r, art, self.c.side_flag_radius * self.s, self.cx);
+                widget_core::art::flag(out, key, r, art, self.cx);
             }
             Kind::Rule => {
                 if self.c.show_side_rule {
@@ -370,7 +366,21 @@ impl Painter<'_> {
         let rect = self.r(placed.rect);
         let radius = skin.radius * self.s;
         let enabled = self.enabled(ctl);
-        if let Some(face) = skin.glass {
+        if let Some(icon) = skin.step {
+            let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
+            let kit = self.kit();
+            let side = rect.height().min(rect.width());
+            chrome_controls::scene::icon_face(&mut out.b, &kit, key, rect, half(side), false, live);
+            let glyph = side.min(chrome_controls::metrics::zoom(self.c).glyph * self.s);
+            let ink = kit.ink(chrome_controls::scene::icon_ink(self.c, false, live));
+            widget_core::icons::draw(out, key.child("glyph"), rect.centred(glyph, glyph), icon, if live.held { faded(ink, self.c.disabled_opacity) } else { ink });
+            return;
+        }
+        if skin.chip {
+            let lifted = self.look.hovered == Some(ctl) && enabled;
+            let face = scene_controls::chip::Face { lifted, lift: pose.lift, through: self.through(at), source: scene_marks::GlassSource::Live };
+            scene_controls::chip::face(&mut out.b, self.cx.tokens, self.cx.styles, key, pose.rect(rect), radius * pose.scale, &face);
+        } else if let Some(face) = skin.glass {
             let hover_shadow = matches!(skin.hover, Hover::Lift { shadow: true, .. }) && self.look.hovered == Some(ctl);
             let face = if ctl == Ctl::Play && !enabled { Face::Plain } else { face };
             self.lens(&mut out.b, key, pose.rect(rect), radius * pose.scale, face, pose.lift, self.face_shadow(face, hover_shadow), self.through(at));
@@ -410,15 +420,13 @@ impl Painter<'_> {
             out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
-            let ring = self.c.focus_stroke * self.s;
-            let r = Rect::new(rect.x0 - ring, rect.y0 - ring, rect.x1 + ring, rect.y1 + ring);
-            out.b.rect(key.child("focus"), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius + ring).stroke(ring, self.colour(self.c.shell_focus_tint)));
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, false);
         }
         if ctl == Ctl::Search {
             let ground = if self.look.focused == Some(ctl) || self.look.hovered == Some(ctl) { self.c.shell_hover_ground } else { self.c.shell_pill_ground };
             out.b.rect(key, rect, &RectStyle::fill(self.colour(ground)).radius(radius));
             if self.look.focused == Some(ctl) {
-                out.b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(self.c.focus_stroke * self.s, self.colour(self.c.shell_focus_tint)));
+                chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, true);
             }
         }
     }
@@ -609,14 +617,16 @@ impl Painter<'_> {
         out.b.set_clip(ClipId::WIDGET);
         let ticks = out.b.clip(lr(left - 1.0, 0.0, right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height));
         out.b.set_clip(ticks);
-        let level = scale.label_level(c.line_label_gap);
-        let parent = line::parent(level);
-        let minor = scale.minor_level(level, c.line_minor_gap);
+        let axis = &self.cx.styles.date_axis;
+        let ladder = widget_core::date_axis::ladder(axis);
+        let level = scale.label_step(&ladder, axis.tick_gap, |text| self.shape(text, c.line_tick_font, None).width / self.s);
+        let parent = level.parent(&ladder);
+        let minor = scale.minor_step(level, &ladder, axis.min_mark_spacing);
         let margin = view.span() * f64::from(c.line_edge_ratio);
         let (from, to) = (view.from - margin, view.to + margin);
-        let majors = parent.map_or_else(Vec::new, |p| line::boundaries(LEVELS[p], from, to));
-        let labels = line::boundaries(LEVELS[level], from, to);
-        let minors = minor.map_or_else(Vec::new, |m| line::boundaries(LEVELS[m], from, to));
+        let majors = parent.map_or_else(Vec::new, |p| line::boundaries(p, from, to));
+        let labels = line::boundaries(level, from, to);
+        let minors = minor.map_or_else(Vec::new, |m| line::boundaries(m, from, to));
         let key = |h: f64| h.round() as i64;
         let major_set: std::collections::HashSet<i64> = majors.iter().map(|&h| key(h)).collect();
         let label_set: std::collections::HashSet<i64> = labels.iter().map(|&h| key(h)).collect();
@@ -665,21 +675,20 @@ impl Painter<'_> {
             b.text(Key::of(("label", taken.len())), Point::new((o.0 * self.s).round(), (o.1 * self.s).round()), &shaped, colour);
         };
         for &h in &majors {
-            put(&mut out.b, line::major(LEVELS[level], h), scale.x(h), true, false);
+            put(&mut out.b, line::major(level, h), scale.x(h), true, false);
         }
         if let Some(p) = parent {
-            let level_above = LEVELS[p];
-            let before = line::boundaries(level_above, (view.from - level_above.hours * f64::from(c.line_label_reach_ratio)).max(timeline.extent.first), view.from);
+            let before = line::boundaries(p, (view.from - p.hours() * f64::from(c.line_label_reach_ratio)).max(timeline.extent.first), view.from);
             let before = if before.is_empty() { vec![timeline.extent.first] } else { before };
             if let Some(&h) = before.last()
                 && scale.x(h) < left + c.line_gap_clear
             {
-                put(&mut out.b, line::major(LEVELS[level], h), left, true, true);
+                put(&mut out.b, line::major(level, h), left, true, true);
             }
         }
         for &h in &labels {
             if !major_set.contains(&key(h)) {
-                put(&mut out.b, line::label(LEVELS[level], h), scale.x(h), false, false);
+                put(&mut out.b, line::label(level, h), scale.x(h), false, false);
             }
         }
         out.b.set_clip(ClipId::WIDGET);

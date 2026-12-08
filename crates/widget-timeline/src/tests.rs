@@ -1936,5 +1936,5 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     assert!(d.layout.geo.compact, "a 340 px timeline lays out compact");
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
     let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
-    assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step}, {labelled:?}");
+    assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
 }

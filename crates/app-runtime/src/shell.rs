@@ -29,18 +29,9 @@ use crate::io::{self, Documents, Reader};
 use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
+pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
-pub const DEVICE: &str = "graphics device";
-pub const DASHBOARD: &str = "dashboard";
-pub const WATCHER: &str = "recordings folder watcher";
-pub const REFUSED: &str = "refused";
-pub const FRAME: &str = "frame";
-pub const DETAIL: &str = "detail window";
-pub const FLAGS: &str = "flags";
-pub const DETECT: &str = "folder detection";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
-pub const BACKDROP_IMAGE: &str = "backdrop image";
-pub const BACKDROP_CLEAR: &str = "clear backdrop";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
@@ -49,7 +40,6 @@ pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it clos
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
-pub const UNCONFIRMED: &str = "Saved, but not confirmed on disk";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
 pub type Pixels = [u32; 2];
@@ -77,7 +67,6 @@ pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
     eprintln!("battleplan: drawing couldn’t be set up: {error:?}");
     format!("Drawing couldn’t be set up: {error}.")
 }
-pub const THEME: &str = "theme";
 const FOLLOW_ZOOM: [f32; 2] = [0.05, 20.0];
 const CHROME_ART_FRAMES: u64 = 60;
 
@@ -93,6 +82,48 @@ pub struct Folders {
     pub roots: Vec<PathBuf>,
     pub explicit_data: bool,
     pub recorder_settings: PathBuf,
+    pub shared: replay_settings::shared_folders::Store,
+}
+
+pub const SHARED_FOLDERS: &str = "shared folders";
+const SHARED_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SharedKnown {
+    user: Option<PathBuf>,
+    recordings: Option<PathBuf>,
+    detected_user: Option<PathBuf>,
+    stamp: replay_settings::shared_folders::Stamp,
+    checked: Option<std::time::Instant>,
+}
+
+impl SharedKnown {
+    fn of(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Self {
+        Self { user: read.folders.user.clone(), recordings: Some(store.effective_recordings(&read.folders)), detected_user: None, stamp: store.stamp(), checked: None }
+    }
+
+    fn folders(&self) -> app_state::settings::Folders {
+        app_state::settings::Folders { game: None, user: self.user.clone(), recordings: self.recordings.clone() }
+    }
+}
+
+fn library_changed(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Option<String> {
+    let (battleplan, recorder) = read.folders.merged.as_ref()?.library_changed()?;
+    let text = format!(
+        "Library Folder Changed: BattlePlan now uses {}, the folder BattlePlan Recorder saves to. Your earlier library, {}, is kept on disk; choose it again in Settings to use it.",
+        recorder.display(),
+        battleplan.display()
+    );
+    let marked = store.change(|folders| {
+        if let Some(merged) = &mut folders.merged {
+            merged.noticed = true;
+        }
+        Ok(())
+    });
+    if let Err(error) = marked {
+        eprintln!("battleplan: the library change notice couldn’t be marked as shown: {error}");
+    }
+    Some(text)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -220,6 +251,7 @@ pub enum Done {
     ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64, Vec<app_base::ui_types::Band>), String> },
     ExportUnits { key: (app_state::session::RecordingId, u64, u32, i32, i32), units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
+    ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { key: MapStillKey, result: Result<app_capture::Shot, String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
@@ -241,6 +273,13 @@ struct Progressing {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+struct OpeningProgress {
+    token: Token,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
+    latest: Option<app_base::ui_types::UpdatingRecording>,
+}
+
 impl crate::export::Watch for Progressing {
     fn progress(&mut self, progress: app_state::export::Progress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
@@ -248,7 +287,6 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const EXPORT: &str = "Video Export";
 pub const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
@@ -435,6 +473,7 @@ pub struct Shell {
     system_reduced: bool,
     display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
+    shared_known: SharedKnown,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_session: Option<crate::dev_session::DevSession>,
@@ -445,6 +484,7 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     pub(crate) published: crate::publish::Shared,
+    opening: BTreeMap<Role, OpeningProgress>,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
@@ -457,6 +497,9 @@ pub struct Shell {
     export_counts: Option<(u64, f64)>,
     export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
     export_bands: Vec<app_base::ui_types::Band>,
+    export_thumbs: Vec<(app_state::export::KeyFraming, Option<egui::TextureHandle>)>,
+    export_thumb_busy: bool,
+    export_thumb_ids: Vec<(app_state::export::KeyFraming, egui::TextureId)>,
     export_units: Option<((app_state::session::RecordingId, u64, u32, i32, i32), Option<Vec<app_base::ui_types::UnitChoice>>)>,
     export_need: Option<(app_state::export::Job, Option<Result<app_base::export_plan::Need, String>>)>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
@@ -666,7 +709,31 @@ impl Shell {
         let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
         let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
         let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
-        let settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
+        let shared_read = folders.shared.read();
+        let mut settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
+        let (shared_known, shared_notice) = match &shared_read {
+            Ok(read) => {
+                for warning in &read.warnings {
+                    eprintln!("battleplan: {warning}");
+                }
+                (SharedKnown::of(&folders.shared, read), library_changed(&folders.shared, read))
+            }
+            Err(error) => (SharedKnown { recordings: Some(folders.shared.default_recordings.clone()), ..SharedKnown::default() }, Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
+        };
+        let shared_folders = shared_known.folders();
+        match &mut settings_restored {
+            Restored::Read(saved) => {
+                saved.folders.user.clone_from(&shared_folders.user);
+                saved.folders.recordings.clone_from(&shared_folders.recordings);
+            }
+            Restored::Missing => {
+                let mut fresh = app_state::settings::Settings::default();
+                fresh.folders.user.clone_from(&shared_folders.user);
+                fresh.folders.recordings.clone_from(&shared_folders.recordings);
+                settings_restored = Restored::Read(fresh);
+            }
+            Restored::Unreadable(_) => {}
+        }
         let saved_folders = match &settings_restored {
             Restored::Read(saved) => saved.folders.without(&overrides.set_aside),
             Restored::Missing | Restored::Unreadable(_) => app_state::settings::Folders::default(),
@@ -731,7 +798,7 @@ impl Shell {
         chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
-        map.restyle(&styled.logical, &styled.logical_styles);
+        map.restyle(&styled.logical, &styled.logical_styles, reduced);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
@@ -774,6 +841,7 @@ impl Shell {
             system_reduced,
             display_rate: None,
             watcher: None,
+            shared_known,
             dev: match (&overrides.dev_styles, &overrides.dev_theme) {
                 (None, None) => None,
                 (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
@@ -787,6 +855,7 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
+            opening: BTreeMap::new(),
             exporting: None,
             export_held: None,
             export_shot: None,
@@ -799,6 +868,9 @@ impl Shell {
             export_counts: None,
             export_summary: None,
             export_bands: Vec::new(),
+            export_thumbs: Vec::new(),
+            export_thumb_busy: false,
+            export_thumb_ids: Vec::new(),
             export_units: None,
             export_need: None,
             encoders: None,
@@ -906,9 +978,13 @@ impl Shell {
                 next.folders.game = auto_detected.game;
             }
             if next.folders.user.is_none() {
+                shell.shared_known.detected_user.clone_from(&auto_detected.user);
                 next.folders.user = auto_detected.user;
             }
             shell.act(AppEvent::Settings(next));
+        }
+        if let Some(text) = shared_notice {
+            shell.post(About::Fact(SHARED_FOLDERS.into()), text, Dismissal::ByUser);
         }
         if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
             shell.check_backdrop(name.clone());
@@ -982,6 +1058,7 @@ impl Shell {
 
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
+        self.cancel_opening();
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -1109,6 +1186,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         self.held.extend(self.pool.finished());
+        self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
             self.refreshes += 1;
@@ -1411,7 +1489,7 @@ impl Shell {
         self.styles = styled.styles;
         self.revision = self.revision.wrapping_add(1);
         self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
-        self.map.restyle(&styled.logical, &styled.logical_styles);
+        self.map.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.dress();
         self.redraw = true;
     }
@@ -1522,6 +1600,9 @@ impl Shell {
                 self.due_for("widget motion", f64::from(after));
             }
             self.passes.end(Pass::Dashboard);
+        }
+        if self.opening.values().any(|entry| entry.latest.is_some()) {
+            self.due_for("updating recording", 0.05);
         }
         if let Some(after) = self.app.leaving().due() {
             self.due_for("closing deadline", after);
@@ -1665,6 +1746,7 @@ impl Shell {
                 bands: &self.export_bands,
                 need: self.export_need.as_ref().and_then(|(_, need)| need.as_ref()),
                 countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
+                thumbs: &self.export_thumb_ids,
             },
             encoders: encoders.as_ref(),
             grid_height,
@@ -1672,8 +1754,9 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
+            map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+            map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
             },
@@ -1774,6 +1857,10 @@ impl Shell {
                     self.copied = Some(text);
                 }
                 Act::RefreshVisualMods => self.follow_visual_mods(true),
+                Act::ShowDetail(detail) => {
+                    self.detail_modal = Some(detail);
+                    self.redraw = true;
+                }
                 Act::CloseDetail => {
                     self.detail_modal = None;
                     self.redraw = true;
@@ -1789,6 +1876,15 @@ impl Shell {
                 Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+                Act::StepDetail { id, key, by } => {
+                    if self.battles.hit_of(id, key) == Some(crate::details::battle::Hit::Scrub) {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.focus = Some(crate::details::battle::Hit::Scrub);
+                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false);
+                        }
+                        self.redraw = true;
+                    }
+                }
                 Act::ActivateDetail { id, key } => {
                     if let Some(hit) = self.battles.hit_of(id, key) {
                         self.press_battle(id, hit);
@@ -3594,6 +3690,11 @@ impl Shell {
     }
 
     fn battle_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.battles.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::battle::{Hit, Tab};
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -3921,6 +4022,11 @@ impl Shell {
     }
 
     fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.army.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::army::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -4127,6 +4233,11 @@ impl Shell {
     }
 
     fn leader_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.leaders.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::leaders::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -5075,6 +5186,38 @@ impl Shell {
         crate::export::Inputs::of(job, &chosen)
     }
 
+    fn export_thumbs_for(&mut self, job: &app_state::export::Job) {
+        let framings = &job.framed.camera.framings;
+        self.export_thumbs.retain(|(framing, _)| framings.contains(framing));
+        self.export_thumb_ids = self.export_thumbs.iter().filter_map(|(framing, texture)| texture.as_ref().map(|texture| (*framing, texture.id()))).collect();
+        if self.export_thumb_busy || job.framed.camera.mode != app_state::export::CameraMode::Scripted {
+            return;
+        }
+        let Some(framing) = framings.iter().find(|framing| !self.export_thumbs.iter().any(|(held, _)| held == *framing)).copied() else { return };
+        let still = job.thumb(&framing);
+        let named = std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), &still));
+        let still = app_state::export::Job { destination: Some(named), ..still };
+        let (Ok(inputs), Some(reader)) = (self.export_inputs(&still), self.export_reader(&still)) else { return };
+        self.export_thumbs.push((framing, None));
+        self.export_thumb_busy = true;
+        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+        self.export_jobs += 1;
+        let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        self.pool.run_named(
+            "export framing thumbnail".to_owned(),
+            move || {
+                let shot = (|| {
+                    let recipe = crate::export::freeze(inputs, &reader)?;
+                    let control = crate::export::Control::default();
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(framing.hour))
+                })();
+                Done::ExportThumb { framing, shot }
+            },
+            move |why| Done::ExportThumb { framing, shot: Err(why) },
+        );
+    }
+
     fn export_units_for(&mut self, job: &app_state::export::Job) {
         use app_state::export::{CameraMode, FollowTarget};
         let camera = &job.framed.camera;
@@ -5129,7 +5272,7 @@ impl Shell {
     }
 
     fn reframed(&self, gesture: &app_state::export::Gesture, job: &app_state::export::Job) -> Option<ExportEvent> {
-        use app_state::export::{CameraMode, Crop, ExportConfig};
+        use app_state::export::{CameraMode, Crop};
         let g = gesture;
         match job.framed.camera.mode {
             CameraMode::Fixed => {
@@ -5138,8 +5281,7 @@ impl Shell {
                 let from = self.map.crop_camera(reference, view, [crop.x, crop.y, crop.width, crop.height])?;
                 let to = self.map.reframed(from, g.frame, g.drag, g.notches, g.at)?;
                 let [x, y, width, height] = self.map.camera_crop(reference, view, to, g.frame)?;
-                let crop = Crop { x, y, width, height }.normalized();
-                (crop != job.config.crop).then(|| ExportEvent::Edit(ExportConfig { crop, ..job.config }))
+                Some(job.fixed_framing(Crop { x, y, width, height }, to, job.default_crop().height))
             }
             CameraMode::Scripted => self.map.reframed(g.from, g.frame, g.drag, g.notches, g.at).map(ExportEvent::Frame),
             CameraMode::Follow => {
@@ -5168,6 +5310,7 @@ impl Shell {
                 self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
             }
             ExportEffect::RenderPreview { token, job } => {
+                let job = *job;
                 let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), &job)));
                 let job = app_state::export::Job { destination: Some(named), ..job };
                 let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
@@ -5196,6 +5339,7 @@ impl Shell {
                 );
             }
             ExportEffect::Start { token, job } => {
+                let job = *job;
                 self.export_held = None;
                 let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
                     (Ok(inputs), Some(reader)) => (inputs, reader),
@@ -5315,6 +5459,7 @@ impl Shell {
         let output = job.config.output;
         self.export_units_for(&job);
         self.export_need_for(&job);
+        self.export_thumbs_for(&job);
         if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
             self.export_summary = Some((job.clone(), None));
             if let Some(reader) = self.export_reader(&job) {
@@ -5344,8 +5489,45 @@ impl Shell {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
 
+    fn cancel_opening(&mut self) {
+        for entry in self.opening.values() {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.opening.clear();
+    }
+
+    fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
+        if let Some(previous) = self.opening.remove(&role) {
+            previous.cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = Arc::clone(&self.wake);
+        let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
+            let _ = tx.send(update);
+            (wake)();
+        });
+        self.opening.insert(role, OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None });
+        replay::campaign::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress) }
+    }
+
     fn protect(&mut self) {
         self.published.set(self.protection());
+        if *self.app.leaving() != app_state::leaving::Leaving::Staying {
+            self.cancel_opening();
+        } else {
+            self.opening.retain(|role, entry| {
+                let active = self.app.campaigns().slot(*role).is_some_and(|slot| match slot.state() {
+                    Campaign::Opening { token, .. } => *token == entry.token,
+                    Campaign::Open { following: Some(following), .. } => following.token == entry.token,
+                    _ => false,
+                });
+                if !active {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+                active
+            });
+        }
         let awaiting = self.app.snapshot().awaiting;
         self.dispatched.retain(|(request, token, stopped)| {
             let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
@@ -5454,6 +5636,60 @@ impl Shell {
         self.dashboard.retry(index)
     }
 
+    fn share_folders(&mut self, folders: &app_state::settings::Folders) {
+        let known = &self.shared_known;
+        let recordings = folders.recordings.clone().filter(|chosen| known.recordings.as_ref().is_none_or(|known| !replay_settings::recorder_settings::same_path(known, chosen)));
+        let user = (folders.user != known.user && folders.user != known.detected_user).then(|| folders.user.clone());
+        if recordings.is_none() && user.is_none() {
+            return;
+        }
+        if let Some(chosen) = &recordings {
+            self.shared_known.recordings = Some(chosen.clone());
+        }
+        if let Some(user) = &user {
+            self.shared_known.user.clone_from(user);
+        }
+        let store = self.folders.shared.clone();
+        let default = store.default_recordings.clone();
+        let written = store.change(move |shared| {
+            if let Some(chosen) = recordings {
+                shared.choose_recordings(chosen, &default)?;
+            }
+            if let Some(user) = user {
+                shared.user = user;
+            }
+            Ok(())
+        });
+        match written {
+            Ok(_) => self.shared_known.stamp = store.stamp(),
+            Err(error) => self.post(About::Fact(SHARED_FOLDERS.into()), format!("Folders Not Shared: BattlePlan Recorder keeps its earlier folders until this saves. {error}"), Dismissal::ByUser),
+        }
+    }
+
+    fn follow_shared_folders(&mut self) {
+        let now = std::time::Instant::now();
+        if self.shared_known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < SHARED_CHECK) {
+            return;
+        }
+        self.shared_known.checked = Some(now);
+        let stamp = self.folders.shared.stamp();
+        if stamp == self.shared_known.stamp {
+            return;
+        }
+        self.shared_known.stamp = stamp;
+        let Ok(read) = self.folders.shared.read() else { return };
+        let next = SharedKnown { detected_user: self.shared_known.detected_user.clone(), checked: Some(now), ..SharedKnown::of(&self.folders.shared, &read) };
+        if (next.user.as_ref(), next.recordings.as_ref()) == (self.shared_known.user.as_ref(), self.shared_known.recordings.as_ref()) {
+            return;
+        }
+        let mut shared = next.folders();
+        if shared.user.is_none() {
+            shared.user.clone_from(&next.detected_user);
+        }
+        self.shared_known = next;
+        self.act(AppEvent::FoldersShared(shared));
+    }
+
     fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
         self.drain([AppEvent::Notice(NoticeEvent::Post { about, text, dismissal })].into());
     }
@@ -5536,8 +5772,9 @@ impl Shell {
                     },
                     None => Ok(None),
                 };
+                let control = self.begin_opening(role, token);
                 self.pool.run(move || {
-                    let result = replace.and_then(|replace| io::open_watched(&path, &joins, || match replace {
+                    let result = replace.and_then(|replace| io::open_watched_with(&path, &joins, &control, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
                     })).and_then(|opened| match revision {
@@ -5548,9 +5785,13 @@ impl Shell {
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
-                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let control = self.begin_opening(role, token);
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen_with(&path, &joins, &control).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
+                if let Some(entry) = self.opening.remove(&role) {
+                    entry.cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
                 }
@@ -5633,6 +5874,7 @@ impl Shell {
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.updates.sync_channel(document.0.channel);
+                self.share_folders(&document.0.folders);
                 self.write(Doc::Settings, token, *document);
             }
             AppEffect::CheckFolders { token, folders } => {
@@ -5672,11 +5914,27 @@ impl Shell {
                 self.chrome.focus_search();
             }
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
-            AppEffect::Exit => self.exit = true,
+            AppEffect::Exit => {
+                self.cancel_opening();
+                self.exit = true;
+            }
         }
     }
 
     fn replies(&mut self) {
+        for entry in self.opening.values_mut() {
+            let mut latest = None;
+            while let Ok(update) = entry.rx.try_recv() {
+                latest = Some(update);
+            }
+            if let Some(update) = latest {
+                entry.latest = Some(app_base::ui_types::UpdatingRecording {
+                    quantity: update.quantity(),
+                    hover: update.hover_stale_names(),
+                });
+                self.redraw = true;
+            }
+        }
         let progressed = self.exporting.as_ref().and_then(|running| running.progress.lock().unwrap_or_else(PoisonError::into_inner).take().map(|progress| (running.token, progress)));
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
@@ -5707,6 +5965,9 @@ impl Shell {
         let mut queue = VecDeque::new();
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 let (recording, reader) = *opened;
                 let reader = Arc::new(reader);
                 let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
@@ -5730,6 +5991,9 @@ impl Shell {
                 }
             }
             Done::Opened { role, token, result: Err(why) } => {
+                if self.opening.get(&role).is_some_and(|entry| entry.token == token) {
+                    self.opening.remove(&role);
+                }
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
             Done::Listed { token, born, result } => {
@@ -5974,6 +6238,16 @@ impl Shell {
                     }
                     self.redraw = true;
                 }
+            }
+            Done::ExportThumb { framing, shot } => {
+                self.export_thumb_busy = false;
+                if let Some((_, slot)) = self.export_thumbs.iter_mut().find(|(held, _)| *held == framing)
+                    && let Ok(shot) = shot
+                {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
+                    *slot = Some(self.chrome.context().load_texture(format!("export framing {}", framing.hour), image, egui::TextureOptions::LINEAR));
+                }
+                self.redraw = true;
             }
             Done::ExportUnits { key, units } => {
                 if let Some((held, slot)) = self.export_units.as_mut()
@@ -6228,7 +6502,6 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
-            Action::ChooseHolder { .. } => IntentAction::OpenPopover(Popover::Settings),
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -6391,6 +6664,11 @@ impl Shell {
     }
 
     fn game_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.games.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::game::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -6505,6 +6783,12 @@ impl Shell {
     }
 }
 
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_opening();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -6598,7 +6882,6 @@ mod tests {
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::ChooseHolder { tag: "GER".into() }), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),

@@ -188,5 +188,26 @@ class Scan(unittest.TestCase):
         self.assertEqual(pending, [f"{name}: listed in PENDING but every label is in Title Case; remove it from the list"])
 
 
+class StatusNames(unittest.TestCase):
+    STATUS = """fn plate(m: &mut Menu) {
+    let a = Status::failed("Map couldn’t open");
+    let b = Status::new(StatusTone::Busy, "Opening The Campaign").action("try again").quantity("2 chosen");
+    let c = chrome_controls::status::failure("Export Failed", "retry", why);
+    hud.show_pill("First person".into(), false, now);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "copy details"));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "a sentence a label may hold"));
+    feed.action("view");
+}
+"""
+
+    def test_status_names_and_hud_pills_are_read_everywhere_and_actions_and_button_names_where_the_user_sees_them(self):
+        found = lambda calls, tables: [(site, label) for _, site, label, _ in lc.refusals(self.STATUS, calls, tables)]
+        self.assertEqual(found(False, False), [("failed label", "Map couldn’t open"), ("failure label", "retry"), ("show_pill label", "First person")])
+        self.assertEqual(found(True, False), [("failed label", "Map couldn’t open"), ("failure label", "retry"), ("show_pill label", "First person"), ("labeled name", "copy details")])
+        self.assertIn(("action label", "try again"), found(True, True))
+        self.assertIn(("quantity label", "2 chosen"), found(True, True))
+        self.assertNotIn(("action label", "view"), found(True, False), "elsewhere .action(...) takes keys")
+
+
 if __name__ == "__main__":
     unittest.main()

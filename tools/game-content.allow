@@ -33,3 +33,4 @@ crates/scene-text/fonts/LICENSE-Inter.txt copied-text the Inter font's SIL Open 
 crates/scene-text/fonts/theme/*.ttf the theme fonts (SIL OFL 1.1): Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope from their official releases, subset to Latin
 crates/scene-text/fonts/theme/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
 packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
+crates/recorder-app/fixtures/tray-icons/*.png the recorder tray icon in every state, drawn for BattlePlan by the signed-off icon generator, the expected pictures of its pixel test

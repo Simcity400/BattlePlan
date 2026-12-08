@@ -7,7 +7,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::Icon;
 use widget_core::paint::missing_stub;
 use widget_core::{Art, Drawn, Formatted, Shown, TextValue};
-use widget_meter::row::{Columns, Field as MeterField, Mark as MeterMark, Presence, Row as MeterRow, place};
+use crate::meter::row::{Columns, Field as MeterField, Mark as MeterMark, Presence, Row as MeterRow, place};
 
 use crate::facts::{HeroFacts, ItemFacts, ListFacts, MeterRowFacts, ProfileFacts, RowFacts, SectionFacts, Way, text_of};
 use crate::layout::{Geo, Size, Slot};
@@ -229,17 +229,17 @@ impl Pen<'_, '_> {
 pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
-    pen.art(rect, a, cx.styles.card.flag_radius, "Flag", Field::Flag, &mut names);
+    pen.art(rect, a, widget_core::art::flag_radius(cx), "Flag", Field::Flag, &mut names);
     pen.marks
 }
 
 pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, span: Rect, cx: &Ctx<'_>) -> Vec<Mark> {
     let st = &cx.styles.card;
-    let cols = widget_meter::Cols::of(&model.meters.rows);
+    let cols = crate::meter::Cols::of(&model.meters.rows);
     let Some(j) = model.meters.rows.position(key) else { return Vec::new() };
-    let mut facts = widget_meter::compose(&model.meters.rows, &cols, &model.meters.spec.0, j);
-    let next_cols = next.map(|n| widget_meter::Cols::of(&n.meters.rows));
-    let later = next.zip(next_cols.as_ref()).and_then(|(n, c)| n.meters.rows.position(key).map(|k| widget_meter::compose(&n.meters.rows, c, &n.meters.spec.0, k)));
+    let mut facts = crate::meter::compose(&model.meters.rows, &cols, &model.meters.spec.0, j);
+    let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
+    let later = next.zip(next_cols.as_ref()).and_then(|(n, c)| n.meters.rows.position(key).map(|k| crate::meter::compose(&n.meters.rows, c, &n.meters.spec.0, k)));
     let mut pen = Pen { cx, marks: Vec::new() };
     let cy = span.centre().y;
     let mut x = span.x0;
@@ -247,7 +247,7 @@ pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model
         let (_, end) = pen.words((x, span.width(), cy), &text_of(label, "Name"), (st.sub_font, cx.ink(st.label_ink)), Field::Label, false);
         x = end + st.profile_gap;
     }
-    let figure = widget_meter::row::figure_width(&facts, cx).ceil();
+    let figure = crate::meter::row::figure_width(&facts, cx).ceil();
     let mut row = place(&mut facts, later.as_ref(), (x, span.x1), &columns(0.0, figure, cy + cy), &model.meters.spec.0, cx);
     item_meter(&mut row);
     pen.marks.push(Mark::Meter(row));
@@ -284,7 +284,7 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (p
                 let r = Formatted { drawn: format!("{rank}{}", crate::facts::SUB_JOIN), ..w.clone() };
                 sx = pen.words((sx, x + width - sx, cy), &r, (st.sub_font, cx.ink(st.sub_tertiary_ink)), Field::Sub, false).1;
                 if let Some(a) = p.sub_art {
-                    pen.art(Rect::from_size(sx, (cy - f32::midpoint(st.profile_flag_h, 0.0)).round(), st.profile_flag_w, st.profile_flag_h), a, st.flag_radius, "Owner flag", Field::SubArt, &mut names);
+                    pen.art(Rect::from_size(sx, (cy - f32::midpoint(st.profile_flag_h, 0.0)).round(), st.profile_flag_w, st.profile_flag_h), a, widget_core::art::flag_radius(cx), "Owner flag", Field::SubArt, &mut names);
                     sx += st.profile_flag_w + st.battle_word_gap;
                 }
                 let rest = Formatted { drawn: rest, ..w.clone() };
@@ -527,7 +527,7 @@ pub fn lead_title_lines(title: &Formatted, geo: &Geo, cx: &Ctx<'_>) -> Vec<Shape
     cx.wrap_clamped(&title.drawn, st.lead_font, width, st.title_max_lines_count as usize)
 }
 
-fn lead(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
+fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
@@ -603,7 +603,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
     let mut x = slot.x0;
     let marked = i.look == ItemLook::Mark || geo.size == Size::Tiny;
     if let Some(a) = i.flag {
-        pen.art(Rect::from_size(x, (mid - f32::midpoint(st.item_flag_h, 0.0)).round(), st.item_flag_w, st.item_flag_h), a, st.flag_radius, "Flag", Field::RowFlag, &mut names);
+        pen.art(Rect::from_size(x, (mid - f32::midpoint(st.item_flag_h, 0.0)).round(), st.item_flag_w, st.item_flag_h), a, widget_core::art::flag_radius(cx), "Flag", Field::RowFlag, &mut names);
         x += st.item_flag_w + st.tile_gap;
     } else if let Some(a) = i.art {
         pen.art(Rect::from_size(x, (mid - f32::midpoint(st.tile_art_h, 0.0)).round(), st.tile_art_w, st.tile_art_h), a, 0.0, "Picture", Field::Art, &mut names);
@@ -616,7 +616,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
     DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed: String::new(), spoken: i.speech() }, unshown: names }
 }
 
-fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
+fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     match i.look {
         ItemLook::Lead => return lead(i, later, (spec, meter_spec), geo, slot, cx),
         ItemLook::Tile | ItemLook::Mark => return tile(i, geo, slot, cx),
@@ -633,7 +633,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
     let mut x = slot.x0;
     if geo.flag {
         if let Some(a) = i.flag {
-            pen.art(Rect::from_size(x, centred(st.item_flag_h), st.item_flag_w, st.item_flag_h), a, st.flag_radius, "Flag", Field::RowFlag, &mut names);
+            pen.art(Rect::from_size(x, centred(st.item_flag_h), st.item_flag_w, st.item_flag_h), a, widget_core::art::flag_radius(cx), "Flag", Field::RowFlag, &mut names);
         }
         x += st.item_flag_w + st.gap;
     }
@@ -721,7 +721,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
         let mut sx = x;
         let sub_ink = cx.ink(st.sub_tertiary_ink);
         if let Some(a) = i.sub_art {
-            pen.art(Rect::from_size(sx, (sy - f32::midpoint(st.sub_flag_h, 0.0)).round(), st.sub_flag_w, st.sub_flag_h), a, st.flag_radius, "Owner flag", Field::SubArt, &mut names);
+            pen.art(Rect::from_size(sx, (sy - f32::midpoint(st.sub_flag_h, 0.0)).round(), st.sub_flag_w, st.sub_flag_h), a, widget_core::art::flag_radius(cx), "Owner flag", Field::SubArt, &mut names);
             sx += st.sub_flag_w + st.sub_flag_gap;
         }
         let joined = match (i.sub.map(|s| text_of(s, "Detail")), place_line.map(|p| text_of(p, "Place"))) {
@@ -791,7 +791,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new() }
 }
 
-fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>, meter_spec: &widget_meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
+fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
@@ -814,7 +814,7 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>,
     DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown }
 }
 
-pub fn row(f: &mut RowFacts<'_>, later: Option<&widget_meter::Facts<'_>>, specs: (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, (slot, folded, ruled): (Slot, bool, bool), cx: &Ctx<'_>) -> DrawnRow {
+pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled): (Slot, bool, bool), cx: &Ctx<'_>) -> DrawnRow {
     match f {
         RowFacts::Section(s) => section(s, slot, (folded, ruled), cx),
         RowFacts::Item(i) => item(i, later, specs, geo, slot, cx),

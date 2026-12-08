@@ -751,13 +751,12 @@ fn the_legend_never_drops_what_explains_a_mark() {
     b.column("a", Head::named("A")).column("b", Head::named("B")).column("c", Head::named("C")).column("d", Head::named("D"));
     b.row("r", Head::named("R")).absent(Entry::word("No network")).cell("a", Entry::value(known(4))).cell("b", Entry::value(unread())).cell("c", Entry::value(at_least(9)));
     let m = b.build().unwrap();
-    let st = &kit.styles.heat_matrix;
     for w in [1200.0f32, 700.0, 320.0, 200.0, 120.0] {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
         let placed = &d.layout.legend_marks;
         let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
         assert_eq!(swatches.first(), Some(&Sample::Missing), "at {w}: the missing state comes first: {swatches:?}");
-        let rows = d.layout.geo.legend.map(|(r, _)| (r.height() / st.legend_height).round() as usize);
+        let rows = d.layout.geo.legend.map(|(r, _)| (r.height() / kit.styles.legend.row_height).round() as usize);
         assert!(rows.is_some_and(|r| (1..=2).contains(&r)), "at {w}: the legend takes at most two rows: {rows:?}");
         if !placed.ramp {
             assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");

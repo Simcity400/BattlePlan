@@ -37,6 +37,7 @@ pub enum ColourRole {
     MenuControl,
     MenuControlSelected,
     MenuSwitch,
+    SwitchOn,
     FillControlSelected,
     RowHover,
     RowSelected,
@@ -107,8 +108,8 @@ pub enum ColourRole {
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 92;
-    pub const ALL: [Self; 92] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::ScrimLight, Self::BackdropPattern, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::PanelRim, Self::PanelRimTop, Self::PanelOutline, Self::MenuPlate, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::HeaderChip, Self::HeaderChipHover, Self::MenuControl, Self::MenuControlSelected, Self::MenuSwitch, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::MenuControlLine, Self::MenuSwitchLine, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::StateGood, Self::StateCaution, Self::StateBad, Self::SoftTint, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight, Self::ArtPlate, Self::LensFill, Self::LensFillEdge, Self::LensFillStrong, Self::LensFillStrongEdge, Self::LensLit, Self::LensShade, Self::LensRing, Self::LensGlow, Self::LensSheen, Self::LensTint, Self::LensTintEdge, Self::LensTintInk, Self::LensTintLit, Self::LensTintShade, Self::LensTintRing, Self::LensTintGlow, Self::LensTintSheen, Self::LensTintShadow, Self::LensProminent, Self::LensProminentInk, Self::LensProminentLit, Self::LensProminentShade, Self::LensProminentSheen, Self::LensProminentShadow, Self::LensHoverGlow, Self::LensVeil, Self::LensFlat];
+    pub const COUNT: usize = 93;
+    pub const ALL: [Self; 93] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::ScrimLight, Self::BackdropPattern, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::PanelRim, Self::PanelRimTop, Self::PanelOutline, Self::MenuPlate, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::HeaderChip, Self::HeaderChipHover, Self::MenuControl, Self::MenuControlSelected, Self::MenuSwitch, Self::SwitchOn, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::MenuControlLine, Self::MenuSwitchLine, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::StateGood, Self::StateCaution, Self::StateBad, Self::SoftTint, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight, Self::ArtPlate, Self::LensFill, Self::LensFillEdge, Self::LensFillStrong, Self::LensFillStrongEdge, Self::LensLit, Self::LensShade, Self::LensRing, Self::LensGlow, Self::LensSheen, Self::LensTint, Self::LensTintEdge, Self::LensTintInk, Self::LensTintLit, Self::LensTintShade, Self::LensTintRing, Self::LensTintGlow, Self::LensTintSheen, Self::LensTintShadow, Self::LensProminent, Self::LensProminentInk, Self::LensProminentLit, Self::LensProminentShade, Self::LensProminentSheen, Self::LensProminentShadow, Self::LensHoverGlow, Self::LensVeil, Self::LensFlat];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -136,6 +137,7 @@ impl ColourRole {
             Self::MenuControl => "menu-control",
             Self::MenuControlSelected => "menu-control-selected",
             Self::MenuSwitch => "menu-switch",
+            Self::SwitchOn => "switch-on",
             Self::FillControlSelected => "fill-control-selected",
             Self::RowHover => "row-hover",
             Self::RowSelected => "row-selected",
@@ -235,6 +237,7 @@ impl ColourRole {
             Self::MenuControl => "Controls",
             Self::MenuControlSelected => "Controls",
             Self::MenuSwitch => "Controls",
+            Self::SwitchOn => "Controls",
             Self::FillControlSelected => "Controls",
             Self::RowHover => "Controls",
             Self::RowSelected => "Controls",
@@ -331,6 +334,7 @@ impl ColourRole {
             Self::MenuControl => "Resting fill of a button, picker, text field or segmented track inside a menu, popover or settings panel: flat in dark",
             Self::MenuControlSelected => "Selected segment of a segmented control inside a menu, popover or settings panel",
             Self::MenuSwitch => "Track of a switch that is off, inside a menu, popover or settings panel",
+            Self::SwitchOn => "Track of a switch that is on: the light theme's accent in both themes, so dark keeps the deeper blue",
             Self::FillControlSelected => "Selected segment of a segmented control: the panel surface lifted out of the track",
             Self::RowHover => "Hovered row or mark band",
             Self::RowSelected => "Selected row or followed country",
@@ -429,6 +433,7 @@ pub struct ColourRoles {
     pub menu_control: Colour,
     pub menu_control_selected: Colour,
     pub menu_switch: Colour,
+    pub switch_on: Colour,
     pub fill_control_selected: Colour,
     pub row_hover: Colour,
     pub row_selected: Colour,
@@ -526,6 +531,7 @@ impl ColourRoles {
             ColourRole::MenuControl => self.menu_control,
             ColourRole::MenuControlSelected => self.menu_control_selected,
             ColourRole::MenuSwitch => self.menu_switch,
+            ColourRole::SwitchOn => self.switch_on,
             ColourRole::FillControlSelected => self.fill_control_selected,
             ColourRole::RowHover => self.row_hover,
             ColourRole::RowSelected => self.row_selected,
@@ -623,6 +629,7 @@ impl ColourRoles {
             ColourRole::MenuControl => &mut self.menu_control,
             ColourRole::MenuControlSelected => &mut self.menu_control_selected,
             ColourRole::MenuSwitch => &mut self.menu_switch,
+            ColourRole::SwitchOn => &mut self.switch_on,
             ColourRole::FillControlSelected => &mut self.fill_control_selected,
             ColourRole::RowHover => &mut self.row_hover,
             ColourRole::RowSelected => &mut self.row_selected,
@@ -693,7 +700,7 @@ impl ColourRoles {
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 92]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 93]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -720,73 +727,74 @@ impl ColourRoles {
             menu_control: c[22],
             menu_control_selected: c[23],
             menu_switch: c[24],
-            fill_control_selected: c[25],
-            row_hover: c[26],
-            row_selected: c[27],
-            hairline: c[28],
-            hairline_strong: c[29],
-            menu_control_line: c[30],
-            menu_switch_line: c[31],
-            grid: c[32],
-            axis: c[33],
-            bar_track: c[34],
-            playhead: c[35],
-            crosshair: c[36],
-            text_primary: c[37],
-            text_secondary: c[38],
-            text_tertiary: c[39],
-            text_on_accent: c[40],
-            accent: c[41],
-            accent_ink: c[42],
-            accent_soft: c[43],
-            focus_ring: c[44],
-            positive: c[45],
-            negative: c[46],
-            text_negative: c[47],
-            warning: c[48],
-            text_positive: c[49],
-            text_warning: c[50],
-            missing: c[51],
-            missing_hatch: c[52],
-            missing_fill: c[53],
-            data_measure: c[54],
-            mark_ring: c[55],
-            state_good: c[56],
-            state_caution: c[57],
-            state_bad: c[58],
-            soft_tint: c[59],
-            fill_tint: c[60],
-            fill_shade: c[61],
-            fill_ink_dark: c[62],
-            fill_ink_light: c[63],
-            art_plate: c[64],
-            lens_fill: c[65],
-            lens_fill_edge: c[66],
-            lens_fill_strong: c[67],
-            lens_fill_strong_edge: c[68],
-            lens_lit: c[69],
-            lens_shade: c[70],
-            lens_ring: c[71],
-            lens_glow: c[72],
-            lens_sheen: c[73],
-            lens_tint: c[74],
-            lens_tint_edge: c[75],
-            lens_tint_ink: c[76],
-            lens_tint_lit: c[77],
-            lens_tint_shade: c[78],
-            lens_tint_ring: c[79],
-            lens_tint_glow: c[80],
-            lens_tint_sheen: c[81],
-            lens_tint_shadow: c[82],
-            lens_prominent: c[83],
-            lens_prominent_ink: c[84],
-            lens_prominent_lit: c[85],
-            lens_prominent_shade: c[86],
-            lens_prominent_sheen: c[87],
-            lens_prominent_shadow: c[88],
-            lens_hover_glow: c[89],
-            lens_veil: c[90],
-            lens_flat: c[91],
+            switch_on: c[25],
+            fill_control_selected: c[26],
+            row_hover: c[27],
+            row_selected: c[28],
+            hairline: c[29],
+            hairline_strong: c[30],
+            menu_control_line: c[31],
+            menu_switch_line: c[32],
+            grid: c[33],
+            axis: c[34],
+            bar_track: c[35],
+            playhead: c[36],
+            crosshair: c[37],
+            text_primary: c[38],
+            text_secondary: c[39],
+            text_tertiary: c[40],
+            text_on_accent: c[41],
+            accent: c[42],
+            accent_ink: c[43],
+            accent_soft: c[44],
+            focus_ring: c[45],
+            positive: c[46],
+            negative: c[47],
+            text_negative: c[48],
+            warning: c[49],
+            text_positive: c[50],
+            text_warning: c[51],
+            missing: c[52],
+            missing_hatch: c[53],
+            missing_fill: c[54],
+            data_measure: c[55],
+            mark_ring: c[56],
+            state_good: c[57],
+            state_caution: c[58],
+            state_bad: c[59],
+            soft_tint: c[60],
+            fill_tint: c[61],
+            fill_shade: c[62],
+            fill_ink_dark: c[63],
+            fill_ink_light: c[64],
+            art_plate: c[65],
+            lens_fill: c[66],
+            lens_fill_edge: c[67],
+            lens_fill_strong: c[68],
+            lens_fill_strong_edge: c[69],
+            lens_lit: c[70],
+            lens_shade: c[71],
+            lens_ring: c[72],
+            lens_glow: c[73],
+            lens_sheen: c[74],
+            lens_tint: c[75],
+            lens_tint_edge: c[76],
+            lens_tint_ink: c[77],
+            lens_tint_lit: c[78],
+            lens_tint_shade: c[79],
+            lens_tint_ring: c[80],
+            lens_tint_glow: c[81],
+            lens_tint_sheen: c[82],
+            lens_tint_shadow: c[83],
+            lens_prominent: c[84],
+            lens_prominent_ink: c[85],
+            lens_prominent_lit: c[86],
+            lens_prominent_shade: c[87],
+            lens_prominent_sheen: c[88],
+            lens_prominent_shadow: c[89],
+            lens_hover_glow: c[90],
+            lens_veil: c[91],
+            lens_flat: c[92],
         }
     }
 }
@@ -810,7 +818,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f64, f64) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 92]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 93]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Literal { srgb: Srgb8::new(120, 130, 150), alpha: 0.07, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
@@ -837,6 +845,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 92]; 2] = [
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.05, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(58, 85, 184), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(30, 31, 35), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.06, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.03), strong: Colour::new(Srgb8::new(255, 255, 255), 0.09) }) } },
         Source::Input { input: Input::Accent, alpha: Some(0.08) },
@@ -931,6 +940,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 92]; 2] = [
         Source::Role { role: ColourRole::FillControl, alpha: None },
         Source::Role { role: ColourRole::AccentSoft, alpha: None },
         Source::Role { role: ColourRole::FillPress, alpha: None },
+        Source::Input { input: Input::Accent, alpha: None },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(20, 24, 32), alpha: 0.05, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(20, 24, 32), 0.025), strong: Colour::new(Srgb8::new(20, 24, 32), 0.075) }) } },
         Source::Input { input: Input::Accent, alpha: Some(0.08) },
@@ -1001,15 +1011,15 @@ pub(crate) const COLOUR_SOURCES: [[Source; 92]; 2] = [
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [[ColourRole; 92]; 2] = [
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::ScrimLight, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::ScrimLight, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::LensFill, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::AccentSoft, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
+pub(crate) const RESOLVE_ORDER: [[ColourRole; 93]; 2] = [
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::ScrimLight, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::SwitchOn, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::ScrimLight, ColourRole::GlassPanel, ColourRole::TextPrimary, ColourRole::BackdropPattern, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::PanelRimTop, ColourRole::PanelOutline, ColourRole::MenuPlate, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::LensFill, ColourRole::HeaderChip, ColourRole::HeaderChipHover, ColourRole::MenuControl, ColourRole::AccentSoft, ColourRole::MenuControlSelected, ColourRole::MenuSwitch, ColourRole::SwitchOn, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::MenuSwitchLine, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::StateGood, ColourRole::StateCaution, ColourRole::StateBad, ColourRole::SoftTint, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::ArtPlate, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
 ];
 
 #[cfg(test)]
-pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 92]; 2] = [
-    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminent, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::MenuSwitchLine, ColourRole::MenuControlLine, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::PanelRimTop, ColourRole::PanelRim, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern, ColourRole::ScrimLight],
-    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::Hairline, ColourRole::MenuSwitchLine, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::FillControl, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillControlHover, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::GlassHighlight, ColourRole::PanelRimTop, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern, ColourRole::ScrimLight],
+pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 93]; 2] = [
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminent, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::MenuSwitchLine, ColourRole::MenuControlLine, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::SwitchOn, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::PanelRimTop, ColourRole::PanelRim, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern, ColourRole::ScrimLight],
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::ArtPlate, ColourRole::FillInkLight, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::SoftTint, ColourRole::StateBad, ColourRole::StateCaution, ColourRole::StateGood, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::Hairline, ColourRole::MenuSwitchLine, ColourRole::HairlineStrong, ColourRole::MenuControlLine, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::SwitchOn, ColourRole::FillPress, ColourRole::MenuSwitch, ColourRole::MenuControlSelected, ColourRole::FillControl, ColourRole::MenuControl, ColourRole::HeaderChipHover, ColourRole::HeaderChip, ColourRole::FillControlHover, ColourRole::MenuPlate, ColourRole::PanelOutline, ColourRole::GlassHighlight, ColourRole::PanelRimTop, ColourRole::GlassEdge, ColourRole::PanelRim, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome, ColourRole::BackdropPattern, ColourRole::ScrimLight],
 ];
 
 pub(crate) const SERIES: [[Srgb8; 20]; 2] = [
@@ -2459,7 +2469,6 @@ pub struct FrameStyle {
     pub grip_hover_mark: ColourRole,
     pub time_font: TypeRole,
     pub chip_radius: RadiusRole,
-    pub chip_flag_radius: f32,
     pub chip_icon_size: f32,
     pub country_pad_left: f32,
     pub country_pad_right: f32,
@@ -2609,7 +2618,6 @@ impl FrameStyle {
         grip_hover_mark: ColourRole::TextPrimary,
         time_font: TypeRole::Data,
         chip_radius: RadiusRole::Round,
-        chip_flag_radius: 2.0,
         chip_icon_size: 14.0,
         country_pad_left: 6.0,
         country_pad_right: 8.0,
@@ -2752,7 +2760,6 @@ impl FrameStyle {
             grip_hover_mark: d.grip_hover_mark,
             time_font: d.time_font,
             chip_radius: d.chip_radius,
-            chip_flag_radius: scale.px(d.chip_flag_radius),
             chip_icon_size: scale.px(d.chip_icon_size),
             country_pad_left: scale.px(d.country_pad_left),
             country_pad_right: scale.px(d.country_pad_right),
@@ -2806,7 +2813,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipFlagRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateButtonBand", "stateButtonInk", "statePrimaryButtonBand", "statePrimaryButtonInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "pinnedDotStroke", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2897,7 +2904,6 @@ impl FrameStyle {
             grip_hover_mark: t.colour("gripHoverMark")?,
             time_font: t.role("timeFont", &TypeRole::ALL, TypeRole::name)?,
             chip_radius: t.role("chipRadius", &RadiusRole::ALL, RadiusRole::name)?,
-            chip_flag_radius: t.real("chipFlagRadius")?,
             chip_icon_size: t.real("chipIconSize")?,
             country_pad_left: t.real("countryPadLeft")?,
             country_pad_right: t.real("countryPadRight")?,
@@ -2952,6 +2958,82 @@ impl FrameStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DateAxisStyle {
+    pub year_step_ratios: [f32; 6],
+    pub month_step_ratios: [f32; 3],
+    pub day_step_ratios: [f32; 6],
+    pub hour_step_ratios: [f32; 2],
+    pub tick_gap: f32,
+    pub min_mark_spacing: f32,
+}
+
+impl DateAxisStyle {
+    pub(crate) const DESIGN: Self = Self {
+        year_step_ratios: [1.0, 2.0, 5.0, 10.0, 20.0, 50.0],
+        month_step_ratios: [1.0, 3.0, 6.0],
+        day_step_ratios: [1.0, 2.0, 3.0, 5.0, 7.0, 14.0],
+        hour_step_ratios: [1.0, 6.0],
+        tick_gap: 8.0,
+        min_mark_spacing: 4.0,
+    };
+
+    fn at(d: &Self, scale: Scale) -> Self {
+        Self {
+            year_step_ratios: d.year_step_ratios,
+            month_step_ratios: d.month_step_ratios,
+            day_step_ratios: d.day_step_ratios,
+            hour_step_ratios: d.hour_step_ratios,
+            tick_gap: scale.px(d.tick_gap),
+            min_mark_spacing: scale.px(d.min_mark_spacing),
+        }
+    }
+
+    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
+        let t = r.family("dateAxis", &["yearStepRatios", "monthStepRatios", "dayStepRatios", "hourStepRatios", "tickGap", "minMarkSpacing"])?;
+        Ok(Self {
+            year_step_ratios: t.list("yearStepRatios")?,
+            month_step_ratios: t.list("monthStepRatios")?,
+            day_step_ratios: t.list("dayStepRatios")?,
+            hour_step_ratios: t.list("hourStepRatios")?,
+            tick_gap: t.real("tickGap")?,
+            min_mark_spacing: t.real("minMarkSpacing")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankedRowStyle {
+    pub rank_width: f32,
+    pub rank_cue_width: f32,
+    pub flag_gap: f32,
+}
+
+impl RankedRowStyle {
+    pub(crate) const DESIGN: Self = Self {
+        rank_width: 20.0,
+        rank_cue_width: 14.0,
+        flag_gap: 8.0,
+    };
+
+    fn at(d: &Self, scale: Scale) -> Self {
+        Self {
+            rank_width: scale.px(d.rank_width),
+            rank_cue_width: scale.px(d.rank_cue_width),
+            flag_gap: scale.px(d.flag_gap),
+        }
+    }
+
+    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
+        let t = r.family("rankedRow", &["rankWidth", "rankCueWidth", "flagGap"])?;
+        Ok(Self {
+            rank_width: t.real("rankWidth")?,
+            rank_cue_width: t.real("rankCueWidth")?,
+            flag_gap: t.real("flagGap")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LegendStyle {
     pub row_height: f32,
     pub entry_gap: f32,
@@ -2960,6 +3042,7 @@ pub struct LegendStyle {
     pub swatch_radius: RadiusRole,
     pub swatch_radius_max: f32,
     pub wrap_min_height: f32,
+    pub fold_row_count: u32,
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
@@ -2980,6 +3063,7 @@ impl LegendStyle {
         swatch_radius: RadiusRole::Mark,
         swatch_radius_max: 2.0,
         wrap_min_height: 240.0,
+        fold_row_count: 2,
         unit_max_ratio: 0.3,
         font: TypeRole::Label,
         ink: ColourRole::TextSecondary,
@@ -3000,6 +3084,7 @@ impl LegendStyle {
             swatch_radius: d.swatch_radius,
             swatch_radius_max: scale.px(d.swatch_radius_max),
             wrap_min_height: scale.px(d.wrap_min_height),
+            fold_row_count: d.fold_row_count,
             unit_max_ratio: d.unit_max_ratio,
             font: d.font,
             ink: d.ink,
@@ -3013,7 +3098,7 @@ impl LegendStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
+        let t = r.family("legend", &["rowHeight", "entryGap", "swatch", "swatchGap", "swatchRadius", "swatchRadiusMax", "wrapMinHeight", "foldRowCount", "unitMaxRatio", "font", "ink", "hiddenInk", "sideWidth", "wideMin", "missingSwatchMark", "artWidth", "artHeight"])?;
         Ok(Self {
             row_height: t.real("rowHeight")?,
             entry_gap: t.real("entryGap")?,
@@ -3022,6 +3107,7 @@ impl LegendStyle {
             swatch_radius: t.role("swatchRadius", &RadiusRole::ALL, RadiusRole::name)?,
             swatch_radius_max: t.real("swatchRadiusMax")?,
             wrap_min_height: t.real("wrapMinHeight")?,
+            fold_row_count: t.whole("foldRowCount")?,
             unit_max_ratio: t.real("unitMaxRatio")?,
             font: t.role("font", &TypeRole::ALL, TypeRole::name)?,
             ink: t.colour("ink")?,
@@ -3092,7 +3178,6 @@ pub struct TableStyle {
     pub row_height: ByDensity,
     pub column_head_height: f32,
     pub cell_pad_x: f32,
-    pub rank_width: f32,
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_gap: f32,
@@ -3159,7 +3244,6 @@ pub struct TableStyle {
     pub icon_size: f32,
     pub icon_gap: f32,
     pub flags_gap: f32,
-    pub marker_width: f32,
     pub overscan_rows_count: u32,
     pub pane_gutter: f32,
     pub pane_title_height: f32,
@@ -3202,11 +3286,10 @@ impl TableStyle {
         row_height: ByDensity { compact: 26.0, normal: 30.0, comfortable: 36.0 },
         column_head_height: 30.0,
         cell_pad_x: 8.0,
-        rank_width: 26.0,
         flag_w: 20.0,
         flag_h: 13.0,
         flag_gap: 8.0,
-        name_font: TypeRole::BodyStrong,
+        name_font: TypeRole::Body,
         figure_font: TypeRole::Figure,
         head_font: TypeRole::LabelStrong,
         divider: ColourRole::Hairline,
@@ -3269,7 +3352,6 @@ impl TableStyle {
         icon_size: 18.0,
         icon_gap: 4.0,
         flags_gap: 6.0,
-        marker_width: 28.0,
         overscan_rows_count: 4,
         pane_gutter: 28.0,
         pane_title_height: 26.0,
@@ -3312,7 +3394,6 @@ impl TableStyle {
             row_height: d.row_height.at(scale),
             column_head_height: scale.px(d.column_head_height),
             cell_pad_x: scale.px(d.cell_pad_x),
-            rank_width: scale.px(d.rank_width),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
             flag_gap: scale.px(d.flag_gap),
@@ -3379,7 +3460,6 @@ impl TableStyle {
             icon_size: scale.px(d.icon_size),
             icon_gap: scale.px(d.icon_gap),
             flags_gap: scale.px(d.flags_gap),
-            marker_width: scale.px(d.marker_width),
             overscan_rows_count: d.overscan_rows_count,
             pane_gutter: scale.px(d.pane_gutter),
             pane_title_height: scale.px(d.pane_title_height),
@@ -3419,12 +3499,11 @@ impl TableStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("table", &["rowHeight", "columnHeadHeight", "cellPadX", "rankWidth", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarOpacity", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "markerWidth", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarBand", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues"])?;
+        let t = r.family("table", &["rowHeight", "columnHeadHeight", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarOpacity", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarBand", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues"])?;
         Ok(Self {
             row_height: t.density("rowHeight")?,
             column_head_height: t.real("columnHeadHeight")?,
             cell_pad_x: t.real("cellPadX")?,
-            rank_width: t.real("rankWidth")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
             flag_gap: t.real("flagGap")?,
@@ -3491,7 +3570,6 @@ impl TableStyle {
             icon_size: t.real("iconSize")?,
             icon_gap: t.real("iconGap")?,
             flags_gap: t.real("flagsGap")?,
-            marker_width: t.real("markerWidth")?,
             overscan_rows_count: t.whole("overscanRowsCount")?,
             pane_gutter: t.real("paneGutter")?,
             pane_title_height: t.real("paneTitleHeight")?,
@@ -3558,7 +3636,6 @@ pub struct TimeChartStyle {
     pub fixed_tick_count: u32,
     pub fixed_small_tick_count: u32,
     pub y_axis_min_width: f32,
-    pub legend_height: f32,
     pub marker_lane: f32,
     pub marker_lane_small: f32,
     pub marker_icon: f32,
@@ -3579,14 +3656,6 @@ pub struct TimeChartStyle {
     pub pad_below_ratio: f32,
     pub min_gap_width: f32,
     pub gap_label_gap: f32,
-    pub day_label_spacing: f32,
-    pub year_label_spacing: f32,
-    pub min_mark_spacing: f32,
-    pub day_axis_count: u32,
-    pub month_axis_count: u32,
-    pub quarter_count: u32,
-    pub day_step_ratios: [f32; 6],
-    pub year_step_ratios: [f32; 6],
     pub log_step_ratios: [f32; 3],
     pub history_chunk_count: u32,
     pub sparse_point_count: u32,
@@ -3711,7 +3780,6 @@ impl TimeChartStyle {
         fixed_tick_count: 4,
         fixed_small_tick_count: 2,
         y_axis_min_width: 20.0,
-        legend_height: 22.0,
         marker_lane: 20.0,
         marker_lane_small: 12.0,
         marker_icon: 18.0,
@@ -3732,14 +3800,6 @@ impl TimeChartStyle {
         pad_below_ratio: 0.12,
         min_gap_width: 2.0,
         gap_label_gap: 4.0,
-        day_label_spacing: 64.0,
-        year_label_spacing: 48.0,
-        min_mark_spacing: 4.0,
-        day_axis_count: 62,
-        month_axis_count: 730,
-        quarter_count: 3,
-        day_step_ratios: [1.0, 2.0, 3.0, 5.0, 7.0, 14.0],
-        year_step_ratios: [1.0, 2.0, 5.0, 10.0, 20.0, 50.0],
         log_step_ratios: [1.0, 2.0, 5.0],
         history_chunk_count: 16,
         sparse_point_count: 256,
@@ -3864,7 +3924,6 @@ impl TimeChartStyle {
             fixed_tick_count: d.fixed_tick_count,
             fixed_small_tick_count: d.fixed_small_tick_count,
             y_axis_min_width: scale.px(d.y_axis_min_width),
-            legend_height: scale.px(d.legend_height),
             marker_lane: scale.px(d.marker_lane),
             marker_lane_small: scale.px(d.marker_lane_small),
             marker_icon: scale.px(d.marker_icon),
@@ -3885,14 +3944,6 @@ impl TimeChartStyle {
             pad_below_ratio: d.pad_below_ratio,
             min_gap_width: scale.px(d.min_gap_width),
             gap_label_gap: scale.px(d.gap_label_gap),
-            day_label_spacing: scale.px(d.day_label_spacing),
-            year_label_spacing: scale.px(d.year_label_spacing),
-            min_mark_spacing: scale.px(d.min_mark_spacing),
-            day_axis_count: d.day_axis_count,
-            month_axis_count: d.month_axis_count,
-            quarter_count: d.quarter_count,
-            day_step_ratios: d.day_step_ratios,
-            year_step_ratios: d.year_step_ratios,
             log_step_ratios: d.log_step_ratios,
             history_chunk_count: d.history_chunk_count,
             sparse_point_count: d.sparse_point_count,
@@ -3992,7 +4043,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "legendHeight", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "dayLabelSpacing", "yearLabelSpacing", "minMarkSpacing", "dayAxisCount", "monthAxisCount", "quarterCount", "dayStepRatios", "yearStepRatios", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "secondaryOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "darkLiftRatio", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "secondaryOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "darkLiftRatio", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4019,7 +4070,6 @@ impl TimeChartStyle {
             fixed_tick_count: t.whole("fixedTickCount")?,
             fixed_small_tick_count: t.whole("fixedSmallTickCount")?,
             y_axis_min_width: t.real("yAxisMinWidth")?,
-            legend_height: t.real("legendHeight")?,
             marker_lane: t.real("markerLane")?,
             marker_lane_small: t.real("markerLaneSmall")?,
             marker_icon: t.real("markerIcon")?,
@@ -4040,14 +4090,6 @@ impl TimeChartStyle {
             pad_below_ratio: t.real("padBelowRatio")?,
             min_gap_width: t.real("minGapWidth")?,
             gap_label_gap: t.real("gapLabelGap")?,
-            day_label_spacing: t.real("dayLabelSpacing")?,
-            year_label_spacing: t.real("yearLabelSpacing")?,
-            min_mark_spacing: t.real("minMarkSpacing")?,
-            day_axis_count: t.whole("dayAxisCount")?,
-            month_axis_count: t.whole("monthAxisCount")?,
-            quarter_count: t.whole("quarterCount")?,
-            day_step_ratios: t.list("dayStepRatios")?,
-            year_step_ratios: t.list("yearStepRatios")?,
             log_step_ratios: t.list("logStepRatios")?,
             history_chunk_count: t.whole("historyChunkCount")?,
             sparse_point_count: t.whole("sparsePointCount")?,
@@ -4154,8 +4196,6 @@ pub struct BarsStyle {
     pub row_height: ByDensity,
     pub bar_height: ByDensity,
     pub bar_radius: RadiusRole,
-    pub rank_width: f32,
-    pub rank_cue_width: f32,
     pub rank_cue_size: f32,
     pub flag_w: f32,
     pub flag_h: f32,
@@ -4286,7 +4326,6 @@ pub struct BarsStyle {
     pub net_gap: f32,
     pub art_size: f32,
     pub net_art_size: f32,
-    pub flag_radius: f32,
     pub name_sample_count: u32,
     pub hover_band: ColourRole,
     pub selected_band: ColourRole,
@@ -4330,8 +4369,6 @@ impl BarsStyle {
         row_height: ByDensity { compact: 20.0, normal: 24.0, comfortable: 30.0 },
         bar_height: ByDensity { compact: 10.0, normal: 12.0, comfortable: 12.0 },
         bar_radius: RadiusRole::Mark,
-        rank_width: 20.0,
-        rank_cue_width: 14.0,
         rank_cue_size: 8.0,
         flag_w: 20.0,
         flag_h: 13.0,
@@ -4462,7 +4499,6 @@ impl BarsStyle {
         net_gap: 10.0,
         art_size: 16.0,
         net_art_size: 18.0,
-        flag_radius: 2.0,
         name_sample_count: 16,
         hover_band: ColourRole::RowHover,
         selected_band: ColourRole::RowSelected,
@@ -4494,8 +4530,6 @@ impl BarsStyle {
             row_height: d.row_height.at(scale),
             bar_height: d.bar_height.at(scale),
             bar_radius: d.bar_radius,
-            rank_width: scale.px(d.rank_width),
-            rank_cue_width: scale.px(d.rank_cue_width),
             rank_cue_size: scale.px(d.rank_cue_size),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
@@ -4626,7 +4660,6 @@ impl BarsStyle {
             net_gap: scale.px(d.net_gap),
             art_size: scale.px(d.art_size),
             net_art_size: scale.px(d.net_art_size),
-            flag_radius: scale.px(d.flag_radius),
             name_sample_count: d.name_sample_count,
             hover_band: d.hover_band,
             selected_band: d.selected_band,
@@ -4653,15 +4686,13 @@ impl BarsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankWidth", "rankCueWidth", "rankCueSize", "flagW", "flagH", "flagGap", "nameWidth", "valueGap", "racePlotRatio", "raceNameMin", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinHeight", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "minBar", "barRadiusCapRatio", "comfortableMaxCount", "fillRowMax", "valueInsidePad", "orderedNameMax", "orderedNameRatio", "orderedNameRoomRatio", "orderedNameRoomMin", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareRowHeight", "shareBarHeight", "shareNameNarrow", "shareNameMin", "shareNameMax", "shareNameRatio", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "partCount", "otherPartMark", "stackedRowHeight", "stackedBarHeight", "stackedReadoutMinWidth", "stackedNameNarrow", "stackedNameMax", "stackedNameRatio", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedRowHeight", "pairedBarHeight", "pairedNameShort", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedNameNarrow", "pairedNameMin", "pairedNameMax", "pairedNameRatio", "pairedOutline", "splitNarrowBelow", "splitNameNarrow", "splitNameMin", "splitNameMax", "splitNameRatio", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitMinPlot", "splitValueInset", "stackedPairNarrowBelow", "stackedPairRowHeight", "stackedPairBarHeight", "stackedPairNameNarrow", "stackedPairNameMin", "stackedPairNameMax", "stackedPairNameRatio", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netRowHeight", "netBarHeight", "netNameNarrow", "netNameMin", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netNameMax", "netNameRatio", "netGap", "artSize", "netArtSize", "flagRadius", "nameSampleCount", "hoverBand", "selectedBand", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needMark", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
+        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankCueSize", "flagW", "flagH", "flagGap", "nameWidth", "valueGap", "racePlotRatio", "raceNameMin", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinHeight", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "minBar", "barRadiusCapRatio", "comfortableMaxCount", "fillRowMax", "valueInsidePad", "orderedNameMax", "orderedNameRatio", "orderedNameRoomRatio", "orderedNameRoomMin", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareRowHeight", "shareBarHeight", "shareNameNarrow", "shareNameMin", "shareNameMax", "shareNameRatio", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "partCount", "otherPartMark", "stackedRowHeight", "stackedBarHeight", "stackedReadoutMinWidth", "stackedNameNarrow", "stackedNameMax", "stackedNameRatio", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedRowHeight", "pairedBarHeight", "pairedNameShort", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedNameNarrow", "pairedNameMin", "pairedNameMax", "pairedNameRatio", "pairedOutline", "splitNarrowBelow", "splitNameNarrow", "splitNameMin", "splitNameMax", "splitNameRatio", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitMinPlot", "splitValueInset", "stackedPairNarrowBelow", "stackedPairRowHeight", "stackedPairBarHeight", "stackedPairNameNarrow", "stackedPairNameMin", "stackedPairNameMax", "stackedPairNameRatio", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netRowHeight", "netBarHeight", "netNameNarrow", "netNameMin", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netNameMax", "netNameRatio", "netGap", "artSize", "netArtSize", "nameSampleCount", "hoverBand", "selectedBand", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needMark", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
             row_height: t.density("rowHeight")?,
             bar_height: t.density("barHeight")?,
             bar_radius: t.role("barRadius", &RadiusRole::ALL, RadiusRole::name)?,
-            rank_width: t.real("rankWidth")?,
-            rank_cue_width: t.real("rankCueWidth")?,
             rank_cue_size: t.real("rankCueSize")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
@@ -4792,7 +4823,6 @@ impl BarsStyle {
             net_gap: t.real("netGap")?,
             art_size: t.real("artSize")?,
             net_art_size: t.real("netArtSize")?,
-            flag_radius: t.real("flagRadius")?,
             name_sample_count: t.whole("nameSampleCount")?,
             hover_band: t.colour("hoverBand")?,
             selected_band: t.colour("selectedBand")?,
@@ -4842,7 +4872,6 @@ pub struct BreakdownStyle {
     pub swatch_gap: f32,
     pub flag_w: f32,
     pub flag_h: f32,
-    pub flag_radius: f32,
     pub art_w: f32,
     pub art_h: f32,
     pub art_gap: f32,
@@ -4954,7 +4983,6 @@ impl BreakdownStyle {
         swatch_gap: 7.0,
         flag_w: 20.0,
         flag_h: 13.0,
-        flag_radius: 2.0,
         art_w: 40.0,
         art_h: 20.0,
         art_gap: 6.0,
@@ -5066,7 +5094,6 @@ impl BreakdownStyle {
             swatch_gap: scale.px(d.swatch_gap),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
-            flag_radius: scale.px(d.flag_radius),
             art_w: scale.px(d.art_w),
             art_h: scale.px(d.art_h),
             art_gap: scale.px(d.art_gap),
@@ -5157,7 +5184,7 @@ impl BreakdownStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "flagRadius", "artW", "artH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "paletteCount", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
+        let t = r.family("breakdown", &["wideMin", "mediumMin", "compressedMin", "barHeight", "barRadius", "barGap", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "dimOpacity", "bracketHeight", "bracketGap", "rowHeight", "subRowHeight", "subIndent", "swatch", "swatchRadius", "swatchGap", "flagW", "flagH", "artW", "artH", "artGap", "valueGap", "shareWidth", "unitsGap", "nameMin", "dotSize", "dotGap", "nameFont", "openNameFont", "valueFont", "subValueFont", "shareFont", "footFont", "outsideHeight", "ringWide", "ringMedium", "ringCompressed", "ringThickness", "outerWidth", "outerGap", "ringListGap", "sectorGap", "ringLift", "holeFigureFont", "holeNameFont", "mosaicGap", "mosaicChildGap", "mosaicRadius", "mosaicChildRadius", "groupHeight", "groupMinW", "groupMinH", "tilePad", "tileLineGap", "tileNameFont", "tileValueFont", "groupFont", "legendBottom", "detailGap", "detailHeadHeight", "detailRowHeight", "detailHeadFont", "detailFont", "detailFigureFont", "efficiencyWidth", "efficiencyHeight", "pairHeight", "pairBarHeight", "backSize", "paletteCount", "openPartsCount", "smallLevelCount", "minSubRowCount", "tipPartsCount", "tileNameMinCount", "opensRatio", "closesRatio", "shadeRatios", "detailNoteRatio", "detailRoomRatio", "detailNameMin", "efficiencyGap", "pairFigureGap", "fitSlack", "hoverBandOutset", "tileMin", "tileTopRatio", "ringBandRatio", "holeFillRatio", "holeNameDropRatio", "hoverBand", "primaryInk", "secondaryInk", "tertiaryInk", "otherMark", "trackGround", "rule", "warnMark", "leftMark", "rightMark", "goodInk", "badInk", "fillInkDark", "fillInkLight"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5180,7 +5207,6 @@ impl BreakdownStyle {
             swatch_gap: t.real("swatchGap")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
-            flag_radius: t.real("flagRadius")?,
             art_w: t.real("artW")?,
             art_h: t.real("artH")?,
             art_gap: t.real("artGap")?,
@@ -5288,16 +5314,12 @@ pub struct HeatMatrixStyle {
     pub cell_radius: RadiusRole,
     pub column_head_height: f32,
     pub flag_min_width: f32,
-    pub legend_height: f32,
-    pub legend_lines: f32,
-    pub legend_side_width: f32,
     pub legend_ramp_radius: f32,
     pub legend_step_width: f32,
     pub pad: f32,
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_gap: f32,
-    pub flag_radius: f32,
     pub margin_gap: f32,
     pub margin_max_width: f32,
     pub figure_digits: u32,
@@ -5343,16 +5365,12 @@ impl HeatMatrixStyle {
         cell_radius: RadiusRole::Mark,
         column_head_height: 18.0,
         flag_min_width: 10.0,
-        legend_height: 24.0,
-        legend_lines: 2.0,
-        legend_side_width: 132.0,
         legend_ramp_radius: 2.0,
         legend_step_width: 14.0,
         pad: 8.0,
         flag_w: 20.0,
         flag_h: 13.0,
         flag_gap: 6.0,
-        flag_radius: 2.0,
         margin_gap: 12.0,
         margin_max_width: 48.0,
         figure_digits: 3,
@@ -5398,16 +5416,12 @@ impl HeatMatrixStyle {
             cell_radius: d.cell_radius,
             column_head_height: scale.px(d.column_head_height),
             flag_min_width: scale.px(d.flag_min_width),
-            legend_height: scale.px(d.legend_height),
-            legend_lines: scale.px(d.legend_lines),
-            legend_side_width: scale.px(d.legend_side_width),
             legend_ramp_radius: scale.px(d.legend_ramp_radius),
             legend_step_width: scale.px(d.legend_step_width),
             pad: scale.px(d.pad),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
             flag_gap: scale.px(d.flag_gap),
-            flag_radius: scale.px(d.flag_radius),
             margin_gap: scale.px(d.margin_gap),
             margin_max_width: scale.px(d.margin_max_width),
             figure_digits: d.figure_digits,
@@ -5438,7 +5452,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendHeight", "legendLines", "legendSideWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "flagRadius", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5455,16 +5469,12 @@ impl HeatMatrixStyle {
             cell_radius: t.role("cellRadius", &RadiusRole::ALL, RadiusRole::name)?,
             column_head_height: t.real("columnHeadHeight")?,
             flag_min_width: t.real("flagMinWidth")?,
-            legend_height: t.real("legendHeight")?,
-            legend_lines: t.real("legendLines")?,
-            legend_side_width: t.real("legendSideWidth")?,
             legend_ramp_radius: t.real("legendRampRadius")?,
             legend_step_width: t.real("legendStepWidth")?,
             pad: t.real("pad")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
             flag_gap: t.real("flagGap")?,
-            flag_radius: t.real("flagRadius")?,
             margin_gap: t.real("marginGap")?,
             margin_max_width: t.real("marginMaxWidth")?,
             figure_digits: t.whole("figureDigits")?,
@@ -5505,19 +5515,13 @@ pub struct HeatLanesStyle {
     pub label_height: f32,
     pub remove_size: f32,
     pub add_height: f32,
-    pub legend_lines: f32,
     pub lead_floor_opacity: f32,
     pub status_warn_ratio: f32,
-    pub quarter_months_count: u32,
-    pub week_days_count: u32,
-    pub yearly_above_years_count: u32,
-    pub quarterly_above_days_count: u32,
     pub row_height: f32,
     pub row_gap: f32,
     pub tile_radius: f32,
     pub row_band_radius: f32,
     pub axis_height: f32,
-    pub legend_height: f32,
     pub legend_ramp_radius: f32,
     pub pad: f32,
     pub plot_top_pad: f32,
@@ -5528,9 +5532,7 @@ pub struct HeatLanesStyle {
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_gap: f32,
-    pub flag_radius: f32,
     pub section_height: f32,
-    pub tick_gap: f32,
     pub playhead_width: f32,
     pub hover_stroke: f32,
     pub legend_step_width: f32,
@@ -5571,19 +5573,13 @@ impl HeatLanesStyle {
         label_height: 16.0,
         remove_size: 16.0,
         add_height: 24.0,
-        legend_lines: 2.0,
         lead_floor_opacity: 0.25,
         status_warn_ratio: 0.6,
-        quarter_months_count: 3,
-        week_days_count: 7,
-        yearly_above_years_count: 3,
-        quarterly_above_days_count: 92,
         row_height: 26.0,
         row_gap: 4.0,
         tile_radius: 3.0,
         row_band_radius: 4.0,
         axis_height: 22.0,
-        legend_height: 24.0,
         legend_ramp_radius: 2.0,
         pad: 8.0,
         plot_top_pad: 4.0,
@@ -5594,9 +5590,7 @@ impl HeatLanesStyle {
         flag_w: 20.0,
         flag_h: 13.0,
         flag_gap: 6.0,
-        flag_radius: 2.0,
         section_height: 20.0,
-        tick_gap: 8.0,
         playhead_width: 1.0,
         hover_stroke: 1.5,
         legend_step_width: 14.0,
@@ -5637,19 +5631,13 @@ impl HeatLanesStyle {
             label_height: scale.px(d.label_height),
             remove_size: scale.px(d.remove_size),
             add_height: scale.px(d.add_height),
-            legend_lines: scale.px(d.legend_lines),
             lead_floor_opacity: d.lead_floor_opacity,
             status_warn_ratio: d.status_warn_ratio,
-            quarter_months_count: d.quarter_months_count,
-            week_days_count: d.week_days_count,
-            yearly_above_years_count: d.yearly_above_years_count,
-            quarterly_above_days_count: d.quarterly_above_days_count,
             row_height: scale.px(d.row_height),
             row_gap: scale.px(d.row_gap),
             tile_radius: scale.px(d.tile_radius),
             row_band_radius: scale.px(d.row_band_radius),
             axis_height: scale.px(d.axis_height),
-            legend_height: scale.px(d.legend_height),
             legend_ramp_radius: scale.px(d.legend_ramp_radius),
             pad: scale.px(d.pad),
             plot_top_pad: scale.px(d.plot_top_pad),
@@ -5660,9 +5648,7 @@ impl HeatLanesStyle {
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
             flag_gap: scale.px(d.flag_gap),
-            flag_radius: scale.px(d.flag_radius),
             section_height: scale.px(d.section_height),
-            tick_gap: scale.px(d.tick_gap),
             playhead_width: scale.px(d.playhead_width),
             hover_stroke: scale.px(d.hover_stroke),
             legend_step_width: scale.px(d.legend_step_width),
@@ -5695,7 +5681,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "legendLines", "leadFloorOpacity", "statusWarnRatio", "quarterMonthsCount", "weekDaysCount", "yearlyAboveYearsCount", "quarterlyAboveDaysCount", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "flagRadius", "sectionHeight", "tickGap", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
@@ -5705,19 +5691,13 @@ impl HeatLanesStyle {
             label_height: t.real("labelHeight")?,
             remove_size: t.real("removeSize")?,
             add_height: t.real("addHeight")?,
-            legend_lines: t.real("legendLines")?,
             lead_floor_opacity: t.real("leadFloorOpacity")?,
             status_warn_ratio: t.real("statusWarnRatio")?,
-            quarter_months_count: t.whole("quarterMonthsCount")?,
-            week_days_count: t.whole("weekDaysCount")?,
-            yearly_above_years_count: t.whole("yearlyAboveYearsCount")?,
-            quarterly_above_days_count: t.whole("quarterlyAboveDaysCount")?,
             row_height: t.real("rowHeight")?,
             row_gap: t.real("rowGap")?,
             tile_radius: t.real("tileRadius")?,
             row_band_radius: t.real("rowBandRadius")?,
             axis_height: t.real("axisHeight")?,
-            legend_height: t.real("legendHeight")?,
             legend_ramp_radius: t.real("legendRampRadius")?,
             pad: t.real("pad")?,
             plot_top_pad: t.real("plotTopPad")?,
@@ -5728,9 +5708,7 @@ impl HeatLanesStyle {
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
             flag_gap: t.real("flagGap")?,
-            flag_radius: t.real("flagRadius")?,
             section_height: t.real("sectionHeight")?,
-            tick_gap: t.real("tickGap")?,
             playhead_width: t.real("playheadWidth")?,
             hover_stroke: t.real("hoverStroke")?,
             legend_step_width: t.real("legendStepWidth")?,
@@ -5781,7 +5759,6 @@ pub struct MeterStyle {
     pub sub_drop: f32,
     pub flag_w: f32,
     pub flag_h: f32,
-    pub flag_radius: f32,
     pub art_size: f32,
     pub art_radius: f32,
     pub media_gap: f32,
@@ -5850,7 +5827,6 @@ impl MeterStyle {
         sub_drop: 8.0,
         flag_w: 20.0,
         flag_h: 13.0,
-        flag_radius: 2.0,
         art_size: 30.0,
         art_radius: 4.0,
         media_gap: 10.0,
@@ -5919,7 +5895,6 @@ impl MeterStyle {
             sub_drop: scale.px(d.sub_drop),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
-            flag_radius: scale.px(d.flag_radius),
             art_size: scale.px(d.art_size),
             art_radius: scale.px(d.art_radius),
             media_gap: scale.px(d.media_gap),
@@ -5972,7 +5947,7 @@ impl MeterStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "partialDot", "partialDotGap", "partialMark", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
+        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "partialDot", "partialDotGap", "partialMark", "foldGap", "chevronInk", "foldMotion", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
@@ -5990,7 +5965,6 @@ impl MeterStyle {
             sub_drop: t.real("subDrop")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
-            flag_radius: t.real("flagRadius")?,
             art_size: t.real("artSize")?,
             art_radius: t.real("artRadius")?,
             media_gap: t.real("mediaGap")?,
@@ -6070,7 +6044,6 @@ pub struct TimelineStyle {
     pub chevron_stroke: f32,
     pub flag_w: f32,
     pub flag_h: f32,
-    pub flag_radius: f32,
     pub icon_size: f32,
     pub icon_radius: f32,
     pub swatch_size: f32,
@@ -6091,10 +6064,6 @@ pub struct TimelineStyle {
     pub minor_grid_opacity: f32,
     pub sub_icon_size: f32,
     pub mark_stroke: f32,
-    pub quarters_below_years_count: u32,
-    pub quarter_months_count: u32,
-    pub tick_gap: f32,
-    pub month_steps: [f32; 7],
     pub playhead_width: f32,
     pub date_chip_height: f32,
     pub date_chip_pad: f32,
@@ -6159,7 +6128,6 @@ impl TimelineStyle {
         chevron_stroke: 1.25,
         flag_w: 20.0,
         flag_h: 13.0,
-        flag_radius: 2.0,
         icon_size: 22.0,
         icon_radius: 3.0,
         swatch_size: 12.0,
@@ -6180,10 +6148,6 @@ impl TimelineStyle {
         minor_grid_opacity: 0.5,
         sub_icon_size: 13.0,
         mark_stroke: 2.0,
-        quarters_below_years_count: 3,
-        quarter_months_count: 3,
-        tick_gap: 8.0,
-        month_steps: [1.0, 3.0, 6.0, 12.0, 24.0, 60.0, 120.0],
         playhead_width: 1.0,
         date_chip_height: 19.0,
         date_chip_pad: 7.0,
@@ -6248,7 +6212,6 @@ impl TimelineStyle {
             chevron_stroke: scale.px(d.chevron_stroke),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
-            flag_radius: scale.px(d.flag_radius),
             icon_size: scale.px(d.icon_size),
             icon_radius: scale.px(d.icon_radius),
             swatch_size: scale.px(d.swatch_size),
@@ -6269,10 +6232,6 @@ impl TimelineStyle {
             minor_grid_opacity: d.minor_grid_opacity,
             sub_icon_size: scale.px(d.sub_icon_size),
             mark_stroke: scale.px(d.mark_stroke),
-            quarters_below_years_count: d.quarters_below_years_count,
-            quarter_months_count: d.quarter_months_count,
-            tick_gap: scale.px(d.tick_gap),
-            month_steps: d.month_steps,
             playhead_width: scale.px(d.playhead_width),
             date_chip_height: scale.px(d.date_chip_height),
             date_chip_pad: scale.px(d.date_chip_pad),
@@ -6312,7 +6271,7 @@ impl TimelineStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "flagRadius", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "quartersBelowYearsCount", "quarterMonthsCount", "tickGap", "monthSteps", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
+        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
         Ok(Self {
             lane_height: t.real("laneHeight")?,
             lane_height_compact: t.real("laneHeightCompact")?,
@@ -6339,7 +6298,6 @@ impl TimelineStyle {
             chevron_stroke: t.real("chevronStroke")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
-            flag_radius: t.real("flagRadius")?,
             icon_size: t.real("iconSize")?,
             icon_radius: t.real("iconRadius")?,
             swatch_size: t.real("swatchSize")?,
@@ -6360,10 +6318,6 @@ impl TimelineStyle {
             minor_grid_opacity: t.real("minorGridOpacity")?,
             sub_icon_size: t.real("subIconSize")?,
             mark_stroke: t.real("markStroke")?,
-            quarters_below_years_count: t.whole("quartersBelowYearsCount")?,
-            quarter_months_count: t.whole("quarterMonthsCount")?,
-            tick_gap: t.real("tickGap")?,
-            month_steps: t.list("monthSteps")?,
             playhead_width: t.real("playheadWidth")?,
             date_chip_height: t.real("dateChipHeight")?,
             date_chip_pad: t.real("dateChipPad")?,
@@ -6418,7 +6372,6 @@ pub struct FlowStyle {
     pub label_gap: f32,
     pub flag_w: f32,
     pub flag_h: f32,
-    pub flag_radius: f32,
     pub flag_gap: f32,
     pub header_height: f32,
     pub body_gap: f32,
@@ -6463,7 +6416,6 @@ impl FlowStyle {
         label_gap: 6.0,
         flag_w: 20.0,
         flag_h: 13.0,
-        flag_radius: 2.0,
         flag_gap: 6.0,
         header_height: 16.0,
         body_gap: 4.0,
@@ -6508,7 +6460,6 @@ impl FlowStyle {
             label_gap: scale.px(d.label_gap),
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
-            flag_radius: scale.px(d.flag_radius),
             flag_gap: scale.px(d.flag_gap),
             header_height: scale.px(d.header_height),
             body_gap: scale.px(d.body_gap),
@@ -6540,7 +6491,7 @@ impl FlowStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("flow", &["labelWidthMin", "labelWidthMax", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "flagW", "flagH", "flagRadius", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark"])?;
+        let t = r.family("flow", &["labelWidthMin", "labelWidthMax", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark"])?;
         Ok(Self {
             label_width_min: t.real("labelWidthMin")?,
             label_width_max: t.real("labelWidthMax")?,
@@ -6555,7 +6506,6 @@ impl FlowStyle {
             label_gap: t.real("labelGap")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
-            flag_radius: t.real("flagRadius")?,
             flag_gap: t.real("flagGap")?,
             header_height: t.real("headerHeight")?,
             body_gap: t.real("bodyGap")?,
@@ -6599,7 +6549,6 @@ pub struct CardStyle {
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_top: f32,
-    pub flag_radius: f32,
     pub hero_min_width: f32,
     pub hero_gap: f32,
     pub hero_label_y: f32,
@@ -6770,7 +6719,6 @@ impl CardStyle {
         flag_w: 46.0,
         flag_h: 30.0,
         flag_top: 8.0,
-        flag_radius: 3.0,
         hero_min_width: 120.0,
         hero_gap: 12.0,
         hero_label_y: 14.0,
@@ -6941,7 +6889,6 @@ impl CardStyle {
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
             flag_top: scale.px(d.flag_top),
-            flag_radius: scale.px(d.flag_radius),
             hero_min_width: scale.px(d.hero_min_width),
             hero_gap: scale.px(d.hero_gap),
             hero_label_y: scale.px(d.hero_label_y),
@@ -7102,7 +7049,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "flagRadius", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "artPlate", "artPlatePad", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "artPlate", "artPlatePad", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterName", "meterNameRatio", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7114,7 +7061,6 @@ impl CardStyle {
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
             flag_top: t.real("flagTop")?,
-            flag_radius: t.real("flagRadius")?,
             hero_min_width: t.real("heroMinWidth")?,
             hero_gap: t.real("heroGap")?,
             hero_label_y: t.real("heroLabelY")?,
@@ -7880,7 +7826,6 @@ pub struct ChromeStyle {
     pub lib_search_gap: f32,
     pub side_flag_width: f32,
     pub side_flag_height: f32,
-    pub side_flag_radius: f32,
     pub side_foot_pad_top: f32,
     pub bar_pad_left: f32,
     pub bar_pad_right: f32,
@@ -7938,6 +7883,7 @@ pub struct ChromeStyle {
     pub caption_height: f32,
     pub caption_glyph_size: f32,
     pub caption_resize_edge: f32,
+    pub tray_header_height: f32,
     pub line_height: f32,
     pub line_base_y: f32,
     pub line_label_y: f32,
@@ -7960,8 +7906,6 @@ pub struct ChromeStyle {
     pub line_major_tick: f32,
     pub line_tick_width: f32,
     pub line_major_tick_width: f32,
-    pub line_label_gap: f32,
-    pub line_minor_gap: f32,
     pub line_label_spacing: f32,
     pub line_clear_y: f32,
     pub line_strip_height: f32,
@@ -8131,6 +8075,25 @@ pub struct ChromeStyle {
     pub settings_nav_compact_below: f32,
     pub settings_theme_columns_compact_count: u32,
     pub settings_frame_limit_width: f32,
+    pub segment_height: f32,
+    pub segment_track_pad: f32,
+    pub row_label_font: TypeRole,
+    pub widget_row_label_font: TypeRole,
+    pub export_crop_handle_size: f32,
+    pub export_crop_handle_hit: f32,
+    pub export_tile_glyph_ratio: f32,
+    pub export_template_glyph_ratio: f32,
+    pub export_template_min_side: f32,
+    pub export_template_fill_opacity: f32,
+    pub export_corner_grid_ratio: f32,
+    pub export_corner_cell_ratio: f32,
+    pub export_handle_inset_ratio: f32,
+    pub export_band_height: f32,
+    pub export_band_opacity: f32,
+    pub export_diamond_ratio: f32,
+    pub export_snap_ratio: f32,
+    pub export_thumb_width: f32,
+    pub export_thumb_height: f32,
     pub settings_parts_inset: f32,
     pub settings_report_max_height: f32,
     pub settings_report_fade_height: f32,
@@ -8188,7 +8151,7 @@ impl ChromeStyle {
         button_small_pad_x: 10.0,
         button_gap: 8.0,
         icon_button_size: 30.0,
-        field_height: 32.0,
+        field_height: 28.0,
         field_pad_x: 10.0,
         row_height: 28.0,
         row_pad_x: 8.0,
@@ -8685,7 +8648,7 @@ impl ChromeStyle {
         switch_knob_inset: 3.0,
         switch_knob_tint: ColourRole::FillInkLight,
         switch_band: ColourRole::FillPress,
-        switch_on_band: ColourRole::Accent,
+        switch_on_band: ColourRole::SwitchOn,
         switch_line: ColourRole::Hairline,
         menu_switch_band: ColourRole::MenuSwitch,
         menu_switch_line: ColourRole::MenuSwitchLine,
@@ -8785,7 +8748,6 @@ impl ChromeStyle {
         lib_search_gap: 8.0,
         side_flag_width: 22.0,
         side_flag_height: 15.0,
-        side_flag_radius: 3.5,
         side_foot_pad_top: 8.0,
         bar_pad_left: 10.0,
         bar_pad_right: 12.0,
@@ -8843,6 +8805,7 @@ impl ChromeStyle {
         caption_height: 52.0,
         caption_glyph_size: 10.0,
         caption_resize_edge: 6.0,
+        tray_header_height: 36.0,
         line_height: 72.0,
         line_base_y: 32.0,
         line_label_y: 57.0,
@@ -8865,8 +8828,6 @@ impl ChromeStyle {
         line_major_tick: 12.0,
         line_tick_width: 1.0,
         line_major_tick_width: 1.5,
-        line_label_gap: 70.0,
-        line_minor_gap: 6.0,
         line_label_spacing: 8.0,
         line_clear_y: 13.0,
         line_strip_height: 3.0,
@@ -9036,6 +8997,25 @@ impl ChromeStyle {
         settings_nav_compact_below: 1000.0,
         settings_theme_columns_compact_count: 2,
         settings_frame_limit_width: 120.0,
+        segment_height: 24.0,
+        segment_track_pad: 2.0,
+        row_label_font: TypeRole::BodyStrong,
+        widget_row_label_font: TypeRole::Body,
+        export_crop_handle_size: 14.0,
+        export_crop_handle_hit: 32.0,
+        export_tile_glyph_ratio: 0.5,
+        export_template_glyph_ratio: 1.4,
+        export_template_min_side: 4.0,
+        export_template_fill_opacity: 0.35,
+        export_corner_grid_ratio: 1.6,
+        export_corner_cell_ratio: 0.8,
+        export_handle_inset_ratio: 0.25,
+        export_band_height: 6.0,
+        export_band_opacity: 0.5,
+        export_diamond_ratio: 0.35,
+        export_snap_ratio: 1.5,
+        export_thumb_width: 60.0,
+        export_thumb_height: 34.0,
         settings_parts_inset: 34.0,
         settings_report_max_height: 214.0,
         settings_report_fade_height: 24.0,
@@ -9683,7 +9663,6 @@ impl ChromeStyle {
             lib_search_gap: scale.px(d.lib_search_gap),
             side_flag_width: scale.px(d.side_flag_width),
             side_flag_height: scale.px(d.side_flag_height),
-            side_flag_radius: scale.px(d.side_flag_radius),
             side_foot_pad_top: scale.px(d.side_foot_pad_top),
             bar_pad_left: scale.px(d.bar_pad_left),
             bar_pad_right: scale.px(d.bar_pad_right),
@@ -9741,6 +9720,7 @@ impl ChromeStyle {
             caption_height: scale.px(d.caption_height),
             caption_glyph_size: scale.px(d.caption_glyph_size),
             caption_resize_edge: scale.px(d.caption_resize_edge),
+            tray_header_height: scale.px(d.tray_header_height),
             line_height: scale.px(d.line_height),
             line_base_y: scale.px(d.line_base_y),
             line_label_y: scale.px(d.line_label_y),
@@ -9763,8 +9743,6 @@ impl ChromeStyle {
             line_major_tick: scale.px(d.line_major_tick),
             line_tick_width: scale.px(d.line_tick_width),
             line_major_tick_width: scale.px(d.line_major_tick_width),
-            line_label_gap: scale.px(d.line_label_gap),
-            line_minor_gap: scale.px(d.line_minor_gap),
             line_label_spacing: scale.px(d.line_label_spacing),
             line_clear_y: scale.px(d.line_clear_y),
             line_strip_height: scale.px(d.line_strip_height),
@@ -9934,6 +9912,25 @@ impl ChromeStyle {
             settings_nav_compact_below: scale.px(d.settings_nav_compact_below),
             settings_theme_columns_compact_count: d.settings_theme_columns_compact_count,
             settings_frame_limit_width: scale.px(d.settings_frame_limit_width),
+            segment_height: scale.px(d.segment_height),
+            segment_track_pad: scale.px(d.segment_track_pad),
+            row_label_font: d.row_label_font,
+            widget_row_label_font: d.widget_row_label_font,
+            export_crop_handle_size: scale.px(d.export_crop_handle_size),
+            export_crop_handle_hit: scale.px(d.export_crop_handle_hit),
+            export_tile_glyph_ratio: d.export_tile_glyph_ratio,
+            export_template_glyph_ratio: d.export_template_glyph_ratio,
+            export_template_min_side: scale.px(d.export_template_min_side),
+            export_template_fill_opacity: d.export_template_fill_opacity,
+            export_corner_grid_ratio: d.export_corner_grid_ratio,
+            export_corner_cell_ratio: d.export_corner_cell_ratio,
+            export_handle_inset_ratio: d.export_handle_inset_ratio,
+            export_band_height: scale.px(d.export_band_height),
+            export_band_opacity: d.export_band_opacity,
+            export_diamond_ratio: d.export_diamond_ratio,
+            export_snap_ratio: d.export_snap_ratio,
+            export_thumb_width: scale.px(d.export_thumb_width),
+            export_thumb_height: scale.px(d.export_thumb_height),
             settings_parts_inset: scale.px(d.settings_parts_inset),
             settings_report_max_height: scale.px(d.settings_report_max_height),
             settings_report_fade_height: scale.px(d.settings_report_fade_height),
@@ -9978,7 +9975,7 @@ impl ChromeStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("chrome", &["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "headerFlagWidth", "headerFlagHeight", "timelineMarkMinWidth", "transportSliderMinWidth", "minContentWidth", "pagePadX", "emptyPagePadY", "modalWidth", "modalPadX", "modalPadY", "exportDialogWidth", "exportDialogHeight", "exportHeadHeight", "exportFootHeight", "exportFormWidth", "exportPreviewPad", "exportGroupGap", "exportRowMinHeight", "exportDateWidth", "exportNumberWidth", "exportProgressHeight", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "tooltipMinWidth", "tooltipRuleAbove", "tooltipRuleBelow", "scrollBarWidth", "transportMarkSize", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "headerHeight", "headerBarHeight", "headerTimelineHeight", "headerPadX", "headerGap", "headerMediumBelow", "headerNarrowBelow", "layoutTriggerMinWidth", "layoutTriggerMaxWidth", "brandPadLeft", "brandPadRight", "brandMarkSize", "brandGap", "sidebarPad", "sidebarFooterHeight", "navRowHeight", "navRowPadX", "navRowGap", "navIconSize", "navGlyphSize", "navBarWidth", "navBarInset", "navGroupHeight", "navActionSize", "navActionGlyphSize", "navChevronSize", "navKbdSize", "navPagesHeightRatio", "campaignRowHeight", "campaignFlagWidth", "campaignFlagHeight", "campaignDotSize", "gearSize", "gearGlyphSize", "railWidth", "railStep", "railStepLarge", "railFocusStroke", "peekEdge", "peekCloseMs", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dotPitch", "dotSize", "dotOpacity", "editLineOpacity", "dashLength", "dashGap", "resizeMarkSize", "resizeMarkStroke", "resizeMarkRadius", "resizeMarkInset", "resizeMarkOpacity", "toolbarGap", "toolbarIconSize", "editButtonWidth", "editButtonGap", "dirtyDotSize", "dirtyDotInset", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "brandFont", "navFont", "navStrongFont", "navGroupFont", "navDetailFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "menuControlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "menuControlBand", "menuSelectedBand", "rangeBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayEdge", "overlayHighlight", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "warningMark", "warningInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "guideLine", "focusLine", "dotBand", "editHoverLine", "placeholderBand", "transportMark", "scrollTint", "popoverGap", "popoverEdge", "popoverPad", "popoverCompactPad", "popoverHeadingHeight", "popoverActionSize", "popoverResetHeight", "popoverResetPadX", "popoverResetGap", "popoverSmallIconSize", "popoverIconSlot", "popoverInOffset", "modalInOffset", "popoverOutOffset", "popoverMinSize", "popoverMinInnerWidth", "popoverInitialExtent", "popoverInlineViewCount", "campaignSearchFromCount", "timePopoverWidth", "viewPopoverWidth", "widgetMenuMinWidth", "widgetCountriesWidth", "widgetSettingsWidth", "widgetMenuPad", "widgetMenuRowHeight", "widgetMenuRowPadX", "widgetMenuRowPadY", "widgetMenuRowGap", "widgetMenuIconSize", "widgetSettingsRowHeight", "widgetSliderWidth", "widgetReadoutWidth", "widgetControlHeight", "widgetControlPadX", "widgetTabHeight", "widgetTabPadX", "widgetTabTrackPad", "widgetHeadingHeight", "widgetActionSize", "subPopoverMaxHeight", "subPopoverScrollHeight", "menuPad", "menuItemGap", "menuRowMinHeight", "menuRowPadX", "menuRowPadY", "menuRowGap", "menuRowTextMinWidth", "menuIconSize", "menuSeparatorPadY", "menuSeparatorInsetX", "confirmWidth", "contextMenuWidth", "contextMenuWideWidth", "textTooltipPadX", "textTooltipPadY", "textTooltipCompactPadY", "textTooltipMinWidth", "textTooltipMaxWidth", "textTooltipEdge", "textTooltipFadeMs", "toastMs", "toastEdge", "chevronIconSize", "speedPopoverWidth", "speedButtonHeight", "speedButtonMinWidth", "speedColumnCount", "catalogueMinWidth", "catalogueMaxWidth", "catalogueMinHeight", "catalogueMaxHeight", "catalogueInset", "catalogueRadius", "catalogueSideWidth", "catalogueSidePadX", "catalogueSidePadY", "catalogueSideBelow", "catalogueSearchHeight", "catalogueSearchPadX", "catalogueSearchGap", "catalogueSearchMarginBottom", "catalogueSearchIconSize", "catalogueSearchHalo", "catalogueKbdPadX", "catalogueKbdHeight", "catalogueClearSize", "catalogueClearGlyphSize", "catalogueRailRowHeight", "catalogueRailPadX", "catalogueRailGap", "catalogueRailIconSize", "catalogueHeadHeight", "catalogueHeadPadLeft", "catalogueHeadPadRight", "catalogueCrumbGap", "catalogueCrumbIconSize", "catalogueCloseSize", "catalogueCloseGlyphSize", "catalogueListWidth", "catalogueListPadLeft", "catalogueListPadRight", "catalogueListPadY", "catalogueCardGap", "catalogueCardMinHeight", "catalogueCardPadLeft", "catalogueCardPadRight", "catalogueCardPadY", "catalogueCardInnerGap", "catalogueCardTextGap", "catalogueCardSubGap", "catalogueCardSelectedStroke", "catalogueGlyphTileSize", "catalogueGlyphSize", "catalogueQuickAddSize", "catalogueQuickAddGlyphSize", "catalogueHeadingPadX", "catalogueHeadingPadBottom", "catalogueMarkPadX", "catalogueMarkRadius", "catalogueDetailsPad", "catalogueDetailsGap", "catalogueDetailsBelow", "catalogueSectionGap", "catalogueTitleGap", "cataloguePreviewRatio", "cataloguePreviewMaxRatio", "cataloguePreviewGlyphSize", "catalogueReadyHeight", "catalogueReadyPadX", "catalogueReadyGlyphSize", "catalogueSwitchGap", "catalogueSwitchWidth", "catalogueSwitchHeight", "catalogueSwitchGlyphSize", "catalogueGalleryPad", "catalogueGalleryGapX", "catalogueGalleryGapY", "catalogueTileGap", "catalogueTileMinWidth", "catalogueAddedMs", "catalogueRevealMs", "catalogueRevealStroke", "catalogueMarkInk", "headerFlagCompactWidth", "headerDateMediumWidth", "playRingWidth", "playPressScaleRatio", "playGlowOffsetY", "playGlowBlur", "playGlowOpacity", "speedTriggerMinWidth", "speedTriggerPadLeft", "speedTriggerPadRight", "speedValueFont", "speedUnitFont", "timelineTrackHeight", "timelineTrackOpacity", "timelineTrackBand", "timelineKnobSize", "timelineKnobRestScaleRatio", "timelineKnobActiveScaleRatio", "timelineKnobShadowOffsetY", "timelineKnobShadowBlur", "timelineKnobFocusShadowOffsetY", "timelineKnobFocusShadowBlur", "timelineKnobShadowOpacity", "timelineFocusRing", "timelineGapHeight", "timelineGapRadius", "timelineGapHalo", "timelineGapHaloOpacity", "timelinePreparedHeight", "timelinePreparedOffset", "timelinePreparedOpacity", "timelineHoverOffset", "timelineHoverFlip", "timelineHoverFont", "flagRadius", "flagHighlightOpacity", "flagBorderOpacity", "flagLargeTagMinHeight", "headerPickerWidth", "headerFlagCompactHeight", "headerTriggerHeight", "headerTriggerCompactPadY", "headerTriggerPadLeft", "headerTriggerPadRight", "headerTriggerGap", "headerTriggerChevronSize", "headerTriggerTextLift", "headerChevronMs", "pickerPad", "pickerListMaxHeight", "pickerMultiListMaxHeight", "pickerSplitListMaxHeight", "pickerFollowListMaxHeight", "pickerRowHeight", "pickerRowPadX", "pickerRowGap", "pickerRowFlagWidth", "pickerRowFlagHeight", "pickerChosenRowHeight", "pickerChosenFlagWidth", "pickerChosenFlagHeight", "pickerChosenPadX", "pickerChosenGap", "pickerRemoveSize", "pickerOverscanRowsCount", "pickerShownRowsCount", "pickerSearchHeight", "pickerSearchMinWidth", "pickerSearchInset", "pickerSearchMarginBottom", "pickerSearchIconInset", "pickerSearchTextInset", "pickerClearSize", "pickerIconSize", "pickerTagTracking", "pickerHatchPitch", "pickerHatchStroke", "pickerTextMinWidth", "pickerNoteMinWidth", "pickerEmptyPadY", "pickerModeTabHeight", "countryTooltipNamesCount", "recordingDetailsNamesCount", "headerDateWidth", "calendarWidth", "calendarPad", "calendarSectionGap", "calendarNavHeight", "calendarNavGap", "calendarNavIconSize", "calendarMonthMinWidth", "calendarYearWidth", "calendarColumnsCount", "calendarGridColumnsCount", "calendarDayHeight", "calendarDayMinWidth", "calendarDayGap", "calendarDisabledDayOpacity", "calendarGapBarInsetX", "calendarGapBarOffsetY", "calendarTimeSelectWidth", "calendarIconSize", "calendarTriggerMinWidth", "calendarTriggerIconCompactMinWidth", "calendarTriggerIconMinWidth", "calendarTriggerChevronMinWidth", "calendarTriggerPadX", "calendarTriggerIconPadLeft", "calendarTriggerCompactPadLeft", "calendarTriggerCompactPadRight", "calendarTriggerIconGap", "calendarTriggerCompactIconGap", "calendarTriggerGap", "calendarTriggerDateMinSlot", "calendarTriggerDateMinWidth", "calendarMonthMenuWidth", "calendarMonthMenuMaxHeight", "calendarMonthMenuScrollHeight", "calendarHourMenuWidth", "calendarHourMenuMaxHeight", "calendarHourMenuScrollHeight", "calendarFooterGap", "calendarShortcutHeight", "calendarShortcutFocusExpand", "calendarDotSize", "calendarDotInset", "aircraftPopoverWidth", "aircraftRowHeight", "aircraftTriggerMaxWidth", "aircraftTriggerFallbackWidth", "aircraftTileWidth", "aircraftTileHeight", "aircraftFlagWidth", "aircraftFlagHeight", "aircraftStatusDotRadius", "aircraftInitialFlagRowsCount", "aircraftStateWidth", "aircraftStateInset", "aircraftLoadingWidth", "detailRowHeight", "iconArcStepsCount", "settingsMaxWidth", "settingsPadBottom", "settingsNarrowBelow", "settingsNarrowPadX", "settingsBlockGap", "settingsRowMinHeight", "settingsRowPadX", "settingsRowPadY", "settingsRowGap", "settingsHintMaxWidth", "settingsDescMaxWidth", "settingsFolderLabelWidth", "settingsSliderWidth", "settingsReadoutWidth", "settingsHexWidth", "settingsSwatchSize", "switchWidth", "switchHeight", "switchKnobSize", "switchKnobInset", "switchKnobTint", "switchBand", "switchOnBand", "switchLine", "menuSwitchBand", "menuSwitchLine", "searchFlashMs", "emptyIconTileSize", "emptyIconSize", "emptyDetailMaxWidth", "emptyRiseMs", "emptyRiseOffset", "settingsTitleFont", "emptyTitleFont", "battleSidesHeight", "battleSideRowHeight", "battleFigureWidth", "battleFactHeight", "battleChartHeight", "battleChartAxisWidth", "battleChartFootHeight", "battleChartHeadHeight", "battleChartLineWidth", "battleChartHatchPitch", "battleChartSwatchSize", "battleDetailRowHeight", "battleSectionGap", "battleTabWidth", "battleNotesHeight", "battleTransportHeight", "battleKnobRadius", "battleGapBandHalf", "battleRetryWidth", "battleRetryHeight", "battleScrollStep", "gameFollowWidth", "gameNotesHeight", "dossierHeaderButtonWidth", "dossierHeaderButtonGap", "dossierSubbarHeight", "dossierSwitchButtonWidth", "dossierPortraitWidth", "dossierPortraitHeight", "dossierFlagWidth", "dossierFlagHeight", "dossierSkillTileHeight", "dossierRowHeight", "dossierMeterHeight", "dossierTraitIconSize", "dossierSectionGap", "dossierCardPad", "dossierScrollStep", "dossierRetryWidth", "dossierRetryHeight", "sidePadLeft", "sidePadRight", "sidePadBottom", "sideBrandTileSize", "sideBrandTileRadius", "sideBrandGap", "sideBrandPadLeft", "sideCampaignGap", "sideCampaignFlagWidth", "sideCampaignFlagHeight", "sideCampaignTitleLinesCount", "sideTitleGap", "sideRuleMarginBottom", "sideNavGap", "sideSepMarginX", "sideSepMarginY", "navParentHeight", "navChildHeight", "navParentIconSize", "navChildIconSize", "navItemPadLeft", "navItemPadRight", "navItemGap", "navItemRadius", "navChildIndent", "navChildrenPadTop", "navChildrenPadBottom", "sideChevSize", "sideChevStroke", "sideIconStroke", "libHeadHeight", "libHeadPadX", "libHeadPadBottom", "libAddSize", "libAddGlyphSize", "libAddRadius", "libRowHeight", "libRowPadLeft", "libRowPadRight", "libRowGap", "libRowRadius", "libPadTop", "libListGap", "libKeptRowsCount", "libSearchHeight", "libSearchGap", "sideFlagWidth", "sideFlagHeight", "sideFlagRadius", "sideFootPadTop", "barPadLeft", "barPadRight", "barRowHeight", "barLeftGap", "barGhostSize", "barGhostRadius", "barGhostGlyphSize", "barChipHeight", "barChipPadLeft", "barChipPadRight", "barChipGap", "barChipRadius", "barChipMaxWidth", "barJoinedHeight", "barJoinedPad", "barJoinedGap", "barPlaySize", "barPlayGlyphSize", "barPlayNudge", "barSepHeight", "barSepMarginLeft", "barSepMarginRight", "barSpeedHeight", "barSpeedPadLeft", "barSpeedPadRight", "barSpeedGap", "barSpeedMinWidth", "barSpeedRadius", "lineZoomGap", "lineZoomButtonSize", "barIconSize", "lineZoomLabelMinWidth", "lineZoomGlyphSize", "lineZoomPadLeft", "lineTransportPadRight", "sliderTrackHeight", "sliderThumbSize", "speedStepWidth", "speedStepHeight", "speedStepRadius", "speedStepColumn", "speedGroupPadX", "speedGroupHeight", "speedColumnRadius", "speedPlayGap", "speedRateGap", "speedUnitGap", "speedDotSize", "speedDotRing", "speedPreviewOpacity", "speedPressScaleRatio", "barStubGap", "captionWidth", "captionHeight", "captionGlyphSize", "captionResizeEdge", "lineHeight", "lineBaseY", "lineLabelY", "linePad", "lineTrackHeight", "lineGapHeight", "lineGapClear", "lineHatchPitch", "lineHatchStroke", "lineHatchRadius", "lineKnobWidth", "lineKnobHeight", "lineKnobTop", "lineKnobRadius", "lineKnobInset", "lineKnobClear", "lineTickInset", "lineMinorTick", "lineMidTick", "lineMajorTick", "lineTickWidth", "lineMajorTickWidth", "lineLabelGap", "lineMinorGap", "lineLabelSpacing", "lineClearY", "lineStripHeight", "lineStripInset", "lineStripMinWidth", "lineStripRadius", "lineHeadWidth", "lineHeadReach", "lineDateGap", "lineTipGap", "lineTipPadX", "lineTipHeight", "lineMarkWidth", "lineLoadDotSize", "lineLoadDotRise", "lineGhostWidth", "lineEditOpacity", "barRingSize", "barRingStroke", "shellNarrowBelow", "noticesPopoverWidth", "recordingDetailsWidth", "speedMenuWidth", "countryMenuWidth", "lineMinorPlayedOpacity", "lineMinorOpacity", "lineMidPlayedOpacity", "lineMidOpacity", "lineMajorPlayedOpacity", "lineMajorOpacity", "lineGapTickOpacity", "linePlayedOpacity", "lineYearOpacity", "lineEdgeRatio", "lineStripFadeRatio", "lineZoomInRatio", "lineZoomOutRatio", "lineZoomAnchorRatio", "lineZoomStepRatio", "lineLabelReachRatio", "lineZoomMinHoursCount", "linePreparedOpacity", "sideGlowMs", "sideBrandFont", "sideCampaignFont", "sideCaptionFont", "navParentFont", "navParentCurrentFont", "navChildFont", "navChildCurrentFont", "sideTallyFont", "libHeadFont", "barChipFont", "barSpeedFont", "lineTickFont", "lineTickMajorFont", "lineDayFont", "lineYearFont", "shellInk", "shellQuietInk", "shellFaintInk", "shellRule", "shellTrack", "shellHoverGround", "shellPressGround", "shellHatch", "shellThumbTint", "shellAccentTint", "shellCloseGround", "shellCloseTint", "shellPillGround", "speedStepTrack", "speedStepOnMark", "speedDotMark", "shellTintBand", "shellTintInk", "lineLoadDotInk", "scrimLightBand", "shellWarningTint", "shellFocusTint", "historyPopoverWidth", "historyTrackWidth", "historyRowHeight", "historyTrackThin", "historyTrackThick", "historyYearsHeight", "historySharedBand", "historyMainBand", "historyOwnBand", "historyForkBand", "lineEaseRatio", "lineFollowAheadRatio", "lineFollowBehindRatio", "lineWheelSpan", "settingsModalMaxWidth", "settingsModalMaxHeight", "settingsModalMargin", "settingsModalFillBelow", "settingsModalHeaderHeight", "settingsModalHeaderPadX", "modalElevation", "modalEdgeLine", "modalEdgeOpacity", "settingsNavWidth", "settingsNavCompactWidth", "settingsNavPad", "settingsSectionHeadHeight", "settingsTileHeight", "settingsTileGap", "settingsTilePad", "settingsWireSideRatio", "settingsWireInsetRatio", "settingsWireBarHeight", "settingsWireGap", "settingsThemeColumnsCount", "settingsThemeCardMinWidth", "settingsThemeOrbSize", "settingsThemeOrbSlotSize", "settingsThemeOrbGap", "settingsThemeOrbBadgeSize", "settingsThemeOrbRingStroke", "settingsThemeOrbBaseRatio", "settingsThemeOrbRim", "settingsThemeOrbBlur", "settingsThemeOrbGlowReach", "settingsThemeOrbGlowInsetX", "settingsThemeOrbGlowInsetY", "settingsThemeOrbGlowMiddle", "settingsThemeOrbGlowMiddleLight", "settingsThemeOrbGlowMiddleDark", "settingsThemeOrbTintOpacity", "settingsThemeOrbTintReach", "settingsThemeOrbTintInset", "settingsThemeOrbShadowDrop", "settingsThemeOrbShadowBlur", "settingsThemeOrbShadowLightOpacity", "settingsThemeOrbShadowDarkOpacity", "settingsThemeOrbEdgeLightOpacity", "settingsThemeOrbEdgeDarkOpacity", "settingsThemeCardPad", "backdropImageVeilMinOpacity", "backdropImageVeilMaxOpacity", "settingsSelectedStroke", "settingsSelectWidth", "settingsPathWidth", "builderWidth", "builderMinWidth", "builderMinHeight", "builderMargin", "builderHeaderHeight", "builderPadX", "builderLabelWidth", "builderSwatchSize", "builderHexWidth", "builderPickerPlaneHeight", "builderHueHeight", "builderPickerKnobSize", "builderPickerStepsCount", "builderChipHeight", "builderSeriesSwatchSize", "builderMinimisedWidth", "builderSectionGap", "builderRowHeight", "settingsRowTightHeight", "settingsNavChildHeight", "settingsNavChildInset", "settingsNavCompactBelow", "settingsThemeColumnsCompactCount", "settingsFrameLimitWidth", "settingsPartsInset", "settingsReportMaxHeight", "settingsReportFadeHeight", "settingsGroupBand", "settingsGroupLightOpacity", "settingsGroupDarkOpacity", "settingsBodyBand", "settingsBodyOpacity", "spotlightDimBand", "spotlightDimOpacity", "spotlightPad", "spotlightRadiusMin", "spotlightRadiusMax", "spotlightGlowBlur", "spotlightGlowFillOpacity", "spotlightGlowMixRatio", "spotlightGlowStroke", "spotlightGlowOpacity", "spotlightGlowTint", "spotlightWhiteTint", "inspectHoverDelayMs", "inspectFillOpacity", "inspectMixRatio", "inspectStroke", "inspectRingStroke", "inspectRingOpacity", "inspectGlowBlur", "inspectGlowOpacity", "inspectLabelGap", "inspectFlipBelow", "usageRefreshMs", "builderTabHeight", "builderTabStroke", "builderAlphaHexWidth", "builderPickerGap", "showSideBrandTile", "showSideRule", "showMenuSeparators", "showTimelineStrip", "tooltipAlign"])?;
+        let t = r.family("chrome", &["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "headerFlagWidth", "headerFlagHeight", "timelineMarkMinWidth", "transportSliderMinWidth", "minContentWidth", "pagePadX", "emptyPagePadY", "modalWidth", "modalPadX", "modalPadY", "exportDialogWidth", "exportDialogHeight", "exportHeadHeight", "exportFootHeight", "exportFormWidth", "exportPreviewPad", "exportGroupGap", "exportRowMinHeight", "exportDateWidth", "exportNumberWidth", "exportProgressHeight", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "tooltipMinWidth", "tooltipRuleAbove", "tooltipRuleBelow", "scrollBarWidth", "transportMarkSize", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "headerHeight", "headerBarHeight", "headerTimelineHeight", "headerPadX", "headerGap", "headerMediumBelow", "headerNarrowBelow", "layoutTriggerMinWidth", "layoutTriggerMaxWidth", "brandPadLeft", "brandPadRight", "brandMarkSize", "brandGap", "sidebarPad", "sidebarFooterHeight", "navRowHeight", "navRowPadX", "navRowGap", "navIconSize", "navGlyphSize", "navBarWidth", "navBarInset", "navGroupHeight", "navActionSize", "navActionGlyphSize", "navChevronSize", "navKbdSize", "navPagesHeightRatio", "campaignRowHeight", "campaignFlagWidth", "campaignFlagHeight", "campaignDotSize", "gearSize", "gearGlyphSize", "railWidth", "railStep", "railStepLarge", "railFocusStroke", "peekEdge", "peekCloseMs", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dotPitch", "dotSize", "dotOpacity", "editLineOpacity", "dashLength", "dashGap", "resizeMarkSize", "resizeMarkStroke", "resizeMarkRadius", "resizeMarkInset", "resizeMarkOpacity", "toolbarGap", "toolbarIconSize", "editButtonWidth", "editButtonGap", "dirtyDotSize", "dirtyDotInset", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "brandFont", "navFont", "navStrongFont", "navGroupFont", "navDetailFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "menuControlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "menuControlBand", "menuSelectedBand", "rangeBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayEdge", "overlayHighlight", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "warningMark", "warningInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "guideLine", "focusLine", "dotBand", "editHoverLine", "placeholderBand", "transportMark", "scrollTint", "popoverGap", "popoverEdge", "popoverPad", "popoverCompactPad", "popoverHeadingHeight", "popoverActionSize", "popoverResetHeight", "popoverResetPadX", "popoverResetGap", "popoverSmallIconSize", "popoverIconSlot", "popoverInOffset", "modalInOffset", "popoverOutOffset", "popoverMinSize", "popoverMinInnerWidth", "popoverInitialExtent", "popoverInlineViewCount", "campaignSearchFromCount", "timePopoverWidth", "viewPopoverWidth", "widgetMenuMinWidth", "widgetCountriesWidth", "widgetSettingsWidth", "widgetMenuPad", "widgetMenuRowHeight", "widgetMenuRowPadX", "widgetMenuRowPadY", "widgetMenuRowGap", "widgetMenuIconSize", "widgetSettingsRowHeight", "widgetSliderWidth", "widgetReadoutWidth", "widgetControlHeight", "widgetControlPadX", "widgetTabHeight", "widgetTabPadX", "widgetTabTrackPad", "widgetHeadingHeight", "widgetActionSize", "subPopoverMaxHeight", "subPopoverScrollHeight", "menuPad", "menuItemGap", "menuRowMinHeight", "menuRowPadX", "menuRowPadY", "menuRowGap", "menuRowTextMinWidth", "menuIconSize", "menuSeparatorPadY", "menuSeparatorInsetX", "confirmWidth", "contextMenuWidth", "contextMenuWideWidth", "textTooltipPadX", "textTooltipPadY", "textTooltipCompactPadY", "textTooltipMinWidth", "textTooltipMaxWidth", "textTooltipEdge", "textTooltipFadeMs", "toastMs", "toastEdge", "chevronIconSize", "speedPopoverWidth", "speedButtonHeight", "speedButtonMinWidth", "speedColumnCount", "catalogueMinWidth", "catalogueMaxWidth", "catalogueMinHeight", "catalogueMaxHeight", "catalogueInset", "catalogueRadius", "catalogueSideWidth", "catalogueSidePadX", "catalogueSidePadY", "catalogueSideBelow", "catalogueSearchHeight", "catalogueSearchPadX", "catalogueSearchGap", "catalogueSearchMarginBottom", "catalogueSearchIconSize", "catalogueSearchHalo", "catalogueKbdPadX", "catalogueKbdHeight", "catalogueClearSize", "catalogueClearGlyphSize", "catalogueRailRowHeight", "catalogueRailPadX", "catalogueRailGap", "catalogueRailIconSize", "catalogueHeadHeight", "catalogueHeadPadLeft", "catalogueHeadPadRight", "catalogueCrumbGap", "catalogueCrumbIconSize", "catalogueCloseSize", "catalogueCloseGlyphSize", "catalogueListWidth", "catalogueListPadLeft", "catalogueListPadRight", "catalogueListPadY", "catalogueCardGap", "catalogueCardMinHeight", "catalogueCardPadLeft", "catalogueCardPadRight", "catalogueCardPadY", "catalogueCardInnerGap", "catalogueCardTextGap", "catalogueCardSubGap", "catalogueCardSelectedStroke", "catalogueGlyphTileSize", "catalogueGlyphSize", "catalogueQuickAddSize", "catalogueQuickAddGlyphSize", "catalogueHeadingPadX", "catalogueHeadingPadBottom", "catalogueMarkPadX", "catalogueMarkRadius", "catalogueDetailsPad", "catalogueDetailsGap", "catalogueDetailsBelow", "catalogueSectionGap", "catalogueTitleGap", "cataloguePreviewRatio", "cataloguePreviewMaxRatio", "cataloguePreviewGlyphSize", "catalogueReadyHeight", "catalogueReadyPadX", "catalogueReadyGlyphSize", "catalogueSwitchGap", "catalogueSwitchWidth", "catalogueSwitchHeight", "catalogueSwitchGlyphSize", "catalogueGalleryPad", "catalogueGalleryGapX", "catalogueGalleryGapY", "catalogueTileGap", "catalogueTileMinWidth", "catalogueAddedMs", "catalogueRevealMs", "catalogueRevealStroke", "catalogueMarkInk", "headerFlagCompactWidth", "headerDateMediumWidth", "playRingWidth", "playPressScaleRatio", "playGlowOffsetY", "playGlowBlur", "playGlowOpacity", "speedTriggerMinWidth", "speedTriggerPadLeft", "speedTriggerPadRight", "speedValueFont", "speedUnitFont", "timelineTrackHeight", "timelineTrackOpacity", "timelineTrackBand", "timelineKnobSize", "timelineKnobRestScaleRatio", "timelineKnobActiveScaleRatio", "timelineKnobShadowOffsetY", "timelineKnobShadowBlur", "timelineKnobFocusShadowOffsetY", "timelineKnobFocusShadowBlur", "timelineKnobShadowOpacity", "timelineFocusRing", "timelineGapHeight", "timelineGapRadius", "timelineGapHalo", "timelineGapHaloOpacity", "timelinePreparedHeight", "timelinePreparedOffset", "timelinePreparedOpacity", "timelineHoverOffset", "timelineHoverFlip", "timelineHoverFont", "flagRadius", "flagHighlightOpacity", "flagBorderOpacity", "flagLargeTagMinHeight", "headerPickerWidth", "headerFlagCompactHeight", "headerTriggerHeight", "headerTriggerCompactPadY", "headerTriggerPadLeft", "headerTriggerPadRight", "headerTriggerGap", "headerTriggerChevronSize", "headerTriggerTextLift", "headerChevronMs", "pickerPad", "pickerListMaxHeight", "pickerMultiListMaxHeight", "pickerSplitListMaxHeight", "pickerFollowListMaxHeight", "pickerRowHeight", "pickerRowPadX", "pickerRowGap", "pickerRowFlagWidth", "pickerRowFlagHeight", "pickerChosenRowHeight", "pickerChosenFlagWidth", "pickerChosenFlagHeight", "pickerChosenPadX", "pickerChosenGap", "pickerRemoveSize", "pickerOverscanRowsCount", "pickerShownRowsCount", "pickerSearchHeight", "pickerSearchMinWidth", "pickerSearchInset", "pickerSearchMarginBottom", "pickerSearchIconInset", "pickerSearchTextInset", "pickerClearSize", "pickerIconSize", "pickerTagTracking", "pickerHatchPitch", "pickerHatchStroke", "pickerTextMinWidth", "pickerNoteMinWidth", "pickerEmptyPadY", "pickerModeTabHeight", "countryTooltipNamesCount", "recordingDetailsNamesCount", "headerDateWidth", "calendarWidth", "calendarPad", "calendarSectionGap", "calendarNavHeight", "calendarNavGap", "calendarNavIconSize", "calendarMonthMinWidth", "calendarYearWidth", "calendarColumnsCount", "calendarGridColumnsCount", "calendarDayHeight", "calendarDayMinWidth", "calendarDayGap", "calendarDisabledDayOpacity", "calendarGapBarInsetX", "calendarGapBarOffsetY", "calendarTimeSelectWidth", "calendarIconSize", "calendarTriggerMinWidth", "calendarTriggerIconCompactMinWidth", "calendarTriggerIconMinWidth", "calendarTriggerChevronMinWidth", "calendarTriggerPadX", "calendarTriggerIconPadLeft", "calendarTriggerCompactPadLeft", "calendarTriggerCompactPadRight", "calendarTriggerIconGap", "calendarTriggerCompactIconGap", "calendarTriggerGap", "calendarTriggerDateMinSlot", "calendarTriggerDateMinWidth", "calendarMonthMenuWidth", "calendarMonthMenuMaxHeight", "calendarMonthMenuScrollHeight", "calendarHourMenuWidth", "calendarHourMenuMaxHeight", "calendarHourMenuScrollHeight", "calendarFooterGap", "calendarShortcutHeight", "calendarShortcutFocusExpand", "calendarDotSize", "calendarDotInset", "aircraftPopoverWidth", "aircraftRowHeight", "aircraftTriggerMaxWidth", "aircraftTriggerFallbackWidth", "aircraftTileWidth", "aircraftTileHeight", "aircraftFlagWidth", "aircraftFlagHeight", "aircraftStatusDotRadius", "aircraftInitialFlagRowsCount", "aircraftStateWidth", "aircraftStateInset", "aircraftLoadingWidth", "detailRowHeight", "iconArcStepsCount", "settingsMaxWidth", "settingsPadBottom", "settingsNarrowBelow", "settingsNarrowPadX", "settingsBlockGap", "settingsRowMinHeight", "settingsRowPadX", "settingsRowPadY", "settingsRowGap", "settingsHintMaxWidth", "settingsDescMaxWidth", "settingsFolderLabelWidth", "settingsSliderWidth", "settingsReadoutWidth", "settingsHexWidth", "settingsSwatchSize", "switchWidth", "switchHeight", "switchKnobSize", "switchKnobInset", "switchKnobTint", "switchBand", "switchOnBand", "switchLine", "menuSwitchBand", "menuSwitchLine", "searchFlashMs", "emptyIconTileSize", "emptyIconSize", "emptyDetailMaxWidth", "emptyRiseMs", "emptyRiseOffset", "settingsTitleFont", "emptyTitleFont", "battleSidesHeight", "battleSideRowHeight", "battleFigureWidth", "battleFactHeight", "battleChartHeight", "battleChartAxisWidth", "battleChartFootHeight", "battleChartHeadHeight", "battleChartLineWidth", "battleChartHatchPitch", "battleChartSwatchSize", "battleDetailRowHeight", "battleSectionGap", "battleTabWidth", "battleNotesHeight", "battleTransportHeight", "battleKnobRadius", "battleGapBandHalf", "battleRetryWidth", "battleRetryHeight", "battleScrollStep", "gameFollowWidth", "gameNotesHeight", "dossierHeaderButtonWidth", "dossierHeaderButtonGap", "dossierSubbarHeight", "dossierSwitchButtonWidth", "dossierPortraitWidth", "dossierPortraitHeight", "dossierFlagWidth", "dossierFlagHeight", "dossierSkillTileHeight", "dossierRowHeight", "dossierMeterHeight", "dossierTraitIconSize", "dossierSectionGap", "dossierCardPad", "dossierScrollStep", "dossierRetryWidth", "dossierRetryHeight", "sidePadLeft", "sidePadRight", "sidePadBottom", "sideBrandTileSize", "sideBrandTileRadius", "sideBrandGap", "sideBrandPadLeft", "sideCampaignGap", "sideCampaignFlagWidth", "sideCampaignFlagHeight", "sideCampaignTitleLinesCount", "sideTitleGap", "sideRuleMarginBottom", "sideNavGap", "sideSepMarginX", "sideSepMarginY", "navParentHeight", "navChildHeight", "navParentIconSize", "navChildIconSize", "navItemPadLeft", "navItemPadRight", "navItemGap", "navItemRadius", "navChildIndent", "navChildrenPadTop", "navChildrenPadBottom", "sideChevSize", "sideChevStroke", "sideIconStroke", "libHeadHeight", "libHeadPadX", "libHeadPadBottom", "libAddSize", "libAddGlyphSize", "libAddRadius", "libRowHeight", "libRowPadLeft", "libRowPadRight", "libRowGap", "libRowRadius", "libPadTop", "libListGap", "libKeptRowsCount", "libSearchHeight", "libSearchGap", "sideFlagWidth", "sideFlagHeight", "sideFootPadTop", "barPadLeft", "barPadRight", "barRowHeight", "barLeftGap", "barGhostSize", "barGhostRadius", "barGhostGlyphSize", "barChipHeight", "barChipPadLeft", "barChipPadRight", "barChipGap", "barChipRadius", "barChipMaxWidth", "barJoinedHeight", "barJoinedPad", "barJoinedGap", "barPlaySize", "barPlayGlyphSize", "barPlayNudge", "barSepHeight", "barSepMarginLeft", "barSepMarginRight", "barSpeedHeight", "barSpeedPadLeft", "barSpeedPadRight", "barSpeedGap", "barSpeedMinWidth", "barSpeedRadius", "lineZoomGap", "lineZoomButtonSize", "barIconSize", "lineZoomLabelMinWidth", "lineZoomGlyphSize", "lineZoomPadLeft", "lineTransportPadRight", "sliderTrackHeight", "sliderThumbSize", "speedStepWidth", "speedStepHeight", "speedStepRadius", "speedStepColumn", "speedGroupPadX", "speedGroupHeight", "speedColumnRadius", "speedPlayGap", "speedRateGap", "speedUnitGap", "speedDotSize", "speedDotRing", "speedPreviewOpacity", "speedPressScaleRatio", "barStubGap", "captionWidth", "captionHeight", "captionGlyphSize", "captionResizeEdge", "trayHeaderHeight", "lineHeight", "lineBaseY", "lineLabelY", "linePad", "lineTrackHeight", "lineGapHeight", "lineGapClear", "lineHatchPitch", "lineHatchStroke", "lineHatchRadius", "lineKnobWidth", "lineKnobHeight", "lineKnobTop", "lineKnobRadius", "lineKnobInset", "lineKnobClear", "lineTickInset", "lineMinorTick", "lineMidTick", "lineMajorTick", "lineTickWidth", "lineMajorTickWidth", "lineLabelSpacing", "lineClearY", "lineStripHeight", "lineStripInset", "lineStripMinWidth", "lineStripRadius", "lineHeadWidth", "lineHeadReach", "lineDateGap", "lineTipGap", "lineTipPadX", "lineTipHeight", "lineMarkWidth", "lineLoadDotSize", "lineLoadDotRise", "lineGhostWidth", "lineEditOpacity", "barRingSize", "barRingStroke", "shellNarrowBelow", "noticesPopoverWidth", "recordingDetailsWidth", "speedMenuWidth", "countryMenuWidth", "lineMinorPlayedOpacity", "lineMinorOpacity", "lineMidPlayedOpacity", "lineMidOpacity", "lineMajorPlayedOpacity", "lineMajorOpacity", "lineGapTickOpacity", "linePlayedOpacity", "lineYearOpacity", "lineEdgeRatio", "lineStripFadeRatio", "lineZoomInRatio", "lineZoomOutRatio", "lineZoomAnchorRatio", "lineZoomStepRatio", "lineLabelReachRatio", "lineZoomMinHoursCount", "linePreparedOpacity", "sideGlowMs", "sideBrandFont", "sideCampaignFont", "sideCaptionFont", "navParentFont", "navParentCurrentFont", "navChildFont", "navChildCurrentFont", "sideTallyFont", "libHeadFont", "barChipFont", "barSpeedFont", "lineTickFont", "lineTickMajorFont", "lineDayFont", "lineYearFont", "shellInk", "shellQuietInk", "shellFaintInk", "shellRule", "shellTrack", "shellHoverGround", "shellPressGround", "shellHatch", "shellThumbTint", "shellAccentTint", "shellCloseGround", "shellCloseTint", "shellPillGround", "speedStepTrack", "speedStepOnMark", "speedDotMark", "shellTintBand", "shellTintInk", "lineLoadDotInk", "scrimLightBand", "shellWarningTint", "shellFocusTint", "historyPopoverWidth", "historyTrackWidth", "historyRowHeight", "historyTrackThin", "historyTrackThick", "historyYearsHeight", "historySharedBand", "historyMainBand", "historyOwnBand", "historyForkBand", "lineEaseRatio", "lineFollowAheadRatio", "lineFollowBehindRatio", "lineWheelSpan", "settingsModalMaxWidth", "settingsModalMaxHeight", "settingsModalMargin", "settingsModalFillBelow", "settingsModalHeaderHeight", "settingsModalHeaderPadX", "modalElevation", "modalEdgeLine", "modalEdgeOpacity", "settingsNavWidth", "settingsNavCompactWidth", "settingsNavPad", "settingsSectionHeadHeight", "settingsTileHeight", "settingsTileGap", "settingsTilePad", "settingsWireSideRatio", "settingsWireInsetRatio", "settingsWireBarHeight", "settingsWireGap", "settingsThemeColumnsCount", "settingsThemeCardMinWidth", "settingsThemeOrbSize", "settingsThemeOrbSlotSize", "settingsThemeOrbGap", "settingsThemeOrbBadgeSize", "settingsThemeOrbRingStroke", "settingsThemeOrbBaseRatio", "settingsThemeOrbRim", "settingsThemeOrbBlur", "settingsThemeOrbGlowReach", "settingsThemeOrbGlowInsetX", "settingsThemeOrbGlowInsetY", "settingsThemeOrbGlowMiddle", "settingsThemeOrbGlowMiddleLight", "settingsThemeOrbGlowMiddleDark", "settingsThemeOrbTintOpacity", "settingsThemeOrbTintReach", "settingsThemeOrbTintInset", "settingsThemeOrbShadowDrop", "settingsThemeOrbShadowBlur", "settingsThemeOrbShadowLightOpacity", "settingsThemeOrbShadowDarkOpacity", "settingsThemeOrbEdgeLightOpacity", "settingsThemeOrbEdgeDarkOpacity", "settingsThemeCardPad", "backdropImageVeilMinOpacity", "backdropImageVeilMaxOpacity", "settingsSelectedStroke", "settingsSelectWidth", "settingsPathWidth", "builderWidth", "builderMinWidth", "builderMinHeight", "builderMargin", "builderHeaderHeight", "builderPadX", "builderLabelWidth", "builderSwatchSize", "builderHexWidth", "builderPickerPlaneHeight", "builderHueHeight", "builderPickerKnobSize", "builderPickerStepsCount", "builderChipHeight", "builderSeriesSwatchSize", "builderMinimisedWidth", "builderSectionGap", "builderRowHeight", "settingsRowTightHeight", "settingsNavChildHeight", "settingsNavChildInset", "settingsNavCompactBelow", "settingsThemeColumnsCompactCount", "settingsFrameLimitWidth", "segmentHeight", "segmentTrackPad", "rowLabelFont", "widgetRowLabelFont", "exportCropHandleSize", "exportCropHandleHit", "exportTileGlyphRatio", "exportTemplateGlyphRatio", "exportTemplateMinSide", "exportTemplateFillOpacity", "exportCornerGridRatio", "exportCornerCellRatio", "exportHandleInsetRatio", "exportBandHeight", "exportBandOpacity", "exportDiamondRatio", "exportSnapRatio", "exportThumbWidth", "exportThumbHeight", "settingsPartsInset", "settingsReportMaxHeight", "settingsReportFadeHeight", "settingsGroupBand", "settingsGroupLightOpacity", "settingsGroupDarkOpacity", "settingsBodyBand", "settingsBodyOpacity", "spotlightDimBand", "spotlightDimOpacity", "spotlightPad", "spotlightRadiusMin", "spotlightRadiusMax", "spotlightGlowBlur", "spotlightGlowFillOpacity", "spotlightGlowMixRatio", "spotlightGlowStroke", "spotlightGlowOpacity", "spotlightGlowTint", "spotlightWhiteTint", "inspectHoverDelayMs", "inspectFillOpacity", "inspectMixRatio", "inspectStroke", "inspectRingStroke", "inspectRingOpacity", "inspectGlowBlur", "inspectGlowOpacity", "inspectLabelGap", "inspectFlipBelow", "usageRefreshMs", "builderTabHeight", "builderTabStroke", "builderAlphaHexWidth", "builderPickerGap", "showSideBrandTile", "showSideRule", "showMenuSeparators", "showTimelineStrip", "tooltipAlign"])?;
         Ok(Self {
             button_height: t.real("buttonHeight")?,
             button_small_height: t.real("buttonSmallHeight")?,
@@ -10583,7 +10580,6 @@ impl ChromeStyle {
             lib_search_gap: t.real("libSearchGap")?,
             side_flag_width: t.real("sideFlagWidth")?,
             side_flag_height: t.real("sideFlagHeight")?,
-            side_flag_radius: t.real("sideFlagRadius")?,
             side_foot_pad_top: t.real("sideFootPadTop")?,
             bar_pad_left: t.real("barPadLeft")?,
             bar_pad_right: t.real("barPadRight")?,
@@ -10641,6 +10637,7 @@ impl ChromeStyle {
             caption_height: t.real("captionHeight")?,
             caption_glyph_size: t.real("captionGlyphSize")?,
             caption_resize_edge: t.real("captionResizeEdge")?,
+            tray_header_height: t.real("trayHeaderHeight")?,
             line_height: t.real("lineHeight")?,
             line_base_y: t.real("lineBaseY")?,
             line_label_y: t.real("lineLabelY")?,
@@ -10663,8 +10660,6 @@ impl ChromeStyle {
             line_major_tick: t.real("lineMajorTick")?,
             line_tick_width: t.real("lineTickWidth")?,
             line_major_tick_width: t.real("lineMajorTickWidth")?,
-            line_label_gap: t.real("lineLabelGap")?,
-            line_minor_gap: t.real("lineMinorGap")?,
             line_label_spacing: t.real("lineLabelSpacing")?,
             line_clear_y: t.real("lineClearY")?,
             line_strip_height: t.real("lineStripHeight")?,
@@ -10834,6 +10829,25 @@ impl ChromeStyle {
             settings_nav_compact_below: t.real("settingsNavCompactBelow")?,
             settings_theme_columns_compact_count: t.whole("settingsThemeColumnsCompactCount")?,
             settings_frame_limit_width: t.real("settingsFrameLimitWidth")?,
+            segment_height: t.real("segmentHeight")?,
+            segment_track_pad: t.real("segmentTrackPad")?,
+            row_label_font: t.role("rowLabelFont", &TypeRole::ALL, TypeRole::name)?,
+            widget_row_label_font: t.role("widgetRowLabelFont", &TypeRole::ALL, TypeRole::name)?,
+            export_crop_handle_size: t.real("exportCropHandleSize")?,
+            export_crop_handle_hit: t.real("exportCropHandleHit")?,
+            export_tile_glyph_ratio: t.real("exportTileGlyphRatio")?,
+            export_template_glyph_ratio: t.real("exportTemplateGlyphRatio")?,
+            export_template_min_side: t.real("exportTemplateMinSide")?,
+            export_template_fill_opacity: t.real("exportTemplateFillOpacity")?,
+            export_corner_grid_ratio: t.real("exportCornerGridRatio")?,
+            export_corner_cell_ratio: t.real("exportCornerCellRatio")?,
+            export_handle_inset_ratio: t.real("exportHandleInsetRatio")?,
+            export_band_height: t.real("exportBandHeight")?,
+            export_band_opacity: t.real("exportBandOpacity")?,
+            export_diamond_ratio: t.real("exportDiamondRatio")?,
+            export_snap_ratio: t.real("exportSnapRatio")?,
+            export_thumb_width: t.real("exportThumbWidth")?,
+            export_thumb_height: t.real("exportThumbHeight")?,
             settings_parts_inset: t.real("settingsPartsInset")?,
             settings_report_max_height: t.real("settingsReportMaxHeight")?,
             settings_report_fade_height: t.real("settingsReportFadeHeight")?,
@@ -10881,6 +10895,8 @@ impl ChromeStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FamilyStyles {
     pub frame: FrameStyle,
+    pub date_axis: DateAxisStyle,
+    pub ranked_row: RankedRowStyle,
     pub legend: LegendStyle,
     pub missing: MissingStyle,
     pub table: TableStyle,
@@ -10899,6 +10915,8 @@ pub struct FamilyStyles {
 impl FamilyStyles {
     pub(crate) const DESIGN: Self = Self {
         frame: FrameStyle::DESIGN,
+        date_axis: DateAxisStyle::DESIGN,
+        ranked_row: RankedRowStyle::DESIGN,
         legend: LegendStyle::DESIGN,
         missing: MissingStyle::DESIGN,
         table: TableStyle::DESIGN,
@@ -10918,6 +10936,8 @@ impl FamilyStyles {
         let d = crate::live::get().map_or(&Self::DESIGN, |live| &live.families);
         Self {
             frame: FrameStyle::at(&d.frame, scale),
+            date_axis: DateAxisStyle::at(&d.date_axis, scale),
+            ranked_row: RankedRowStyle::at(&d.ranked_row, scale),
             legend: LegendStyle::at(&d.legend, scale),
             missing: MissingStyle::at(&d.missing, scale),
             table: TableStyle::at(&d.table, scale),
@@ -10935,9 +10955,11 @@ impl FamilyStyles {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        r.families(&["frame", "legend", "missing", "table", "timeChart", "bars", "breakdown", "heatMatrix", "heatLanes", "meter", "timeline", "flow", "card", "chrome"])?;
+        r.families(&["frame", "dateAxis", "rankedRow", "legend", "missing", "table", "timeChart", "bars", "breakdown", "heatMatrix", "heatLanes", "meter", "timeline", "flow", "card", "chrome"])?;
         Ok(Self {
             frame: FrameStyle::read(r)?,
+            date_axis: DateAxisStyle::read(r)?,
+            ranked_row: RankedRowStyle::read(r)?,
             legend: LegendStyle::read(r)?,
             missing: MissingStyle::read(r)?,
             table: TableStyle::read(r)?,
@@ -10956,30 +10978,21 @@ impl FamilyStyles {
 
     pub fn cornered(self, by: impl Fn(RadiusRole) -> f32) -> Self {
         let mut out = self;
-        out.frame.chip_flag_radius *= by(RadiusRole::Mark);
         out.time_chart.date_chip_radius *= by(RadiusRole::Chip);
-        out.bars.flag_radius *= by(RadiusRole::Mark);
         out.breakdown.swatch_radius *= by(RadiusRole::Mark);
         out.breakdown.bar_radius *= by(RadiusRole::Mark);
-        out.breakdown.flag_radius *= by(RadiusRole::Mark);
         out.breakdown.mosaic_radius *= by(RadiusRole::Mark);
         out.breakdown.mosaic_child_radius *= by(RadiusRole::Mark);
         out.heat_matrix.legend_ramp_radius *= by(RadiusRole::Mark);
-        out.heat_matrix.flag_radius *= by(RadiusRole::Mark);
         out.heat_lanes.tile_radius *= by(RadiusRole::Mark);
         out.heat_lanes.row_band_radius *= by(RadiusRole::Control);
         out.heat_lanes.legend_ramp_radius *= by(RadiusRole::Mark);
-        out.heat_lanes.flag_radius *= by(RadiusRole::Mark);
         out.heat_lanes.date_chip_radius *= by(RadiusRole::Chip);
-        out.meter.flag_radius *= by(RadiusRole::Mark);
         out.meter.art_radius *= by(RadiusRole::Mark);
         out.meter.track_radius *= by(RadiusRole::Mark);
-        out.timeline.flag_radius *= by(RadiusRole::Mark);
         out.timeline.icon_radius *= by(RadiusRole::Mark);
         out.timeline.swatch_radius *= by(RadiusRole::Mark);
         out.timeline.date_chip_radius *= by(RadiusRole::Chip);
-        out.flow.flag_radius *= by(RadiusRole::Mark);
-        out.card.flag_radius *= by(RadiusRole::Mark);
         out.card.art_radius *= by(RadiusRole::Mark);
         out.chrome.tooltip_swatch_radius *= by(RadiusRole::Mark);
         out.chrome.resize_mark_radius *= by(RadiusRole::Mark);
@@ -10990,7 +11003,6 @@ impl FamilyStyles {
         out.chrome.nav_item_radius *= by(RadiusRole::Control);
         out.chrome.lib_add_radius *= by(RadiusRole::Control);
         out.chrome.lib_row_radius *= by(RadiusRole::Control);
-        out.chrome.side_flag_radius *= by(RadiusRole::Mark);
         out.chrome.bar_ghost_radius *= by(RadiusRole::Control);
         out.chrome.bar_chip_radius *= by(RadiusRole::Chip);
         out.chrome.bar_speed_radius *= by(RadiusRole::Chip);
@@ -11003,4 +11015,4 @@ impl FamilyStyles {
     }
 }
 
-pub(crate) const COMPILED_TOKENS: &str = r##"{"themeInputs":{"dark":{"mode":"dark","canvas":"#0f1114","accent":"#9aaef0","glow":"#9aaef0","contrast":75},"light":{"mode":"light","canvas":"#fcfcfc","accent":"#3a55b8","glow":"#3a55b8","contrast":75}},"derivation":{"neutralChromaMin":0.012,"contrastRange":[50,100],"use":"A theme is mode, canvas, accent, glow and contrast. Each colour role keeps the relation the reference theme of its mode gives it to the anchor it names: offset keeps its OKLCH lightness and chroma offsets and hue turn, hue keeps its lightness and chroma and turns with the anchor's hue, fixed keeps the value. neutral is the canvas, with the accent's hue when the canvas chroma is below neutralChromaMin. A floor is then solved in lightness against calm (calm panel), panels (every panel surface at its worst) or accent. Contrast runs from the lowest to the highest of contrastRange, and themeInputs gives the reference. A role with contrast ends is its literal at the reference and moves in a straight line, in sRGB with premultiplied alpha as CSS color-mix, to its first end at the lowest contrast and its second at the highest; its ends keep the anchor its literal keeps. Away from the reference an ink with a floor is held at the gate's text minimum rather than its own floor."},"colour":[{"group":"Surfaces","role":"surface-canvas","use":"Page backdrop under every panel","dark":"=canvas","light":"=canvas"},{"group":"Surfaces","role":"backdrop-glow-a","use":"Large soft light behind the grid, top left (baked once)","dark":"rgba(120,130,150,0.07)","light":"=accent/0","derive":{"dark":{"from":"accent","keep":"hue"}}},{"group":"Surfaces","role":"backdrop-glow-b","use":"Second soft light, lower right (baked once)","dark":"rgba(90,105,140,0.09)","light":"=glow/0","derive":{"dark":{"from":"glow","keep":"hue"}}},{"group":"Surfaces","role":"scrim-light","use":"Light scrim under the sidebar while it lies over the page","dark":"rgba(0,0,0,0.35)","light":"rgba(10,12,16,0.18)","derive":{"keep":"fixed"}},{"group":"Surfaces","role":"backdrop-pattern","use":"Lines, grain and contours of the backdrop pattern","dark":"rgba(255,255,255,0.06)","light":"rgba(24,24,27,0.07)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"glass-panel","use":"Widget panel tint over the blurred backdrop","dark":"rgba(30,31,35,0.80)","light":"rgba(255,255,255,0.80)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-panel-flat","use":"Widget panel in the no-blur tier","dark":"rgba(30,31,35,0.97)","light":"rgba(255,255,255,0.97)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-chrome","use":"Top bar and transport bar tint","dark":"rgba(15,17,20,0.824)","light":"rgba(250,250,250,0.824)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-chrome-flat","use":"Top bar and transport in the no-blur tier","dark":"rgba(15,17,20,0.97)","light":"rgba(250,250,250,0.97)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-overlay","use":"Popovers, menus, tooltips, map overlays","dark":"rgba(30,31,35,0.836)","light":"rgba(255,255,255,0.836)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-overlay-flat","use":"Popovers in the no-blur tier","dark":"rgba(30,31,35,0.99)","light":"rgba(255,255,255,0.99)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-highlight","use":"One-pixel inner top edge of any glass","dark":"rgba(255,255,255,0.04)","light":"rgba(255,255,255,0.0)","derive":{"keep":"fixed"}},{"group":"Glass","role":"glass-edge","use":"One-pixel outer hairline of any glass","dark":"rgba(245,245,245,0.10)","light":"rgba(24,24,27,0.10)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"panel-rim","use":"One-pixel inner hairline of a widget panel, and of a header chip where the chip is not a lens","dark":"rgba(255,255,255,0.06)","light":"=glass-edge","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Glass","role":"panel-rim-top","use":"One-pixel inner top edge of a widget panel, and of a header chip where the chip is not a lens","dark":"rgba(255,255,255,0.125)","light":"=glass-highlight","derive":{"dark":{"keep":"fixed"}}},{"group":"Glass","role":"panel-outline","use":"Outline of a widget panel when the theme's panels are outlined","dark":"rgba(255,255,255,0.32)","light":"rgba(24,24,27,0.30)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"menu-plate","use":"Ground of a menu, popover, settings panel or tooltip: nearly opaque under the panel rim in dark","dark":"rgba(30,31,35,0.94)","light":"rgba(255,255,255,0.99)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Controls","role":"fill-control","use":"Resting fill of buttons, chips, fields","dark":"rgba(255,255,255,0.04)","light":"rgba(24,24,27,0.04)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"fill-control-hover","use":"Hovered control","dark":"rgba(241,243,247,0.08)","light":"rgba(24,24,27,0.06)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"fill-press","use":"Pressed control","dark":"rgba(241,243,247,0.11)","light":"rgba(24,24,27,0.11)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"header-chip","use":"Ground of a widget header chip: a flat fill under the panel rim in dark; in light the chip is a plain lens and this is its centre fill","dark":"rgba(255,255,255,0.06)","light":"=lens-fill","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"header-chip-hover","use":"Ground of a hovered or held widget header chip; in light the lens is lifted instead","dark":"rgba(255,255,255,0.10)","light":"=lens-fill","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-control","use":"Resting fill of a button, picker, text field or segmented track inside a menu, popover or settings panel: flat in dark","dark":"rgba(255,255,255,0.05)","light":"=fill-control","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-control-selected","use":"Selected segment of a segmented control inside a menu, popover or settings panel","dark":"rgba(255,255,255,0.11)","light":"=accent-soft","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-switch","use":"Track of a switch that is off, inside a menu, popover or settings panel","dark":"rgba(255,255,255,0.10)","light":"=fill-press","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"fill-control-selected","use":"Selected segment of a segmented control: the panel surface lifted out of the track","dark":"#1e1f23","light":"#ffffff","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Controls","role":"row-hover","use":"Hovered row or mark band","dark":"rgba(255,255,255,0.06)","light":"rgba(20,24,32,0.05)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.03)","rgba(255,255,255,0.09)"],"light":["rgba(20,24,32,0.025)","rgba(20,24,32,0.075)"]}},{"group":"Controls","role":"row-selected","use":"Selected row or followed country","dark":"=accent/0.08","light":"=accent/0.08"},{"group":"Lines","role":"hairline","use":"Row dividers, separators","dark":"rgba(255,255,255,0.12)","light":"rgba(20,24,32,0.12)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.19)"],"light":["rgba(20,24,32,0.05)","rgba(20,24,32,0.19)"]}},{"group":"Lines","role":"hairline-strong","use":"Column header rule, group rule, control outline","dark":"rgba(255,255,255,0.11)","light":"rgba(24,24,27,0.17)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.055)","rgba(255,255,255,0.165)"],"light":["rgba(24,24,27,0.085)","rgba(24,24,27,0.255)"]}},{"group":"Lines","role":"menu-control-line","use":"Outline of a button, picker or text field inside a menu, popover or settings panel: none in dark, where the controls are flat","dark":"rgba(255,255,255,0)","light":"=hairline-strong","derive":{"dark":{"keep":"fixed"}}},{"group":"Lines","role":"menu-switch-line","use":"Outline of a switch that is off, inside a menu, popover or settings panel: none in dark, where the controls are flat","dark":"rgba(255,255,255,0)","light":"=hairline","derive":{"dark":{"keep":"fixed"}}},{"group":"Lines","role":"grid","use":"Chart gridlines","dark":"rgba(255,255,255,0.055)","light":"rgba(24,24,27,0.07)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.0275)","rgba(255,255,255,0.0825)"],"light":["rgba(24,24,27,0.035)","rgba(24,24,27,0.105)"]}},{"group":"Lines","role":"axis","use":"Baseline, zero line","dark":"rgba(255,255,255,0.19)","light":"rgba(24,24,27,0.22)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.095)","rgba(255,255,255,0.285)"],"light":["rgba(24,24,27,0.11)","rgba(24,24,27,0.33)"]}},{"group":"Lines","role":"bar-track","use":"Empty part of a meter or share track","dark":"rgba(255,255,255,0.10)","light":"rgba(20,24,32,0.08)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.15)"],"light":["rgba(20,24,32,0.04)","rgba(20,24,32,0.12)"]}},{"group":"Lines","role":"playhead","use":"Playhead rule in time charts and timelines","dark":"=text-primary/0.28","light":"=text-primary/0.34"},{"group":"Lines","role":"crosshair","use":"Hover crosshair","dark":"=text-primary/0.50","light":"=text-primary/0.52"},{"group":"Text","role":"text-primary","use":"Titles, names, figures","dark":"#ebedf1","light":"#15181b","derive":{"from":"accent","keep":"hue","floor":{"ratio":12,"on":"calm"}},"contrast":{"dark":["#d6dbe2","#ffffff"],"light":["#2a2f36","#000000"]}},{"group":"Text","role":"text-secondary","use":"Summaries, column heads, axis ticks, legend, second lines","dark":"#c4cad3","light":"#4b5462","derive":{"from":"accent","keep":"hue","floor":{"ratio":6,"on":"panels"}},"contrast":{"dark":["#bcc2cb","#ccd2db"],"light":["#6b7482","#2b3442"]}},{"group":"Text","role":"text-tertiary","use":"Units, rank numbers, decoration; never a sentence a person must read","dark":"#a2aebb","light":"#666d79","derive":{"from":"accent","keep":"hue","floor":{"ratio":4.5,"on":"panels"}},"contrast":{"dark":["#565f6b","#a0abb7"],"light":["#a9b0ba","#49515e"]}},{"group":"Text","role":"text-on-accent","use":"Label on an accent fill","dark":"#11141a","light":"#ffffff","derive":{"dark":{"from":"accent","keep":"hue","floor":{"ratio":4.5,"on":"accent"}},"light":{"keep":"fixed","floor":{"ratio":4.5,"on":"accent"}}}},{"group":"Accent","role":"accent","use":"Play button, timeline fill, primary action, selection edge","dark":"=accent","light":"=accent"},{"group":"Accent","role":"accent-ink","use":"Accent used as text or icon","dark":"#dbe2ff","light":"#24398c","derive":{"from":"accent","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Accent","role":"accent-soft","use":"Accent wash behind a selected chip","dark":"=accent/0.15","light":"=accent/0.11"},{"group":"Accent","role":"focus-ring","use":"Keyboard focus ring","dark":"=accent","light":"=accent"},{"group":"Semantic","role":"positive","use":"Gain, success, recorded","dark":"#00bc7d","light":"#007a55","derive":{"keep":"fixed"}},{"group":"Semantic","role":"negative","use":"Loss, failure, shortage","dark":"#fb414a","light":"#dc2626","derive":{"keep":"fixed"}},{"group":"Semantic","role":"text-negative","use":"Negative figures and shortfalls drawn as text","dark":"#ff8c8b","light":"#b00006","derive":{"from":"negative","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"warning","use":"Refusal, gap in the recording, caution","dark":"#fe9a00","light":"#9a3e00","derive":{"keep":"fixed"}},{"group":"Semantic","role":"text-positive","use":"Positive figures and gains drawn as text","dark":"#00d492","light":"#006647","derive":{"from":"positive","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"text-warning","use":"Warnings and cautions drawn as text","dark":"=warning","light":"=warning","derive":{"floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"missing","use":"Glyph and dash for not recorded","dark":"=text-tertiary","light":"=text-tertiary"},{"group":"Semantic","role":"missing-hatch","use":"Hatch lines over a not-recorded area","dark":"rgba(255,255,255,0.17)","light":"rgba(20,24,32,0.18)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Semantic","role":"missing-fill","use":"Ground under the hatch","dark":"rgba(245,245,245,0.157)","light":"rgba(24,24,27,0.196)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Data","role":"data-measure","use":"Fill for one measure across rows that stay put (meters, single-series bars)","dark":"=sequential.5","light":"=sequential.5"},{"group":"Data","role":"mark-ring","use":"Ring that separates overlapping marks (end dots, knob)","dark":"#1e1f23","light":"#ffffff","derive":{"from":"neutral","keep":"offset"}},{"group":"Data","role":"state-good","use":"Data fill for a healthy state, such as divisions in supply","dark":"#199e70","light":"#139b69","derive":{"keep":"fixed"}},{"group":"Data","role":"state-caution","use":"Data fill for a strained state, such as divisions on strained supply","dark":"#c98500","light":"#b97c00","derive":{"keep":"fixed"}},{"group":"Data","role":"state-bad","use":"Data fill for a failing state, such as divisions without supply","dark":"#e66767","light":"#e34948","derive":{"keep":"fixed"}},{"group":"Data","role":"soft-tint","use":"Neutral mixed into a colour the recording gives, such as an ideology's, to soften it on charts","dark":"#8a929e","light":"#8a929e","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-tint","use":"White mixed into a data fill to tint a sub-part","dark":"#ffffff","light":"#ffffff","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-shade","use":"Black mixed into a data fill to shade a group header","dark":"#000000","light":"#000000","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-ink-dark","use":"Dark label ink chosen on light data fills","dark":"rgba(30,31,35,0.88)","light":"rgba(24,24,27,0.88)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"from":"text-primary","keep":"offset"}}},{"group":"Data","role":"fill-ink-light","use":"Light label ink chosen on dark data fills","dark":"rgba(255,255,255,0.96)","light":"rgba(255,255,255,0.96)","derive":{"keep":"fixed"}},{"group":"Data","role":"art-plate","use":"Dark ground the game draws its white-silhouette icons on (special projects), kept dark in every theme","dark":"#2a3038","light":"#2a3038","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-fill","use":"Centre of a glass control's fill; its alpha follows contrast","dark":"rgba(255,255,255,0.03)","light":"rgba(255,255,255,0.12)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.015)","rgba(255,255,255,0.045)"],"light":["rgba(255,255,255,0.06)","rgba(255,255,255,0.18)"]}},{"group":"Lens","role":"lens-fill-edge","use":"Rim of a glass control's fill; its alpha follows contrast","dark":"rgba(255,255,255,0.085)","light":"rgba(255,255,255,0.35)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.12)"],"light":["rgba(255,255,255,0.24)","rgba(255,255,255,0.46)"]}},{"group":"Lens","role":"lens-fill-strong","use":"Centre of the strong glass fill","dark":"rgba(255,255,255,0.07)","light":"rgba(255,255,255,0.42)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-fill-strong-edge","use":"Rim of the strong glass fill","dark":"rgba(255,255,255,0.15)","light":"rgba(255,255,255,0.68)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-lit","use":"Specular edge lit from the top left","dark":"rgba(255,255,255,0.34)","light":"rgba(255,255,255,0.95)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-shade","use":"Specular edge at the bottom right","dark":"rgba(255,255,255,0.12)","light":"rgba(255,255,255,0.75)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-ring","use":"Inner one-pixel ring of glass","dark":"rgba(255,255,255,0.035)","light":"rgba(255,255,255,0.3)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-glow","use":"Inner glow along the rim of glass","dark":"rgba(255,255,255,0.05)","light":"rgba(255,255,255,0.4)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-sheen","use":"Sheen from the top left; its alpha follows contrast","dark":"rgba(255,255,255,0.12)","light":"rgba(255,255,255,0.5)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.048)","rgba(255,255,255,0.12)"],"light":["rgba(255,255,255,0.2)","rgba(255,255,255,0.5)"]}},{"group":"Lens","role":"lens-tint","use":"Centre of the accent-tinted glass fill","dark":"rgba(142,162,240,0.15)","light":"rgba(169,182,234,0.286)","derive":{"from":"accent","keep":"offset"}},{"group":"Lens","role":"lens-tint-edge","use":"Rim of the accent-tinted glass fill","dark":"rgba(182,195,247,0.259)","light":"rgba(219,224,246,0.542)","derive":{"from":"accent","keep":"offset"}},{"group":"Lens","role":"lens-tint-ink","use":"Label on accent-tinted glass","dark":"#e9eeff","light":"#1f3173","derive":{"from":"accent","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Lens","role":"lens-tint-lit","use":"Specular edge of tinted glass lit from the top left","dark":"rgba(214,224,255,0.5)","light":"rgba(255,255,255,0.95)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-shade","use":"Specular edge of tinted glass at the bottom right","dark":"rgba(214,224,255,0.16)","light":"rgba(255,255,255,0.7)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-ring","use":"Inner one-pixel ring of tinted glass","dark":"rgba(200,212,255,0.06)","light":"rgba(255,255,255,0.28)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-glow","use":"Inner glow along the rim of tinted glass","dark":"rgba(160,180,255,0.12)","light":"rgba(255,255,255,0.42)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-sheen","use":"Sheen of tinted glass; its alpha follows contrast","dark":"rgba(190,205,255,0.2)","light":"rgba(255,255,255,0.45)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}},"contrast":{"dark":["rgba(190,205,255,0.08)","rgba(190,205,255,0.2)"],"light":["rgba(255,255,255,0.18)","rgba(255,255,255,0.45)"]}},{"group":"Lens","role":"lens-tint-shadow","use":"Coloured part of tinted glass's shadow","dark":"rgba(90,110,220,0.45)","light":"=accent/0.38","derive":{"dark":{"from":"accent","keep":"offset"}}},{"group":"Lens","role":"lens-prominent","use":"Fill of a prominent glass button, opaque; the face lays it at the lens opacity","dark":"#546cda","light":"=accent","derive":{"dark":{"from":"accent","keep":"offset"}}},{"group":"Lens","role":"lens-prominent-ink","use":"Label on a prominent glass button","dark":"#ffffff","light":"#ffffff","derive":{"keep":"fixed","floor":{"ratio":4.5,"on":"lens-prominent"}}},{"group":"Lens","role":"lens-prominent-lit","use":"Top highlight of a prominent glass button","dark":"rgba(255,255,255,0.3)","light":"rgba(255,255,255,0.42)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-prominent-shade","use":"Bottom shade of a prominent glass button","dark":"rgba(0,0,30,0.45)","light":"rgba(10,20,80,0.35)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-prominent-sheen","use":"Sheen of a prominent glass button; its alpha follows contrast","dark":"rgba(255,255,255,0.16)","light":"rgba(255,255,255,0.26)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.064)","rgba(255,255,255,0.16)"],"light":["rgba(255,255,255,0.104)","rgba(255,255,255,0.26)"]}},{"group":"Lens","role":"lens-prominent-shadow","use":"Coloured part of a prominent glass button's shadow","dark":"=lens-prominent/0.55","light":"=accent/0.55"},{"group":"Lens","role":"lens-hover-glow","use":"Wash under a hovered row of glass chrome","dark":"rgba(255,255,255,0.045)","light":"rgba(255,255,255,0.34)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-veil","use":"Veil under the top bar over the map","dark":"rgba(21,27,36,0.6)","light":"rgba(226,231,238,0.64)","derive":{"from":"neutral","keep":"offset"}},{"group":"Lens","role":"lens-flat","use":"Glass controls in the flat and solid tiers","dark":"rgba(43,49,61,0.9)","light":"rgba(236,239,243,0.86)","derive":{"from":"neutral","keep":"offset"}}],"series":{"dark":["#3987e5","#d95926","#199e70","#c98500","#d55181","#9085e9","#e66767","#a559a4","#009360","#0084c3","#bf5542","#c89400","#bd516a","#008300","#6371cc","#62891b","#0090a1","#917900","#14a383","#b36300"],"light":["#2a78d6","#e05f2c","#139c6a","#b97c00","#d65d8b","#4a3aa7","#e34948","#833882","#00804f","#00629f","#9a3322","#a87900","#982f4c","#008300","#4650a8","#436800","#008a9b","#7f6700","#0e977a","#904200"]},"sequential":{"derive":{"from":"accent","keep":"hue"},"dark":["#202c3d","#293e5c","#325384","#3a69ad","#4a83d6","#659ff4","#8dbfff"],"light":["#e4efff","#c4d9f9","#9ec0f2","#76a3e6","#4d86d9","#2d6ac1","#0f4ea3"]},"diverging":{"dark":["#f28058","#b86243","#764737","#2a2f37","#36587b","#3f81c1","#59aaf8"],"light":["#c2460d","#da8061","#eebeae","#e7e9ed","#aecef1","#5ea0e3","#0074ca"]},"gate":{"text":4.5,"marks":3,"cvdTarget":8,"normalFloor":15,"chromaFloor":0.1,"lightnessBand":{"dark":[0.48,0.7],"light":[0.43,0.78]},"pending":[{"pairing":"bars.needMark","reason":"the need gap is negative at needFillOpacity, far below the mark floor","at":1.17},{"pairing":"timeChart.secondaryOpacity","reason":"comparison and ceiling lines draw every series colour at secondaryOpacity, below the mark floor","at":2.07},{"pairing":"timeChart.stackFillOpacity","reason":"stacked areas draw every series colour at stackFillOpacity, just below the mark floor","at":2.99}],"use":"Every pairing (a binding whose kind is colour:text or colour:mark, on the surfaces it names, at the opacity key it names) clears text or marks at its worst over every coverage of the backdrop lights; series neighbours stay apart by cvdTarget (OKLab dE x100, Machado 2009 protan and deutan) and normalFloor, inside the lightness band and above the chroma floor. pending lists pairings that do not yet clear their floor, each with its reason and at, the figure it measures today rounded down to two places: a pending pairing is refused below at and reported between at and its floor, until the design clears it"},"type":[{"role":"type-figure-hero","use":"Card headline figure","size":26,"line":30,"weight":600,"tracking":"-0.02em","tabular":true},{"role":"type-figure-total","use":"Breakdown total and ring centre headline figure","size":22,"line":26,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-figure-large","use":"Card secondary figures, transport date","size":17,"line":22,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-title","use":"Widget title","size":14,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-ui","use":"Buttons, tabs, chips, segmented controls, menu items","size":12,"line":16,"weight":500,"tracking":"0","tabular":false},{"role":"type-body","use":"Names in bar and legend rows, state messages","size":12,"line":16,"weight":400,"tracking":"0","tabular":false},{"role":"type-body-strong","use":"Names in table rows, column heads, tooltip and popover titles","size":13,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-figure","use":"Figures in table rows","size":13,"line":18,"weight":500,"tracking":"0","tabular":true},{"role":"type-figure-strong","use":"Strong and total figures in table rows","size":13,"line":18,"weight":600,"tracking":"0","tabular":true},{"role":"type-data","use":"Figures in rows, bar values, end labels","size":12,"line":16,"weight":500,"tracking":"0","tabular":true},{"role":"type-data-strong","use":"Tooltip figures and strong tooltip rows","size":12,"line":16,"weight":600,"tracking":"0","tabular":true},{"role":"type-label","use":"Axis ticks, legend shares, units, not-recorded words, tooltip dates","size":11,"line":14,"weight":400,"tracking":"0","tabular":true},{"role":"type-label-strong","use":"In-mark strong labels (ring slices, mosaic tiles)","size":11.5,"line":15,"weight":600,"tracking":"0","tabular":false},{"role":"type-label-figure","use":"Figures in widget foot metadata (totals)","size":11.5,"line":15,"weight":600,"tracking":"0","tabular":true},{"role":"type-micro","use":"Rank numbers, in-ring shares, timeline run labels","size":10,"line":12,"weight":600,"tracking":"0.02em","tabular":true},{"role":"type-shell-brand","use":"Sidebar wordmark","size":15.5,"line":21,"weight":650,"tracking":"-0.025em","tabular":false},{"role":"type-shell-campaign","use":"Sidebar campaign chip title","size":15,"line":20,"weight":600,"tracking":"-0.01em","tabular":false},{"role":"type-shell-caption","use":"Sidebar campaign chip mod count","size":12.5,"line":17,"weight":400,"tracking":"0","tabular":false},{"role":"type-shell-nav","use":"Sidebar top-level items","size":14,"line":19,"weight":500,"tracking":"0","tabular":false},{"role":"type-shell-nav-current","use":"Sidebar top-level item that is shown","size":14,"line":19,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-nav-child","use":"Sidebar pages and Library rows","size":13.5,"line":18,"weight":500,"tracking":"0","tabular":false},{"role":"type-shell-nav-child-current","use":"Sidebar page or campaign that is shown","size":13.5,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-pill","use":"Sidebar counts and the zoom range label","size":11.5,"line":16,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-chip","use":"Top bar country chip","size":13,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-speed","use":"Top bar speed","size":13,"line":18,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-tick","use":"Timeline tick labels","size":10.5,"line":14,"weight":500,"tracking":"0","tabular":true},{"role":"type-shell-tick-major","use":"Timeline year labels","size":10.5,"line":14,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-day","use":"Timeline playhead day and month","size":12,"line":16,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-shell-year","use":"Timeline playhead year","size":12,"line":16,"weight":500,"tracking":"0","tabular":true}],"typeMinSize":10,"space":[{"role":"space-hair","value":2},{"role":"space-xs","value":4},{"role":"space-sm","value":6},{"role":"space-md","value":8},{"role":"space-lg","value":12},{"role":"space-xl","value":16},{"role":"space-2xl","value":24},{"role":"space-3xl","value":32}],"grid":{"row":26,"gap":6,"use":"Dashboard grid: the height of one row and the gap between cells, in points. The shell hands both to app-state, which places every widget from them"},"controlDensity":{"choice":"normal","scale":{"compact":0.85,"normal":1.0,"comfortable":1.15},"use":"One control-density role shared by shell chrome and widget controls: scales control heights, padding, hit targets and bar heights together while leaving typography, tooltips, flags and data geometry alone"},"radius":[{"role":"radius-mark","value":3,"use":"Bar ends (never more than a third of the bar height), heat cells"},{"role":"radius-chip","value":6,"use":"Chips, segmented controls, small buttons"},{"role":"radius-control","value":7,"use":"Fields, row hover and selection bands"},{"role":"radius-panel","value":18,"use":"Widget panels"},{"role":"radius-overlay","value":12,"use":"Popovers, menus, transport bar"},{"role":"radius-round","value":999,"use":"Play button, knob, dots"}],"stroke":[{"role":"stroke-hairline","value":1,"use":"Dividers, glass edge, gridlines (one device pixel at any scale)","device":true},{"role":"stroke-axis","value":1,"use":"Baseline and zero line","device":false},{"role":"stroke-series","value":1.75,"use":"Time-chart lines","device":false},{"role":"stroke-series-focus","value":2.5,"use":"Hovered or followed line","device":false},{"role":"stroke-area-edge","value":1.25,"use":"Top edge of a filled area","device":false},{"role":"stroke-ribbon-edge","value":0,"use":"Flow ribbons have no outline","device":false},{"role":"stroke-focus","value":2,"use":"Focus ring","device":false},{"role":"stroke-hatch","value":1,"use":"Missing-data hatch, 45 degrees, 5 px pitch","device":false}],"focusRing":{"width":"stroke-focus","offset":2,"gap":1,"rowRadius":"radius-control","colour":"focus-ring","gapColour":"mark-ring","use":"Ring offset outside the element with radius element + offset; a mark-ring gap inside it"},"blur":[{"role":"blur-panel","value":16,"use":"Widget panels (sampled from the baked backdrop); a Gaussian standard deviation in px, as CSS blur()"},{"role":"blur-chrome","value":16,"use":"Top bar, transport bar, sidebar when they are glass"},{"role":"blur-overlay","value":16,"use":"Popovers, menus, tooltips, map overlays, detail windows"},{"role":"blur-backdrop-bake","value":160,"use":"One-off blur of the ambient lights when the backdrop is baked"}],"lens":{"fill":{"centre":[0.5,0.45],"radii":[1.3,1.6],"stops":[0.35,1]},"sheen":{"centre":[0.22,-0.2],"radii":[1.2,1],"reach":0.58},"specular":{"offset":1.5,"spread":-1,"blur":1,"ring":1,"glow":9},"bevel":{"fraction":0.3,"min":4},"refraction":{"fraction":0.42,"min":6,"max":22},"frost":{"blur":2,"saturation":{"dark":1.6,"light":1.8},"brightness":{"dark":1.1,"light":1.05}},"faces":{"plain":{"fill":"lens-fill","fillEdge":"lens-fill-edge","lit":"lens-lit","shade":"lens-shade","ring":"lens-ring","glow":"lens-glow","sheen":"lens-sheen","inks":["text-primary","text-secondary","text-tertiary"],"shadow":"elevation-lens"},"strong":{"fill":"lens-fill-strong","fillEdge":"lens-fill-strong-edge","lit":"lens-lit","shade":"lens-shade","ring":"lens-ring","glow":"lens-glow","sheen":"lens-sheen","inks":["text-primary","text-secondary","text-tertiary"],"shadow":"elevation-lens"},"tint":{"fill":"lens-tint","fillEdge":"lens-tint-edge","lit":"lens-tint-lit","shade":"lens-tint-shade","ring":"lens-tint-ring","glow":"lens-tint-glow","sheen":"lens-tint-sheen","inks":["lens-tint-ink"],"shadow":"elevation-lens-tint"},"prominent":{"fill":"lens-prominent","fillEdge":"lens-prominent","lit":"lens-prominent-lit","shade":"lens-prominent-shade","sheen":"lens-prominent-sheen","inks":["lens-prominent-ink"],"shadow":"elevation-lens-prominent"}},"hover":{"glow":"lens-hover-glow","lift":{"dark":1.22,"light":1.04},"raise":0.5,"shadow":"elevation-lens-hover","pressScale":0.97,"pressLift":0.97},"veil":{"fill":"lens-veil","blur":18,"saturation":1.3,"brightness":1,"fade":0.62,"reach":28,"inks":["text-primary","text-secondary","text-tertiary"]},"flat":"lens-flat","use":"Liquid glass for controls and the shell's chrome. A face fills a rounded rectangle with a radial gradient from fill at its centre to fillEdge at its rim (an ellipse of radii at centre, in the rectangle's own proportions, between stops), at opacity; then the inner glow, ring and the lit and shade edges (an inset shadow offset by offset towards the bottom right for lit and the top left for shade, by spread and blur), then the sheen, a radial fade from centre that reaches nothing at reach. The backdrop under a face is blurred by frost's blur as a Gaussian standard deviation, saturated and brightened, and bent along the rim within a bevel of fraction of the shorter side (at least min) by fraction of the shorter side, clamped to min and max. Sizes are px at scale 1. The veil lies under the top bar and reaches below it, fading out from fade of its height. Each face's inks, and the veil's, are gate pairings on the bare backdrop under that face's fill and under its fillEdge, at opacity. hover lifts a hovered face's brightness by lift and raises it by raise, with its own shadow; a press scales it by pressScale and its brightness by pressLift. The flat and solid tiers lay flat and never sample the backdrop."},"glass":{"saturation":1.35,"backdrop":{"canvas":"surface-canvas","lights":["backdrop-glow-b","backdrop-glow-a"],"bakeBlur":"blur-backdrop-bake"},"highlight":"glass-highlight","edge":"glass-edge","edgeWidth":"stroke-hairline","legible":["text-primary","text-secondary","text-tertiary","accent-ink","text-negative","text-positive","text-warning"],"grain":0,"surfaces":{"panel":{"tint":"glass-panel","flatTint":"glass-panel-flat","blur":"blur-panel","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-panel","elevation":"elevation-panel","use":"Widget panels on the page; they see the backdrop, baked once"},"chrome":{"tint":"glass-chrome","flatTint":"glass-chrome-flat","blur":"blur-chrome","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":true,"radius":"radius-overlay","elevation":"elevation-chrome","use":"Sidebar, top bar and transport; solid, as the reference app keeps its chrome, until the palette chooses glass"},"overlay":{"tint":"glass-overlay","flatTint":"glass-overlay-flat","blur":"blur-overlay","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-overlay","elevation":"elevation-overlay","use":"Popovers, menus, pickers, rich tooltips"},"window":{"tint":"glass-panel","flatTint":"glass-panel-flat","blur":"blur-overlay","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-overlay","elevation":"elevation-lifted","use":"Detail windows and dialogs floating over the map or the dashboard"}},"use":"One material in levels. The backdrop is the canvas with its lights painted over it, bottom first, and blurred once by bakeBlur. A glass level sees what is beneath it (the backdrop on the page, the live picture above it), blurred by its blur as a Gaussian standard deviation; it saturates that by its saturation for the mode, holds its luminance inside the window that keeps every legible role at the gate's text ratio on the level's tint (derived, not authored), then lays its tint, a highlight on the inner top edge and an edge hairline lit from above by rim (the top edge alpha times 1 + rim, the bottom times 1 - rim, reversed for a dark edge); grain is surface noise in 8-bit levels, and the result is dithered. A solid level, and every level in the solid tier, lays flatTint opaque; the flat tier lays flatTint with no blur. The legacy saturation above is what the backdrop spec and the gate use. The backdrop and the tint composite in encoded sRGB, as the presenter does, and the gate measures text and marks the same way on the ground each pairing names: a glass surface, or the bare backdrop (the canvas and its lights, unsaturated and untinted)."},"elevation":[{"role":"elevation-panel","dark":"0 1px 2px rgba(0,0,0,0.35), 0 14px 34px -18px rgba(0,0,0,0.70)","light":"0 1px 2px rgba(0,0,0,0.04), 0 8px 20px -12px rgba(0,0,0,0.06)"},{"role":"elevation-chrome","dark":"0 1px 0 rgba(0,0,0,0.35), 0 12px 32px -18px rgba(0,0,0,0.60)","light":"0 1px 0 rgba(0,0,0,0.05), 0 12px 32px -20px rgba(0,0,0,0.25)"},{"role":"elevation-overlay","dark":"0 1px 2px rgba(0,0,0,0.20), 0 18px 44px -18px rgba(0,0,0,0.80)","light":"0 1px 2px rgba(0,0,0,0.06), 0 16px 40px -18px rgba(0,0,0,0.55)"},{"role":"elevation-lifted","dark":"0 2px 6px rgba(0,0,0,0.30), 0 24px 72px -20px rgba(0,0,0,0.90)","light":"0 2px 6px rgba(0,0,0,0.08), 0 24px 64px -24px rgba(0,0,0,0.65)"},{"role":"elevation-modal","dark":"0 4px 12px rgba(0,0,0,0.35), 0 40px 90px -24px rgba(0,0,0,0.85)","light":"0 4px 12px rgba(20,30,60,0.08), 0 40px 90px -24px rgba(20,30,60,0.45)"},{"role":"elevation-lifted-row","dark":"0 1px 2px rgba(0,0,0,0.30), 0 2px 10px -4px rgba(0,0,0,0.50)","light":"0 1px 2px rgba(22,30,44,0.06), 0 2px 10px -4px rgba(0,0,0,0.25)"},{"role":"elevation-lens","dark":"0 1px 2px rgba(0,0,0,0.25), 0 12px 30px -12px rgba(0,0,0,0.60)","light":"0 1px 2px rgba(22,30,44,0.04), 0 10px 26px -12px rgba(22,30,44,0.20)"},{"role":"elevation-lens-hover","dark":"0 1px 2px rgba(0,0,0,0.30), 0 18px 36px -12px rgba(0,0,0,0.72)","light":"0 1px 2px rgba(22,30,44,0.05), 0 14px 30px -12px rgba(22,30,44,0.26)"},{"role":"elevation-lens-tint","dark":"0 2px 4px rgba(0,0,0,0.25), 0 10px 24px -10px =lens-tint-shadow","light":"0 1px 2px rgba(30,45,110,0.10), 0 8px 20px -10px =lens-tint-shadow"},{"role":"elevation-lens-prominent","dark":"0 1px 2px rgba(0,0,0,0.30), 0 10px 24px -10px =lens-prominent-shadow","light":"0 1px 2px rgba(30,45,110,0.18), 0 8px 20px -10px =lens-prominent-shadow"}],"motion":[{"role":"motion-instant","ms":0,"easing":"none","use":"Focus ring, reduced-motion data"},{"role":"motion-hover","ms":90,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Hover fill in; out uses 140 ms"},{"role":"motion-press","ms":60,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Press darkening"},{"role":"motion-digit","ms":140,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Changed digit cross-fade"},{"role":"motion-settle","ms":160,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Geometry settling to exact on pause or after a seek"},{"role":"motion-overlay-in","ms":150,"easing":"cubic-bezier(0.16, 1, 0.3, 1)","use":"Popover and menu open"},{"role":"motion-overlay-out","ms":90,"easing":"cubic-bezier(0.4, 0, 1, 1)","use":"Popover and menu close"},{"role":"motion-enter","ms":220,"easing":"cubic-bezier(0.16, 1, 0.3, 1)","use":"Mark enter at slow speeds (cap)"},{"role":"motion-exit","ms":160,"easing":"cubic-bezier(0.4, 0, 1, 1)","use":"Mark exit at slow speeds (cap)"},{"role":"motion-page","ms":180,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Page change"},{"role":"motion-layout","ms":240,"easing":"spring(critical)","use":"Widgets reflowing around a moved or added widget"},{"role":"motion-widen","ms":200,"easing":"cubic-bezier(0.33, 1, 0.68, 1)","use":"A drilled part widens to its whole bar, or a part's parts close back into its place"},{"role":"motion-split","ms":160,"easing":"cubic-bezier(0.33, 1, 0.68, 1)","use":"A widened part splits into its parts, their colours easing from its colour to their own"},{"role":"motion-axis","ms":320,"easing":"spring(critical)","use":"Axis domain following its target"},{"role":"motion-slide","ms":260,"easing":"spring(critical)","use":"A card or meter row sliding in at its place, or the rows around it making room"},{"role":"motion-fold","ms":400,"easing":"spring(critical)","use":"A card or meter section's body folding or unfolding by its height"}],"spring":{"omegaSettle":5.8,"use":"spring(critical) is a critically damped follower; its natural frequency is omegaSettle divided by the role's duration in seconds, so it settles within 2% of its target in that time"},"followers":[{"role":"rank-follower","intervalCount":2,"minMs":520,"maxMs":520,"use":"A row's vertical position follows its slot, settling in clamp(intervalCount x reading interval, minMs, maxMs)"},{"role":"rank-cue","showMs":2600,"fadeMs":220,"jumpMs":260,"jumpHourCount":96,"use":"A ranked row whose place changes shows an up or down cue for showMs, fading in and out over fadeMs; a step of more than jumpHourCount game hours is a jump: rows settle within jumpMs and no cue is shown"},{"role":"axis-follower","growRatio":0.4,"shrinkRatio":0.18,"shrinkDelayMs":400,"use":"An axis domain grows to its target within growRatio x motion-axis; it shrinks only after the target has stayed shrinkRatio or more below it for shrinkDelayMs, then settles over motion-axis"},{"role":"bar-follower","settleMs":200,"use":"A drawn bar's length follows its recorded value, settling in settleMs; the figure printed beside it is always the recorded value (ADR 1415)"}],"appearance":{"glass":{"reference":78,"min":40,"max":100,"blurOffset":60,"surfaces":["panel","overlay","window"],"use":"Main view glass: at reference each listed surface keeps its tint alphas and blur; below it the alphas fall in proportion to the setting, above it they rise linearly to opaque at max; the blur is scaled by (blurOffset + max - setting) / (blurOffset + max - reference) and is none at max"},"chromeGlass":{"reference":82.4,"min":40,"max":100,"blurOffset":48,"surfaces":["chrome"],"use":"Sidebar and top bar glass, as glass for its own surfaces"},"corners":{"reference":100,"min":0,"max":200,"roleMax":28,"use":"Corners: a theme gives each radius role in points, from 0 to roleMax, or round (a circle, a shape rather than a rounding), and one scale in percent; every role but a round one is drawn at its value times scale / reference"},"chartMotion":{"snappyMs":90,"smoothMs":180,"cinematicMs":320,"roles":["motion-digit","motion-settle","motion-enter","motion-exit","motion-widen","motion-split","motion-axis","motion-slide","motion-fold"],"use":"Chart motion: each listed role's duration, and every follower duration, is scaled by the choice's ms over smoothMs and rounded to the millisecond, and a choice that would take one above 0 to 0 is refused; smooth is the design's values; a spring role's spring follows its duration; reduced motion still cuts every one"}},"themes":[{"id":"battleplan","name":"BattlePlan","mood":"Built In","kind":"built-in","style":{"backdrop":"solid","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"}}},{"id":"poppy","name":"Poppy","mood":"Warm Red","kind":"palette","dark":{"canvas":"#150b0b","accent":"#f2716a","glow":"#662f2c","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e80","backdrop-glow-a":"rgba(102,47,44,0.07)","backdrop-glow-b":"rgba(85,44,0,0.06)"},"series":["#fb605c","#2eabb2","#cd8d18","#6b9ede","#82aa57","#be73b8","#e1561a"]},"light":{"canvas":"#ffefee","accent":"#c52b30","glow":"#dbb597","contrast":75,"colours":{"positive":"#137738","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#a03f3c","backdrop-glow-a":"rgba(247,203,199,0.07)","backdrop-glow-b":"rgba(219,181,151,0.06)"},"series":["#d33a3c","#008aa2","#a36e05","#4b7cba","#628835","#9b5295","#944123"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"ember","name":"Ember","mood":"Burnt Orange","kind":"palette","dark":{"canvas":"#150c07","accent":"#f28e42","glow":"#633416","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(99,52,22,0.07)","backdrop-glow-b":"rgba(74,51,2,0.06)"},"series":["#e7792f","#48a4cd","#c09426","#47a078","#fc4648","#868bd1","#b27d3b"]},"light":{"canvas":"#fff0e8","accent":"#af5411","glow":"#d2ba92","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#9b4805","backdrop-glow-a":"rgba(244,207,187,0.07)","backdrop-glow-b":"rgba(210,186,146,0.06)"},"series":["#bd5a0d","#187fa6","#997415","#226837","#b91500","#666aae","#8c5a0f"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"saffron","name":"Saffron","mood":"Golden Yellow","kind":"palette","dark":{"canvas":"#130d04","accent":"#eab532","glow":"#543f06","contrast":75,"colours":{"positive":"#6ec272","negative":"#fb8e7d","backdrop-glow-a":"rgba(84,63,6,0.07)","backdrop-glow-b":"rgba(85,44,0,0.06)"},"series":["#c8900f","#6b9bd8","#de7d5b","#4bb093","#1992d5","#b36ea2","#9d8835"]},"light":{"canvas":"#fdf2e1","accent":"#946904","glow":"#dbb597","contrast":75,"colours":{"positive":"#1e7729","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#805c11","backdrop-glow-a":"rgba(231,214,179,0.07)","backdrop-glow-b":"rgba(219,181,151,0.06)"},"series":["#9d7217","#4876b1","#b95c3a","#1f8e72","#0e67a6","#763c72","#796500"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"moss","name":"Moss","mood":"Olive Green","kind":"palette","dark":{"canvas":"#0c1006","accent":"#92bf4f","glow":"#364a17","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e7d","backdrop-glow-a":"rgba(54,74,23,0.07)","backdrop-glow-b":"rgba(67,55,1,0.06)"},"series":["#82ab44","#ca6477","#c09426","#59a4d6","#d47f86","#33aeb8","#d838f8"]},"light":{"canvas":"#eff7e4","accent":"#59800b","glow":"#cabe92","contrast":75,"colours":{"positive":"#137738","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#4d7002","backdrop-glow-a":"rgba(206,222,187,0.07)","backdrop-glow-b":"rgba(202,190,146,0.06)"},"series":["#62891b","#953b17","#947703","#3682b2","#af5f66","#02672a","#b821d6"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"jade","name":"Jade","mood":"Cool Green","kind":"palette","dark":{"canvas":"#07110c","accent":"#56cb98","glow":"#004f38","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(0,79,56,0.07)","backdrop-glow-b":"rgba(4,64,67,0.06)"},"series":["#3bb482","#f44a37","#21a288","#539df8","#a771b8","#10a455","#3babc5"]},"light":{"canvas":"#e8f8f0","accent":"#00875b","glow":"#90cacd","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#117550","backdrop-glow-a":"rgba(186,227,207,0.07)","backdrop-glow-b":"rgba(144,202,205,0.06)"},"series":["#189064","#a8372a","#d90c81","#4b7cba","#823dd3","#008aa3","#728336"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"lagoon","name":"Lagoon","mood":"Blue Teal","kind":"palette","dark":{"canvas":"#031114","accent":"#49c4d8","glow":"#074b58","contrast":75,"colours":{"positive":"#47c58c","negative":"#fb8e80","backdrop-glow-a":"rgba(7,75,88,0.07)","backdrop-glow-b":"rgba(17,58,95,0.06)"},"series":["#30acc6","#e57255","#30ad88","#7499ec","#d07ab5","#0dae5e","#1c9ddd"]},"light":{"canvas":"#e1f8fe","accent":"#0a7f94","glow":"#a1c1e4","contrast":75,"colours":{"positive":"#02764c","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#116f81","backdrop-glow-a":"rgba(179,225,236,0.07)","backdrop-glow-b":"rgba(161,193,228,0.06)"},"series":["#007a9c","#bc4c31","#148f6f","#5477c7","#ac5892","#057856","#1f65b9"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"cobalt","name":"Cobalt","mood":"True Blue","kind":"palette","dark":{"canvas":"#0a0e17","accent":"#74a3fb","glow":"#2a416d","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(42,65,109,0.07)","backdrop-glow-b":"rgba(56,47,94,0.06)"},"series":["#6499fb","#ce871c","#df576e","#2bb1aa","#b181e5","#6ba547","#5087e3"]},"light":{"canvas":"#eef4fe","accent":"#245fd4","glow":"#bcb8e2","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#3860ac","backdrop-glow-a":"rgba(198,216,249,0.07)","backdrop-glow-b":"rgba(188,184,226,0.06)"},"series":["#3a74e3","#a16602","#c84369","#0087a1","#7847a6","#4b8323","#557ab8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"iris","name":"Iris","mood":"Blue Violet","kind":"palette","dark":{"canvas":"#0e0d17","accent":"#aa9afc","glow":"#423a6a","contrast":75,"colours":{"positive":"#55c483","negative":"#fb8c8d","backdrop-glow-a":"rgba(66,58,106,0.07)","backdrop-glow-b":"rgba(74,41,81,0.06)"},"series":["#9c86fa","#c58d04","#e9707d","#27b0b0","#298bea","#69a45c","#8a95dc"]},"light":{"canvas":"#f3f2fe","accent":"#6c4bcc","glow":"#cfb2d6","contrast":75,"colours":{"positive":"#087743","negative":"#ba293b","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#6453a7","backdrop-glow-a":"rgba(214,211,247,0.07)","backdrop-glow-b":"rgba(207,178,214,0.06)"},"series":["#7c60db","#976c0c","#bf4d72","#0088a1","#346df8","#48823b","#6a74b8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"orchid","name":"Orchid","mood":"Pink Purple","kind":"palette","dark":{"canvas":"#140b13","accent":"#e38fdb","glow":"#5a3156","contrast":75,"colours":{"positive":"#47c58c","negative":"#fb8c8a","backdrop-glow-a":"rgba(90,49,86,0.07)","backdrop-glow-b":"rgba(90,36,46,0.06)"},"series":["#d470cd","#3eaf86","#c8900f","#619eea","#e97362","#9784ce","#fa598d"]},"light":{"canvas":"#feeefc","accent":"#a644a0","glow":"#e1aeb5","contrast":75,"colours":{"positive":"#02764c","negative":"#ba2936","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#8b4486","backdrop-glow-a":"rgba(235,204,231,0.07)","backdrop-glow-b":"rgba(225,174,181,0.06)"},"series":["#af4da9","#178964","#9e7108","#407bc5","#c35141","#7763ab","#d2316d"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"stone","name":"Stone","mood":"Warm Neutral","kind":"palette","dark":{"canvas":"#120d0a","accent":"#dbcec4","glow":"#623512","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e80","backdrop-glow-a":"rgba(98,53,18,0.07)","backdrop-glow-b":"rgba(80,48,0,0.06)"},"series":["#cd895a","#56a1d2","#c47366","#64b40b","#d9595f","#9c83c9","#36a792"]},"light":{"canvas":"#fbf1eb","accent":"#51453e","glow":"#d7b894","contrast":75,"colours":{"positive":"#137738","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#964d07","backdrop-glow-a":"rgba(243,208,185,0.07)","backdrop-glow-b":"rgba(215,184,148,0.06)"},"series":["#aa6838","#2f7cac","#a35549","#016893","#8b640f","#7b62a6","#0a8e7a"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"atlas","name":"Atlas","mood":"Archive Cartography","kind":"signature","dark":{"canvas":"#0c1017","accent":"#d6b17d","glow":"#5b3b00","contrast":75,"colours":{"positive":"#6ec272","negative":"#fb8e7d","backdrop-pattern":"rgba(230,210,170,0.07)","backdrop-glow-a":"rgba(91,59,0,0.07)","backdrop-glow-b":"rgba(80,48,0,0.06)"},"series":["#d78072","#5d9fd5","#bd9449","#2bb48f","#ad71a7","#0da366","#d37813"]},"light":{"canvas":"#f9f5ea","accent":"#843d33","glow":"#d7b894","contrast":75,"colours":{"positive":"#1e7729","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#a04034","backdrop-pattern":"rgba(120,90,50,0.10)","backdrop-glow-a":"rgba(235,211,180,0.07)","backdrop-glow-b":"rgba(215,184,148,0.06)"},"series":["#b25f52","#387aae","#9b7224","#1d6839","#9d6298","#007b5e","#884d10"]},"style":{"backdrop":"ambient","pattern":"contours","panels":"flat","glass":86,"fonts":{"titles":"Fraunces","text":"Source Serif 4","figures":"IBM Plex Mono"},"corners":{"panel":6,"overlay":6,"control":4,"chip":4,"mark":1,"round":"round"}}},{"id":"situation-room","name":"Situation Room","mood":"Command Centre","kind":"signature","dark":{"canvas":"#070e0c","accent":"#fcb52c","glow":"#024f3c","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","panel-outline":"rgba(245,181,36,0.34)","backdrop-pattern":"rgba(120,200,170,0.07)","backdrop-glow-a":"rgba(2,79,60,0.07)","backdrop-glow-b":"rgba(17,67,32,0.06)"},"series":["#ca8f17","#1badae","#f76560","#1099b4","#ac7ff3","#309e84","#aa9f1a"]},"light":{"canvas":"#dffbf0","accent":"#9b6413","glow":"#a3c9aa","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#89570a","panel-outline":"rgba(20,60,45,0.34)","backdrop-pattern":"rgba(20,60,45,0.08)","backdrop-glow-a":"rgba(184,227,210,0.07)","backdrop-glow-b":"rgba(163,201,170,0.06)"},"series":["#a17005","#0088a2","#cf4040","#008666","#8668b6","#015e8c","#0a924b"]},"style":{"backdrop":"ambient","pattern":"scanlines","panels":"outlined","glass":84,"fonts":{"titles":"IBM Plex Sans Condensed","text":"IBM Plex Sans Condensed","figures":"IBM Plex Mono"},"corners":{"panel":3,"overlay":3,"control":2,"chip":2,"mark":0,"round":3}}},{"id":"cyanotype","name":"Cyanotype","mood":"Blueprint","kind":"signature","dark":{"canvas":"#041026","accent":"#eef6fe","glow":"#23436c","contrast":75,"colours":{"positive":"#37c695","negative":"#fb8d85","panel-outline":"rgba(255,255,255,0.62)","backdrop-pattern":"rgba(255,255,255,0.09)","backdrop-glow-a":"rgba(35,67,108,0.07)","backdrop-glow-b":"rgba(5,60,90,0.06)"},"series":["#4ba7d0","#d17e77","#a79701","#1bb590","#a574b1","#577dfd","#24a6a7"]},"light":{"canvas":"#f4f7fb","accent":"#0c54a0","glow":"#9bc4e1","contrast":75,"colours":{"positive":"#017654","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#2863ab","panel-outline":"rgba(29,78,137,0.66)","backdrop-pattern":"rgba(29,78,137,0.10)","backdrop-glow-a":"rgba(194,218,249,0.07)","backdrop-glow-b":"rgba(155,196,225,0.06)"},"series":["#2285ac","#a95a55","#d50793","#107c5a","#9665a1","#4a41b8","#0a8e7a"]},"style":{"backdrop":"ambient","pattern":"grid","panels":"outlined","glass":70,"fonts":{"titles":"Space Grotesk","text":"Space Grotesk","figures":"Space Mono"},"corners":{"panel":2,"overlay":2,"control":2,"chip":2,"mark":0,"round":2}}},{"id":"prism","name":"Prism","mood":"Clear Glass","kind":"signature","dark":{"canvas":"#0b0718","accent":"#bcb2fd","glow":"#493766","contrast":75,"colours":{"positive":"#55c483","negative":"#fb8c8d","backdrop-glow-b":"rgba(255,93,162,0.09)","backdrop-glow-a":"rgba(123,92,255,0.1)"},"series":["#9c86f9","#1bacb3","#fe5972","#ac8209","#e168be","#47ab4f","#759cdc"]},"light":{"canvas":"#f3efff","accent":"#7552db","glow":"#90cacd","contrast":75,"colours":{"positive":"#087743","negative":"#ba293b","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#6453a7","backdrop-glow-b":"rgba(255,170,205,0.12)","backdrop-glow-a":"rgba(184,167,255,0.14)"},"series":["#7d5ee0","#008aa2","#d63053","#816004","#bb459b","#1c882d","#557ab8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":56,"fonts":{"titles":"Manrope","text":"Manrope","figures":"Manrope"},"corners":{"panel":26,"overlay":20,"control":12,"chip":"round","mark":4,"round":"round"}}}]}"##;
+pub(crate) const COMPILED_TOKENS: &str = r##"{"themeInputs":{"dark":{"mode":"dark","canvas":"#0f1114","accent":"#9aaef0","glow":"#9aaef0","contrast":75},"light":{"mode":"light","canvas":"#fcfcfc","accent":"#3a55b8","glow":"#3a55b8","contrast":75}},"derivation":{"neutralChromaMin":0.012,"contrastRange":[50,100],"use":"A theme is mode, canvas, accent, glow and contrast. Each colour role keeps the relation the reference theme of its mode gives it to the anchor it names: offset keeps its OKLCH lightness and chroma offsets and hue turn, hue keeps its lightness and chroma and turns with the anchor's hue, fixed keeps the value. neutral is the canvas, with the accent's hue when the canvas chroma is below neutralChromaMin. A floor is then solved in lightness against calm (calm panel), panels (every panel surface at its worst) or accent. Contrast runs from the lowest to the highest of contrastRange, and themeInputs gives the reference. A role with contrast ends is its literal at the reference and moves in a straight line, in sRGB with premultiplied alpha as CSS color-mix, to its first end at the lowest contrast and its second at the highest; its ends keep the anchor its literal keeps. Away from the reference an ink with a floor is held at the gate's text minimum rather than its own floor."},"colour":[{"group":"Surfaces","role":"surface-canvas","use":"Page backdrop under every panel","dark":"=canvas","light":"=canvas"},{"group":"Surfaces","role":"backdrop-glow-a","use":"Large soft light behind the grid, top left (baked once)","dark":"rgba(120,130,150,0.07)","light":"=accent/0","derive":{"dark":{"from":"accent","keep":"hue"}}},{"group":"Surfaces","role":"backdrop-glow-b","use":"Second soft light, lower right (baked once)","dark":"rgba(90,105,140,0.09)","light":"=glow/0","derive":{"dark":{"from":"glow","keep":"hue"}}},{"group":"Surfaces","role":"scrim-light","use":"Light scrim under the sidebar while it lies over the page","dark":"rgba(0,0,0,0.35)","light":"rgba(10,12,16,0.18)","derive":{"keep":"fixed"}},{"group":"Surfaces","role":"backdrop-pattern","use":"Lines, grain and contours of the backdrop pattern","dark":"rgba(255,255,255,0.06)","light":"rgba(24,24,27,0.07)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"glass-panel","use":"Widget panel tint over the blurred backdrop","dark":"rgba(30,31,35,0.80)","light":"rgba(255,255,255,0.80)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-panel-flat","use":"Widget panel in the no-blur tier","dark":"rgba(30,31,35,0.97)","light":"rgba(255,255,255,0.97)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-chrome","use":"Top bar and transport bar tint","dark":"rgba(15,17,20,0.824)","light":"rgba(250,250,250,0.824)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-chrome-flat","use":"Top bar and transport in the no-blur tier","dark":"rgba(15,17,20,0.97)","light":"rgba(250,250,250,0.97)","derive":{"from":"neutral","keep":"offset"}},{"group":"Glass","role":"glass-overlay","use":"Popovers, menus, tooltips, map overlays","dark":"rgba(30,31,35,0.836)","light":"rgba(255,255,255,0.836)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-overlay-flat","use":"Popovers in the no-blur tier","dark":"rgba(30,31,35,0.99)","light":"rgba(255,255,255,0.99)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Glass","role":"glass-highlight","use":"One-pixel inner top edge of any glass","dark":"rgba(255,255,255,0.04)","light":"rgba(255,255,255,0.0)","derive":{"keep":"fixed"}},{"group":"Glass","role":"glass-edge","use":"One-pixel outer hairline of any glass","dark":"rgba(245,245,245,0.10)","light":"rgba(24,24,27,0.10)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"panel-rim","use":"One-pixel inner hairline of a widget panel, and of a header chip where the chip is not a lens","dark":"rgba(255,255,255,0.06)","light":"=glass-edge","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Glass","role":"panel-rim-top","use":"One-pixel inner top edge of a widget panel, and of a header chip where the chip is not a lens","dark":"rgba(255,255,255,0.125)","light":"=glass-highlight","derive":{"dark":{"keep":"fixed"}}},{"group":"Glass","role":"panel-outline","use":"Outline of a widget panel when the theme's panels are outlined","dark":"rgba(255,255,255,0.32)","light":"rgba(24,24,27,0.30)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Glass","role":"menu-plate","use":"Ground of a menu, popover, settings panel or tooltip: nearly opaque under the panel rim in dark","dark":"rgba(30,31,35,0.94)","light":"rgba(255,255,255,0.99)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Controls","role":"fill-control","use":"Resting fill of buttons, chips, fields","dark":"rgba(255,255,255,0.04)","light":"rgba(24,24,27,0.04)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"fill-control-hover","use":"Hovered control","dark":"rgba(241,243,247,0.08)","light":"rgba(24,24,27,0.06)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"fill-press","use":"Pressed control","dark":"rgba(241,243,247,0.11)","light":"rgba(24,24,27,0.11)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Controls","role":"header-chip","use":"Ground of a widget header chip: a flat fill under the panel rim in dark; in light the chip is a plain lens and this is its centre fill","dark":"rgba(255,255,255,0.06)","light":"=lens-fill","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"header-chip-hover","use":"Ground of a hovered or held widget header chip; in light the lens is lifted instead","dark":"rgba(255,255,255,0.10)","light":"=lens-fill","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-control","use":"Resting fill of a button, picker, text field or segmented track inside a menu, popover or settings panel: flat in dark","dark":"rgba(255,255,255,0.05)","light":"=fill-control","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-control-selected","use":"Selected segment of a segmented control inside a menu, popover or settings panel","dark":"rgba(255,255,255,0.11)","light":"=accent-soft","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"menu-switch","use":"Track of a switch that is off, inside a menu, popover or settings panel","dark":"rgba(255,255,255,0.10)","light":"=fill-press","derive":{"dark":{"from":"text-primary","keep":"offset"}}},{"group":"Controls","role":"switch-on","use":"Track of a switch that is on: the light theme's accent in both themes, so dark keeps the deeper blue","dark":"#3a55b8","light":"=accent","derive":{"dark":{"from":"accent","keep":"offset"}}},{"group":"Controls","role":"fill-control-selected","use":"Selected segment of a segmented control: the panel surface lifted out of the track","dark":"#1e1f23","light":"#ffffff","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Controls","role":"row-hover","use":"Hovered row or mark band","dark":"rgba(255,255,255,0.06)","light":"rgba(20,24,32,0.05)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.03)","rgba(255,255,255,0.09)"],"light":["rgba(20,24,32,0.025)","rgba(20,24,32,0.075)"]}},{"group":"Controls","role":"row-selected","use":"Selected row or followed country","dark":"=accent/0.08","light":"=accent/0.08"},{"group":"Lines","role":"hairline","use":"Row dividers, separators","dark":"rgba(255,255,255,0.12)","light":"rgba(20,24,32,0.12)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.19)"],"light":["rgba(20,24,32,0.05)","rgba(20,24,32,0.19)"]}},{"group":"Lines","role":"hairline-strong","use":"Column header rule, group rule, control outline","dark":"rgba(255,255,255,0.11)","light":"rgba(24,24,27,0.17)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.055)","rgba(255,255,255,0.165)"],"light":["rgba(24,24,27,0.085)","rgba(24,24,27,0.255)"]}},{"group":"Lines","role":"menu-control-line","use":"Outline of a button, picker or text field inside a menu, popover or settings panel: none in dark, where the controls are flat","dark":"rgba(255,255,255,0)","light":"=hairline-strong","derive":{"dark":{"keep":"fixed"}}},{"group":"Lines","role":"menu-switch-line","use":"Outline of a switch that is off, inside a menu, popover or settings panel: none in dark, where the controls are flat","dark":"rgba(255,255,255,0)","light":"=hairline","derive":{"dark":{"keep":"fixed"}}},{"group":"Lines","role":"grid","use":"Chart gridlines","dark":"rgba(255,255,255,0.055)","light":"rgba(24,24,27,0.07)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.0275)","rgba(255,255,255,0.0825)"],"light":["rgba(24,24,27,0.035)","rgba(24,24,27,0.105)"]}},{"group":"Lines","role":"axis","use":"Baseline, zero line","dark":"rgba(255,255,255,0.19)","light":"rgba(24,24,27,0.22)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.095)","rgba(255,255,255,0.285)"],"light":["rgba(24,24,27,0.11)","rgba(24,24,27,0.33)"]}},{"group":"Lines","role":"bar-track","use":"Empty part of a meter or share track","dark":"rgba(255,255,255,0.10)","light":"rgba(20,24,32,0.08)","derive":{"from":"text-primary","keep":"offset"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.15)"],"light":["rgba(20,24,32,0.04)","rgba(20,24,32,0.12)"]}},{"group":"Lines","role":"playhead","use":"Playhead rule in time charts and timelines","dark":"=text-primary/0.28","light":"=text-primary/0.34"},{"group":"Lines","role":"crosshair","use":"Hover crosshair","dark":"=text-primary/0.50","light":"=text-primary/0.52"},{"group":"Text","role":"text-primary","use":"Titles, names, figures","dark":"#ebedf1","light":"#15181b","derive":{"from":"accent","keep":"hue","floor":{"ratio":12,"on":"calm"}},"contrast":{"dark":["#d6dbe2","#ffffff"],"light":["#2a2f36","#000000"]}},{"group":"Text","role":"text-secondary","use":"Summaries, column heads, axis ticks, legend, second lines","dark":"#c4cad3","light":"#4b5462","derive":{"from":"accent","keep":"hue","floor":{"ratio":6,"on":"panels"}},"contrast":{"dark":["#bcc2cb","#ccd2db"],"light":["#6b7482","#2b3442"]}},{"group":"Text","role":"text-tertiary","use":"Units, rank numbers, decoration; never a sentence a person must read","dark":"#a2aebb","light":"#666d79","derive":{"from":"accent","keep":"hue","floor":{"ratio":4.5,"on":"panels"}},"contrast":{"dark":["#565f6b","#a0abb7"],"light":["#a9b0ba","#49515e"]}},{"group":"Text","role":"text-on-accent","use":"Label on an accent fill","dark":"#11141a","light":"#ffffff","derive":{"dark":{"from":"accent","keep":"hue","floor":{"ratio":4.5,"on":"accent"}},"light":{"keep":"fixed","floor":{"ratio":4.5,"on":"accent"}}}},{"group":"Accent","role":"accent","use":"Play button, timeline fill, primary action, selection edge","dark":"=accent","light":"=accent"},{"group":"Accent","role":"accent-ink","use":"Accent used as text or icon","dark":"#dbe2ff","light":"#24398c","derive":{"from":"accent","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Accent","role":"accent-soft","use":"Accent wash behind a selected chip","dark":"=accent/0.15","light":"=accent/0.11"},{"group":"Accent","role":"focus-ring","use":"Keyboard focus ring","dark":"=accent","light":"=accent"},{"group":"Semantic","role":"positive","use":"Gain, success, recorded","dark":"#00bc7d","light":"#007a55","derive":{"keep":"fixed"}},{"group":"Semantic","role":"negative","use":"Loss, failure, shortage","dark":"#fb414a","light":"#dc2626","derive":{"keep":"fixed"}},{"group":"Semantic","role":"text-negative","use":"Negative figures and shortfalls drawn as text","dark":"#ff8c8b","light":"#b00006","derive":{"from":"negative","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"warning","use":"Refusal, gap in the recording, caution","dark":"#fe9a00","light":"#9a3e00","derive":{"keep":"fixed"}},{"group":"Semantic","role":"text-positive","use":"Positive figures and gains drawn as text","dark":"#00d492","light":"#006647","derive":{"from":"positive","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"text-warning","use":"Warnings and cautions drawn as text","dark":"=warning","light":"=warning","derive":{"floor":{"ratio":4.5,"on":"panels"}}},{"group":"Semantic","role":"missing","use":"Glyph and dash for not recorded","dark":"=text-tertiary","light":"=text-tertiary"},{"group":"Semantic","role":"missing-hatch","use":"Hatch lines over a not-recorded area","dark":"rgba(255,255,255,0.17)","light":"rgba(20,24,32,0.18)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Semantic","role":"missing-fill","use":"Ground under the hatch","dark":"rgba(245,245,245,0.157)","light":"rgba(24,24,27,0.196)","derive":{"from":"text-primary","keep":"offset"}},{"group":"Data","role":"data-measure","use":"Fill for one measure across rows that stay put (meters, single-series bars)","dark":"=sequential.5","light":"=sequential.5"},{"group":"Data","role":"mark-ring","use":"Ring that separates overlapping marks (end dots, knob)","dark":"#1e1f23","light":"#ffffff","derive":{"from":"neutral","keep":"offset"}},{"group":"Data","role":"state-good","use":"Data fill for a healthy state, such as divisions in supply","dark":"#199e70","light":"#139b69","derive":{"keep":"fixed"}},{"group":"Data","role":"state-caution","use":"Data fill for a strained state, such as divisions on strained supply","dark":"#c98500","light":"#b97c00","derive":{"keep":"fixed"}},{"group":"Data","role":"state-bad","use":"Data fill for a failing state, such as divisions without supply","dark":"#e66767","light":"#e34948","derive":{"keep":"fixed"}},{"group":"Data","role":"soft-tint","use":"Neutral mixed into a colour the recording gives, such as an ideology's, to soften it on charts","dark":"#8a929e","light":"#8a929e","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-tint","use":"White mixed into a data fill to tint a sub-part","dark":"#ffffff","light":"#ffffff","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-shade","use":"Black mixed into a data fill to shade a group header","dark":"#000000","light":"#000000","derive":{"keep":"fixed"}},{"group":"Data","role":"fill-ink-dark","use":"Dark label ink chosen on light data fills","dark":"rgba(30,31,35,0.88)","light":"rgba(24,24,27,0.88)","derive":{"dark":{"from":"neutral","keep":"offset"},"light":{"from":"text-primary","keep":"offset"}}},{"group":"Data","role":"fill-ink-light","use":"Light label ink chosen on dark data fills","dark":"rgba(255,255,255,0.96)","light":"rgba(255,255,255,0.96)","derive":{"keep":"fixed"}},{"group":"Data","role":"art-plate","use":"Dark ground the game draws its white-silhouette icons on (special projects), kept dark in every theme","dark":"#2a3038","light":"#2a3038","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-fill","use":"Centre of a glass control's fill; its alpha follows contrast","dark":"rgba(255,255,255,0.03)","light":"rgba(255,255,255,0.12)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.015)","rgba(255,255,255,0.045)"],"light":["rgba(255,255,255,0.06)","rgba(255,255,255,0.18)"]}},{"group":"Lens","role":"lens-fill-edge","use":"Rim of a glass control's fill; its alpha follows contrast","dark":"rgba(255,255,255,0.085)","light":"rgba(255,255,255,0.35)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.05)","rgba(255,255,255,0.12)"],"light":["rgba(255,255,255,0.24)","rgba(255,255,255,0.46)"]}},{"group":"Lens","role":"lens-fill-strong","use":"Centre of the strong glass fill","dark":"rgba(255,255,255,0.07)","light":"rgba(255,255,255,0.42)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-fill-strong-edge","use":"Rim of the strong glass fill","dark":"rgba(255,255,255,0.15)","light":"rgba(255,255,255,0.68)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-lit","use":"Specular edge lit from the top left","dark":"rgba(255,255,255,0.34)","light":"rgba(255,255,255,0.95)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-shade","use":"Specular edge at the bottom right","dark":"rgba(255,255,255,0.12)","light":"rgba(255,255,255,0.75)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-ring","use":"Inner one-pixel ring of glass","dark":"rgba(255,255,255,0.035)","light":"rgba(255,255,255,0.3)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-glow","use":"Inner glow along the rim of glass","dark":"rgba(255,255,255,0.05)","light":"rgba(255,255,255,0.4)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-sheen","use":"Sheen from the top left; its alpha follows contrast","dark":"rgba(255,255,255,0.12)","light":"rgba(255,255,255,0.5)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.048)","rgba(255,255,255,0.12)"],"light":["rgba(255,255,255,0.2)","rgba(255,255,255,0.5)"]}},{"group":"Lens","role":"lens-tint","use":"Centre of the accent-tinted glass fill","dark":"rgba(142,162,240,0.15)","light":"rgba(169,182,234,0.286)","derive":{"from":"accent","keep":"offset"}},{"group":"Lens","role":"lens-tint-edge","use":"Rim of the accent-tinted glass fill","dark":"rgba(182,195,247,0.259)","light":"rgba(219,224,246,0.542)","derive":{"from":"accent","keep":"offset"}},{"group":"Lens","role":"lens-tint-ink","use":"Label on accent-tinted glass","dark":"#e9eeff","light":"#1f3173","derive":{"from":"accent","keep":"offset","floor":{"ratio":4.5,"on":"panels"}}},{"group":"Lens","role":"lens-tint-lit","use":"Specular edge of tinted glass lit from the top left","dark":"rgba(214,224,255,0.5)","light":"rgba(255,255,255,0.95)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-shade","use":"Specular edge of tinted glass at the bottom right","dark":"rgba(214,224,255,0.16)","light":"rgba(255,255,255,0.7)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-ring","use":"Inner one-pixel ring of tinted glass","dark":"rgba(200,212,255,0.06)","light":"rgba(255,255,255,0.28)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-glow","use":"Inner glow along the rim of tinted glass","dark":"rgba(160,180,255,0.12)","light":"rgba(255,255,255,0.42)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}}},{"group":"Lens","role":"lens-tint-sheen","use":"Sheen of tinted glass; its alpha follows contrast","dark":"rgba(190,205,255,0.2)","light":"rgba(255,255,255,0.45)","derive":{"dark":{"from":"accent","keep":"offset"},"light":{"keep":"fixed"}},"contrast":{"dark":["rgba(190,205,255,0.08)","rgba(190,205,255,0.2)"],"light":["rgba(255,255,255,0.18)","rgba(255,255,255,0.45)"]}},{"group":"Lens","role":"lens-tint-shadow","use":"Coloured part of tinted glass's shadow","dark":"rgba(90,110,220,0.45)","light":"=accent/0.38","derive":{"dark":{"from":"accent","keep":"offset"}}},{"group":"Lens","role":"lens-prominent","use":"Fill of a prominent glass button, opaque; the face lays it at the lens opacity","dark":"#546cda","light":"=accent","derive":{"dark":{"from":"accent","keep":"offset"}}},{"group":"Lens","role":"lens-prominent-ink","use":"Label on a prominent glass button","dark":"#ffffff","light":"#ffffff","derive":{"keep":"fixed","floor":{"ratio":4.5,"on":"lens-prominent"}}},{"group":"Lens","role":"lens-prominent-lit","use":"Top highlight of a prominent glass button","dark":"rgba(255,255,255,0.3)","light":"rgba(255,255,255,0.42)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-prominent-shade","use":"Bottom shade of a prominent glass button","dark":"rgba(0,0,30,0.45)","light":"rgba(10,20,80,0.35)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-prominent-sheen","use":"Sheen of a prominent glass button; its alpha follows contrast","dark":"rgba(255,255,255,0.16)","light":"rgba(255,255,255,0.26)","derive":{"keep":"fixed"},"contrast":{"dark":["rgba(255,255,255,0.064)","rgba(255,255,255,0.16)"],"light":["rgba(255,255,255,0.104)","rgba(255,255,255,0.26)"]}},{"group":"Lens","role":"lens-prominent-shadow","use":"Coloured part of a prominent glass button's shadow","dark":"=lens-prominent/0.55","light":"=accent/0.55"},{"group":"Lens","role":"lens-hover-glow","use":"Wash under a hovered row of glass chrome","dark":"rgba(255,255,255,0.045)","light":"rgba(255,255,255,0.34)","derive":{"keep":"fixed"}},{"group":"Lens","role":"lens-veil","use":"Veil under the top bar over the map","dark":"rgba(21,27,36,0.6)","light":"rgba(226,231,238,0.64)","derive":{"from":"neutral","keep":"offset"}},{"group":"Lens","role":"lens-flat","use":"Glass controls in the flat and solid tiers","dark":"rgba(43,49,61,0.9)","light":"rgba(236,239,243,0.86)","derive":{"from":"neutral","keep":"offset"}}],"series":{"dark":["#3987e5","#d95926","#199e70","#c98500","#d55181","#9085e9","#e66767","#a559a4","#009360","#0084c3","#bf5542","#c89400","#bd516a","#008300","#6371cc","#62891b","#0090a1","#917900","#14a383","#b36300"],"light":["#2a78d6","#e05f2c","#139c6a","#b97c00","#d65d8b","#4a3aa7","#e34948","#833882","#00804f","#00629f","#9a3322","#a87900","#982f4c","#008300","#4650a8","#436800","#008a9b","#7f6700","#0e977a","#904200"]},"sequential":{"derive":{"from":"accent","keep":"hue"},"dark":["#202c3d","#293e5c","#325384","#3a69ad","#4a83d6","#659ff4","#8dbfff"],"light":["#e4efff","#c4d9f9","#9ec0f2","#76a3e6","#4d86d9","#2d6ac1","#0f4ea3"]},"diverging":{"dark":["#f28058","#b86243","#764737","#2a2f37","#36587b","#3f81c1","#59aaf8"],"light":["#c2460d","#da8061","#eebeae","#e7e9ed","#aecef1","#5ea0e3","#0074ca"]},"gate":{"text":4.5,"marks":3,"cvdTarget":8,"normalFloor":15,"chromaFloor":0.1,"lightnessBand":{"dark":[0.48,0.7],"light":[0.43,0.78]},"pending":[{"pairing":"bars.needMark","reason":"the need gap is negative at needFillOpacity, far below the mark floor","at":1.17},{"pairing":"timeChart.secondaryOpacity","reason":"comparison and ceiling lines draw every series colour at secondaryOpacity, below the mark floor","at":2.07},{"pairing":"timeChart.stackFillOpacity","reason":"stacked areas draw every series colour at stackFillOpacity, just below the mark floor","at":2.99}],"use":"Every pairing (a binding whose kind is colour:text or colour:mark, on the surfaces it names, at the opacity key it names) clears text or marks at its worst over every coverage of the backdrop lights; series neighbours stay apart by cvdTarget (OKLab dE x100, Machado 2009 protan and deutan) and normalFloor, inside the lightness band and above the chroma floor. pending lists pairings that do not yet clear their floor, each with its reason and at, the figure it measures today rounded down to two places: a pending pairing is refused below at and reported between at and its floor, until the design clears it"},"type":[{"role":"type-figure-hero","use":"Card headline figure","size":26,"line":30,"weight":600,"tracking":"-0.02em","tabular":true},{"role":"type-figure-total","use":"Breakdown total and ring centre headline figure","size":22,"line":26,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-figure-large","use":"Card secondary figures, transport date","size":17,"line":22,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-title","use":"Widget title","size":14,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-ui","use":"Buttons, tabs, chips, segmented controls, menu items","size":12,"line":16,"weight":500,"tracking":"0","tabular":false},{"role":"type-body","use":"Names in bar and legend rows, state messages","size":12,"line":16,"weight":400,"tracking":"0","tabular":false},{"role":"type-body-strong","use":"Names in table rows, column heads, tooltip and popover titles","size":13,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-figure","use":"Figures in table rows","size":13,"line":18,"weight":500,"tracking":"0","tabular":true},{"role":"type-figure-strong","use":"Strong and total figures in table rows","size":13,"line":18,"weight":600,"tracking":"0","tabular":true},{"role":"type-data","use":"Figures in rows, bar values, end labels","size":12,"line":16,"weight":500,"tracking":"0","tabular":true},{"role":"type-data-strong","use":"Tooltip figures and strong tooltip rows","size":12,"line":16,"weight":600,"tracking":"0","tabular":true},{"role":"type-label","use":"Axis ticks, legend shares, units, not-recorded words, tooltip dates","size":11,"line":14,"weight":400,"tracking":"0","tabular":true},{"role":"type-label-strong","use":"In-mark strong labels (ring slices, mosaic tiles)","size":11.5,"line":15,"weight":600,"tracking":"0","tabular":false},{"role":"type-label-figure","use":"Figures in widget foot metadata (totals)","size":11.5,"line":15,"weight":600,"tracking":"0","tabular":true},{"role":"type-micro","use":"Rank numbers, in-ring shares, timeline run labels","size":10,"line":12,"weight":600,"tracking":"0.02em","tabular":true},{"role":"type-shell-brand","use":"Sidebar wordmark","size":15.5,"line":21,"weight":650,"tracking":"-0.025em","tabular":false},{"role":"type-shell-campaign","use":"Sidebar campaign chip title","size":15,"line":20,"weight":600,"tracking":"-0.01em","tabular":false},{"role":"type-shell-caption","use":"Sidebar campaign chip mod count","size":12.5,"line":17,"weight":400,"tracking":"0","tabular":false},{"role":"type-shell-nav","use":"Sidebar top-level items","size":14,"line":19,"weight":500,"tracking":"0","tabular":false},{"role":"type-shell-nav-current","use":"Sidebar top-level item that is shown","size":14,"line":19,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-nav-child","use":"Sidebar pages and Library rows","size":13.5,"line":18,"weight":500,"tracking":"0","tabular":false},{"role":"type-shell-nav-child-current","use":"Sidebar page or campaign that is shown","size":13.5,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-pill","use":"Sidebar counts and the zoom range label","size":11.5,"line":16,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-chip","use":"Top bar country chip","size":13,"line":18,"weight":600,"tracking":"0","tabular":false},{"role":"type-shell-speed","use":"Top bar speed","size":13,"line":18,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-tick","use":"Timeline tick labels","size":10.5,"line":14,"weight":500,"tracking":"0","tabular":true},{"role":"type-shell-tick-major","use":"Timeline year labels","size":10.5,"line":14,"weight":600,"tracking":"0","tabular":true},{"role":"type-shell-day","use":"Timeline playhead day and month","size":12,"line":16,"weight":600,"tracking":"-0.01em","tabular":true},{"role":"type-shell-year","use":"Timeline playhead year","size":12,"line":16,"weight":500,"tracking":"0","tabular":true}],"typeMinSize":10,"space":[{"role":"space-hair","value":2},{"role":"space-xs","value":4},{"role":"space-sm","value":6},{"role":"space-md","value":8},{"role":"space-lg","value":12},{"role":"space-xl","value":16},{"role":"space-2xl","value":24},{"role":"space-3xl","value":32}],"grid":{"row":26,"gap":6,"use":"Dashboard grid: the height of one row and the gap between cells, in points. The shell hands both to app-state, which places every widget from them"},"controlDensity":{"choice":"normal","scale":{"compact":0.85,"normal":1.0,"comfortable":1.15},"use":"One control-density role shared by shell chrome and widget controls: scales control heights, padding, hit targets and bar heights together while leaving typography, tooltips, flags and data geometry alone"},"radius":[{"role":"radius-mark","value":3,"use":"Bar ends (never more than a third of the bar height), heat cells"},{"role":"radius-chip","value":6,"use":"Chips, segmented controls, small buttons"},{"role":"radius-control","value":7,"use":"Fields, row hover and selection bands"},{"role":"radius-panel","value":18,"use":"Widget panels"},{"role":"radius-overlay","value":12,"use":"Popovers, menus, transport bar"},{"role":"radius-round","value":999,"use":"Play button, knob, dots"}],"stroke":[{"role":"stroke-hairline","value":1,"use":"Dividers, glass edge, gridlines (one device pixel at any scale)","device":true},{"role":"stroke-axis","value":1,"use":"Baseline and zero line","device":false},{"role":"stroke-series","value":1.75,"use":"Time-chart lines","device":false},{"role":"stroke-series-focus","value":2.5,"use":"Hovered or followed line","device":false},{"role":"stroke-area-edge","value":1.25,"use":"Top edge of a filled area","device":false},{"role":"stroke-ribbon-edge","value":0,"use":"Flow ribbons have no outline","device":false},{"role":"stroke-focus","value":2,"use":"Focus ring","device":false},{"role":"stroke-hatch","value":1,"use":"Missing-data hatch, 45 degrees, 5 px pitch","device":false}],"focusRing":{"width":"stroke-focus","offset":2,"gap":1,"rowRadius":"radius-control","colour":"focus-ring","gapColour":"mark-ring","use":"Ring offset outside the element with radius element + offset; a mark-ring gap inside it"},"blur":[{"role":"blur-panel","value":16,"use":"Widget panels (sampled from the baked backdrop); a Gaussian standard deviation in px, as CSS blur()"},{"role":"blur-chrome","value":16,"use":"Top bar, transport bar, sidebar when they are glass"},{"role":"blur-overlay","value":16,"use":"Popovers, menus, tooltips, map overlays, detail windows"},{"role":"blur-backdrop-bake","value":160,"use":"One-off blur of the ambient lights when the backdrop is baked"}],"lens":{"fill":{"centre":[0.5,0.45],"radii":[1.3,1.6],"stops":[0.35,1]},"sheen":{"centre":[0.22,-0.2],"radii":[1.2,1],"reach":0.58},"specular":{"offset":1.5,"spread":-1,"blur":1,"ring":1,"glow":9},"bevel":{"fraction":0.3,"min":4},"refraction":{"fraction":0.42,"min":6,"max":22},"frost":{"blur":2,"saturation":{"dark":1.6,"light":1.8},"brightness":{"dark":1.1,"light":1.05}},"faces":{"plain":{"fill":"lens-fill","fillEdge":"lens-fill-edge","lit":"lens-lit","shade":"lens-shade","ring":"lens-ring","glow":"lens-glow","sheen":"lens-sheen","inks":["text-primary","text-secondary","text-tertiary"],"shadow":"elevation-lens"},"strong":{"fill":"lens-fill-strong","fillEdge":"lens-fill-strong-edge","lit":"lens-lit","shade":"lens-shade","ring":"lens-ring","glow":"lens-glow","sheen":"lens-sheen","inks":["text-primary","text-secondary","text-tertiary"],"shadow":"elevation-lens"},"tint":{"fill":"lens-tint","fillEdge":"lens-tint-edge","lit":"lens-tint-lit","shade":"lens-tint-shade","ring":"lens-tint-ring","glow":"lens-tint-glow","sheen":"lens-tint-sheen","inks":["lens-tint-ink"],"shadow":"elevation-lens-tint"},"prominent":{"fill":"lens-prominent","fillEdge":"lens-prominent","lit":"lens-prominent-lit","shade":"lens-prominent-shade","sheen":"lens-prominent-sheen","inks":["lens-prominent-ink"],"shadow":"elevation-lens-prominent"}},"hover":{"glow":"lens-hover-glow","lift":{"dark":1.22,"light":1.04},"raise":0.5,"shadow":"elevation-lens-hover","pressScale":0.97,"pressLift":0.97},"veil":{"fill":"lens-veil","blur":18,"saturation":1.3,"brightness":1,"fade":0.62,"reach":28,"inks":["text-primary","text-secondary","text-tertiary"]},"flat":"lens-flat","use":"Liquid glass for controls and the shell's chrome. A face fills a rounded rectangle with a radial gradient from fill at its centre to fillEdge at its rim (an ellipse of radii at centre, in the rectangle's own proportions, between stops), at opacity; then the inner glow, ring and the lit and shade edges (an inset shadow offset by offset towards the bottom right for lit and the top left for shade, by spread and blur), then the sheen, a radial fade from centre that reaches nothing at reach. The backdrop under a face is blurred by frost's blur as a Gaussian standard deviation, saturated and brightened, and bent along the rim within a bevel of fraction of the shorter side (at least min) by fraction of the shorter side, clamped to min and max. Sizes are px at scale 1. The veil lies under the top bar and reaches below it, fading out from fade of its height. Each face's inks, and the veil's, are gate pairings on the bare backdrop under that face's fill and under its fillEdge, at opacity. hover lifts a hovered face's brightness by lift and raises it by raise, with its own shadow; a press scales it by pressScale and its brightness by pressLift. The flat and solid tiers lay flat and never sample the backdrop."},"glass":{"saturation":1.35,"backdrop":{"canvas":"surface-canvas","lights":["backdrop-glow-b","backdrop-glow-a"],"bakeBlur":"blur-backdrop-bake"},"highlight":"glass-highlight","edge":"glass-edge","edgeWidth":"stroke-hairline","legible":["text-primary","text-secondary","text-tertiary","accent-ink","text-negative","text-positive","text-warning"],"grain":0,"surfaces":{"panel":{"tint":"glass-panel","flatTint":"glass-panel-flat","blur":"blur-panel","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-panel","elevation":"elevation-panel","use":"Widget panels on the page; they see the backdrop, baked once"},"chrome":{"tint":"glass-chrome","flatTint":"glass-chrome-flat","blur":"blur-chrome","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":true,"radius":"radius-overlay","elevation":"elevation-chrome","use":"Sidebar, top bar and transport; solid, as the reference app keeps its chrome, until the palette chooses glass"},"overlay":{"tint":"glass-overlay","flatTint":"glass-overlay-flat","blur":"blur-overlay","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-overlay","elevation":"elevation-overlay","use":"Popovers, menus, pickers, rich tooltips"},"window":{"tint":"glass-panel","flatTint":"glass-panel-flat","blur":"blur-overlay","saturation":{"dark":1.08,"light":1.14},"rim":0.6,"solid":false,"radius":"radius-overlay","elevation":"elevation-lifted","use":"Detail windows and dialogs floating over the map or the dashboard"}},"use":"One material in levels. The backdrop is the canvas with its lights painted over it, bottom first, and blurred once by bakeBlur. A glass level sees what is beneath it (the backdrop on the page, the live picture above it), blurred by its blur as a Gaussian standard deviation; it saturates that by its saturation for the mode, holds its luminance inside the window that keeps every legible role at the gate's text ratio on the level's tint (derived, not authored), then lays its tint, a highlight on the inner top edge and an edge hairline lit from above by rim (the top edge alpha times 1 + rim, the bottom times 1 - rim, reversed for a dark edge); grain is surface noise in 8-bit levels, and the result is dithered. A solid level, and every level in the solid tier, lays flatTint opaque; the flat tier lays flatTint with no blur. The legacy saturation above is what the backdrop spec and the gate use. The backdrop and the tint composite in encoded sRGB, as the presenter does, and the gate measures text and marks the same way on the ground each pairing names: a glass surface, or the bare backdrop (the canvas and its lights, unsaturated and untinted)."},"elevation":[{"role":"elevation-panel","dark":"0 1px 2px rgba(0,0,0,0.35), 0 14px 34px -18px rgba(0,0,0,0.70)","light":"0 1px 2px rgba(0,0,0,0.04), 0 8px 20px -12px rgba(0,0,0,0.06)"},{"role":"elevation-chrome","dark":"0 1px 0 rgba(0,0,0,0.35), 0 12px 32px -18px rgba(0,0,0,0.60)","light":"0 1px 0 rgba(0,0,0,0.05), 0 12px 32px -20px rgba(0,0,0,0.25)"},{"role":"elevation-overlay","dark":"0 1px 2px rgba(0,0,0,0.20), 0 18px 44px -18px rgba(0,0,0,0.80)","light":"0 1px 2px rgba(0,0,0,0.06), 0 16px 40px -18px rgba(0,0,0,0.55)"},{"role":"elevation-lifted","dark":"0 2px 6px rgba(0,0,0,0.30), 0 24px 72px -20px rgba(0,0,0,0.90)","light":"0 2px 6px rgba(0,0,0,0.08), 0 24px 64px -24px rgba(0,0,0,0.65)"},{"role":"elevation-modal","dark":"0 4px 12px rgba(0,0,0,0.35), 0 40px 90px -24px rgba(0,0,0,0.85)","light":"0 4px 12px rgba(20,30,60,0.08), 0 40px 90px -24px rgba(20,30,60,0.45)"},{"role":"elevation-lifted-row","dark":"0 1px 2px rgba(0,0,0,0.30), 0 2px 10px -4px rgba(0,0,0,0.50)","light":"0 1px 2px rgba(22,30,44,0.06), 0 2px 10px -4px rgba(0,0,0,0.25)"},{"role":"elevation-lens","dark":"0 1px 2px rgba(0,0,0,0.25), 0 12px 30px -12px rgba(0,0,0,0.60)","light":"0 1px 2px rgba(22,30,44,0.04), 0 10px 26px -12px rgba(22,30,44,0.20)"},{"role":"elevation-lens-hover","dark":"0 1px 2px rgba(0,0,0,0.30), 0 18px 36px -12px rgba(0,0,0,0.72)","light":"0 1px 2px rgba(22,30,44,0.05), 0 14px 30px -12px rgba(22,30,44,0.26)"},{"role":"elevation-lens-tint","dark":"0 2px 4px rgba(0,0,0,0.25), 0 10px 24px -10px =lens-tint-shadow","light":"0 1px 2px rgba(30,45,110,0.10), 0 8px 20px -10px =lens-tint-shadow"},{"role":"elevation-lens-prominent","dark":"0 1px 2px rgba(0,0,0,0.30), 0 10px 24px -10px =lens-prominent-shadow","light":"0 1px 2px rgba(30,45,110,0.18), 0 8px 20px -10px =lens-prominent-shadow"}],"motion":[{"role":"motion-instant","ms":0,"easing":"none","use":"Focus ring, reduced-motion data"},{"role":"motion-hover","ms":90,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Hover fill in; out uses 140 ms"},{"role":"motion-press","ms":60,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Press darkening"},{"role":"motion-digit","ms":140,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Changed digit cross-fade"},{"role":"motion-settle","ms":160,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Geometry settling to exact on pause or after a seek"},{"role":"motion-overlay-in","ms":150,"easing":"cubic-bezier(0.16, 1, 0.3, 1)","use":"Popover and menu open"},{"role":"motion-overlay-out","ms":90,"easing":"cubic-bezier(0.4, 0, 1, 1)","use":"Popover and menu close"},{"role":"motion-enter","ms":220,"easing":"cubic-bezier(0.16, 1, 0.3, 1)","use":"Mark enter at slow speeds (cap)"},{"role":"motion-exit","ms":160,"easing":"cubic-bezier(0.4, 0, 1, 1)","use":"Mark exit at slow speeds (cap)"},{"role":"motion-page","ms":180,"easing":"cubic-bezier(0.2, 0, 0, 1)","use":"Page change"},{"role":"motion-layout","ms":240,"easing":"spring(critical)","use":"Widgets reflowing around a moved or added widget"},{"role":"motion-widen","ms":200,"easing":"cubic-bezier(0.33, 1, 0.68, 1)","use":"A drilled part widens to its whole bar, or a part's parts close back into its place"},{"role":"motion-split","ms":160,"easing":"cubic-bezier(0.33, 1, 0.68, 1)","use":"A widened part splits into its parts, their colours easing from its colour to their own"},{"role":"motion-axis","ms":320,"easing":"spring(critical)","use":"Axis domain following its target"},{"role":"motion-slide","ms":260,"easing":"spring(critical)","use":"A card or meter row sliding in at its place, or the rows around it making room"},{"role":"motion-fold","ms":400,"easing":"spring(critical)","use":"A card or meter section's body folding or unfolding by its height"}],"spring":{"omegaSettle":5.8,"use":"spring(critical) is a critically damped follower; its natural frequency is omegaSettle divided by the role's duration in seconds, so it settles within 2% of its target in that time"},"followers":[{"role":"rank-follower","intervalCount":2,"minMs":520,"maxMs":520,"use":"A row's vertical position follows its slot, settling in clamp(intervalCount x reading interval, minMs, maxMs)"},{"role":"rank-cue","showMs":2600,"fadeMs":220,"jumpMs":260,"jumpHourCount":96,"use":"A ranked row whose place changes shows an up or down cue for showMs, fading in and out over fadeMs; a step of more than jumpHourCount game hours is a jump: rows settle within jumpMs and no cue is shown"},{"role":"axis-follower","growRatio":0.4,"shrinkRatio":0.18,"shrinkDelayMs":400,"use":"An axis domain grows to its target within growRatio x motion-axis; it shrinks only after the target has stayed shrinkRatio or more below it for shrinkDelayMs, then settles over motion-axis"},{"role":"bar-follower","settleMs":200,"use":"A drawn bar's length follows its recorded value, settling in settleMs; the figure printed beside it is always the recorded value (ADR 1415)"}],"appearance":{"glass":{"reference":78,"min":40,"max":100,"blurOffset":60,"surfaces":["panel","overlay","window"],"use":"Main view glass: at reference each listed surface keeps its tint alphas and blur; below it the alphas fall in proportion to the setting, above it they rise linearly to opaque at max; the blur is scaled by (blurOffset + max - setting) / (blurOffset + max - reference) and is none at max"},"chromeGlass":{"reference":82.4,"min":40,"max":100,"blurOffset":48,"surfaces":["chrome"],"use":"Sidebar and top bar glass, as glass for its own surfaces"},"corners":{"reference":100,"min":0,"max":200,"roleMax":28,"use":"Corners: a theme gives each radius role in points, from 0 to roleMax, or round (a circle, a shape rather than a rounding), and one scale in percent; every role but a round one is drawn at its value times scale / reference"},"chartMotion":{"snappyMs":90,"smoothMs":180,"cinematicMs":320,"roles":["motion-digit","motion-settle","motion-enter","motion-exit","motion-widen","motion-split","motion-axis","motion-slide","motion-fold"],"use":"Chart motion: each listed role's duration, and every follower duration, is scaled by the choice's ms over smoothMs and rounded to the millisecond, and a choice that would take one above 0 to 0 is refused; smooth is the design's values; a spring role's spring follows its duration; reduced motion still cuts every one"}},"themes":[{"id":"battleplan","name":"BattlePlan","mood":"Built In","kind":"built-in","style":{"backdrop":"solid","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"}}},{"id":"poppy","name":"Poppy","mood":"Warm Red","kind":"palette","dark":{"canvas":"#150b0b","accent":"#f2716a","glow":"#662f2c","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e80","backdrop-glow-a":"rgba(102,47,44,0.07)","backdrop-glow-b":"rgba(85,44,0,0.06)"},"series":["#fb605c","#2eabb2","#cd8d18","#6b9ede","#82aa57","#be73b8","#e1561a"]},"light":{"canvas":"#ffefee","accent":"#c52b30","glow":"#dbb597","contrast":75,"colours":{"positive":"#137738","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#a03f3c","backdrop-glow-a":"rgba(247,203,199,0.07)","backdrop-glow-b":"rgba(219,181,151,0.06)"},"series":["#d33a3c","#008aa2","#a36e05","#4b7cba","#628835","#9b5295","#944123"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"ember","name":"Ember","mood":"Burnt Orange","kind":"palette","dark":{"canvas":"#150c07","accent":"#f28e42","glow":"#633416","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(99,52,22,0.07)","backdrop-glow-b":"rgba(74,51,2,0.06)"},"series":["#e7792f","#48a4cd","#c09426","#47a078","#fc4648","#868bd1","#b27d3b"]},"light":{"canvas":"#fff0e8","accent":"#af5411","glow":"#d2ba92","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#9b4805","backdrop-glow-a":"rgba(244,207,187,0.07)","backdrop-glow-b":"rgba(210,186,146,0.06)"},"series":["#bd5a0d","#187fa6","#997415","#226837","#b91500","#666aae","#8c5a0f"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"saffron","name":"Saffron","mood":"Golden Yellow","kind":"palette","dark":{"canvas":"#130d04","accent":"#eab532","glow":"#543f06","contrast":75,"colours":{"positive":"#6ec272","negative":"#fb8e7d","backdrop-glow-a":"rgba(84,63,6,0.07)","backdrop-glow-b":"rgba(85,44,0,0.06)"},"series":["#c8900f","#6b9bd8","#de7d5b","#4bb093","#1992d5","#b36ea2","#9d8835"]},"light":{"canvas":"#fdf2e1","accent":"#946904","glow":"#dbb597","contrast":75,"colours":{"positive":"#1e7729","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#805c11","backdrop-glow-a":"rgba(231,214,179,0.07)","backdrop-glow-b":"rgba(219,181,151,0.06)"},"series":["#9d7217","#4876b1","#b95c3a","#1f8e72","#0e67a6","#763c72","#796500"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"moss","name":"Moss","mood":"Olive Green","kind":"palette","dark":{"canvas":"#0c1006","accent":"#92bf4f","glow":"#364a17","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e7d","backdrop-glow-a":"rgba(54,74,23,0.07)","backdrop-glow-b":"rgba(67,55,1,0.06)"},"series":["#82ab44","#ca6477","#c09426","#59a4d6","#d47f86","#33aeb8","#d838f8"]},"light":{"canvas":"#eff7e4","accent":"#59800b","glow":"#cabe92","contrast":75,"colours":{"positive":"#137738","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#4d7002","backdrop-glow-a":"rgba(206,222,187,0.07)","backdrop-glow-b":"rgba(202,190,146,0.06)"},"series":["#62891b","#953b17","#947703","#3682b2","#af5f66","#02672a","#b821d6"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"jade","name":"Jade","mood":"Cool Green","kind":"palette","dark":{"canvas":"#07110c","accent":"#56cb98","glow":"#004f38","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(0,79,56,0.07)","backdrop-glow-b":"rgba(4,64,67,0.06)"},"series":["#3bb482","#f44a37","#21a288","#539df8","#a771b8","#10a455","#3babc5"]},"light":{"canvas":"#e8f8f0","accent":"#00875b","glow":"#90cacd","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#117550","backdrop-glow-a":"rgba(186,227,207,0.07)","backdrop-glow-b":"rgba(144,202,205,0.06)"},"series":["#189064","#a8372a","#d90c81","#4b7cba","#823dd3","#008aa3","#728336"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"lagoon","name":"Lagoon","mood":"Blue Teal","kind":"palette","dark":{"canvas":"#031114","accent":"#49c4d8","glow":"#074b58","contrast":75,"colours":{"positive":"#47c58c","negative":"#fb8e80","backdrop-glow-a":"rgba(7,75,88,0.07)","backdrop-glow-b":"rgba(17,58,95,0.06)"},"series":["#30acc6","#e57255","#30ad88","#7499ec","#d07ab5","#0dae5e","#1c9ddd"]},"light":{"canvas":"#e1f8fe","accent":"#0a7f94","glow":"#a1c1e4","contrast":75,"colours":{"positive":"#02764c","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#116f81","backdrop-glow-a":"rgba(179,225,236,0.07)","backdrop-glow-b":"rgba(161,193,228,0.06)"},"series":["#007a9c","#bc4c31","#148f6f","#5477c7","#ac5892","#057856","#1f65b9"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"cobalt","name":"Cobalt","mood":"True Blue","kind":"palette","dark":{"canvas":"#0a0e17","accent":"#74a3fb","glow":"#2a416d","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","backdrop-glow-a":"rgba(42,65,109,0.07)","backdrop-glow-b":"rgba(56,47,94,0.06)"},"series":["#6499fb","#ce871c","#df576e","#2bb1aa","#b181e5","#6ba547","#5087e3"]},"light":{"canvas":"#eef4fe","accent":"#245fd4","glow":"#bcb8e2","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#3860ac","backdrop-glow-a":"rgba(198,216,249,0.07)","backdrop-glow-b":"rgba(188,184,226,0.06)"},"series":["#3a74e3","#a16602","#c84369","#0087a1","#7847a6","#4b8323","#557ab8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"iris","name":"Iris","mood":"Blue Violet","kind":"palette","dark":{"canvas":"#0e0d17","accent":"#aa9afc","glow":"#423a6a","contrast":75,"colours":{"positive":"#55c483","negative":"#fb8c8d","backdrop-glow-a":"rgba(66,58,106,0.07)","backdrop-glow-b":"rgba(74,41,81,0.06)"},"series":["#9c86fa","#c58d04","#e9707d","#27b0b0","#298bea","#69a45c","#8a95dc"]},"light":{"canvas":"#f3f2fe","accent":"#6c4bcc","glow":"#cfb2d6","contrast":75,"colours":{"positive":"#087743","negative":"#ba293b","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#6453a7","backdrop-glow-a":"rgba(214,211,247,0.07)","backdrop-glow-b":"rgba(207,178,214,0.06)"},"series":["#7c60db","#976c0c","#bf4d72","#0088a1","#346df8","#48823b","#6a74b8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"orchid","name":"Orchid","mood":"Pink Purple","kind":"palette","dark":{"canvas":"#140b13","accent":"#e38fdb","glow":"#5a3156","contrast":75,"colours":{"positive":"#47c58c","negative":"#fb8c8a","backdrop-glow-a":"rgba(90,49,86,0.07)","backdrop-glow-b":"rgba(90,36,46,0.06)"},"series":["#d470cd","#3eaf86","#c8900f","#619eea","#e97362","#9784ce","#fa598d"]},"light":{"canvas":"#feeefc","accent":"#a644a0","glow":"#e1aeb5","contrast":75,"colours":{"positive":"#02764c","negative":"#ba2936","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#8b4486","backdrop-glow-a":"rgba(235,204,231,0.07)","backdrop-glow-b":"rgba(225,174,181,0.06)"},"series":["#af4da9","#178964","#9e7108","#407bc5","#c35141","#7763ab","#d2316d"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"stone","name":"Stone","mood":"Warm Neutral","kind":"palette","dark":{"canvas":"#120d0a","accent":"#dbcec4","glow":"#623512","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8e80","backdrop-glow-a":"rgba(98,53,18,0.07)","backdrop-glow-b":"rgba(80,48,0,0.06)"},"series":["#cd895a","#56a1d2","#c47366","#64b40b","#d9595f","#9c83c9","#36a792"]},"light":{"canvas":"#fbf1eb","accent":"#51453e","glow":"#d7b894","contrast":75,"colours":{"positive":"#137738","negative":"#ba2c25","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#964d07","backdrop-glow-a":"rgba(243,208,185,0.07)","backdrop-glow-b":"rgba(215,184,148,0.06)"},"series":["#aa6838","#2f7cac","#a35549","#016893","#8b640f","#7b62a6","#0a8e7a"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":78,"fonts":{"titles":"Inter","text":"Inter","figures":"Inter"},"corners":{"panel":18,"overlay":14,"control":10,"chip":"round","mark":3,"round":"round"}}},{"id":"atlas","name":"Atlas","mood":"Archive Cartography","kind":"signature","dark":{"canvas":"#0c1017","accent":"#d6b17d","glow":"#5b3b00","contrast":75,"colours":{"positive":"#6ec272","negative":"#fb8e7d","backdrop-pattern":"rgba(230,210,170,0.07)","backdrop-glow-a":"rgba(91,59,0,0.07)","backdrop-glow-b":"rgba(80,48,0,0.06)"},"series":["#d78072","#5d9fd5","#bd9449","#2bb48f","#ad71a7","#0da366","#d37813"]},"light":{"canvas":"#f9f5ea","accent":"#843d33","glow":"#d7b894","contrast":75,"colours":{"positive":"#1e7729","negative":"#ba2d1f","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#a04034","backdrop-pattern":"rgba(120,90,50,0.10)","backdrop-glow-a":"rgba(235,211,180,0.07)","backdrop-glow-b":"rgba(215,184,148,0.06)"},"series":["#b25f52","#387aae","#9b7224","#1d6839","#9d6298","#007b5e","#884d10"]},"style":{"backdrop":"ambient","pattern":"contours","panels":"flat","glass":86,"fonts":{"titles":"Fraunces","text":"Source Serif 4","figures":"IBM Plex Mono"},"corners":{"panel":6,"overlay":6,"control":4,"chip":4,"mark":1,"round":"round"}}},{"id":"situation-room","name":"Situation Room","mood":"Command Centre","kind":"signature","dark":{"canvas":"#070e0c","accent":"#fcb52c","glow":"#024f3c","contrast":75,"colours":{"positive":"#62c37a","negative":"#fb8d85","panel-outline":"rgba(245,181,36,0.34)","backdrop-pattern":"rgba(120,200,170,0.07)","backdrop-glow-a":"rgba(2,79,60,0.07)","backdrop-glow-b":"rgba(17,67,32,0.06)"},"series":["#ca8f17","#1badae","#f76560","#1099b4","#ac7ff3","#309e84","#aa9f1a"]},"light":{"canvas":"#dffbf0","accent":"#9b6413","glow":"#a3c9aa","contrast":75,"colours":{"positive":"#137738","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#89570a","panel-outline":"rgba(20,60,45,0.34)","backdrop-pattern":"rgba(20,60,45,0.08)","backdrop-glow-a":"rgba(184,227,210,0.07)","backdrop-glow-b":"rgba(163,201,170,0.06)"},"series":["#a17005","#0088a2","#cf4040","#008666","#8668b6","#015e8c","#0a924b"]},"style":{"backdrop":"ambient","pattern":"scanlines","panels":"outlined","glass":84,"fonts":{"titles":"IBM Plex Sans Condensed","text":"IBM Plex Sans Condensed","figures":"IBM Plex Mono"},"corners":{"panel":3,"overlay":3,"control":2,"chip":2,"mark":0,"round":3}}},{"id":"cyanotype","name":"Cyanotype","mood":"Blueprint","kind":"signature","dark":{"canvas":"#041026","accent":"#eef6fe","glow":"#23436c","contrast":75,"colours":{"positive":"#37c695","negative":"#fb8d85","panel-outline":"rgba(255,255,255,0.62)","backdrop-pattern":"rgba(255,255,255,0.09)","backdrop-glow-a":"rgba(35,67,108,0.07)","backdrop-glow-b":"rgba(5,60,90,0.06)"},"series":["#4ba7d0","#d17e77","#a79701","#1bb590","#a574b1","#577dfd","#24a6a7"]},"light":{"canvas":"#f4f7fb","accent":"#0c54a0","glow":"#9bc4e1","contrast":75,"colours":{"positive":"#017654","negative":"#ba2b2e","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#2863ab","panel-outline":"rgba(29,78,137,0.66)","backdrop-pattern":"rgba(29,78,137,0.10)","backdrop-glow-a":"rgba(194,218,249,0.07)","backdrop-glow-b":"rgba(155,196,225,0.06)"},"series":["#2285ac","#a95a55","#d50793","#107c5a","#9665a1","#4a41b8","#0a8e7a"]},"style":{"backdrop":"ambient","pattern":"grid","panels":"outlined","glass":70,"fonts":{"titles":"Space Grotesk","text":"Space Grotesk","figures":"Space Mono"},"corners":{"panel":2,"overlay":2,"control":2,"chip":2,"mark":0,"round":2}}},{"id":"prism","name":"Prism","mood":"Clear Glass","kind":"signature","dark":{"canvas":"#0b0718","accent":"#bcb2fd","glow":"#493766","contrast":75,"colours":{"positive":"#55c483","negative":"#fb8c8d","backdrop-glow-b":"rgba(255,93,162,0.09)","backdrop-glow-a":"rgba(123,92,255,0.1)"},"series":["#9c86f9","#1bacb3","#fe5972","#ac8209","#e168be","#47ab4f","#759cdc"]},"light":{"canvas":"#f3efff","accent":"#7552db","glow":"#90cacd","contrast":75,"colours":{"positive":"#087743","negative":"#ba293b","state-good":"#0d8a5d","state-bad":"#d63c3b","data-measure":"#6453a7","backdrop-glow-b":"rgba(255,170,205,0.12)","backdrop-glow-a":"rgba(184,167,255,0.14)"},"series":["#7d5ee0","#008aa2","#d63053","#816004","#bb459b","#1c882d","#557ab8"]},"style":{"backdrop":"ambient","pattern":"none","panels":"glass","glass":56,"fonts":{"titles":"Manrope","text":"Manrope","figures":"Manrope"},"corners":{"panel":26,"overlay":20,"control":12,"chip":"round","mark":4,"round":"round"}}}]}"##;

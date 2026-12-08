@@ -1853,28 +1853,204 @@ impl<S: Sink> FileWriter<S> {
         shards: Vec<FormShard>,
         extra_lexicon: Option<Vec<u8>>,
     ) -> io::Result<Revision> {
-        let mut buf = Vec::new();
-        let mut lexicon = Vec::with_capacity(src_dir.lexicon.len() + usize::from(extra_lexicon.is_some()));
-        for extent in &src_dir.lexicon {
-            lexicon.push(self.copy_extent_buf(src, extent, &mut buf)?);
+        self.append_rebuilt_run(src, src_dir, keep_form, shards, extra_lexicon)?;
+        self.finish_rebuilt()
+    }
+
+    pub fn append_rebuilt_run(
+        &mut self,
+        src: &crate::file::RecordingFile,
+        src_dir: &RunDir,
+        keep_form: impl Fn(&FormDecl) -> bool,
+        shards: Vec<FormShard>,
+        extra_lexicon: Option<Vec<u8>>,
+    ) -> io::Result<()> {
+        enum CopyTarget {
+            Lexicon(usize),
+            KeyBlock(usize, usize),
+            YearEpochPart(usize, usize, usize),
+            RecentPart(usize, usize, usize, usize),
+            LogBlock(usize, usize),
+            Amend(usize, usize),
         }
-        if let Some(raw) = extra_lexicon {
-            lexicon.push(put(&mut self.sink, self.codec, raw)?);
+
+        let committed = src.revision().length;
+        let reader = src.reader();
+        let header_floor = crate::header::HEADER_BYTES as u64;
+        let mut jobs: Vec<(Extent, CopyTarget)> = Vec::new();
+        let mut lexicon: Vec<Extent> = Vec::with_capacity(src_dir.lexicon.len() + usize::from(extra_lexicon.is_some()));
+        for (i, extent) in src_dir.lexicon.iter().copied().enumerate() {
+            lexicon.push(extent);
+            jobs.push((extent, CopyTarget::Lexicon(i)));
         }
+
         let src_forms = &src.root().forms;
-        let mut tables = Vec::with_capacity(src_dir.tables.len());
-        let mut pending_pages: Vec<(usize, usize, usize, Vec<u8>)> = Vec::new();
+        let mut tables: Vec<TableDir> = Vec::with_capacity(src_dir.tables.len());
+        let mut kept_year_extents: Vec<(usize, usize, usize, Extent)> = Vec::new();
         for table in &src_dir.tables {
             let remapped = match table.spec.table {
                 TableId::Recorded(id) => Some(TableId::Recorded(id)),
                 TableId::Form(id) => src_forms.get(usize::from(id.0)).filter(|decl| keep_form(decl)).map(|decl| TableId::Form(self.form(decl.clone()))),
                 TableId::Carry(id) => src_forms.get(usize::from(id.0)).filter(|decl| keep_form(decl)).map(|decl| TableId::Carry(self.form(decl.clone()))),
             };
-            if let Some(target_id) = remapped {
-                let tidx = tables.len();
-                tables.push(self.copy_table_dir_buf(src, table, target_id, &mut buf, &mut pending_pages, tidx)?);
+            let Some(target_id) = remapped else { continue };
+            let tidx = tables.len();
+            let mut spec = table.spec.clone();
+            spec.table = target_id;
+            let mut out = TableDir {
+                spec,
+                keys: table.keys,
+                key_blocks: table.key_blocks.clone(),
+                standings: table.standings.clone(),
+                columns: Vec::with_capacity(table.columns.len()),
+                log_blocks: table.log_blocks.clone(),
+                amendments: table.amendments.clone(),
+            };
+            for (i, block) in out.key_blocks.iter().enumerate() {
+                jobs.push((block.extent, CopyTarget::KeyBlock(tidx, i)));
+            }
+            for (col_idx, col) in table.columns.iter().enumerate() {
+                for (year_idx, year) in col.years.iter().enumerate() {
+                    if let Some(extent) = year {
+                        kept_year_extents.push((tidx, col_idx, year_idx, *extent));
+                    }
+                }
+                let recent = col.recent.clone();
+                for (eidx, entry) in recent.iter().enumerate() {
+                    for (pidx, part) in entry.parts.iter().enumerate() {
+                        jobs.push((part.extent, CopyTarget::RecentPart(tidx, col_idx, eidx, pidx)));
+                    }
+                }
+                out.columns.push(crate::directory::ColumnDir { years: vec![None; col.years.len()], recent });
+            }
+            for (i, block) in out.log_blocks.iter().enumerate() {
+                jobs.push((block.extent, CopyTarget::LogBlock(tidx, i)));
+            }
+            for (i, amend) in out.amendments.iter().enumerate() {
+                jobs.push((amend.extent, CopyTarget::Amend(tidx, i)));
+            }
+            tables.push(out);
+        }
+
+        let mut kept_pages: Vec<(usize, usize, usize, YearPage)> = Vec::with_capacity(kept_year_extents.len());
+        if !kept_year_extents.is_empty() {
+            kept_year_extents.sort_unstable_by_key(|&(_, _, _, ext)| ext.offset);
+            const MAX_WIN: usize = 8 << 20;
+            const MAX_GAP: u64 = 128 << 10;
+            let mut buf = Vec::new();
+            let mut i = 0;
+            while i < kept_year_extents.len() {
+                let first_ext = kept_year_extents[i].3;
+                if first_ext.offset < header_floor || first_ext.end() > committed {
+                    return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} lies outside the committed file", first_ext.offset))));
+                }
+                let win_start = first_ext.offset;
+                let mut win_end = first_ext.end();
+                let mut j = i + 1;
+                if (win_end - win_start) as usize <= MAX_WIN {
+                    while j < kept_year_extents.len() {
+                        let ext = kept_year_extents[j].3;
+                        if ext.offset < header_floor || ext.end() > committed {
+                            return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} lies outside the committed file", ext.offset))));
+                        }
+                        if ext.offset > win_end + MAX_GAP {
+                            break;
+                        }
+                        let new_end = win_end.max(ext.end());
+                        if (new_end - win_start) as usize > MAX_WIN {
+                            break;
+                        }
+                        win_end = new_end;
+                        j += 1;
+                    }
+                }
+                buf.resize((win_end - win_start) as usize, 0);
+                reader.read_at(win_start, &mut buf)?;
+                let mut raw = Vec::new();
+                for &(tidx, col_idx, year_idx, ext) in &kept_year_extents[i..j] {
+                    let rel = (ext.offset - win_start) as usize;
+                    let slice = &buf[rel..rel + ext.stored as usize];
+                    if check(slice) != ext.check {
+                        return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} differs from its check", ext.offset))));
+                    }
+                    ext.codec.decompress_into(slice, ext.raw as usize, &mut raw).map_err(io::Error::from)?;
+                    let page = YearPage::decode(&raw).map_err(io::Error::from)?;
+                    let pidx = kept_pages.len();
+                    for (eidx, entry) in page.epochs.iter().enumerate() {
+                        for (part_idx, part) in entry.parts.iter().enumerate() {
+                            jobs.push((part.extent, CopyTarget::YearEpochPart(pidx, eidx, part_idx)));
+                        }
+                    }
+                    kept_pages.push((tidx, col_idx, year_idx, page));
+                }
+                i = j;
             }
         }
+
+        if !jobs.is_empty() {
+            jobs.sort_unstable_by_key(|(ext, _)| ext.offset);
+            const MAX_WIN: usize = 8 << 20;
+            const MAX_GAP: u64 = 128 << 10;
+            let mut buf = Vec::new();
+            let mut i = 0;
+            while i < jobs.len() {
+                let first_ext = jobs[i].0;
+                if first_ext.offset < header_floor || first_ext.end() > committed {
+                    return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} lies outside the committed file", first_ext.offset))));
+                }
+                let win_start = first_ext.offset;
+                let mut win_end = first_ext.end();
+                let mut j = i + 1;
+                if (win_end - win_start) as usize <= MAX_WIN {
+                    while j < jobs.len() {
+                        let ext = jobs[j].0;
+                        if ext.offset < header_floor || ext.end() > committed {
+                            return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} lies outside the committed file", ext.offset))));
+                        }
+                        if ext.offset > win_end + MAX_GAP {
+                            break;
+                        }
+                        let new_end = win_end.max(ext.end());
+                        if (new_end - win_start) as usize > MAX_WIN {
+                            break;
+                        }
+                        win_end = new_end;
+                        j += 1;
+                    }
+                }
+                buf.resize((win_end - win_start) as usize, 0);
+                reader.read_at(win_start, &mut buf)?;
+                for (ext, target) in &jobs[i..j] {
+                    let rel = (ext.offset - win_start) as usize;
+                    let slice = &buf[rel..rel + ext.stored as usize];
+                    if check(slice) != ext.check {
+                        return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} differs from its check", ext.offset))));
+                    }
+                    let offset = self.sink.len();
+                    self.sink.append(slice)?;
+                    let copied = Extent { offset, stored: ext.stored, raw: ext.raw, codec: ext.codec, check: ext.check };
+                    match *target {
+                        CopyTarget::Lexicon(idx) => lexicon[idx] = copied,
+                        CopyTarget::KeyBlock(tidx, idx) => tables[tidx].key_blocks[idx].extent = copied,
+                        CopyTarget::YearEpochPart(pidx, eidx, part_idx) => kept_pages[pidx].3.epochs[eidx].parts[part_idx].extent = copied,
+                        CopyTarget::RecentPart(tidx, cidx, eidx, part_idx) => tables[tidx].columns[cidx].recent[eidx].parts[part_idx].extent = copied,
+                        CopyTarget::LogBlock(tidx, idx) => tables[tidx].log_blocks[idx].extent = copied,
+                        CopyTarget::Amend(tidx, idx) => tables[tidx].amendments[idx].extent = copied,
+                    }
+                }
+                i = j;
+            }
+        }
+
+        if let Some(raw) = extra_lexicon {
+            lexicon.push(put(&mut self.sink, self.codec, raw)?);
+        }
+
+        let mut pending_pages: Vec<(usize, usize, usize, Vec<u8>)> = Vec::with_capacity(kept_pages.len());
+        for (tidx, col_idx, year_idx, page) in kept_pages {
+            pending_pages.push((tidx, col_idx, year_idx, page.encode()));
+        }
+
         let first = src_dir.start.first;
         for shard in shards {
             let base = self.sink.len();
@@ -1950,6 +2126,10 @@ impl<S: Sink> FileWriter<S> {
         let finished = RunRef { run: dir.run, first: dir.start.first, through: dir.through, directory: Some(directory), page: None };
         self.finished.push(finished);
         self.finished_dirty = true;
+        Ok(())
+    }
+
+    pub fn finish_rebuilt(&mut self) -> io::Result<Revision> {
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false)?);

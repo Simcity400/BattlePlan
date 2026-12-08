@@ -6,7 +6,7 @@ use replay_frame::frame::TableView;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, io, path::Path};
 
-pub const USAGE: &str = "recorder metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nrecorder <campaign.battleplan> <branch> <first-hour> <last-hour>";
+pub const USAGE: &str = "battleplan-recorder-cli metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-recorder-cli <campaign.battleplan> <branch> <first-hour> <last-hour>";
 
 fn number<T: std::str::FromStr>(value: &OsString) -> Result<T, String> {
     value
@@ -23,7 +23,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
     let branch = number::<BranchId>(branch)?;
     let first = number::<Hour>(first)?;
     let last = number::<Hour>(last)?;
-    let replay = Recording::open_path(Path::new(path)).map_err(|error| error.to_string())?;
+    let replay = Recording::open_path_cli(Path::new(path)).map_err(|error| error.to_string())?;
     let report = report(&replay, branch, first, last).map_err(|error| error.to_string())?;
     println!("{report}");
     if report["failures"]

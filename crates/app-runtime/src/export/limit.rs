@@ -48,13 +48,6 @@ pub fn megabytes(bytes: f64) -> String {
     format!("{:.1} MB", bytes / MB)
 }
 
-fn loop_total(sources: u64, seam: video_export::loops::Seam) -> u64 {
-    match seam {
-        video_export::loops::Seam::StartEqualsEnd => sources,
-        video_export::loops::Seam::PingPong => (2 * sources).saturating_sub(2).max(sources),
-    }
-}
-
 pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped> {
     let config = run.recipe.inputs.job.config;
     let size = export_plan::probe_size(&config);
@@ -153,7 +146,7 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
     let need = need(run, watch)?;
     let summary = plan(run.recipe, run.reader).map_err(Stopped::failed)?.summary().schedule.clone();
     let frames = match &run.recipe.media {
-        Media::Loop { seam, .. } => loop_total(summary.total_frames, *seam),
+        Media::Loop { seam, .. } => app_base::export_plan::loop_frames(summary.total_frames, match seam { video_export::loops::Seam::StartEqualsEnd => app_state::export::Seam::StartEqualsEnd, video_export::loops::Seam::PingPong => app_state::export::Seam::PingPong }),
         _ => summary.total_frames,
     };
     let estimate = export_plan::estimate(&config, summary.output_seconds, u32::try_from(frames).unwrap_or(u32::MAX), &need).ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;

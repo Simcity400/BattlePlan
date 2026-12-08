@@ -11,7 +11,10 @@ doctest = false
 
 [dependencies]
 egui.workspace = true
+scene-controls.workspace = true
+scene-marks.workspace = true
 scene-style.workspace = true
+widget-core.workspace = true
 
 [lints]
 workspace = true
