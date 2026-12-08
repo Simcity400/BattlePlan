@@ -1841,3 +1841,166 @@ fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_
     let added: Vec<&str> = read[older.len()..].iter().map(|column| &*column.key).collect();
     assert_eq!(added, categories.into_iter().chain(moves).collect::<Vec<_>>(), "a spending form written before types said whether they refit or convert reads with it, from the recorded content");
 }
+
+fn compare_form_tables(orig: &RecordingFile, rebuilt: &RecordingFile) {
+    let orig_forms: HashMap<u16, &str> = orig.root().forms.iter().enumerate().map(|(i, f)| (i as u16, f.name.as_str())).collect();
+    let rebuilt_forms: HashMap<u16, &str> = rebuilt.root().forms.iter().enumerate().map(|(i, f)| (i as u16, f.name.as_str())).collect();
+    assert_eq!(orig.runs().len(), rebuilt.runs().len(), "same run count");
+    for run_ref in orig.runs() {
+        let od = orig.run_dir(run_ref.run).expect("orig run_dir");
+        let rd = rebuilt.run_dir(run_ref.run).expect("rebuilt run_dir");
+        let olex = orig.lexicon(&od).expect("orig lexicon");
+        let rlex = rebuilt.lexicon(&rd).expect("rebuilt lexicon");
+        let resolve_standing = |st: Option<Standing>, lex: &Lexicon| match st {
+            None => "none".to_owned(),
+            Some(Standing::Complete) => "complete".to_owned(),
+            Some(Standing::Truncated { missing }) => format!("truncated:{missing}"),
+            Some(Standing::NotRecorded(s)) => format!("nr:{}", lex.get(s).unwrap_or("")),
+            Some(Standing::Unavailable(s)) => format!("unavail:{}", lex.get(s).unwrap_or("")),
+            Some(Standing::Withheld(s)) => format!("withheld:{}", lex.get(s).unwrap_or("")),
+        };
+        let resolve_cell = |cell: &OwnedCell, lex: &Lexicon| match cell {
+            OwnedCell::Number(n) => format!("n:{n}"),
+            OwnedCell::Bytes(b) => format!("b:{b:?}"),
+            OwnedCell::Missing(s) => format!("m:{}", lex.get(*s).unwrap_or("")),
+            OwnedCell::Unrecorded => "u".to_owned(),
+            OwnedCell::Absent => "a".to_owned(),
+        };
+        let mut orig_by_name: BTreeMap<(bool, String), usize> = BTreeMap::new();
+        for (idx, t) in od.tables.iter().enumerate() {
+            match t.spec.table {
+                TableId::Form(id) => {
+                    if let Some(&name) = orig_forms.get(&id.0) {
+                        orig_by_name.insert((false, name.to_owned()), idx);
+                    }
+                }
+                TableId::Carry(id) => {
+                    if let Some(&name) = orig_forms.get(&id.0) {
+                        orig_by_name.insert((true, name.to_owned()), idx);
+                    }
+                }
+                TableId::Recorded(_) => {}
+            }
+        }
+        let mut rebuilt_by_name: BTreeMap<(bool, String), usize> = BTreeMap::new();
+        for (idx, t) in rd.tables.iter().enumerate() {
+            match t.spec.table {
+                TableId::Form(id) => {
+                    if let Some(&name) = rebuilt_forms.get(&id.0) {
+                        rebuilt_by_name.insert((false, name.to_owned()), idx);
+                    }
+                }
+                TableId::Carry(id) => {
+                    if let Some(&name) = rebuilt_forms.get(&id.0) {
+                        rebuilt_by_name.insert((true, name.to_owned()), idx);
+                    }
+                }
+                TableId::Recorded(_) => {}
+            }
+        }
+        let orig_keys: Vec<_> = orig_by_name.keys().cloned().collect();
+        let rebuilt_keys: Vec<_> = rebuilt_by_name.keys().cloned().collect();
+        assert_eq!(orig_keys, rebuilt_keys, "run {}: identical set of form and carry tables", run_ref.run.0);
+
+        for (key, oidx) in orig_by_name {
+            let ridx = rebuilt_by_name[&key];
+            let ot = &od.tables[oidx];
+            let rt = &rd.tables[ridx];
+            assert_eq!(ot.spec.shape, rt.spec.shape, "run {} {:?}: shape", run_ref.run.0, key);
+            assert_eq!(ot.spec.columns.len(), rt.spec.columns.len(), "run {} {:?}: col count", run_ref.run.0, key);
+            for hour in od.start.first..=od.through {
+                assert_eq!(
+                    resolve_standing(ot.standings.at(hour), &olex),
+                    resolve_standing(rt.standings.at(hour), &rlex),
+                    "run {} {:?} hour {hour}: standing",
+                    run_ref.run.0,
+                    key
+                );
+                if ot.spec.shape == recording_format::Shape::Log {
+                    let orows = log_at(orig, &od, oidx, hour).expect("orig log");
+                    let rrows = log_at(rebuilt, &rd, ridx, hour).expect("rebuilt log");
+                    let norm = |rows: &[recording_format::scan::LoggedRow], lex: &Lexicon| -> Vec<(Hour, Key, Vec<String>)> {
+                        rows.iter().map(|r| (r.born, r.key, r.cells.iter().map(|c| resolve_cell(c, lex)).collect())).collect()
+                    };
+                    assert_eq!(norm(&orows, &olex), norm(&rrows, &rlex), "run {} {:?} hour {hour}: log rows", run_ref.run.0, key);
+                } else {
+                    let okeys = orig.keys(ot).expect("orig keys").keys().to_vec();
+                    let rkeys = rebuilt.keys(rt).expect("rebuilt keys").keys().to_vec();
+                    assert_eq!(okeys, rkeys, "run {} {:?}: keys", run_ref.run.0, key);
+                    for col in 0..ot.spec.columns.len() {
+                        let ocells: Vec<String> = column_at(orig, &od, oidx, col, hour).expect("orig col").unwrap_or_default().iter().map(|c| resolve_cell(c, &olex)).collect();
+                        let rcells: Vec<String> = column_at(rebuilt, &rd, ridx, col, hour).expect("rebuilt col").unwrap_or_default().iter().map(|c| resolve_cell(c, &rlex)).collect();
+                        assert_eq!(ocells, rcells, "run {} {:?} hour {hour} col {col}: cells", run_ref.run.0, key);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_forms_detects_current_forced_outdated_and_orphaned_forms() {
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(6) }] };
+    let recorded = record(&plan, &covering(42), None, Some(true));
+    let file = RecordingFile::open(Arc::new(recorded.bytes)).expect("recording opens");
+    let stale = crate::cache::stale_forms(&file);
+    assert!(stale.is_empty(), "freshly recorded file has no stale forms: {stale:?}");
+
+    let forced: BTreeSet<String> = ["production.lines".to_owned()].into_iter().collect();
+    let stale_one = crate::cache::stale_forms_with(&file, &forced);
+    assert_eq!(stale_one.groups, forced);
+    assert!(stale_one.orphans.is_empty());
+    assert!(!stale_one.fresh_forms.contains("production.lines"));
+    assert!(stale_one.fresh_forms.contains(engagement_fold::form::NAME));
+}
+
+#[test]
+fn parallel_chunked_rebuild_matches_sequential_recorded_forms_across_loads_and_gaps() {
+    let mut second = recorded_hours(12);
+    second[5] = HourPlan::gap();
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(10) },
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: second },
+        RunPlan { after: 2, tags: [1, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+    ];
+    let plan = Plan { start: 10, begin: Begin::Held, content: None, runs };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let recorded = record_with(&facts, &plan, &covering(777), None, Some(true));
+    let orig = RecordingFile::open(Arc::new(recorded.bytes)).expect("orig opens");
+
+    let all_groups: BTreeSet<String> = crate::cache::expected_groups().into_iter().map(|g| g.name).collect();
+    let opts = crate::rebuild::RebuildOptions { chunk_hours: 3, force_stale: all_groups.clone(), ..crate::rebuild::RebuildOptions::default() };
+    let (rebuilt_bytes, report) = crate::rebuild::rebuild_to_memory(&orig, &facts, &opts).expect("parallel rebuild succeeds");
+    assert_eq!(report.rebuilt_groups, all_groups.len());
+    assert_eq!(report.fresh_groups, 0);
+    let rebuilt = RecordingFile::open(Arc::new(rebuilt_bytes)).expect("rebuilt opens");
+    assert!(crate::cache::stale_forms(&rebuilt).is_empty(), "rebuilt file has 0 stale forms");
+    compare_form_tables(&orig, &rebuilt);
+}
+
+#[test]
+fn partial_rebuild_rebuilds_only_stale_forms_and_preserves_fresh_forms() {
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+    ];
+    let plan = Plan { start: 0, begin: Begin::Held, content: None, runs };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let recorded = record_with(&facts, &plan, &covering(1234), None, Some(true));
+    let orig = RecordingFile::open(Arc::new(recorded.bytes)).expect("orig opens");
+
+    let three: BTreeSet<String> = [
+        "production.lines".to_owned(),
+        "land.losses-month-totals?stack=source".to_owned(),
+        engagement_fold::form::NAME.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let opts = crate::rebuild::RebuildOptions { chunk_hours: 4, force_stale: three, ..crate::rebuild::RebuildOptions::default() };
+    let (rebuilt_bytes, report) = crate::rebuild::rebuild_to_memory(&orig, &facts, &opts).expect("partial rebuild succeeds");
+    assert_eq!(report.rebuilt_groups, 3);
+    assert_eq!(report.fresh_groups, crate::cache::expected_groups().len() - 3);
+    let rebuilt = RecordingFile::open(Arc::new(rebuilt_bytes)).expect("rebuilt opens");
+    assert!(crate::cache::stale_forms(&rebuilt).is_empty(), "partially rebuilt file has 0 stale forms");
+    compare_form_tables(&orig, &rebuilt);
+}

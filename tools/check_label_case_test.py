@@ -89,6 +89,36 @@ const LOOK: TableLook = TableLook { who: "Seller", empty: "No contracts at this 
         self.assertTrue(lc.product(Path("crates/app-shell/src/chrome.rs")))
         self.assertFalse(lc.product(Path("crates/replay/src/campaign/writer.rs")))
 
+    def test_the_tray_apps_own_sinks_and_notice_titles_are_read_only_in_the_tray_app(self):
+        text = """fn draw(d: &mut Draw, ui: &mut Ui, kit: &Kit) {
+    kit::button(ui, kit, Kind::Quiet, "Open recordings folder", true);
+    d.button(ui, Kind::Quiet, "Show in folder", true);
+    kit::group(ui, kit, "This campaign");
+    d.row(ui, "Next time it loads", |_, _| {});
+    d.switch(ui, "Auto Record", Some("Records each campaign when it loads."), true);
+    let failed = Notice::failed("Couldn’t open the recordings folder");
+    let fine = Notice::of("Recording Couldn’t Open", &fault).reason("Not found.");
+    kit::quiet(ui, kit, "A different mode starts a new recording file.");
+}
+"""
+        self.assertTrue(lc.product(Path("crates/recorder-app/src/view.rs")))
+        held = lc.CRATE[0]
+        try:
+            lc.CRATE[0] = "recorder-app"
+            found = [(site, label) for _, site, label, _ in lc.refusals(text)]
+            lc.CRATE[0] = "app-ui"
+            elsewhere = [label for _, _, label, _ in lc.refusals(text)]
+        finally:
+            lc.CRATE[0] = held
+        self.assertEqual(found, [
+            ("button label", "Open recordings folder"),
+            ("button label", "Show in folder"),
+            ("group label", "This campaign"),
+            ("row label", "Next time it loads"),
+            ("failed label", "Couldn’t open the recordings folder"),
+        ], "hints, reasons and consequences stay sentences")
+        self.assertEqual(elsewhere, [], "another crate's methods of the same name take keys and are not read")
+
     def test_label_tables_and_tuple_fields_of_declared_structs_are_read_where_the_user_sees_them(self):
         text = """pub struct Item { pub switch: Switch, pub label: &'static str, pub parts: &'static [(Switch, &'static str)] }
 pub const QUALITY: &[(Switch, &str)] = &[(Switch::FullResolution, "Full Map Resolution"), (Switch::HighGfxShaders, "High-quality Shaders")];
