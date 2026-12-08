@@ -28,6 +28,11 @@ pub const CORNER_SHARE: f32 = 0.3;
 pub const TALL_WIDGETS: &str = "A 9:16 frame holds three widgets";
 pub const SQUARE_WIDGETS: &str = "A 1:1 frame holds four widgets";
 pub const CHOOSE_A_UNIT: &str = "Choose a unit to follow";
+pub const WEBP_HELD: &str = "WebP loops aren't in this BattlePlan yet";
+pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25];
+pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
+pub const DEFAULT_LOOP_SECONDS: f64 = 6.0;
+pub const DEFAULT_LOOP_SIZE: [u32; 2] = [480, 480];
 pub const CROP_MIN: f32 = 0.05;
 pub const CUT_SECONDS: std::ops::RangeInclusive<f64> = 0.25..=5.0;
 pub const PREVIEW_BOUND: [u32; 2] = [1280, 720];
@@ -458,9 +463,46 @@ pub enum Framing {
     Portrait,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoopFormat {
+    #[default]
+    Gif,
+    Webp,
+}
+
+impl LoopFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            LoopFormat::Gif => "GIF",
+            LoopFormat::Webp => "WebP",
+        }
+    }
+
+    pub fn held(self) -> Option<&'static str> {
+        (self == LoopFormat::Webp).then_some(WEBP_HELD)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seam {
+    #[default]
+    StartEqualsEnd,
+    PingPong,
+}
+
+impl Seam {
+    pub fn label(self) -> &'static str {
+        match self {
+            Seam::StartEqualsEnd => "Start Equals End",
+            Seam::PingPong => "Ping-Pong",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Output {
     Video,
+    Loop(LoopFormat),
     Picture,
 }
 
@@ -468,8 +510,14 @@ impl Output {
     pub fn extension(self) -> &'static str {
         match self {
             Output::Video => "mp4",
+            Output::Loop(LoopFormat::Gif) => "gif",
+            Output::Loop(LoopFormat::Webp) => "webp",
             Output::Picture => "png",
         }
+    }
+
+    pub fn moving(self) -> bool {
+        !matches!(self, Output::Picture)
     }
 }
 
@@ -521,6 +569,14 @@ pub struct ExportConfig {
     pub size_limit: Option<f64>,
     #[serde(default)]
     pub speed_kept: bool,
+    #[serde(default)]
+    pub seam: Seam,
+    #[serde(default = "loop_fps")]
+    pub loop_fps: u32,
+}
+
+fn loop_fps() -> u32 {
+    15
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,10 +631,21 @@ impl ExportConfig {
             interface: InterfaceScale::Auto,
             size_limit: None,
             speed_kept: false,
+            seam: Seam::StartEqualsEnd,
+            loop_fps: loop_fps(),
         }
     }
 
+    pub fn seconds(&self) -> f64 {
+        f64::from(self.to - self.from) / self.hours_per_second.max(f64::MIN_POSITIVE)
+    }
+
     pub fn edited(self, next: ExportConfig) -> ExportConfig {
+        if matches!(next.output, Output::Loop(_)) && !matches!(self.output, Output::Loop(_)) {
+            let [width, height] = DEFAULT_LOOP_SIZE;
+            let hours_per_second = if self.speed_kept { next.hours_per_second } else { (f64::from(next.to - next.from) / DEFAULT_LOOP_SECONDS).max(MIN_DEFAULT_SPEED) };
+            return ExportConfig { shape: Shape::Square, width, height, loop_fps: loop_fps(), seam: Seam::StartEqualsEnd, hours_per_second, ..next };
+        }
         let speed_kept = self.speed_kept || next.speed_kept || next.hours_per_second != self.hours_per_second;
         let range_moved = (next.from, next.to) != (self.from, self.to);
         let hours_per_second = if range_moved && !speed_kept { default_speed(next.from, next.to) } else { next.hours_per_second };
@@ -588,7 +655,7 @@ impl ExportConfig {
     pub fn first_hour(&self) -> i32 {
         match self.output {
             Output::Picture => self.at.floor() as i32,
-            Output::Video => self.from,
+            Output::Video | Output::Loop(_) => self.from,
         }
     }
 
@@ -610,6 +677,14 @@ impl ExportConfig {
         }
         if self.size_limit.is_some_and(|megabytes| !(megabytes.is_finite() && megabytes > 0.0)) {
             return Err(Refusal::new(SIZE_LIMIT_INVALID));
+        }
+        if let Output::Loop(format) = self.output {
+            if let Some(why) = format.held() {
+                return Err(Refusal::new(why));
+            }
+            if !LOOP_FPS.contains(&self.loop_fps) {
+                return Err(Refusal(format!("Choose {LOOP_FPS_CHOICES}.")));
+            }
         }
         size_refusal(self.width, self.height).map_or(Ok(()), |why| Err(Refusal::new(why)))
     }

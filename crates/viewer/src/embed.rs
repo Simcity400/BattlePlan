@@ -379,6 +379,18 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn place(&mut self, x: f32, z: f32, height: f32) {
+        let held = self.held();
+        held.viewer.place_camera(viewer_gpu::camera::Placement { center: [x, z], height, pose: viewer_gpu::camera::Pose::Map });
+        held.ctx.request_repaint();
+    }
+
+    pub fn interface_scale(&mut self, scale: Option<f32>) {
+        let held = self.held();
+        held.viewer.set_interface_scale(scale);
+        held.ctx.request_repaint();
+    }
+
     pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
         self.held().viewer.video_crop = (!crop.is_full()).then_some((Some(viewport), crop));
     }

@@ -53,7 +53,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 18 if pick % 8 == 6 => ExportEvent::Layout(LayoutSpec { template: Template::ALL[pick as usize / 8 % 5], ..LayoutSpec::default() }),
                 18 if pick % 8 == 7 && pick % 3 == 0 => ExportEvent::Widgets((0..pick % 5).map(PlacementId).collect()),
                 18 if pick % 8 == 7 => ExportEvent::Advanced(pick / 8 % 2 == 0),
-                18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture][pick as usize % 2], ..ExportConfig::new(EXTENT) }),
+                18 => ExportEvent::Edit(ExportConfig { output: [Output::Video, Output::Picture, Output::Loop(crate::export::LoopFormat::Gif)][pick as usize % 3], ..ExportConfig::new(EXTENT) }),
                 13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200 },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
@@ -374,4 +374,18 @@ fn frame_this_date_is_held_where_a_framing_already_is_and_follow_unit_waits_for_
     export.step(ExportEvent::Camera(follow));
     export.step(ExportEvent::Destination(PathBuf::from("follow.mp4")));
     assert_eq!(export.step(ExportEvent::Start), Outcome::refuse(CHOOSE_A_UNIT), "Export is held until a unit is chosen");
+}
+
+#[test]
+fn switching_to_loop_opens_a_six_second_square_gif_whose_camera_closes_the_loop() {
+    use crate::export::{LoopFormat, Seam, WEBP_HELD};
+    let video = ExportConfig { seam: Seam::PingPong, ..ExportConfig::new(Extent { first: 0, last: 600 }) };
+    let looped = video.edited(ExportConfig { output: Output::Loop(LoopFormat::Gif), ..video });
+    assert_eq!((looped.shape, [looped.width, looped.height], looped.loop_fps, looped.seam), (Shape::Square, [480, 480], 15, Seam::StartEqualsEnd));
+    assert!((looped.seconds() - 6.0).abs() < 1e-9, "a loop opens at 0:06");
+    assert_eq!(Output::Loop(LoopFormat::Gif).extension(), "gif");
+    let webp = ExportConfig { output: Output::Loop(LoopFormat::Webp), ..looped };
+    assert_eq!(webp.check(Extent { first: 0, last: 600 }).map_err(|refusal| refusal.0), Err(WEBP_HELD.to_owned()), "WebP is held by name");
+    let odd = ExportConfig { loop_fps: 30, ..looped };
+    assert!(odd.check(Extent { first: 0, last: 600 }).is_err(), "a loop runs at 10, 15, 20 or 25 frames a second");
 }

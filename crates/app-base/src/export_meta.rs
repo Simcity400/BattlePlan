@@ -6,6 +6,7 @@ use scene_style::{Mode, Scale, Theme, Tokens};
 
 pub const TITLE_VIDEO: &str = "Export Video";
 pub const TITLE_PICTURE: &str = "Export Picture";
+pub const TITLE_LOOP: &str = "Export Loop";
 pub const MISSING: &str = "Missing";
 pub const CANCELLED: &str = "The export was cancelled";
 pub const NO_MAP_AUDIO: &str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames. The standalone viewer's export includes it.";

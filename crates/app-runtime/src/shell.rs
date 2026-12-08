@@ -1680,6 +1680,10 @@ impl Shell {
         }
         let mut queue = VecDeque::new();
         let mut lift = None;
+        let span = self.chrome.timeline_span();
+        if span != self.app.timeline_span() {
+            queue.push_back(AppEvent::TimelineSpan(span));
+        }
         let focus = self.app.input().focus();
         match out.typing.map(Surface::Text) {
             Some(field) if focus != field => queue.push_back(AppEvent::Input(InputEvent::Focus(field))),
@@ -4789,6 +4793,7 @@ impl Shell {
             ExportEffect::Pick { token, name, output } => {
                 let title = match output {
                     app_state::export::Output::Video => crate::export::dialog::TITLE_VIDEO,
+                    app_state::export::Output::Loop(_) => crate::export::dialog::TITLE_LOOP,
                     app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
                 };
                 let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
@@ -4935,7 +4940,7 @@ impl Shell {
             return (None, None);
         };
         let output = job.config.output;
-        if output == app_state::export::Output::Video && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
+        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
             self.export_summary = Some((job.clone(), None));
             if let Some(reader) = self.export_reader(&job) {
                 self.pool.run(

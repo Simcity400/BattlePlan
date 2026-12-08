@@ -153,6 +153,18 @@ impl MapView {
         held.map.export(view, frame, placement, given.showing.branch)
     }
 
+    pub fn place(&mut self, place: Place) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.place(place.x, place.z, place.height);
+        }
+    }
+
+    pub fn interface_scale(&mut self, scale: Option<f32>) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.interface_scale(scale);
+        }
+    }
+
     pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {
         if let Some(held) = self.held.as_mut() {
             held.map.crop(viewport, crop);
