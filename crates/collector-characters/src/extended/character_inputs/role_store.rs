@@ -45,6 +45,15 @@ impl Held {
             .ok()
     }
 
+    fn position_at(&self, hint: usize, pointer: usize) -> Option<usize> {
+        if let Some(entry) = self.entries.get(hint)
+            && entry.certificate.pointer == pointer
+        {
+            return Some(hint);
+        }
+        self.position(pointer)
+    }
+
     fn hold(&mut self, certificate: Certificate, rows: &[TraitRow], values: &[Trait]) -> bool {
         let count: usize = rows.iter().map(|row| row.len).sum();
         let stored = allocation::advisory(|| {
@@ -86,6 +95,7 @@ pub struct RoleStore {
     bytes: usize,
     forgotten: bool,
     quiet: Option<((u64, u64), u64)>,
+    last_quiet: Option<(u64, u64)>,
     breaks: Vec<Break>,
     scientist_rows: Vec<TraitRow>,
     scientist_values: Vec<Trait>,
@@ -301,6 +311,7 @@ impl RoleStore {
 
     pub fn forget(&mut self) {
         self.forgotten = true;
+        self.last_quiet = None;
         self.content = 0;
         self.operatives.forget();
     }
@@ -333,12 +344,15 @@ impl RoleStore {
         self.counts
     }
 
-    fn begin(&mut self, scope: (usize, usize)) {
-        if std::mem::take(&mut self.forgotten) || self.scope != scope {
+    fn begin(&mut self, scope: (usize, usize), token: Option<(u64, u64)>) -> bool {
+        let same_scope = !std::mem::take(&mut self.forgotten) && self.scope == scope;
+        if !same_scope {
             self.current.clear();
             self.previous.clear();
+            self.last_quiet = None;
             self.scope = scope;
         }
+        let quiet_unchanged = same_scope && token.is_some() && token == self.last_quiet;
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
         self.counts = Counts::default();
@@ -347,6 +361,7 @@ impl RoleStore {
         self.scientist_rows.clear();
         self.scientist_values.clear();
         self.scientists = None;
+        quiet_unchanged
     }
 
     fn measure(&mut self) {
@@ -399,7 +414,7 @@ impl RoleStore {
         } else {
             self.current.clear();
         }
-        self.previous = Held::default();
+        self.previous.clear();
         self.measure();
         collector_observers::character_changes::record(
             collector_observers::character_changes::Table::CharacterRoleTraits,
@@ -580,13 +595,13 @@ pub fn visit(
             return Visited::Walked;
         }
         reuse.store.forget();
-        reuse.store.begin((base, game_state));
+        reuse.store.begin((base, game_state), None);
         reuse.store.finish(false);
         return Visited::Walked;
     }
-    if let Some(reuse) = reuse.as_mut() {
-        reuse.store.begin((base, game_state));
-    }
+    let quiet_unchanged = reuse
+        .as_mut()
+        .is_some_and(|reuse| reuse.store.begin((base, game_state), token));
     let mut held_all = true;
     let mut index = 0;
     let mut occupants = (0..census.len())
@@ -601,9 +616,10 @@ pub fn visit(
         let mut fresh = 0;
         for (slot, occupant) in page.iter_mut().zip(occupants.by_ref()) {
             *slot = occupant;
-            let plan = reuse
-                .as_ref()
-                .map_or_else(Plan::default, |reuse| plan(reuse, &occupant));
+            let hint = index + len;
+            let plan = reuse.as_ref().map_or_else(Plan::default, |reuse| {
+                plan(reuse, &occupant, hint, quiet_unchanged)
+            });
             if plan.held.is_none() {
                 headers[fresh * 2] = occupant.leaders;
                 headers[fresh * 2 + 1] = occupant.advisors;
@@ -691,9 +707,12 @@ pub fn visit(
         let store = reuse.store;
         let complete = walk.traits_complete();
         store.finish(complete);
+        let quiet_valid = complete && token.is_some() && token == reuse.changes.quiet();
+        store.last_quiet = if quiet_valid { token } else { None };
         store.quiet = token
             .filter(|_| {
                 complete
+                    && quiet_valid
                     && held_all
                     && census.generation != 0
                     && store.current.entries.len() == census.len()
@@ -722,7 +741,20 @@ struct Plan {
     held: Option<usize>,
 }
 
-fn plan(reuse: &RoleReuse<'_>, occupant: &Occupant) -> Plan {
+fn plan(reuse: &RoleReuse<'_>, occupant: &Occupant, hint: usize, quiet_unchanged: bool) -> Plan {
+    let previous = &reuse.store.previous;
+    if quiet_unchanged && let Some(index) = previous.position_at(hint, occupant.pointer) {
+        let prev = previous.entries[index].certificate;
+        if prev.character == occupant.character
+            && prev.leaders == occupant.leaders
+            && prev.advisors == occupant.advisors
+        {
+            return Plan {
+                certificate: Some(prev),
+                held: Some(index),
+            };
+        }
+    }
     let certificate = reuse
         .changes
         .sequence(occupant.pointer)
@@ -734,9 +766,8 @@ fn plan(reuse: &RoleReuse<'_>, occupant: &Occupant) -> Plan {
             leaders: occupant.leaders,
             advisors: occupant.advisors,
         });
-    let previous = &reuse.store.previous;
     let held = certificate.and_then(|certificate| {
-        let index = previous.position(certificate.pointer)?;
+        let index = previous.position_at(hint, certificate.pointer)?;
         (previous.entries[index].certificate == certificate).then_some(index)
     });
     Plan { certificate, held }

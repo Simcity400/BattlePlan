@@ -2,7 +2,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use app_capture::capture::{ReadbackSlot, RenderTarget};
-use app_state::map::{Camera, Kept};
+use app_state::map::{Camera, Kept, ViewerOptions};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
@@ -99,6 +99,7 @@ impl Map {
         let token = app_state::machine::Mint::default().next();
         let kept = Kept { place: job.framed.place, options: None };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
+        map.options(&ViewerOptions { picker_hidden: true, ..job.framed.map.clone() });
         let crop = job.config.crop;
         if !crop.is_full() {
             map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });

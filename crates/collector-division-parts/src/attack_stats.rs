@@ -1038,6 +1038,7 @@ impl Captured {
                     history_vtables,
                     seed,
                     prepared.and_then(|p| p.history),
+                    prepared.and_then(|p| p.staged_history.as_deref()),
                     Some(&store.observations.history),
                 );
             }

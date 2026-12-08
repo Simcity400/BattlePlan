@@ -15,9 +15,10 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, Inst
 use game_model::battle_link::{HourSpan, LandBattleKey, PLACE_NOT_RECORDED, clamp_open_span};
 use game_model::land_battle::{
     BattleResult, CASUALTIES_NOT_RECORDED, CourseRun, END_HOUR_MISSING, EquipmentEntry, IC_UNRECORDED, LandBattleCourse, LossRead,
-    MEN_PARTIAL_REASON, MEN_UNREAD, NO_EQUIPMENT_READ, RESULT_NOT_RECORDED, RESULT_ONLY_MEN, TERRAIN_PROVINCE_MISSING,
-    decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
+    MEN_PARTIAL_REASON, MEN_UNREAD, NO_EQUIPMENT_READ, PROGRESS_NOT_RECORDED, ProgressRead, RESULT_NOT_RECORDED, RESULT_ONLY_MEN,
+    TERRAIN_PROVINCE_MISSING, decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
 };
+use game_model::land_combat_progress::land_progress;
 use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId, TagHolderRow};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
@@ -46,20 +47,22 @@ const CHILD_RUN: &str = "run";
 const CHILD_RUN_CLOSE: &str = "run-close";
 const CHILD_LOSS: &str = "loss";
 const CHILD_TERMINAL: &str = "terminal";
+const CHILD_PROGRESS: &str = "progress";
 
 const SIDES_NOT_RECORDED: &str = "Participants on this side were not recorded";
 const SIDES_PARTIAL: &str = "Some participants on this side were not recorded";
 const ENDED_WITHOUT_RESULT: &str = "Battle ended without a recorded result";
 const ENDING_KIND_MISSING: &str = "Ending kind not recorded";
 const ENDING_NOT_RECORDED: &str = "Ending not recorded";
+const PARTICIPANTS_UNREAD: &str = "Progress not recorded: the battle's participants were not read";
 const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 1,
+    version: 2,
     title: "Land battle details",
     shape: Shape::Log,
-    key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs and live or terminal casualty and equipment-design reads",
+    key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation",
     columns: &[
         ColumnSpec::new("key", CellKind::Text, "Canonical land battle key matching land.battles-log and land.battle-links"),
         ColumnSpec::new("combat", CellKind::Value, "Recorded land combat handle, indexed for direct lookup").indexed(),
@@ -79,7 +82,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and break course runs; missing DivisionLandInputs, VariantStats, LandCombats, LandCombatSides, LandCombatProgress or terrain definitions withhold only the affected operands by name",
+    missing: "Hours where LandBattles or LandBattleEnds is incomplete, or recording gaps, are dark and break course runs; missing DivisionLandInputs, VariantStats, LandCombats, LandCombatSides, LandCombatProgress, Divisions or terrain definitions withhold only the affected operands by name, and a participant without a Divisions organisation withholds that hour's progress naming it",
 };
 
 const END_FIELDS: [&str; 20] = [
@@ -117,8 +120,9 @@ const COMBATS_AT: usize = PROVINCES_AT + 6;
 const SIDES_AT: usize = PROVINCES_AT + 7;
 const PROGRESS_AT: usize = PROVINCES_AT + 8;
 const LAND_INPUTS_AT: usize = PROVINCES_AT + 9;
+const DIVISIONS_AT: usize = PROVINCES_AT + 10;
 
-const INPUTS: [Input; 24] = [
+const INPUTS: [Input; 25] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -147,6 +151,7 @@ const INPUTS: [Input; 24] = [
         keyed: true,
     },
     Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
+    Input { table: TableId::Divisions, columns: &["organisation"], keyed: true },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -210,11 +215,22 @@ fn dedup_slots(raw: impl IntoIterator<Item = u32>, mut map_slot: impl FnMut(u32)
     (out, unknown)
 }
 
-fn distinct_handles(list: Option<std::io::Result<Vec<u64>>>) -> Option<Vec<u64>> {
-    let mut items = list?.ok()?;
+fn distinct_handles(list: Option<&[u64]>) -> Option<Vec<u64>> {
+    let mut items = list?.to_vec();
     items.sort_unstable();
     items.dedup();
     Some(items)
+}
+
+fn battle_progress(members: [Option<&[u64]>; 2], divisions: &In<'_>, col_organisation: usize) -> Result<i64, String> {
+    if !divisions.complete() {
+        return Err(format!("{PROGRESS_NOT_RECORDED}: {}", divisions.refusal(TableId::Divisions)));
+    }
+    let [Some(attackers), Some(defenders)] = members else {
+        return Err(PARTICIPANTS_UNREAD.to_owned());
+    };
+    land_progress(attackers, defenders, |member| divisions.find(u128::from(member)).and_then(|slot| divisions.number(col_organisation, slot)))
+        .map_err(|member| format!("{PROGRESS_NOT_RECORDED}: participant {member} has no recorded organisation in Divisions at this hour"))
 }
 
 fn side_men(handles: Option<&[u64]>, land_inputs: &In<'_>, col_manpower: usize) -> Result<i64, String> {
@@ -408,6 +424,13 @@ fn run_close_child(hour: i32, last_live_hour: i32) -> Child {
     Child { hour, cells, named: None }
 }
 
+fn progress_child(hour: i32, progress: &Result<i64, String>) -> Child {
+    let mut cells = vec![Cell::Empty; COLUMN_COUNT];
+    cells[0] = Cell::Key(RowKey::new(CHILD_PROGRESS));
+    cells[1] = int_or_reason(progress);
+    Child { hour, cells, named: None }
+}
+
 fn loss_child(hour: i32, terminal: bool, snap: &LossSnapshot) -> Child {
     let mut cells = vec![Cell::Empty; COLUMN_COUNT];
     cells[0] = Cell::Key(RowKey::new(if terminal { CHILD_TERMINAL } else { CHILD_LOSS }));
@@ -464,6 +487,7 @@ struct Fields {
     prog_eq_a: usize,
     prog_eq_d: usize,
     land_manpower: usize,
+    division_organisation: usize,
 }
 
 impl Fields {
@@ -512,6 +536,7 @@ impl Fields {
             prog_eq_a: fold::column(TableId::LandCombatProgress, "attacker_equipment_losses"),
             prog_eq_d: fold::column(TableId::LandCombatProgress, "defender_equipment_losses"),
             land_manpower: fold::column(TableId::DivisionLandInputs, "manpower"),
+            division_organisation: fold::column(TableId::Divisions, "organisation"),
         }
     }
 }
@@ -537,6 +562,7 @@ struct TrackedDetail {
     last_live_hour: Option<i32>,
     pending_close: Option<i32>,
     last_loss: Option<LossSnapshot>,
+    last_progress: Option<Result<i64, String>>,
     terminal_emitted: bool,
     last_cells: Option<Vec<Cell>>,
     pending_children: Vec<Child>,
@@ -719,6 +745,7 @@ fn put_detail(detail: &TrackedDetail, w: &mut Writer) {
     w.opt(&detail.last_live_hour, put_i32);
     w.opt(&detail.pending_close, put_i32);
     w.opt(&detail.last_loss, put_loss);
+    w.opt(&detail.last_progress, put_men);
     w.bool(detail.terminal_emitted);
     w.opt(&detail.last_cells, |w, cells| put_cells(w, cells));
     w.list(&detail.pending_children, |w, child| {
@@ -751,6 +778,7 @@ fn detail_of(r: &mut Reader<'_>) -> Result<TrackedDetail, CodecError> {
         last_live_hour: r.opt(i32_of)?,
         pending_close: r.opt(i32_of)?,
         last_loss: r.opt(loss_of)?,
+        last_progress: r.opt(men_of)?,
         terminal_emitted: r.bool()?,
         last_cells: r.opt(cells_of)?,
         pending_children: r.list(|r| Ok(Child { hour: i32_of(r)?, cells: cells_of(r)?, named: None }))?,
@@ -882,6 +910,7 @@ impl Stream for LandBattleDetailsFold {
         let sides = at.input(SIDES_AT);
         let progress = at.input(PROGRESS_AT);
         let land_inputs = at.input(LAND_INPUTS_AT);
+        let divisions = at.input(DIVISIONS_AT);
 
         if !battles.complete() || !ends.complete() {
             let prev = self.last_lit_hour.take();
@@ -1021,6 +1050,7 @@ impl Stream for LandBattleDetailsFold {
                     last_live_hour: None,
                     pending_close: None,
                     last_loss: None,
+                    last_progress: None,
                     terminal_emitted: false,
                     last_cells: None,
                     pending_children: Vec::new(),
@@ -1060,8 +1090,15 @@ impl Stream for LandBattleDetailsFold {
             }
 
             if let Some(cr) = combat_row {
-                let att_divs = distinct_handles(combats.u64s(self.fields.combat_attackers, cr));
-                let def_divs = distinct_handles(combats.u64s(self.fields.combat_defenders, cr));
+                let members = [self.fields.combat_attackers, self.fields.combat_defenders].map(|column| combats.u64s(column, cr).and_then(Result::ok));
+                let members = [members[0].as_deref(), members[1].as_deref()];
+                let progress = battle_progress(members, &divisions, self.fields.division_organisation);
+                if state.last_progress.as_ref() != Some(&progress) {
+                    state.pending_children.push(progress_child(at.hour, &progress));
+                    state.last_progress = Some(progress);
+                }
+                let att_divs = distinct_handles(members[0]);
+                let def_divs = distinct_handles(members[1]);
                 let snap = RunSnapshot {
                     divisions: [
                         att_divs.as_ref().and_then(|v| u32::try_from(v.len()).ok()),
@@ -1206,6 +1243,7 @@ impl Stream for LandBattleDetailsFold {
                     last_live_hour: None,
                     pending_close: None,
                     last_loss: None,
+                    last_progress: None,
                     terminal_emitted: false,
                     last_cells: None,
                     pending_children: Vec::new(),
@@ -1454,6 +1492,7 @@ pub fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour:
 
     let mut runs: Vec<CourseRun> = Vec::new();
     let mut reads: Vec<LossRead> = Vec::new();
+    let mut progress: Vec<ProgressRead> = Vec::new();
     for occ in occurrences {
         let mut active: Option<(i32, RunSnapshot)> = None;
         for child in &occ.children {
@@ -1518,6 +1557,10 @@ pub fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour:
                         });
                     }
                 }
+                CHILD_PROGRESS => progress.push(ProgressRead {
+                    hour: child.hour,
+                    attacker: decode_int_or_reason(child.cells.get(1).unwrap_or(&Cell::Empty), PROGRESS_NOT_RECORDED),
+                }),
                 CHILD_LOSS | CHILD_TERMINAL => {
                     let terminal = tag == CHILD_TERMINAL;
                     let mp_a = decode_int_or_reason(child.cells.get(1).unwrap_or(&Cell::Empty), CASUALTIES_NOT_RECORDED);
@@ -1552,6 +1595,7 @@ pub fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour:
     }
     runs.sort_by_key(|r| (r.first_hour, r.last_hour));
     reads.sort_by_key(|r| (r.hour, r.terminal));
+    progress.sort_by_key(|read| read.hour);
 
     let course_end = end_hour.unwrap_or(as_of_hour).min(as_of_hour);
     let gaps = dark_runs
@@ -1584,6 +1628,7 @@ pub fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour:
         ic_missing,
         runs,
         reads,
+        progress,
         gaps,
     })
 }
@@ -1610,7 +1655,7 @@ mod tests {
     use game_model::battle_link::HourSpan;
     use game_model::land_battle::{BattleResult, Figure, NOT_AT_THIS_HOUR, ResultAt};
     use replay_data::rows::{
-        CountryAppearanceRow, CountryLinkRow, DivisionLandInputsRow, DivisionManpowerContributor, LandBattleEndRow, LandBattleRow,
+        CountryAppearanceRow, CountryLinkRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, LandBattleEndRow, LandBattleRow,
         LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss, LexicalTokenRow, Recorded, TableId, TagNameRow,
         VariantDefinitionRow, VariantStatsRow,
     };
@@ -1672,6 +1717,16 @@ mod tests {
                     DivisionLandInputsRow { division: 20, manpower: vec![DivisionManpowerContributor { country: 101, amount: 8_000 }], ..Default::default() },
                 ],
             );
+
+            if h != 11 {
+                let defender = if h >= 10 { 200_000 } else { 600_000 };
+                let divisions: Vec<DivisionRow> = [(10, 300_000), (11, 100_000), (20, defender)]
+                    .into_iter()
+                    .filter(|&(id, _)| !(h == 5 && id == 11))
+                    .map(|(id, organisation)| DivisionRow { id, organisation, ..DivisionRow::default() })
+                    .collect();
+                snapshot(s, TableId::Divisions, &divisions);
+            }
 
             let mut battles = Vec::new();
             let mut ends = Vec::new();
@@ -1744,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn land_battle_details_tracks_crossed_gaps_terminal_losses_men_and_terrain() {
+    fn land_battle_details_tracks_crossed_gaps_terminal_losses_men_terrain_and_progress() {
         let campaign = land_detail_campaign();
         let reg = Registration::Stream(&DATASET);
         let inst = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
@@ -1791,6 +1846,19 @@ mod tests {
         assert_eq!(atk_eq[0].name, "Korr Pattern Rifle");
         assert_eq!(atk_eq[0].amount_raw, 500_000);
         assert_eq!(atk_eq[0].ic_fixed5, Some(250_000));
+
+        assert_eq!(course.progress_at(2, 16), Figure::Known { value: 33_333, so_far: false });
+        assert_eq!(course.progress_at(3, 16), Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
+        assert_eq!(course.progress_at(4, 16), Figure::Known { value: 40_000, so_far: false });
+        assert_eq!(
+            course.progress_at(5, 16),
+            Figure::Missing("Progress not recorded: participant 11 has no recorded organisation in Divisions at this hour".to_owned())
+        );
+        assert_eq!(course.progress_at(10, 16), Figure::Known { value: 66_666, so_far: false });
+        let Figure::Missing(unrecorded) = course.progress_at(11, 16) else { panic!("hour 11 has no Divisions") };
+        assert!(unrecorded.starts_with("Progress not recorded: ") && unrecorded.contains("Divisions"), "{unrecorded}");
+        let progress: Vec<_> = course.progress_series(16).into_iter().map(|run| (run.first_hour, run.last_hour, run.value, run.break_before)).collect();
+        assert_eq!(progress, [(2, 2, 33_333, false), (4, 4, 40_000, true), (10, 10, 66_666, true)]);
 
         let course_early = read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 5).unwrap().expect("course at hour 5");
         assert_eq!(course_early.result, BattleResult::Ongoing);

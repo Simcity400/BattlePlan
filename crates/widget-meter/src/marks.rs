@@ -21,7 +21,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
         return;
     }
     let st = &cx.styles.meter;
-    let bottom = l.rows_top + l.viewport;
+    let bottom = l.rows_top + l.window;
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom));
     out.b.set_clip(clip);
     out.clock(model.hour);

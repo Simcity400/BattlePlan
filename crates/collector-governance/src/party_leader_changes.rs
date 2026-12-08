@@ -63,6 +63,9 @@ pub trait Changes: Sync {
     fn quiet(&self) -> Option<(u64, u64)>;
     fn party(&self, party: usize) -> Option<(u64, u64)>;
     fn character(&self, character: usize) -> Option<(u64, u64)>;
+    fn ideology(&self) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
 }
 
 pub struct Observer;
@@ -75,6 +78,9 @@ impl Changes for Observer {
     }
     fn character(&self, character: usize) -> Option<(u64, u64)> {
         crate::character_changes::Changes::sequence(&crate::character_changes::Observer, character)
+    }
+    fn ideology(&self) -> Option<(u64, u64)> {
+        crate::character_changes::Changes::ideology_quiet(&crate::character_changes::Observer)
     }
 }
 
@@ -94,6 +100,9 @@ impl Changes for Pair<'_> {
     fn character(&self, character: usize) -> Option<(u64, u64)> {
         crate::character_changes::Changes::sequence(self.characters, character)
     }
+    fn ideology(&self) -> Option<(u64, u64)> {
+        crate::character_changes::Changes::ideology_quiet(self.characters)
+    }
 }
 
 pub fn quiet() -> Option<(u64, u64)> {
@@ -106,6 +115,10 @@ pub fn active() -> usize {
 
 pub fn boundary(invalidate: bool) {
     WATCHES.registry.boundary(invalidate);
+}
+
+pub fn demand(parties: usize) {
+    PARTIES.fetch_max(parties, Ordering::Relaxed);
 }
 
 pub fn presize() {

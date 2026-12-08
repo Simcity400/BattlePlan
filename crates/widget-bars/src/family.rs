@@ -110,6 +110,10 @@ impl Family for Bars {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn scroll(state: &mut BarsState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
         BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort, legend_open: state.legend_open }
     }

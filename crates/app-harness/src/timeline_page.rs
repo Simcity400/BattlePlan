@@ -253,6 +253,7 @@ pub struct TimelineLive {
 
 impl TimelineLive {
     pub fn new(kind: TimelineKind, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let mut panel = Panel::new(frame(kind, true), subject(), size);
         panel.set_body(Body::Picture);
         Self { kind, panel, reading: i32::MIN, zoomed: false }
@@ -271,7 +272,7 @@ impl TimelineLive {
             if let Some(l) = self.panel.layout() {
                 let at = Point::new(l.geo.plot.1 - 1.0, l.geo.axis.centre().y);
                 for _ in 0..3 {
-                    let _ = self.panel.wheel(cx, at, Point::new(0.0, -1.0));
+                    let _ = self.panel.wheel(cx, at, Point::new(0.0, -1.0), widget_core::Step::Free);
                 }
                 self.zoomed = true;
             }

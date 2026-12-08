@@ -389,6 +389,7 @@ pub unsafe fn start(
     let handle = thread::Builder::new()
         .name("worker-sampler".into())
         .spawn(move || {
+            crate::private_heap::off_hold_path();
             SAMPLER_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
             // SAFETY: Only the current session's designated thread registers this role.
             unsafe { crate::thread_cpu::register(crate::thread_cpu::Role::Sampler) };

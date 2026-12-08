@@ -1757,6 +1757,11 @@ fn grid_slots_follow_the_formats_and_limits() {
         Ok(2)
     );
     assert_eq!(slots("", 2), Ok(vec![[40, 0], [60, 0]]));
+    assert_eq!(
+        slots("format = UPPER_LEFT max_slots_vertical = 1", 7),
+        Ok((0..7).map(|column| [20 * column, 0]).collect()),
+        "only max_slots stops a grid: items run past its size"
+    );
     assert_eq!(slots("format = DOWN", 1), Ok(vec![[40, 41]]));
     assert_eq!(slots("format = LEFT", 1), Ok(vec![[0, 20]]));
     assert_eq!(slots("format = RIGHT", 1), Ok(vec![[81, 20]]));
@@ -1769,6 +1774,58 @@ fn grid_slots_follow_the_formats_and_limits() {
     assert_eq!(
         slots("format = UPPER_LEFT orientation = center_left", 1),
         Ok(vec![[0, 0]])
+    );
+}
+
+#[test]
+fn a_trait_row_overlaps_entries_beyond_its_shown_slots() {
+    content_reader_script::test_game::enter();
+    let gui = read(
+        b"guiTypes = { containerWindowType = { name = \"w\" size = { width = 800 height = 300 } \
+          gridBoxType = { name = \"left\" position = { x = 100 y = 130 } \
+          size = { width = 150 height = 50 } slotsize = { width = 24 height = 32 } \
+          max_slots_vertical = 1 format = UPPER_LEFT } \
+          gridBoxType = { name = \"right\" position = { x = 555 y = 130 } \
+          size = { width = 150 height = 50 } slotsize = { width = 24 height = 32 } \
+          max_slots_vertical = 1 format = UPPER_RIGHT } \
+          gridBoxType = { name = \"capped\" size = { width = 150 height = 50 } \
+          slotsize = { width = 24 height = 32 } max_slots_horizontal = 4 format = UPPER_LEFT } } \
+          containerWindowType = { name = \"item\" position = { x = 0 y = -5 } \
+          size = { width = 24 height = 32 } } }
+",
+    );
+    let item = gui.template("item").unwrap();
+    let row = |name: &str, count: usize, shown: i32| {
+        let grid = gui.template("w").unwrap().find(Kind::Grid, name).unwrap();
+        let mut layout =
+            finalize_grid(grid, [800, 300], [800, 600], &vec![item; count], None).unwrap();
+        overlap_trait_row(grid, [800, 300], &mut layout, shown).unwrap();
+        layout.items
+    };
+    assert_eq!(
+        row("left", 5, 5),
+        (0..5).map(|i| [24 * i, -5]).collect::<Vec<_>>(),
+        "a row within its shown slots keeps the grid's own slots"
+    );
+    assert_eq!(
+        row("left", 8, 5),
+        (0..8).map(|i| [12 * i, -5]).collect::<Vec<_>>(),
+        "eight traits share the width of four slots: a step of 4 * 24 / 8"
+    );
+    assert_eq!(
+        row("left", 7, 5),
+        [0, 14, 28, 42, 55, 69, 83].map(|x| [x, -5]),
+        "fractional steps round away from zero"
+    );
+    assert_eq!(
+        row("right", 8, 5),
+        (0..8).map(|i| [12 * i - 12, -5]).collect::<Vec<_>>(),
+        "a right-formatted row steps from the left, one slot less one step to the left"
+    );
+    assert_eq!(
+        row("capped", 8, 5),
+        [[0, -5], [24, -5], [48, -5], [72, -5], [0, 27], [24, 27], [48, 27], [72, 27]],
+        "a grid with its own horizontal maximum keeps its slots"
     );
 }
 

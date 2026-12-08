@@ -2,6 +2,10 @@
 
 The naval combat window and its markers: positioning, weather and weapon values, and the ordering of retained results.
 
+## Draw a ship without a recorded hull with the unknown-ship icon
+
+`NavalCombatShips` draws the window whenever it holds the hour; the participants-only binding runs only when it does not, so it neither builds nor refuses entries the ship rows already draw. In that fallback a participant with no `Ships` row or an unmapped category stands in with the game's unknown-ship icon rather than being omitted, and the window counts those stand-ins in a named refusal.
+
 ## Bind naval combat hovers to their authored controls and recorded operands
 
 Naval map markers use primary or secondary membership for the shared outcome. Headquarters come from the first qualifying viewer-owned task force on the first primary side that contains the viewer. Walk distinct task forces in forward order and use the first attached headquarters. Count live convoys in the eligible forward list independently from history and paired-only groups. The marker inserts a newline after each side and uses the shared outlook with the game's zero naval survival scores.

@@ -17,7 +17,7 @@ use std::{
 
 pub const STEADY: usize = BUFFERS;
 
-pub const AHEAD: usize = 1;
+pub const AHEAD: usize = 2;
 
 pub const MAX_LIVE_FRAMES: usize = 12;
 

@@ -68,13 +68,14 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
     let mut app = start();
     open(&mut app, 0);
     app.step(AppEvent::Playback(PlaybackEvent::Play));
-    app.step(AppEvent::Tick(1.0));
+    app.step(AppEvent::Tick(0.01));
     let playing = app.sample().unwrap();
+    let held = |sample: playback_clock::Sample| (sample.branch, sample.position, sample.playing, sample.generation);
     for location in [Location::Analytics, Location::Settings(crate::app::Section::About), Location::Map] {
         app.step(AppEvent::Go(location));
-        assert_eq!(app.sample(), Some(playing), "changing what is on screen never moves, stops or forks the clock");
+        assert_eq!(app.sample().map(held), Some(held(playing)), "changing what is on screen never moves, stops or forks the clock; only the surface's own speed changes");
     }
-    app.step(AppEvent::Tick(1.0));
+    app.step(AppEvent::Tick(0.01));
     assert!(app.sample().unwrap().position > playing.position && app.sample().unwrap().playing);
     app.step(AppEvent::Visible(false));
     assert!(!app.sample().unwrap().playing, "with no window visible the one clock pauses, for every surface alike");
@@ -144,6 +145,7 @@ fn a_rewritten_recording_reopens_at_its_newest_revision_with_the_same_history_ho
     let mut app = start();
     let role = open(&mut app, 0);
     app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Playback(PlaybackEvent::Speed(crate::playback::Speed::DEFAULT)));
     app.step(AppEvent::Playback(PlaybackEvent::Play));
     app.step(AppEvent::Tick(0.5));
     assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Superseded { revision: "a revision this reader never held".into(), hour: None })), Outcome::Ignored(Ignored::Stale), "only a read of the revision the slot holds starts a reopening");
@@ -1150,6 +1152,9 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    let live = app.map_options();
+    assert!(live.fog, "the live map draws its fog");
+    assert_eq!(job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");

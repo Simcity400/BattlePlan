@@ -59,6 +59,41 @@ impl Certificates {
         self.latest_provinces = Some((address, count));
     }
 }
+pub(super) struct StagedHistory {
+    expected_edit_epoch: Option<u64>,
+    held_match: Option<(usize, [usize; 2], bool, Option<u64>)>,
+    next: Held,
+    clear_lists: [bool; 2],
+    rows: Vec<SharedDivisionHistoryRow>,
+    bindings: Vec<(usize, u128)>,
+    failed: bool,
+}
+impl StagedHistory {
+    pub(super) fn allocated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.rows.capacity() * std::mem::size_of::<SharedDivisionHistoryRow>()
+            + self
+                .rows
+                .iter()
+                .map(|row| row.heap_bytes())
+                .sum::<usize>()
+            + self.bindings.capacity() * std::mem::size_of::<(usize, u128)>()
+    }
+}
+fn has_edited_binding(bindings: &BTreeMap<(usize, u128), ()>, edits: &[usize]) -> bool {
+    if edits.is_empty() || bindings.is_empty() {
+        return false;
+    }
+    if bindings.len() <= edits.len() {
+        bindings
+            .keys()
+            .any(|&(address, _)| edits.binary_search(&address).is_ok())
+    } else {
+        edits
+            .iter()
+            .any(|&address| bindings.range((address, 0)..=(address, u128::MAX)).next().is_some())
+    }
+}
 enum Edit {
     Remove(std::ops::Range<u128>),
     Insert(SharedDivisionHistoryRow),
@@ -228,28 +263,39 @@ impl Store {
         at.and_then(|at| self.held.get(at))
             .filter(|held| held.division == seed.division)
     }
-    pub(super) fn prefetch_quiet(
+    pub(super) fn prefetch_quiet_checked(
         &self,
         index: usize,
         seed: &DivisionSeed,
+        vtables: unit_history::SeedVtables,
         taken: &crate::observations::Taken,
+        edits_taken: &crate::observations::Taken,
         order: &mut crate::division_experience::Order,
-    ) -> Option<(Certificates, Option<usize>)> {
+    ) -> Option<(Certificates, Option<(usize, u32)>, bool)> {
         let held = self
             .prefetch_held(index, seed, order)
             .filter(|held| held.army == seed.pointer && quiet(held, seed, taken))?;
-        let latest = held
-            .available
-            .then_some(held.latest.map(|(address, _)| address))
-            .flatten();
+        let history = held.history?;
+        let latest = held.available.then_some(held.latest).flatten();
+        let edit_epoch = edits_taken.epoch();
+        let edits = edits_taken.touched_receivers();
+        let clean_base = (!held.available
+            || (held.edit_epoch.is_some() && held.edit_epoch == edit_epoch))
+            && (edits.is_empty()
+                || !self
+                    .bindings
+                    .get(&seed.division)
+                    .is_some_and(|bindings| has_edited_binding(bindings, edits)))
+            && (unit_history::validate_seed_with(vtables, seed).is_ok() || !held.available);
         Some((
             Certificates {
-                history: (held.history?, held.history_slot),
+                history: (history, held.history_slot),
                 store: held.store,
                 medals: held.medals.map(|medals| (medals, held.medals_slot)),
                 latest_provinces: None,
             },
             latest,
+            clean_base,
         ))
     }
     pub(super) fn prefetch_certificates(
@@ -287,6 +333,228 @@ impl Store {
             },
             latest,
         ))
+    }
+    pub(super) fn stage_prepared_with_vtables(
+        &self,
+        memory: &impl Memory,
+        base: usize,
+        vtables: unit_history::SeedVtables,
+        index: usize,
+        seed: &DivisionSeed,
+        prepared: Option<Certificates>,
+        history_taken: &crate::observations::Taken,
+        edits_taken: &crate::observations::Taken,
+        order: &mut crate::division_experience::Order,
+        ship_text: &mut Vec<u8>,
+    ) -> Option<Box<StagedHistory>> {
+        let mut held = self
+            .prefetch_held(index, seed, order)
+            .copied()
+            .filter(|held| held.army == seed.pointer);
+        let identity = unit_history::validate_seed_with(vtables, seed);
+        let history_address = seed.pointer.checked_add(unit_history::DIVISION_HISTORY)?;
+        let is_quiet = held
+            .as_ref()
+            .is_some_and(|held| quiet(held, seed, history_taken));
+        let history = match (is_quiet, prepared) {
+            (true, _) => held.as_ref().and_then(|held| held.history),
+            (false, Some(p)) => Some(p.history.0),
+            (false, None) => changes::sequence(history_address),
+        };
+        let medals = held
+            .as_ref()
+            .filter(|held| held.store != 0)
+            .and_then(|held| match (is_quiet, prepared.filter(|p| p.store == held.store)) {
+                (true, _) => held.medals,
+                (false, Some(p)) => p.medals.map(|(certificate, _)| certificate),
+                (false, None) => changes::sequence(held.store),
+            });
+        if let (Some(held), Some(p)) = (held.as_mut().filter(|_| !is_quiet), prepared) {
+            held.history_slot = p.history.1;
+            if p.store == held.store {
+                held.medals_slot = p.medals.map_or(usize::MAX, |(_, slot)| slot);
+            }
+        }
+        let edit_epoch = edits_taken.epoch();
+        let edits = edits_taken.touched_receivers();
+        let can_carry = held.is_some_and(|held| {
+            held.history == history
+                && held.medals == medals
+                && (!held.available
+                    || (held.edit_epoch.is_some() && held.edit_epoch == edit_epoch))
+                && (edits.is_empty()
+                    || !self
+                        .bindings
+                        .get(&seed.division)
+                        .is_some_and(|bindings| has_edited_binding(bindings, edits)))
+                && (identity.is_ok() || !held.available)
+                && latest_unchanged(memory, &held, prepared)
+        });
+        if can_carry {
+            return None;
+        }
+        let mut next = Held {
+            division: seed.division,
+            army: seed.pointer,
+            history,
+            history_slot: prepared.map_or(usize::MAX, |p| p.history.1),
+            medals_slot: usize::MAX,
+            store: 0,
+            medals: None,
+            counts: [0; 2],
+            latest: None,
+            available: false,
+            edit_epoch,
+        };
+        let mut rows = Vec::new();
+        let mut bindings = Vec::new();
+        let mut clear_lists = [false; 2];
+        let result = (|| {
+            identity?;
+            history.ok_or("division history writer certificate unavailable")?;
+            let roots = unit_history::roots(memory, base, seed)?;
+            next.store = roots.store;
+            next.medals = match prepared.filter(|p| p.store == roots.store) {
+                Some(p) => {
+                    next.medals_slot = p.medals.map_or(usize::MAX, |(_, slot)| slot);
+                    p.medals.map(|(certificate, _)| certificate)
+                }
+                None => changes::sequence(roots.store),
+            };
+            next.medals
+                .ok_or("division medal writer certificate unavailable")?;
+            next.counts = [roots.count(false), roots.count(true)];
+            let lifetime = edits_taken.touched(history_address);
+            let store_edit = edits_taken.touched(roots.store);
+            let prefix = held.as_ref().filter(|held| {
+                held.available
+                    && held.store == roots.store
+                    && held.edit_epoch.is_some()
+                    && held.edit_epoch == edit_epoch
+                    && !lifetime
+            });
+            let kept = [0, 1].map(|list| {
+                prefix
+                    .filter(|held| {
+                        !(list == 1 && store_edit) && held.counts[list] <= next.counts[list]
+                    })
+                    .map(|held| held.counts[list].saturating_sub(usize::from(list == 0)) as u32)
+            });
+            let starts = kept.map(|first| first.unwrap_or(0));
+            clear_lists = [kept[0].is_none(), kept[1].is_none()];
+            allocation::advisory(|| allocation::reserve(&mut rows, 1))
+                .map_err(|_| "division history staging allocation failed")?;
+            rows.push(Arc::new(DivisionHistoryRow {
+                division: seed.division,
+                available: 1,
+                amount: roots.amount,
+                ..Default::default()
+            }));
+            if prefix.is_some()
+                && !edits.is_empty()
+                && let Some(div_bindings) = self.bindings.get(&seed.division)
+            {
+                let mut visit_binding = |address: usize, entry_key: u128| -> Result<(), &'static str> {
+                    let list = ((entry_key >> 32) & 3) as usize;
+                    if starts[list - 1] == 0 {
+                        return Ok(());
+                    }
+                    let entry = unit_history::entry(memory, base, address)?;
+                    let row = project(
+                        memory,
+                        base,
+                        seed.division,
+                        list == 2,
+                        entry_key as u32,
+                        entry,
+                        ship_text,
+                    )?;
+                    allocation::advisory(|| allocation::reserve(&mut rows, 1))
+                        .map_err(|_| "division history staging allocation failed")?;
+                    rows.push(row);
+                    Ok(())
+                };
+                if div_bindings.len() <= edits.len() {
+                    for &(address, entry_key) in div_bindings.keys() {
+                        if edits_taken.touched(address) {
+                            visit_binding(address, entry_key)?;
+                        }
+                    }
+                } else {
+                    for &address in edits {
+                        for (&(_, entry_key), _) in
+                            div_bindings.range((address, 0)..=(address, u128::MAX))
+                        {
+                            visit_binding(address, entry_key)?;
+                        }
+                    }
+                }
+            }
+            for awards in [false, true] {
+                let first = starts[usize::from(awards)];
+                roots.visit_range(memory, base, awards, first, |ordinal, address, entry| {
+                    if changes::edit_sequence(address).is_none() {
+                        next.edit_epoch = None;
+                    }
+                    if !awards {
+                        next.latest = Some((address, entry.provinces.len() as u32));
+                    }
+                    let row = project(
+                        memory,
+                        base,
+                        seed.division,
+                        awards,
+                        ordinal,
+                        entry,
+                        ship_text,
+                    )?;
+                    let row_key = row.key();
+                    allocation::advisory(|| {
+                        allocation::reserve(&mut rows, 1)?;
+                        allocation::reserve(&mut bindings, 1)
+                    })
+                    .map_err(|_| "division history staging allocation failed")?;
+                    bindings.push((address, row_key));
+                    rows.push(row);
+                    Ok(())
+                })?;
+            }
+            if changes::edit_sequence(history_address).is_none()
+                || changes::edit_sequence(roots.store).is_none()
+            {
+                next.edit_epoch = None;
+            }
+            next.available = true;
+            Ok::<_, &'static str>(())
+        })();
+        let failed = match result {
+            Ok(()) => false,
+            Err(reason) => {
+                rows.clear();
+                bindings.clear();
+                let reason_bytes =
+                    allocation::advisory(|| allocation::copy_vec(reason.as_bytes())).ok()?;
+                allocation::advisory(|| allocation::reserve(&mut rows, 1)).ok()?;
+                rows.push(Arc::new(DivisionHistoryRow {
+                    division: seed.division,
+                    reason: reason_bytes,
+                    ..Default::default()
+                }));
+                true
+            }
+        };
+        allocation::advisory(|| {
+            allocation::boxed(StagedHistory {
+                expected_edit_epoch: edit_epoch,
+                held_match: held.map(|h| (h.store, h.counts, h.available, h.edit_epoch)),
+                next,
+                clear_lists,
+                rows,
+                bindings,
+                failed,
+            })
+        })
+        .ok()
     }
     pub fn forget(&mut self) {
         self.pending.clear();
@@ -345,9 +613,14 @@ impl Store {
             unit_history::SeedVtables::resolve(base),
             seed,
             prepared,
+            None,
             taken,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the observation takes pre-resolved vtables, certificates, parallel staging and observations beside the division seed"
+    )]
     pub(super) fn observe_prepared_with_vtables(
         &mut self,
         memory: &impl Memory,
@@ -355,6 +628,7 @@ impl Store {
         vtables: unit_history::SeedVtables,
         seed: &DivisionSeed,
         prepared: Option<Certificates>,
+        staged: Option<&StagedHistory>,
         taken: Option<&crate::observations::Taken>,
     ) -> Result<(), &'static str> {
         let index = self.next.len();
@@ -440,19 +714,91 @@ impl Store {
                 && held.medals == medals
                 && (!held.available
                     || (held.edit_epoch.is_some() && held.edit_epoch == self.edit_epoch))
-                && !self.edits.iter().any(|address| {
-                    self.bindings.get(&seed.division).is_some_and(|bindings| {
-                        bindings
-                            .range((*address, 0)..=(*address, u128::MAX))
-                            .next()
-                            .is_some()
-                    })
-                })
+                && (self.edits.is_empty()
+                    || !self
+                        .bindings
+                        .get(&seed.division)
+                        .is_some_and(|bindings| has_edited_binding(bindings, &self.edits)))
                 && (identity.is_ok() || !held.available)
                 && latest_unchanged(memory, held, prepared)
         }) {
             self.next.push(held);
             changes::carried();
+            return Ok(());
+        }
+        let held_match = held.map(|h| (h.store, h.counts, h.available, h.edit_epoch));
+        if let Some(staged) = staged.filter(|s| {
+            s.expected_edit_epoch == self.edit_epoch
+                && s.held_match == held_match
+                && s.next.division == seed.division
+                && s.next.army == seed.pointer
+                && s.next.history == history
+        }) {
+            if staged.failed {
+                changes::refused();
+                remove(
+                    &mut self.rows,
+                    &mut self.pending,
+                    self.defer_edits,
+                    key(seed.division, 0, 0)..key(seed.division, 3, 0),
+                )?;
+                if let Some(row) = staged.rows.first() {
+                    insert(
+                        &mut self.rows,
+                        &mut self.pending,
+                        self.defer_edits,
+                        Arc::clone(row),
+                    )?;
+                }
+            } else {
+                changes::read();
+                for (index, &clear) in staged.clear_lists.iter().enumerate() {
+                    if clear {
+                        let list = index as u8 + 1;
+                        remove(
+                            &mut self.rows,
+                            &mut self.pending,
+                            self.defer_edits,
+                            key(seed.division, list, 0)..key(seed.division, list + 1, 0),
+                        )?;
+                        if self.defer_edits {
+                            push_edit(
+                                &mut self.pending,
+                                Edit::ClearBindings(seed.division, list),
+                            )?;
+                        } else if let Some(bindings) = self.bindings.get_mut(&seed.division) {
+                            let before = bindings.len();
+                            bindings.retain(|(_, k), _| ((k >> 32) & 3) != u128::from(list));
+                            self.binding_count -= before - bindings.len();
+                        }
+                    }
+                }
+                for row in &staged.rows {
+                    insert(
+                        &mut self.rows,
+                        &mut self.pending,
+                        self.defer_edits,
+                        Arc::clone(row),
+                    )?;
+                }
+                for &(address, row_key) in &staged.bindings {
+                    if self.defer_edits {
+                        push_edit(
+                            &mut self.pending,
+                            Edit::Bind(seed.division, address, row_key),
+                        )?;
+                    } else if self
+                        .bindings
+                        .entry(seed.division)
+                        .or_default()
+                        .insert((address, row_key), ())
+                        .is_none()
+                    {
+                        self.binding_count += 1;
+                    }
+                }
+            }
+            self.next.push(staged.next);
             return Ok(());
         }
         let mut next = Held {
@@ -530,32 +876,44 @@ impl Store {
                     ..Default::default()
                 }),
             )?;
-            if prefix.is_some() {
-                for &address in &self.edits {
-                    let Some(bindings) = self.bindings.get(&seed.division) else {
-                        continue;
-                    };
-                    for (&(_, entry_key), _) in bindings.range((address, 0)..=(address, u128::MAX))
-                    {
-                        let list = ((entry_key >> 32) & 3) as usize;
-                        if starts[list - 1] == 0 {
-                            continue;
+            if prefix.is_some()
+                && !self.edits.is_empty()
+                && let Some(bindings) = self.bindings.get(&seed.division)
+            {
+                let mut visit_binding = |address: usize, entry_key: u128| -> Result<(), &'static str> {
+                    let list = ((entry_key >> 32) & 3) as usize;
+                    if starts[list - 1] == 0 {
+                        return Ok(());
+                    }
+                    let entry = unit_history::entry(memory, base, address)?;
+                    insert(
+                        &mut self.rows,
+                        &mut self.pending,
+                        self.defer_edits,
+                        project(
+                            memory,
+                            base,
+                            seed.division,
+                            list == 2,
+                            entry_key as u32,
+                            entry,
+                            &mut self.ship_text,
+                        )?,
+                    )
+                };
+                if bindings.len() <= self.edits.len() {
+                    for &(address, entry_key) in bindings.keys() {
+                        if self.edits.binary_search(&address).is_ok() {
+                            visit_binding(address, entry_key)?;
                         }
-                        let entry = unit_history::entry(memory, base, address)?;
-                        insert(
-                            &mut self.rows,
-                            &mut self.pending,
-                            self.defer_edits,
-                            project(
-                                memory,
-                                base,
-                                seed.division,
-                                ((entry_key >> 32) & 3) == 2,
-                                entry_key as u32,
-                                entry,
-                                &mut self.ship_text,
-                            )?,
-                        )?;
+                    }
+                } else {
+                    for &address in &self.edits {
+                        for (&(_, entry_key), _) in
+                            bindings.range((address, 0)..=(address, u128::MAX))
+                        {
+                            visit_binding(address, entry_key)?;
+                        }
                     }
                 }
             }

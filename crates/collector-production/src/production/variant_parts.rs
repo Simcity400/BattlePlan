@@ -221,9 +221,10 @@ impl Variants {
             .then(|| std::mem::take(&mut self.stats.rows).into_iter());
         let mut old_holds = details
             .then(|| std::mem::take(&mut self.organisation_holds).into_iter());
-        let mut parts = engine_allocation::vec(lanes.min(sources.len().div_ceil(64)))
+        let target_parts = lanes.saturating_mul(2).max(1);
+        let mut parts = engine_allocation::vec(target_parts.min(sources.len().div_ceil(64)))
             .map_err(|_| "variant partition allocation failed")?;
-        for range in ranges(sources.len(), lanes) {
+        for range in ranges(sources.len(), target_parts) {
             let mut part = self.part_pool.pop().unwrap_or_else(|| VariantPart {
                 first: 0,
                 sources: Vec::new(),

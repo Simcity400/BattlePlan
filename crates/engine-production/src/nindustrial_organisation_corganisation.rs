@@ -53,7 +53,7 @@ pub struct Outcomes {
 }
 
 impl Outcomes {
-    fn unavailable(reason: &'static str) -> Self {
+    pub fn unavailable(reason: &'static str) -> Self {
         Self {
             organisations: Outcome::Unavailable { reason },
             history: Outcome::Unavailable { reason },
@@ -88,6 +88,14 @@ pub trait Visitor {
 }
 impl Visitor for () {}
 
+pub fn country_slots(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+) -> Result<u32, &'static str> {
+    Ok(ccountry::Reader::new(memory, base, game_state)?.count())
+}
+
 pub fn walk_with(
     memory: &impl Memory,
     base: usize,
@@ -101,12 +109,39 @@ pub fn walk_with(
         memory,
         base,
         game_state,
+        None,
         Buffer::Growing(organisations),
         Buffer::Growing(history),
         Buffer::Growing(bytes),
         visitor,
     )
+    .map(|(outcomes, _)| outcomes)
     .unwrap_or_else(Outcomes::unavailable)
+}
+
+pub fn walk_slots_with(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    slots: std::ops::Range<u32>,
+    organisations: &mut Vec<Row>,
+    history: &mut Vec<HistoryRow>,
+    bytes: &mut Vec<u8>,
+    visitor: &mut impl Visitor,
+) -> (Outcomes, bool) {
+    match walk_inner(
+        memory,
+        base,
+        game_state,
+        Some(slots),
+        Buffer::Growing(organisations),
+        Buffer::Growing(history),
+        Buffer::Growing(bytes),
+        visitor,
+    ) {
+        Ok(result) => result,
+        Err(reason) => (Outcomes::unavailable(reason), false),
+    }
 }
 
 pub fn demand(
@@ -160,11 +195,12 @@ fn walk_inner(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
+    slots: Option<std::ops::Range<u32>>,
     mut organisations: Buffer<'_, Row>,
     mut history: Buffer<'_, HistoryRow>,
     mut bytes: Buffer<'_, u8>,
     visitor: &mut impl Visitor,
-) -> Result<Outcomes, &'static str> {
+) -> Result<(Outcomes, bool), &'static str> {
     let vtable =
         engine_sites::at(base, VTABLE_RVA).ok_or("organisation module address overflow")? as u64;
     let countries = ccountry::Reader::new(memory, base, game_state)?;
@@ -178,7 +214,11 @@ fn walk_inner(
     let mut required_bytes = 0;
     let mut full = false;
     let mut pointers = [0_u8; 32 * 8];
-    for slot in 1..countries.count() {
+    let range = match slots {
+        Some(ref range) => range.start.max(1)..range.end.min(countries.count()),
+        None => 1..countries.count(),
+    };
+    for slot in range {
         let Some(country) = countries.at(slot)? else {
             continue;
         };
@@ -272,7 +312,7 @@ fn walk_inner(
             }
         }
     }
-    if !found_country {
+    if slots.is_none() && !found_country {
         return Err("country table has no readable countries");
     }
     let outcome = |len, unread_rows| {
@@ -285,15 +325,18 @@ fn walk_inner(
     if unread != 0 {
         history_unread = history_unread.max(1);
     }
-    Ok(Outcomes {
-        organisations: outcome(len, unread),
-        history: match history_failure {
-            Some(reason) => Outcome::Unavailable { reason },
-            None => outcome(history_len, history_unread),
+    Ok((
+        Outcomes {
+            organisations: outcome(len, unread),
+            history: match history_failure {
+                Some(reason) => Outcome::Unavailable { reason },
+                None => outcome(history_len, history_unread),
+            },
+            bytes_len,
+            required_bytes: required_bytes.max(bytes_len),
         },
-        bytes_len,
-        required_bytes: required_bytes.max(bytes_len),
-    })
+        found_country,
+    ))
 }
 
 struct Fields {

@@ -113,9 +113,19 @@ impl SpoolFrame {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SlotStats {
+    count: u64,
+    sum_ns: u64,
+    max_ns: u64,
+    over_8ms: u64,
+    over_16ms: u64,
+}
+
 #[derive(Default)]
 pub struct Recorder {
     histogram: [u64; HISTOGRAM_FLOOR_MS.len()],
+    slots: [SlotStats; 24],
     slow: Vec<Slow>,
     spool: Vec<SpoolFrame>,
     variants: [u64; 5],
@@ -133,6 +143,20 @@ impl Recorder {
         let bucket =
             HISTOGRAM_FLOOR_MS.partition_point(|&floor| callback_ns >= floor * 1_000_000) - 1;
         self.histogram[bucket] = self.histogram[bucket].saturating_add(1);
+        if !phases.force_full
+            && let Some(hour) = hour
+        {
+            let slot = &mut self.slots[hour.rem_euclid(24) as usize];
+            slot.count = slot.count.saturating_add(1);
+            slot.sum_ns = slot.sum_ns.saturating_add(callback_ns);
+            slot.max_ns = slot.max_ns.max(callback_ns);
+            if callback_ns >= 8_000_000 {
+                slot.over_8ms = slot.over_8ms.saturating_add(1);
+            }
+            if callback_ns >= 16_000_000 {
+                slot.over_16ms = slot.over_16ms.saturating_add(1);
+            }
+        }
         let variant = &phases.variant;
         for (total, value) in self.variants.iter_mut().zip([
             phases.variant_drain_ns,
@@ -168,6 +192,16 @@ impl Recorder {
     pub fn status(&self) -> impl serde::Serialize + '_ {
         collector_status::status::status!({
             "histogram": self.histogram.as_slice(),
+            "by_slot": collector_status::status::sequence(self.slots.iter().enumerate().map(|(slot, s)| {
+                collector_status::status::status!({
+                    "slot": slot,
+                    "count": s.count,
+                    "sum_ns": s.sum_ns,
+                    "max_ns": s.max_ns,
+                    "over_8ms": s.over_8ms,
+                    "over_16ms": s.over_16ms,
+                })
+            })),
             "budget_ns": BUDGET_NS,
             "over_budget": collector_status::status::sequence(self.slow.iter().map(Slow::status)),
             "variant_totals": collector_status::status::status!({

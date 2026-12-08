@@ -322,6 +322,9 @@ impl<'a, M: Memory> Reader<'a, M> {
             .checked_add(SEARCHING)
             .and_then(|at| Array::read(self.memory, at, 8))?;
         let count = source.count as usize;
+        if count == 0 {
+            return Some((arenas.searching_len, 0));
+        }
         arenas.searching_required = arenas.searching_required.saturating_add(count);
         self.reference_required = self.reference_required.saturating_add(count);
         let start = arenas.searching_len;

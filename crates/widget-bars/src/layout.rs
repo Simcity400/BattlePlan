@@ -466,6 +466,7 @@ pub struct BarsLayout {
     pub shown: usize,
     pub rows_top: f32,
     pub viewport: f32,
+    pub window: f32,
     pub extent: f32,
     pub scroll: f32,
     pub axes: Vec<AxisPlace>,
@@ -503,7 +504,7 @@ impl BarsLayout {
     }
 
     pub fn rows_end(&self) -> f32 {
-        self.rows_top + self.extent.min(self.viewport)
+        self.rows_top + self.window
     }
 
     pub fn placed(&self, key: &RowKey) -> Option<&Placed> {
@@ -667,6 +668,7 @@ struct Prior<'a> {
     bar_height: f32,
     rows_top: f32,
     viewport: f32,
+    window: f32,
     extent: f32,
     shown: usize,
     name_widths: Vec<(TextValue, f32)>,
@@ -841,11 +843,11 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, extent, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, window, extent, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
-            let same = pb == body && ps == state && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
+            let same = pb == body && ps.sort == state.sort && ps.legend_open == state.legend_open && ps.list.same_but_scroll(&state.list) && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
             let prior = same.then_some(Prior {
                 rows: Reuse { model: pm, next: tween_to(pm, pn), next_frame: frame(next) == frame(tween_to(pm, pn)), rows: old },
                 cols,
@@ -862,6 +864,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 bar_height,
                 rows_top,
                 viewport,
+                window,
                 extent,
                 shown,
                 name_widths,
@@ -1008,7 +1011,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         tops.push((y, rh));
         y += rh;
     }
-    let extent = y;
+    let trim = widget_core::list::spans(&tops, y, viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let extent = y - widget_core::list::tightened(&mut tops, trim);
+    let row_h = row_h - trim;
+    let (scroll, window) = {
+        let track = widget_core::list::spans(&tops, extent, viewport);
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
 
     let mut name_widths = prior.as_mut().map(|p| std::mem::take(&mut p.name_widths)).unwrap_or_default();
     let geo = match &mut prior {
@@ -1160,6 +1170,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 && p.geo == geo
                 && p.rows_top == rows_top
                 && p.viewport == viewport
+                && p.window == window
                 && p.extent.min(p.viewport) == extent.min(viewport)
                 && p.axes.len() == axes.len()
                 && p.axes.iter().zip(&axes).all(|(a, b)| scale_of(a) == scale_of(b))
@@ -1172,10 +1183,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         })
         .map_or_else(Stamp::fresh, |p| p.chrome);
 
-    let scroll = {
-        let max = (extent - viewport).max(0.0);
-        state.list.scroll.clamp(0.0, max)
-    };
     let placing = |a: &AxisPlace| (a.origin, a.sign, a.scale());
     let same_axes = |p: &Prior<'_>| p.axes.len() == axes.len() && p.axes.iter().zip(&axes).all(|(a, b)| placing(a) == placing(b));
     let mut reuse = prior.and_then(|p| (same_fold && p.geo == geo && same_axes(&p) && p.row_height == row_h && p.bar_height == bar_h).then_some(p.rows));
@@ -1189,7 +1196,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     }
     let first = tops.partition_point(|(top, rh)| top + rh <= scroll);
     let mut i = first;
-    while i < shown && tops[i].0 < scroll + viewport {
+    while i < shown && tops[i].0 < scroll + window {
         let at = (order.get(i).copied().unwrap_or(i), i, i + 1 == shown);
         let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, at, tops[i]));
         visible.push(match taken {
@@ -1213,6 +1220,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         shown,
         rows_top,
         viewport,
+        window,
         extent,
         scroll,
         axes,

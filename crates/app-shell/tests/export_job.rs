@@ -330,7 +330,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
         assert_eq!((lab.devices, lab.workers), (0, 0), "{flag}: refused before any device or worker");
     }
     let crop = Crop { x: 0.25, y: 0.125, width: 0.5, height: 0.5 };
-    let framed = Framed { hour: 0, place: Some(Place { x: 2048.0, z: 1024.0, height: 600.0 }), viewport: Some([1600, 900]), drill: None };
+    let framed = Framed { hour: 0, place: Some(Place { x: 2048.0, z: 1024.0, height: 600.0 }), viewport: Some([1600, 900]), ..Framed::default() };
     let map_out = dir.0.join("map.png");
     let map_text = map_out.to_string_lossy().into_owned();
     let gui_map = gui(&Job { framed: framed.clone(), ..job(&recording, Target::Map, ExportConfig { crop, ..still(20.0) }, &map_out) }, &document, &recording, &reader).unwrap();

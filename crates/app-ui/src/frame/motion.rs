@@ -58,6 +58,8 @@ pub struct Goals {
     pub position: Option<f64>,
     pub follow: bool,
     pub editing: bool,
+    pub level: f32,
+    pub surface: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,6 +70,9 @@ pub struct Motion {
     pub play: Tween,
     pub speed: Option<(String, Tween)>,
     pub edit: Tween,
+    pub level: Tween,
+    pub page: Tween,
+    surface: Option<u8>,
     seek: Option<(f64, f64, Tween)>,
     shown_speed: Option<String>,
     position: Option<f64>,
@@ -81,6 +86,13 @@ impl Motion {
         self.side.aim(goals.side, m.layout, snap);
         let over = if goals.over > self.over.goal() { m.enter } else { m.exit };
         self.over.aim(goals.over, over, snap);
+        let turned = matches!((goals.page, self.tint.as_ref()), (Some(page), Some(tint)) if (tint.goal() - page as f32).abs() > f32::EPSILON);
+        if turned && !snap {
+            self.page = Tween::at(1.0);
+            self.page.aim(0.0, m.page, false);
+        } else if snap {
+            self.page = Tween::at(0.0);
+        }
         match (goals.page, self.tint.as_mut()) {
             (Some(page), Some(tint)) => tint.aim(page as f32, m.page, snap),
             (Some(page), None) => self.tint = Some(Tween::at(page as f32)),
@@ -98,6 +110,8 @@ impl Motion {
             self.speed = None;
         }
         self.edit.aim(if goals.editing { 1.0 } else { 0.0 }, m.settle, snap);
+        let switched = self.surface.replace(goals.surface).is_some_and(|was| was != goals.surface);
+        self.level.aim(goals.level, if switched { m.page } else { m.hover }, snap);
         let was = std::mem::replace(&mut self.position, goals.position);
         if snap || goals.follow {
             self.seek = None;
@@ -118,7 +132,7 @@ impl Motion {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit] {
+        for tween in [&mut self.side, &mut self.over, &mut self.play, &mut self.edit, &mut self.level, &mut self.page] {
             tween.step(dt);
         }
         if let Some(tint) = self.tint.as_mut() {
@@ -140,7 +154,7 @@ impl Motion {
     }
 
     pub fn moving(&self) -> bool {
-        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
+        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.page.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
     }
 }
 
@@ -153,7 +167,7 @@ mod tests {
     }
 
     fn goals() -> Goals {
-        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false }
+        Goals { side: 1.0, over: 0.0, page: Some(0), playing: false, speed: "1 h/s".into(), position: Some(100.0), follow: false, editing: false, level: 1.0, surface: 0 }
     }
 
     fn changes() -> Vec<(&'static str, Goals)> {
@@ -168,7 +182,9 @@ mod tests {
             ("play", Goals { page: Some(3), position: Some(900.0), playing: true, ..base.clone() }),
             ("speed change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
             ("edit enter", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), editing: true, ..base.clone() }),
-            ("edit leave", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base }),
+            ("edit leave", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), ..base.clone() }),
+            ("speed level change", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 4.0, ..base.clone() }),
+            ("map to page switch", Goals { page: Some(3), position: Some(900.0), speed: "4 h/s".into(), level: 2.0, surface: 1, ..base }),
         ]
     }
 
@@ -194,7 +210,7 @@ mod tests {
     fn every_shell_motion_finishes_in_one_frame_under_reduced_motion_and_eases_without_it() {
         assert!(moving_after_one_frame(true).is_empty(), "sidebar, overlay, page switch, seek, play, speed and edit all snap under reduced motion");
         let eased = moving_after_one_frame(false);
-        for name in ["sidebar hide", "sidebar show", "sidebar over the page opens", "sidebar over the page closes", "page switch", "seek", "play", "speed change", "edit enter", "edit leave"] {
+        for name in ["sidebar hide", "sidebar show", "sidebar over the page opens", "sidebar over the page closes", "page switch", "seek", "play", "speed change", "edit enter", "edit leave", "speed level change", "map to page switch"] {
             assert!(eased.contains(&name), "{name} eases without reduced motion: {eased:?}");
         }
     }

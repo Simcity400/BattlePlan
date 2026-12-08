@@ -9,23 +9,31 @@ use engine_native_air::game_score_inputs as native;
 use replay_data::{format::GAME_SCORE_DISABLED_REASON, rows, rows::TableId, rows::tables};
 use replay_frame::frame::TableView;
 use std::sync::{
-    Arc, RwLock,
+    RwLock,
     atomic::{AtomicUsize, Ordering},
 };
 
-type FirstSitesEntry = Arc<(usize, native::AirRead, Vec<native::AirSite>)>;
+#[derive(Clone, Copy)]
+struct CachedCountrySites {
+    entry_ptr: usize,
+    read: native::AirRead,
+    start: usize,
+    len: usize,
+}
 
 #[derive(Default)]
 struct FirstSitesCache {
     base: usize,
     token: u64,
-    by_slot: Vec<Option<FirstSitesEntry>>,
+    by_slot: Vec<Option<CachedCountrySites>>,
+    data: Vec<native::AirSite>,
 }
 
 static FIRST_SITES_CACHE: RwLock<FirstSitesCache> = RwLock::new(FirstSitesCache {
     base: 0,
     token: 0,
     by_slot: Vec::new(),
+    data: Vec::new(),
 });
 
 static SITES_HINT: AtomicUsize = AtomicUsize::new(0);
@@ -178,8 +186,7 @@ pub struct AirInputs {
     wings: CaptureRows<native::WingRow>,
     sites_cache_base: usize,
     sites_cache_token: u64,
-    sites_cache: Vec<Option<FirstSitesEntry>>,
-    pending_sites_cache: Vec<(usize, FirstSitesEntry)>,
+    pending_sites_cache: Vec<(usize, CachedCountrySites)>,
 }
 impl std::fmt::Debug for AirInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -209,7 +216,6 @@ impl AirInputs {
             wings: CaptureRows::new(wings),
             sites_cache_base: 0,
             sites_cache_token: 0,
-            sites_cache: Vec::new(),
             pending_sites_cache: Vec::new(),
         }
     }
@@ -265,39 +271,25 @@ impl AirInputs {
             return;
         }
         let quiet = entry.and_then(|_| collector_observers::raid_changes::sites_quiet());
-        if let (Some(entry_ptr), Some(token)) = (entry, quiet) {
-            if self.sites_cache_base != base || self.sites_cache_token != token {
-                self.sites_cache_base = base;
-                self.sites_cache_token = token;
-                self.sites_cache.clear();
-                self.pending_sites_cache.clear();
-            }
-            if self.sites_cache.get(slot_index).and_then(Option::as_ref).is_none()
-                && let Ok(guard) = FIRST_SITES_CACHE.read()
-                && guard.base == base
-                && guard.token == token
-                && let Some(Some(cached)) = guard.by_slot.get(slot_index)
-            {
-                if self.sites_cache.len() <= slot_index {
-                    self.sites_cache.resize_with(slot_index + 1, || None);
+        if let (Some(entry_ptr), Some(token)) = (entry, quiet)
+            && let Ok(guard) = FIRST_SITES_CACHE.read()
+            && guard.base == base
+            && guard.token == token
+            && let Some(Some(cached)) = guard.by_slot.get(slot_index)
+            && cached.entry_ptr == entry_ptr
+            && let Some(slice) = guard.data.get(cached.start..cached.start + cached.len)
+        {
+            let mut buffer = engine_native_memory::walk::Buffer::Growing(&mut self.sites.first);
+            let mut out = buffer.suffix(start);
+            if out.ensure(slice.len()).is_ok() && slice.len() <= out.len() {
+                out[..slice.len()].copy_from_slice(slice);
+                let read = cached.read;
+                self.sites.required = self.sites.required.saturating_add(read.required);
+                self.sites.len = self.sites.len.saturating_add(read.len);
+                if let Some(destination) = self.countries.get_mut(slot_index) {
+                    *destination = AirCountry { read, start };
                 }
-                self.sites_cache[slot_index] = Some(Arc::clone(cached));
-            }
-            if let Some(Some(cached)) = self.sites_cache.get(slot_index)
-                && cached.0 == entry_ptr
-            {
-                let mut buffer = engine_native_memory::walk::Buffer::Growing(&mut self.sites.first);
-                let mut out = buffer.suffix(start);
-                if out.ensure(cached.2.len()).is_ok() && cached.2.len() <= out.len() {
-                    out[..cached.2.len()].copy_from_slice(&cached.2);
-                    let read = cached.1;
-                    self.sites.required = self.sites.required.saturating_add(read.required);
-                    self.sites.len = self.sites.len.saturating_add(read.len);
-                    if let Some(destination) = self.countries.get_mut(slot_index) {
-                        *destination = AirCountry { read, start };
-                    }
-                    return;
-                }
+                return;
             }
         }
         let read = native::read_first_sites_buffer(
@@ -309,21 +301,29 @@ impl AirInputs {
         );
         if let (Some(entry_ptr), Some(token)) = (entry, quiet)
             && read.state == native::AirState::Present
-            && let Some(copied) = self.sites.first.get(start..start + read.len)
+            && start.checked_add(read.len).is_some_and(|end| end <= self.sites.first.len())
             && collector_observers::raid_changes::sites_quiet() == Some(token)
         {
             if self.sites_cache_base != base || self.sites_cache_token != token {
                 self.sites_cache_base = base;
                 self.sites_cache_token = token;
-                self.sites_cache.clear();
                 self.pending_sites_cache.clear();
             }
-            let item = Arc::new((entry_ptr, read, copied.to_vec()));
-            if self.sites_cache.len() <= slot_index {
-                self.sites_cache.resize_with(slot_index + 1, || None);
+            if engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.pending_sites_cache, 1)
+            })
+            .is_ok()
+            {
+                self.pending_sites_cache.push((
+                    slot_index,
+                    CachedCountrySites {
+                        entry_ptr,
+                        read,
+                        start,
+                        len: read.len,
+                    },
+                ));
             }
-            self.sites_cache[slot_index] = Some(Arc::clone(&item));
-            self.pending_sites_cache.push((slot_index, item));
         }
         self.sites.required = self.sites.required.saturating_add(read.required);
         self.sites.len = self.sites.len.saturating_add(read.len);
@@ -342,12 +342,45 @@ impl AirInputs {
                 guard.base = self.sites_cache_base;
                 guard.token = self.sites_cache_token;
                 guard.by_slot.clear();
+                guard.data.clear();
             }
-            for (slot_index, item) in self.pending_sites_cache.drain(..) {
+            for (slot_index, pending) in self.pending_sites_cache.drain(..) {
+                let Some(slice) = self
+                    .sites
+                    .first
+                    .get(pending.start..pending.start + pending.len)
+                else {
+                    continue;
+                };
                 if guard.by_slot.len() <= slot_index {
-                    guard.by_slot.resize_with(slot_index + 1, || None);
+                    let add = slot_index + 1 - guard.by_slot.len();
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve(&mut guard.by_slot, add)
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
+                    guard.by_slot.resize(slot_index + 1, None);
                 }
-                guard.by_slot[slot_index] = Some(item);
+                if guard.by_slot[slot_index].is_some() {
+                    continue;
+                }
+                if engine_allocation::advisory(|| {
+                    engine_allocation::reserve(&mut guard.data, slice.len())
+                })
+                .is_err()
+                {
+                    break;
+                }
+                let data_start = guard.data.len();
+                guard.data.extend_from_slice(slice);
+                guard.by_slot[slot_index] = Some(CachedCountrySites {
+                    entry_ptr: pending.entry_ptr,
+                    read: pending.read,
+                    start: data_start,
+                    len: slice.len(),
+                });
             }
         } else {
             self.pending_sites_cache.clear();

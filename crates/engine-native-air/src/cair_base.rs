@@ -28,6 +28,48 @@ pub use state_summary::{
     state_country_order, state_country_order_demand, verify_country_occurrences,
 };
 
+#[derive(Default)]
+pub struct PoolDatabase(
+    Option<Result<engine_native_parts::csub_unit_definition::Database, &'static str>>,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the registration, pool, members and first wing locate one carrier pool, and the resolved links and definition database are caller-owned"
+)]
+pub fn state_pool_inputs_with_database<M: Memory>(
+    memory: &M,
+    image: usize,
+    registration: CarrierIndexedCertificate,
+    pool: usize,
+    members: Array,
+    wings_start: usize,
+    countries: &ccountry::Reader<'_, M>,
+    resolved: &mut [ResolvedLink],
+    database: &mut PoolDatabase,
+) -> Result<CarrierPool, &'static str> {
+    let metadata = carrier::pool_metadata(
+        memory,
+        image,
+        carrier::PoolObservation {
+            pointer: pool,
+            registration,
+            members,
+            wings_start,
+        },
+        countries,
+        &mut Resolver { cells: resolved },
+        &mut database.0,
+    )?;
+    Ok(CarrierPool {
+        type_index: metadata.definition.type_index,
+        subunit_index: metadata.definition.subunit_index,
+        wings_start: metadata.wings_start,
+        wings_len: metadata.wings_len,
+        ..Default::default()
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the registration, pool, members and first wing locate one carrier pool, and the resolved links are caller-owned"
@@ -42,26 +84,18 @@ pub fn state_pool_inputs<M: Memory>(
     countries: &ccountry::Reader<'_, M>,
     resolved: &mut [ResolvedLink],
 ) -> Result<CarrierPool, &'static str> {
-    let metadata = carrier::pool_metadata(
+    let mut database = PoolDatabase::default();
+    state_pool_inputs_with_database(
         memory,
         image,
-        carrier::PoolObservation {
-            pointer: pool,
-            registration,
-            members,
-            wings_start,
-        },
+        registration,
+        pool,
+        members,
+        wings_start,
         countries,
-        &mut Resolver { cells: resolved },
-        &mut None,
-    )?;
-    Ok(CarrierPool {
-        type_index: metadata.definition.type_index,
-        subunit_index: metadata.definition.subunit_index,
-        wings_start: metadata.wings_start,
-        wings_len: metadata.wings_len,
-        ..Default::default()
-    })
+        resolved,
+        &mut database,
+    )
 }
 
 pub fn carrier_host_name_demand(

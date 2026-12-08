@@ -19,6 +19,14 @@ pub struct ProjectPart {
     runtime_phase: bool,
     acquired: bool,
     runtime_done: bool,
+    has_duplicate_key: bool,
+    stamps: Vec<Option<(Option<(u64, u64)>, Option<(u64, u64)>)>>,
+    unregistered: Vec<(usize, u32, u32)>,
+    unregistered_checked: bool,
+    unregistered_failed: bool,
+    census_prune: bool,
+    build_snapshots: bool,
+    snapshots: Vec<runtime::Snapshot>,
 }
 impl ProjectPart {
     pub(super) fn allocated_bytes(&self) -> usize {
@@ -28,6 +36,10 @@ impl ProjectPart {
             + self.projects.capacity() * size_of::<nproject_cproject::Row>()
             + self.history.capacity() * size_of::<nproject_sproject_history::Row>()
             + self.runtime.allocated_bytes()
+            + self.unregistered.capacity() * size_of::<(usize, u32, u32)>()
+            + self.stamps.capacity()
+                * size_of::<Option<(Option<(u64, u64)>, Option<(u64, u64)>)>>()
+            + self.snapshots.capacity() * size_of::<runtime::Snapshot>()
     }
 
     fn reset(&mut self) {
@@ -44,21 +56,37 @@ impl ProjectPart {
         self.runtime_phase = false;
         self.acquired = false;
         self.runtime_done = false;
+        self.has_duplicate_key = false;
+        self.stamps.clear();
+        self.unregistered.clear();
+        self.unregistered_checked = false;
+        self.unregistered_failed = false;
+        self.census_prune = false;
+        self.build_snapshots = false;
+        self.snapshots.clear();
     }
 
     pub fn capture(&mut self, memory: &impl Memory, base: usize, game_state: usize) {
         let _reads = read_accounting::table(TABLES[1]);
         if self.runtime_phase {
             self.runtime_done = false;
+            let proj_len = self.outcomes.0.len();
             self.runtime.acquire(
                 memory,
                 base,
-                &self.projects[..self.outcomes.0.len()],
+                &self.projects[..proj_len],
                 self.force_runtime,
                 false,
                 None,
             );
-            self.runtime.decode();
+            if self.census_prune {
+                self.runtime.prune_rows(&self.projects[..proj_len]);
+            }
+            if self.build_snapshots {
+                self.runtime.decode();
+                self.runtime
+                    .snapshot_into(&self.projects[..proj_len], &mut self.snapshots);
+            }
             self.runtime_done = true;
             return;
         }
@@ -84,6 +112,53 @@ impl ProjectPart {
         };
         self.outcomes = report.outcomes;
         self.census_error = report.census_error;
+        self.has_duplicate_key = false;
+        self.stamps.clear();
+        self.unregistered.clear();
+        self.unregistered_checked = false;
+        self.unregistered_failed = false;
+        if self.census_error.is_none()
+            && matches!(self.outcomes, (Outcome::Rows { .. }, Outcome::Rows { .. }))
+        {
+            let proj_len = self.outcomes.0.len();
+            let hist_len = self.outcomes.1.len();
+            self.projects[..proj_len].sort_unstable_by_key(|row| row.key());
+            self.history[..hist_len]
+                .sort_unstable_by_key(|row| (row.owner, row.project, row.ordinal));
+            self.has_duplicate_key = self.projects[..proj_len]
+                .windows(2)
+                .any(|pair| pair[0].key() == pair[1].key());
+            let record_stamps = engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.stamps, proj_len)
+            })
+            .is_ok();
+            let reader = collector_observers::project_variable_changes::stamp_reader();
+            for row in &self.projects[..proj_len] {
+                let Some(store) = row.source_pointer.checked_add(nproject_cproject::VARIABLES)
+                else {
+                    self.unregistered_failed = true;
+                    break;
+                };
+                let stamp = reader
+                    .as_ref()
+                    .and_then(|r| r.stamps(store, row.owner, row.local_id));
+                if record_stamps {
+                    self.stamps.push(stamp);
+                }
+                if stamp.is_none() {
+                    if engine_allocation::advisory(|| {
+                        engine_allocation::reserve(&mut self.unregistered, 1)
+                    })
+                    .is_err()
+                    {
+                        self.unregistered_failed = true;
+                        break;
+                    }
+                    self.unregistered.push((store, row.owner, row.local_id));
+                }
+            }
+            self.unregistered_checked = true;
+        }
         self.acquired = true;
     }
     pub fn runtime_phase(&self) -> bool {
@@ -110,21 +185,25 @@ impl Acquired {
     pub(super) fn runtime_acquired(&self) -> bool {
         self.parts.first().is_some_and(|part| part.acquire_runtime)
     }
+    pub(super) fn census_pruned(&self) -> bool {
+        self.parts.first().is_some_and(|part| part.census_prune)
+    }
     pub(super) fn join(
         mut self,
         projects: &mut Vec<nproject_cproject::Row>,
         history: &mut Vec<nproject_sproject_history::Row>,
         runtime: &mut runtime::Runtime,
+        snapshots: &mut Vec<runtime::Snapshot>,
         pool: &mut Vec<ProjectPart>,
-    ) -> (Outcome, Outcome) {
-        let out = self.join_inner(projects, history, runtime);
+    ) -> (Outcome, Outcome, bool) {
+        let (out, snapshots_ready) = self.join_inner(projects, history, runtime, snapshots);
         for mut part in self.parts.drain(..) {
             part.reset();
             if pool.len() < pool.capacity() || engine_allocation::reserve(pool, 1).is_ok() {
                 pool.push(part);
             }
         }
-        out
+        (out.0, out.1, snapshots_ready)
     }
 
     fn join_inner(
@@ -132,16 +211,21 @@ impl Acquired {
         projects: &mut Vec<nproject_cproject::Row>,
         history: &mut Vec<nproject_sproject_history::Row>,
         runtime: &mut runtime::Runtime,
-    ) -> (Outcome, Outcome) {
+        snapshots: &mut Vec<runtime::Snapshot>,
+    ) -> ((Outcome, Outcome), bool) {
         projects.clear();
         history.clear();
+        snapshots.clear();
         let census_error = self
             .failure
             .or_else(|| self.parts.iter().find_map(|part| part.census_error));
         if let Some(reason) = census_error {
             return (
-                Outcome::Unavailable { reason },
-                Outcome::Unavailable { reason },
+                (
+                    Outcome::Unavailable { reason },
+                    Outcome::Unavailable { reason },
+                ),
+                false,
             );
         }
         let first_error = |table: usize| {
@@ -159,13 +243,19 @@ impl Acquired {
         };
         let mut project_error = first_error(0);
         let mut history_error = first_error(1);
+        let mut snapshots_ready = false;
         let result = (|| {
-            let project_count = self.parts.iter().map(|part| part.outcomes.0.len()).sum();
-            let history_count = self.parts.iter().map(|part| part.outcomes.1.len()).sum();
+            let project_count: usize = self.parts.iter().map(|part| part.outcomes.0.len()).sum();
+            let history_count: usize = self.parts.iter().map(|part| part.outcomes.1.len()).sum();
             engine_allocation::reserve(projects, project_count)
                 .map_err(|_| "project row join allocation failed")?;
             engine_allocation::reserve(history, history_count)
                 .map_err(|_| "project history join allocation failed")?;
+            let all_snapshots = !self.parts.is_empty()
+                && self
+                    .parts
+                    .iter()
+                    .all(|part| part.build_snapshots && part.snapshots.len() == part.outcomes.0.len());
             let (owners, pending) = self
                 .parts
                 .iter()
@@ -182,15 +272,33 @@ impl Acquired {
                     ))
                 })?;
             runtime.reserve_cold(owners, pending)?;
-            for part in &mut self.parts {
-                projects.extend(part.projects.drain(..part.outcomes.0.len()));
-                history.extend(part.history.drain(..part.outcomes.1.len()));
-                if part.acquire_runtime {
-                    runtime.append_cold(&mut part.runtime)?;
+            if all_snapshots && engine_allocation::reserve(snapshots, project_count).is_ok() {
+                for part in &mut self.parts {
+                    projects.extend(part.projects.drain(..part.outcomes.0.len()));
+                    history.extend(part.history.drain(..part.outcomes.1.len()));
+                    snapshots.append(&mut part.snapshots);
+                    if part.acquire_runtime {
+                        runtime.append_cold(&mut part.runtime)?;
+                    }
+                }
+                snapshots_ready = true;
+            } else {
+                for part in &mut self.parts {
+                    projects.extend(part.projects.drain(..part.outcomes.0.len()));
+                    history.extend(part.history.drain(..part.outcomes.1.len()));
+                    if part.acquire_runtime {
+                        runtime.append_cold(&mut part.runtime)?;
+                    }
                 }
             }
-            projects.sort_unstable_by_key(|row| row.key());
-            history.sort_unstable_by_key(|row| (row.owner, row.project, row.ordinal));
+            if !projects.is_sorted_by_key(|row| row.key()) {
+                projects.sort_unstable_by_key(|row| row.key());
+                snapshots.clear();
+                snapshots_ready = false;
+            }
+            if !history.is_sorted_by_key(|row| (row.owner, row.project, row.ordinal)) {
+                history.sort_unstable_by_key(|row| (row.owner, row.project, row.ordinal));
+            }
             runtime.order_pending();
             if project_error.is_none()
                 && projects
@@ -211,23 +319,33 @@ impl Acquired {
         })();
         match result {
             Ok(()) => (
-                project_error.map_or(
-                    Outcome::Rows {
-                        len: projects.len(),
-                    },
-                    |reason| Outcome::Unavailable { reason },
+                (
+                    project_error.map_or(
+                        Outcome::Rows {
+                            len: projects.len(),
+                        },
+                        |reason| Outcome::Unavailable { reason },
+                    ),
+                    history_error.map_or(Outcome::Rows { len: history.len() }, |reason| {
+                        Outcome::Unavailable { reason }
+                    }),
                 ),
-                history_error.map_or(Outcome::Rows { len: history.len() }, |reason| {
-                    Outcome::Unavailable { reason }
-                }),
+                snapshots_ready && project_error.is_none(),
             ),
             Err(reason) => (
-                Outcome::Unavailable { reason },
-                Outcome::Unavailable { reason },
+                (
+                    Outcome::Unavailable { reason },
+                    Outcome::Unavailable { reason },
+                ),
+                false,
             ),
         }
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "partitioned project acquisition passes memory, selection, runtime store, census/snapshot flags, dispatch and part pool"
+)]
 pub(super) fn capture(
     _memory: &impl Memory,
     _base: usize,
@@ -236,10 +354,12 @@ pub(super) fn capture(
     selected_countries: Option<&[engine_native_memory::country_identity::Country]>,
     runtime: &mut runtime::Runtime,
     force_full: bool,
+    full_census: bool,
+    build_snapshots: bool,
     dispatch: Option<ProjectDispatch<'_>>,
     pool: &mut Vec<ProjectPart>,
 ) -> Option<Acquired> {
-    let dispatch = dispatch.filter(|dispatch| dispatch.lanes > 1 && read.len() >= 8)?;
+    let dispatch = dispatch.filter(|dispatch| dispatch.lanes > 1 && read.len() >= 2)?;
     let parts = engine_allocation::advisory(|| {
         if let Some(countries) = selected_countries {
             if countries.len() < 2 {
@@ -263,6 +383,14 @@ pub(super) fn capture(
                     runtime_phase: false,
                     acquired: false,
                     runtime_done: false,
+                    has_duplicate_key: false,
+                    stamps: Vec::new(),
+                    unregistered: Vec::new(),
+                    unregistered_checked: false,
+                    unregistered_failed: false,
+                    census_prune: false,
+                    build_snapshots: false,
+                    snapshots: Vec::new(),
                 });
                 part.reset();
                 part.ordinal = ordinal;
@@ -302,6 +430,14 @@ pub(super) fn capture(
                 runtime_phase: false,
                 acquired: false,
                 runtime_done: false,
+                has_duplicate_key: false,
+                stamps: Vec::new(),
+                unregistered: Vec::new(),
+                unregistered_checked: false,
+                unregistered_failed: false,
+                census_prune: false,
+                build_snapshots: false,
+                snapshots: Vec::new(),
             });
             part.reset();
             part.ordinal = ordinal;
@@ -339,39 +475,85 @@ pub(super) fn capture(
     let was_empty = runtime.is_empty();
     let parallel_runtime = parts.len() >= 2
         && (was_empty
-            || (total_rows >= 64
+            || (total_rows >= 8
                 && runtime.pending_is_empty()
                 && (force_full
                     || runtime.quiet_misses_at_least(
-                        parts.iter().map(|part| &part.projects[..part.outcomes.0.len()]),
+                        parts.iter().map(|part| {
+                            (
+                                &part.projects[..part.outcomes.0.len()],
+                                part.stamps.as_slice(),
+                            )
+                        }),
                         collector_observers::project_variable_changes::global_quiet(),
-                        64,
+                        8,
                     ))));
     let unique_stores = if parallel_runtime {
-        engine_allocation::advisory(|| {
-            let mut keys = Vec::new();
+        let mut dup_key = parts.iter().any(|part| part.has_duplicate_key);
+        if !dup_key {
+            let mut prev_last: Option<u64> = None;
+            let mut ordered = true;
             for part in &parts {
-                engine_allocation::reserve(&mut keys, part.outcomes.0.len()).ok()?;
-                keys.extend(
-                    part.projects[..part.outcomes.0.len()]
-                        .iter()
-                        .map(|row| (row.key(), row.source_pointer)),
-                );
+                let slice = &part.projects[..part.outcomes.0.len()];
+                if let Some(first) = slice.first() {
+                    if let Some(prev) = prev_last {
+                        if first.key() == prev {
+                            dup_key = true;
+                            break;
+                        }
+                        if first.key() < prev {
+                            ordered = false;
+                            break;
+                        }
+                    }
+                    prev_last = Some(slice.last().unwrap().key());
+                }
             }
-            keys.sort_unstable();
-            if keys.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                return None;
+            if !dup_key && !ordered {
+                dup_key = engine_allocation::advisory(|| {
+                    let mut keys = engine_allocation::vec(total_rows).ok()?;
+                    for part in &parts {
+                        keys.extend(
+                            part.projects[..part.outcomes.0.len()]
+                                .iter()
+                                .map(|row| row.key()),
+                        );
+                    }
+                    keys.sort_unstable();
+                    Some(keys.windows(2).any(|pair| pair[0] == pair[1]))
+                })
+                .unwrap_or(true);
             }
-            keys.sort_unstable_by_key(|entry| entry.1);
-            Some(!keys.windows(2).any(|pair| pair[0].1 == pair[1].1))
-        })
-        .unwrap_or(false)
+        }
+        if dup_key {
+            false
+        } else {
+            engine_allocation::advisory(|| {
+                let mut pointers = engine_allocation::vec(total_rows).ok()?;
+                for part in &parts {
+                    pointers.extend(
+                        part.projects[..part.outcomes.0.len()]
+                            .iter()
+                            .map(|row| row.source_pointer),
+                    );
+                }
+                pointers.sort_unstable();
+                Some(!pointers.windows(2).any(|pair| pair[0] == pair[1]))
+            })
+            .unwrap_or(false)
+        }
     } else {
         false
     };
     if parallel_runtime
         && unique_stores
-        && prepare_runtime(&mut parts, runtime, force_full || was_empty)
+        && prepare_runtime(
+            &mut parts,
+            runtime,
+            force_full || was_empty,
+            full_census,
+            build_snapshots,
+        )
     {
         parts = match (dispatch.acquire)(parts) {
             Ok(parts) => parts,
@@ -398,38 +580,60 @@ fn prepare_runtime(
     parts: &mut [ProjectPart],
     runtime: &mut runtime::Runtime,
     force_runtime: bool,
+    full_census: bool,
+    build_snapshots: bool,
 ) -> bool {
-    let mut to_register: Vec<(usize, u32, u32)> = Vec::new();
-    {
-        let reader = collector_observers::project_variable_changes::stamp_reader();
+    if parts.iter().any(|part| part.unregistered_failed) {
+        return false;
+    }
+    let any_unchecked = parts.iter().any(|part| !part.unregistered_checked);
+    let total_unregistered: usize = parts.iter().map(|part| part.unregistered.len()).sum();
+    if total_unregistered > 0 || any_unchecked {
+        let mut to_register: Vec<(usize, u32, u32)> = Vec::new();
+        if total_unregistered > 0
+            && engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut to_register, total_unregistered)
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let reader = any_unchecked.then(collector_observers::project_variable_changes::stamp_reader).flatten();
         for part in parts.iter() {
-            for row in &part.projects[..part.outcomes.0.len()] {
-                let Some(store) = row.source_pointer.checked_add(nproject_cproject::VARIABLES)
-                else {
-                    return false;
-                };
-                let already = reader
-                    .as_ref()
-                    .and_then(|r| r.stamps(store, row.owner, row.local_id))
-                    .is_some();
-                if !already {
-                    if engine_allocation::advisory(|| {
-                        engine_allocation::reserve(&mut to_register, 1)
-                    })
-                    .is_err()
-                    {
+            if part.unregistered_checked {
+                to_register.extend_from_slice(&part.unregistered);
+            } else {
+                for row in &part.projects[..part.outcomes.0.len()] {
+                    let Some(store) = row.source_pointer.checked_add(nproject_cproject::VARIABLES)
+                    else {
                         return false;
+                    };
+                    let already = reader
+                        .as_ref()
+                        .and_then(|r| r.stamps(store, row.owner, row.local_id))
+                        .is_some();
+                    if !already {
+                        if engine_allocation::advisory(|| {
+                            engine_allocation::reserve(&mut to_register, 1)
+                        })
+                        .is_err()
+                        {
+                            return false;
+                        }
+                        to_register.push((store, row.owner, row.local_id));
                     }
-                    to_register.push((store, row.owner, row.local_id));
                 }
             }
         }
-    }
-    if to_register.len() > 1 {
-        to_register.sort_unstable_by_key(|&(_, owner, local_id)| (owner, local_id));
-    }
-    if !collector_observers::project_variable_changes::register_batch(&to_register) {
-        return false;
+        drop(reader);
+        if to_register.len() > 1 {
+            to_register.sort_unstable_by_key(|&(_, owner, local_id)| (owner, local_id));
+        }
+        if !to_register.is_empty()
+            && !collector_observers::project_variable_changes::register_batch(&to_register)
+        {
+            return false;
+        }
     }
     if !runtime.is_empty() {
         for i in 0..parts.len() {
@@ -448,6 +652,8 @@ fn prepare_runtime(
     for part in parts {
         part.acquire_runtime = true;
         part.force_runtime = force_runtime;
+        part.census_prune = full_census;
+        part.build_snapshots = build_snapshots;
         part.runtime_phase = true;
     }
     true
@@ -727,6 +933,8 @@ mod tests {
                     None,
                     &mut runtime::Runtime::default(),
                     true,
+                    true,
+                    false,
                     Some(ProjectDispatch {
                         lanes: 15,
                         acquire: &mut acquire
@@ -779,6 +987,14 @@ mod tests {
             runtime_phase: false,
             acquired: false,
             runtime_done: false,
+            has_duplicate_key: false,
+            stamps: Vec::new(),
+            unregistered: Vec::new(),
+            unregistered_checked: false,
+            unregistered_failed: false,
+            census_prune: false,
+            build_snapshots: false,
+            snapshots: Vec::new(),
         };
         crate::allocation::reset();
         engine_allocation::set_hooks(None, Some(failed));
@@ -805,6 +1021,8 @@ mod tests {
                 None,
                 &mut runtime::Runtime::default(),
                 true,
+                true,
+                false,
                 Some(ProjectDispatch {
                     lanes: 15,
                     acquire: &mut acquire,
@@ -869,6 +1087,14 @@ mod runtime_merge_tests {
                 runtime_phase: false,
                 acquired: true,
                 runtime_done: false,
+                has_duplicate_key: false,
+                stamps: Vec::new(),
+                unregistered: Vec::new(),
+                unregistered_checked: false,
+                unregistered_failed: false,
+                census_prune: false,
+                build_snapshots: false,
+                snapshots: Vec::new(),
             });
         }
         reference.projects.outcome = Outcome::Rows {
@@ -891,6 +1117,8 @@ mod runtime_merge_tests {
             &mut parts,
             &mut runtime::Runtime::default(),
             true,
+            false,
+            false,
         ));
         let (parts, fixtures): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
             let jobs: Vec<_> = parts
@@ -914,7 +1142,7 @@ mod runtime_merge_tests {
         });
         let reads: Vec<_> = fixtures.iter().map(|fixture| fixture.reads.get()).collect();
         let mut captured = Captured::vacant();
-        (captured.projects.outcome, captured.history.outcome) = Acquired {
+        let (p_out, h_out, _) = Acquired {
             parts,
             failure: None,
         }
@@ -922,8 +1150,11 @@ mod runtime_merge_tests {
             &mut captured.projects.rows,
             &mut captured.history.rows,
             &mut captured.project_runtime,
+            &mut captured.runtime_snapshots,
             &mut Vec::new(),
         );
+        captured.projects.outcome = p_out;
+        captured.history.outcome = h_out;
         assert_eq!(captured.project_runtime.pending_count(), 2);
         captured.decode_owned();
         assert_eq!(variable_test_kit::encoded(&captured), expected);

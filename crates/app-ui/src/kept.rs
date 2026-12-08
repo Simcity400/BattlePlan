@@ -493,6 +493,7 @@ pub struct Kept {
     pub focus: NodeId,
     pub cursor: egui::CursorIcon,
     pub typing: Option<app_state::input::Field>,
+    pub speed_keys: bool,
     pub central: Rect,
     pub scroll: f32,
     pub due: Option<f64>,

@@ -155,7 +155,7 @@ struct RawClean {
 }
 
 impl RawClean {
-    fn materialize(&self) -> Option<[std::sync::Arc<replay_data::rows::TableRows>; 2]> {
+    fn materialize(&self) -> Option<[replay_data::rows::TableRows; 2]> {
         let (dictionary, refused) =
             engine_allocation::contained(|| build_templates(&self.rows, &self.bytes, None));
         let TableInput::Sampled(TableView::Complete(dictionary)) = dictionary else {
@@ -185,10 +185,7 @@ impl RawClean {
         if refused {
             return None;
         }
-        Some([
-            std::sync::Arc::new(dictionary),
-            std::sync::Arc::new(icons),
-        ])
+        Some([dictionary, icons])
     }
 }
 
@@ -197,11 +194,11 @@ const CLEAN_ALLOC_FAILURE: &str = "template clean snapshot allocation failed";
 struct LazyClean {
     raw: RawClean,
     country: std::sync::Arc<replay_data::rows::TableRows>,
-    tables: std::sync::OnceLock<[std::sync::Arc<replay_data::rows::TableRows>; 2]>,
+    tables: std::sync::OnceLock<[replay_data::rows::TableRows; 2]>,
 }
 
 impl LazyClean {
-    fn tables(&self) -> Option<&[std::sync::Arc<replay_data::rows::TableRows>; 2]> {
+    fn tables(&self) -> Option<&[replay_data::rows::TableRows; 2]> {
         if let Some(tables) = self.tables.get() {
             return Some(tables);
         }
@@ -1585,7 +1582,6 @@ impl Captured {
                     digest.roster,
                 ])
             });
-            self.witness = Some(witness);
             let prev = self.prev_clean.take();
             let reused_indices = prev
                 .as_ref()
@@ -1846,15 +1842,15 @@ impl Captured {
     }
 
     fn clean_table_input(&self, fast: &CleanState, index: usize) -> TableInput {
-        let (shared, refused) = engine_allocation::contained(|| {
+        let (cloned, refused) = engine_allocation::contained(|| {
             fast.clean
                 .tables()
-                .map(|tables| std::sync::Arc::clone(&tables[index]))
+                .and_then(|tables| tables[index].try_clone().ok())
         });
         if !refused
-            && let Some(rows) = shared
+            && let Some(rows) = cloned
         {
-            return TableInput::SharedComplete(rows);
+            return TableInput::Sampled(TableView::Complete(rows));
         }
         let (reason, reason_refused) =
             engine_allocation::contained(|| engine_allocation::string(CLEAN_ALLOC_FAILURE).ok());

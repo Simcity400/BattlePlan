@@ -71,10 +71,43 @@ pub fn walk_country_with_applied_certified<M: Memory>(
     inputs: &[research_inputs::Row],
     authenticated_status: usize,
     applied: &[research_inputs::BonusRow],
-    mut output: engine_native_memory::walk::Buffer<'_, Row>,
+    output: engine_native_memory::walk::Buffer<'_, Row>,
     certificate_available: bool,
 ) -> Outcome {
-    let modifiers = super::walk_country_buffer_certified(
+    let mut witnesses = Witnesses::default();
+    walk_country_with_applied_certified_with_witnesses(
+        memory,
+        base,
+        countries,
+        country,
+        context,
+        inputs,
+        authenticated_status,
+        applied,
+        output,
+        certificate_available,
+        &mut witnesses,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep grant reuse, sharing-roster certificate and chunk-scoped sharing witness cache explicit at the capture boundary."
+)]
+pub fn walk_country_with_applied_certified_with_witnesses<M: Memory>(
+    memory: &M,
+    base: usize,
+    countries: &ccountry::Reader<'_, M>,
+    country: engine_native_memory::country_identity::Country,
+    context: Result<Context, &'static str>,
+    inputs: &[research_inputs::Row],
+    authenticated_status: usize,
+    applied: &[research_inputs::BonusRow],
+    mut output: engine_native_memory::walk::Buffer<'_, Row>,
+    certificate_available: bool,
+    witnesses: &mut Witnesses,
+) -> Outcome {
+    let modifiers = super::walk_country_buffer_certified_with_witnesses(
         memory,
         base,
         countries,
@@ -83,6 +116,7 @@ pub fn walk_country_with_applied_certified<M: Memory>(
         inputs,
         output.suffix(0),
         certificate_available,
+        witnesses,
     );
     let Outcome::Rows { len } = modifiers else {
         return modifiers;

@@ -647,207 +647,261 @@ fn walk_named_observed(
                 .checked_add(ccountry::FLEETS)
                 .and_then(|p| Array::read(memory, p, 8))
                 .ok_or("fleet roster unreadable or invalid")?;
-            for index in 0..fleet_roster.count {
-                let fleet = pointer(memory, fleet_roster, index)?;
-                if batched {
-                    fleet_view.select(fleet);
-                    if !fleet_view.complete() {
-                        engine_native_memory::batch_fallback::record(engine_native_memory::batch_fallback::Batch::FleetGathers);
+            engine_native_memory::cpdx_array::pointer_pages(
+                memory,
+                fleet_roster,
+                "fleet pointer unreadable or null",
+                |_fleet_first, fleet_page| {
+                    if batched && fleet_page.iter().all(|&p| p != 0) {
+                        let _ = fleet_view.select_batch(fleet_page);
                     }
-                }
-                if read::<u64>(memory, fleet) != Some(expected_fleet_vtable as u64) {
-                    return Err("fleet vtable mismatch");
-                }
-                let at = |offset| fleet.checked_add(offset).ok_or("fleet address overflow");
-                let id = read::<u64>(memory, at(HANDLE)?).ok_or("fleet handle unreadable")?;
-                if id == 0 {
-                    return Err("non-null fleet has null handle");
-                }
-                let owner_pointer = read::<u64>(memory, at(OWNER)?)
-                    .and_then(|p| usize::try_from(p).ok())
-                    .ok_or("fleet owner unreadable")?;
-                if owner_pointer != country.pointer {
-                    return Err("fleet owner differs from country roster");
-                }
-                management(CensusVisit::Fleet {
-                    pointer: fleet,
-                    handle: id,
-                });
-                let tasks = Array::read(memory, at(TASK_FORCES)?, 8)
-                    .ok_or("task force roster unreadable or invalid")?;
-                if fleet_output.needs_row()? {
-                    fleet_output.push((|| {
-                        let home = read::<u64>(memory, at(HOME_BASE)?)
-                            .and_then(|p| usize::try_from(p).ok())
-                            .ok_or("fleet home base unreadable")?;
-                        let home_base = if home == 0 {
-                            0
-                        } else {
-                            let idx = ((home >> 5) ^ (home >> 11)) & 63;
-                            if prov_cache[idx].0 == home {
-                                prov_cache[idx].1
-                            } else {
-                                let id = province(memory, base, provinces, home)?;
-                                prov_cache[idx] = (home, id);
-                                id
-                            }
-                        };
-                        let mut row = Row {
-                            id,
-                            owner: country.id,
-                            home_base,
-                            ..Default::default()
-                        };
-                        if let Some(arena) = names.as_deref_mut() {
-                            row.leader =
-                                read::<u64>(memory, at(LEADER)?).zip(invalid_reference).map(
-                                    |(reference, invalid)| {
-                                        if reference == invalid { 0 } else { reference }
-                                    },
-                                );
-                            if let Ok((start, len)) = engine_native_memory::msvc_string::append(
-                                memory,
-                                at(NAME)?,
-                                arena,
-                                &mut names_used,
-                            ) {
-                                row.name_start = start;
-                                row.name_len = len;
-                                row.name_known = true;
-                            }
+                    for &fleet in fleet_page {
+                        if fleet == 0 {
+                            return Err("fleet pointer unreadable or null");
                         }
-                        Ok(row)
-                    })());
-                }
-                for task_index in 0..tasks.count {
-                    let task_start = now(1);
-                    let task_result = (|| {
-                        let task = pointer(memory, tasks, task_index)?;
                         if batched {
-                            view.select(task);
-                            if !view.complete() {
+                            fleet_view.select(fleet);
+                            if !fleet_view.complete() {
                                 engine_native_memory::batch_fallback::record(
-                                    engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+                                    engine_native_memory::batch_fallback::Batch::FleetGathers,
                                 );
                             }
                         }
-                        let task_id = task_reader.identity(task, fleet)?;
-                        management(CensusVisit::TaskForce {
-                            pointer: task,
-                            handle: task_id,
+                        if read::<u64>(memory, fleet) != Some(expected_fleet_vtable as u64) {
+                            return Err("fleet vtable mismatch");
+                        }
+                        let at = |offset| fleet.checked_add(offset).ok_or("fleet address overflow");
+                        let id = read::<u64>(memory, at(HANDLE)?).ok_or("fleet handle unreadable")?;
+                        if id == 0 {
+                            return Err("non-null fleet has null handle");
+                        }
+                        let owner_pointer = read::<u64>(memory, at(OWNER)?)
+                            .and_then(|p| usize::try_from(p).ok())
+                            .ok_or("fleet owner unreadable")?;
+                        if owner_pointer != country.pointer {
+                            return Err("fleet owner differs from country roster");
+                        }
+                        management(CensusVisit::Fleet {
+                            pointer: fleet,
+                            handle: id,
                         });
-                        if task_output.needs_row()? {
-                            task_output.push(task_reader.row_with_province_cache(
-                                task,
-                                task_id,
-                                id,
-                                Some(&mut prov_cache),
-                            ));
+                        let tasks = Array::read(memory, at(TASK_FORCES)?, 8)
+                            .ok_or("task force roster unreadable or invalid")?;
+                        if fleet_output.needs_row()? {
+                            fleet_output.push((|| {
+                                let home = read::<u64>(memory, at(HOME_BASE)?)
+                                    .and_then(|p| usize::try_from(p).ok())
+                                    .ok_or("fleet home base unreadable")?;
+                                let home_base = if home == 0 {
+                                    0
+                                } else {
+                                    let idx = ((home >> 5) ^ (home >> 11)) & 63;
+                                    if prov_cache[idx].0 == home {
+                                        prov_cache[idx].1
+                                    } else {
+                                        let id = province(memory, base, provinces, home)?;
+                                        prov_cache[idx] = (home, id);
+                                        id
+                                    }
+                                };
+                                let mut row = Row {
+                                    id,
+                                    owner: country.id,
+                                    home_base,
+                                    ..Default::default()
+                                };
+                                if let Some(arena) = names.as_deref_mut() {
+                                    row.leader = read::<u64>(memory, at(LEADER)?)
+                                        .zip(invalid_reference)
+                                        .map(|(reference, invalid)| {
+                                            if reference == invalid { 0 } else { reference }
+                                        });
+                                    if let Ok((start, len)) =
+                                        engine_native_memory::msvc_string::append(
+                                            memory,
+                                            at(NAME)?,
+                                            arena,
+                                            &mut names_used,
+                                        )
+                                    {
+                                        row.name_start = start;
+                                        row.name_len = len;
+                                        row.name_known = true;
+                                    }
+                                }
+                                Ok(row)
+                            })());
                         }
-                        Ok::<_, &'static str>((task, task_id))
-                    })();
-                    read_ticks[1] = read_ticks[1].saturating_add(now(0).saturating_sub(task_start));
-                    let (task, task_id) = match task_result {
-                        Ok(task) => task,
-                        Err(reason) => {
-                            task_output.error.get_or_insert(reason);
-                            if batched {
-                                let ship_start = now(2);
-                                run.push(
-                                    Pending::Failure(reason),
-                                    source,
-                                    base,
-                                    &mut ship_output,
-                                    &mut visit,
-                                    &mut ship_naming,
-                                );
-                                read_ticks[2] =
-                                    read_ticks[2].saturating_add(now(0).saturating_sub(ship_start));
-                            } else {
-                                ship_output.error.get_or_insert(reason);
+                        let mut task_page_buf = [0_usize; 64];
+                        let mut task_first = 0_u32;
+                        while task_first < tasks.count {
+                            let page_len = ((tasks.count - task_first) as usize).min(64);
+                            let mut raw_ptrs = [0_u8; 64 * 8];
+                            let batch_ptrs_ok = tasks.element(task_first, 8).is_some_and(|addr| {
+                                engine_native_memory::read_slice(
+                                    memory,
+                                    addr,
+                                    &mut raw_ptrs[..page_len * 8],
+                                )
+                            });
+                            if batch_ptrs_ok {
+                                let mut all_nonzero = true;
+                                for i in 0..page_len {
+                                    let p = u64::from_le_bytes(
+                                        raw_ptrs[i * 8..(i + 1) * 8].try_into().unwrap(),
+                                    ) as usize;
+                                    task_page_buf[i] = p;
+                                    all_nonzero &= p != 0;
+                                }
+                                if batched && all_nonzero {
+                                    let _ = view.select_batch(&task_page_buf[..page_len]);
+                                }
                             }
-                            continue;
-                        }
-                    };
-                    let ship_start = now(2);
-                    let ship_result = (|| {
-                        let ship_roster = task
-                            .checked_add(ctask_force::SHIPS)
-                            .and_then(|p| Array::read(memory, p, 8))
-                            .ok_or("ship roster unreadable or invalid")?;
-                        engine_native_memory::cpdx_array::pointer_pages(
-                            memory,
-                            ship_roster,
-                            ROSTER_POINTER,
-                            |first, page| {
-                                if batched {
-                                    for (index, &ship) in page.iter().enumerate() {
-                                        if ship == 0 {
-                                            return Err(ROSTER_POINTER);
+                            for page_idx in 0..page_len {
+                                let task_index = task_first + page_idx as u32;
+                                let task_start = now(1);
+                                let task_result = (|| {
+                                    let task = if batch_ptrs_ok {
+                                        let p = task_page_buf[page_idx];
+                                        if p == 0 {
+                                            return Err("task force pointer unreadable or null");
                                         }
-                                        cship::prefetch_row(ship);
+                                        p
+                                    } else {
+                                        pointer(memory, tasks, task_index)?
+                                    };
+                                    if batched {
+                                        view.select(task);
+                                        if !view.complete() {
+                                            engine_native_memory::batch_fallback::record(
+                                                engine_native_memory::batch_fallback::Batch::TaskForceGathers,
+                                            );
+                                        }
+                                    }
+                                    let task_id = task_reader.identity(task, fleet)?;
+                                    management(CensusVisit::TaskForce {
+                                        pointer: task,
+                                        handle: task_id,
+                                    });
+                                    if task_output.needs_row()? {
+                                        task_output.push(task_reader.row_with_province_cache(
+                                            task,
+                                            task_id,
+                                            id,
+                                            Some(&mut prov_cache),
+                                        ));
+                                    }
+                                    Ok::<_, &'static str>((task, task_id))
+                                })();
+                                read_ticks[1] =
+                                    read_ticks[1].saturating_add(now(0).saturating_sub(task_start));
+                                let (task, task_id) = match task_result {
+                                    Ok(task) => task,
+                                    Err(reason) => {
+                                        task_output.error.get_or_insert(reason);
+                                        if batched {
+                                            let ship_start = now(2);
+                                            run.push(
+                                                Pending::Failure(reason),
+                                                source,
+                                                base,
+                                                &mut ship_output,
+                                                &mut visit,
+                                                &mut ship_naming,
+                                            );
+                                            read_ticks[2] = read_ticks[2]
+                                                .saturating_add(now(0).saturating_sub(ship_start));
+                                        } else {
+                                            ship_output.error.get_or_insert(reason);
+                                        }
+                                        continue;
+                                    }
+                                };
+                                let ship_start = now(2);
+                                let ship_result = (|| {
+                                    let ship_roster = task
+                                        .checked_add(ctask_force::SHIPS)
+                                        .and_then(|p| Array::read(memory, p, 8))
+                                        .ok_or("ship roster unreadable or invalid")?;
+                                    engine_native_memory::cpdx_array::pointer_pages(
+                                        memory,
+                                        ship_roster,
+                                        ROSTER_POINTER,
+                                        |first, page| {
+                                            if batched {
+                                                for (index, &ship) in page.iter().enumerate() {
+                                                    if ship == 0 {
+                                                        return Err(ROSTER_POINTER);
+                                                    }
+                                                    cship::prefetch_row(ship);
+                                                    run.push(
+                                                        Pending::Ship {
+                                                            ship,
+                                                            task,
+                                                            task_id,
+                                                            ordinal: first + index as u32,
+                                                        },
+                                                        source,
+                                                        base,
+                                                        &mut ship_output,
+                                                        &mut visit,
+                                                        &mut ship_naming,
+                                                    );
+                                                }
+                                                return Ok(());
+                                            }
+                                            for &ship in page.iter().take(SHIP_HINTS) {
+                                                cship::prefetch_row(ship);
+                                            }
+                                            for (index, &ship) in page.iter().enumerate() {
+                                                if let Some(&ahead) = page.get(index + SHIP_HINTS) {
+                                                    cship::prefetch_row(ahead);
+                                                }
+                                                if ship == 0 {
+                                                    return Err(ROSTER_POINTER);
+                                                }
+                                                if ship_output.needs_row()? {
+                                                    let ship_index = first + index as u32;
+                                                    let mut row = cship::read_row(
+                                                        memory, base, ship, task, task_id,
+                                                    )
+                                                    .map(|mut row| {
+                                                        row.roster_ordinal = ship_index;
+                                                        row
+                                                    });
+                                                    if let Ok(row) = &mut row {
+                                                        visit(ship, row);
+                                                    }
+                                                    ship_output.push(row);
+                                                }
+                                            }
+                                            Ok(())
+                                        },
+                                    )
+                                })();
+                                if let Err(reason) = ship_result {
+                                    if batched {
                                         run.push(
-                                            Pending::Ship {
-                                                ship,
-                                                task,
-                                                task_id,
-                                                ordinal: first + index as u32,
-                                            },
+                                            Pending::Failure(reason),
                                             source,
                                             base,
                                             &mut ship_output,
                                             &mut visit,
                                             &mut ship_naming,
                                         );
-                                    }
-                                    return Ok(());
-                                }
-                                for &ship in page.iter().take(SHIP_HINTS) {
-                                    cship::prefetch_row(ship);
-                                }
-                                for (index, &ship) in page.iter().enumerate() {
-                                    if let Some(&ahead) = page.get(index + SHIP_HINTS) {
-                                        cship::prefetch_row(ahead);
-                                    }
-                                    if ship == 0 {
-                                        return Err(ROSTER_POINTER);
-                                    }
-                                    if ship_output.needs_row()? {
-                                        let ship_index = first + index as u32;
-                                        let mut row = cship::read_row(
-                                            memory, base, ship, task, task_id,
-                                        )
-                                        .map(|mut row| {
-                                            row.roster_ordinal = ship_index;
-                                            row
-                                        });
-                                        if let Ok(row) = &mut row {
-                                            visit(ship, row);
-                                        }
-                                        ship_output.push(row);
+                                    } else {
+                                        ship_output.error.get_or_insert(reason);
                                     }
                                 }
-                                Ok(())
-                            },
-                        )
-                    })();
-                    if let Err(reason) = ship_result {
-                        if batched {
-                            run.push(
-                                Pending::Failure(reason),
-                                source,
-                                base,
-                                &mut ship_output,
-                                &mut visit,
-                                &mut ship_naming,
-                            );
-                        } else {
-                            ship_output.error.get_or_insert(reason);
+                                read_ticks[2] =
+                                    read_ticks[2].saturating_add(now(0).saturating_sub(ship_start));
+                            }
+                            task_first += page_len as u32;
                         }
                     }
-                    read_ticks[2] = read_ticks[2].saturating_add(now(0).saturating_sub(ship_start));
-                }
-            }
+                    Ok(())
+                },
+            )?;
         }
         if !found_country {
             return Err("country table has no readable countries");

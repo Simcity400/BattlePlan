@@ -194,12 +194,17 @@ fn exile_entry(out: &mut Bindings, entry: &mut Values, flag: Result<String, Stri
     }
 }
 
+const LAND_COMBAT_TRAITS_SHOWN: i32 = 8;
+const NAVAL_COMBAT_TRAITS_SHOWN: i32 = 5;
+const NAVAL_RESULT_TRAITS_SHOWN: i32 = 6;
+
 fn traits(
     out: &mut Bindings,
     static_content: &StaticContent,
     key: &str,
     traits: &[LandCombatCommanderTrait],
     exile: &Result<String, String>,
+    shown: i32,
 ) {
     let mut entries = Vec::new();
     let mut entry_templates = BTreeMap::new();
@@ -251,6 +256,7 @@ fn traits(
             entry_template: Some("unit_leader_trait_entry".into()),
             entry_templates,
             entries,
+            trait_row: Some(shown),
             ..Widget::default()
         },
     );
@@ -306,6 +312,7 @@ pub(super) fn bind(
                     &format!("{prefix}_traits_grid"),
                     &side.traits,
                     &exile(side.commander),
+                    LAND_COMBAT_TRAITS_SHOWN,
                 );
             }
             land_tactics(
@@ -352,6 +359,7 @@ pub(super) fn bind(
                         &format!("header_container/traits_grid_{prefix}"),
                         &commander.traits,
                         &exile(commander.commander),
+                        NAVAL_COMBAT_TRAITS_SHOWN,
                     );
                 }
             }
@@ -393,6 +401,7 @@ pub(super) fn bind(
                             &format!("{root}/traits_grid"),
                             &commander.traits,
                             &exile(commander.commander),
+                            NAVAL_RESULT_TRAITS_SHOWN,
                         );
                     }
                 }

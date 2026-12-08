@@ -154,6 +154,7 @@ pub struct Geo {
     pub value: Option<(f32, f32)>,
     pub label_h: f32,
     pub row_h: f32,
+    pub section_h: f32,
     pub lanes_extent: f32,
     pub extent: f32,
     pub start: i32,
@@ -212,6 +213,7 @@ fn lane_keys(m: &LanesModel) -> Vec<&RowKey> {
 pub struct LanesLayout {
     pub geo: Geo,
     pub scroll: f32,
+    pub whole: f32,
     pub tops: Vec<(f32, f32)>,
     pub order: Vec<usize>,
     pub window: (usize, usize),
@@ -309,6 +311,15 @@ impl Rows<LaneTarget> for LaneRows<'_> {
     fn extent(&self) -> f32 {
         self.layout.geo.extent
     }
+
+    fn band(&self, y: f32) -> (f32, f32) {
+        let l = self.layout;
+        lane_band(&l.order, &l.tops, l.add.as_ref().map_or(f32::INFINITY, |a| a.0), l.geo.extent, y)
+    }
+}
+
+fn lane_band(order: &[usize], tops: &[(f32, f32)], add: f32, extent: f32, y: f32) -> (f32, f32) {
+    widget_core::list::band_of(order.len() + 1, |k| order.get(k).map_or(add, |&i| tops[i].0), extent, y)
 }
 
 fn fits(v: f32) -> f32 {
@@ -437,8 +448,19 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let sections = model.lanes.len() - lanes;
     let room = if lanes > 0 { ((viewport - sections as f32 * st.section_height - st.add_height) / lanes as f32).floor() - st.row_gap - label_h } else { st.row_height };
     let track_row = if stacked { st.row_min } else { room.clamp(st.row_min, st.row_max) };
-    let row_h = label_h + track_row;
-    let lanes_extent = fits(lanes as f32 * (row_h + st.row_gap) + sections as f32 * st.section_height - st.row_gap);
+    let full = label_h + track_row;
+    let spans: Vec<(f32, f32)> = (0..model.lanes.len())
+        .scan(0.0, |y, i| {
+            let (h, gap) = if facts::is_section(model, i) { (st.section_height, 0.0) } else { (full, st.row_gap) };
+            let span = (*y, h);
+            *y += h + gap;
+            Some(span)
+        })
+        .collect();
+    let extent = |row: f32, section: f32| fits(lanes as f32 * (row + st.row_gap) + sections as f32 * section - st.row_gap);
+    let trim = widget_core::list::spans(&spans, extent(full, st.section_height), viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let (row_h, section_h) = (full - trim, st.section_height - trim);
+    let lanes_extent = extent(row_h, section_h);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     Geo {
         body,
@@ -451,6 +473,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         value,
         label_h,
         row_h,
+        section_h,
         lanes_extent,
         extent: lanes_extent + st.row_gap + st.add_height,
         start: spec.start,
@@ -473,7 +496,7 @@ fn tops_of(model: &LanesModel, order: &[usize], geo: &Geo, cx: &Ctx<'_>) -> Vec<
     let mut y = 0.0;
     for &i in order {
         let section = facts::is_section(model, i);
-        let h = if section { st.section_height } else { geo.row_h };
+        let h = if section { geo.section_h } else { geo.row_h };
         tops[i] = (y, h);
         y += h + if section { 0.0 } else { st.row_gap };
     }
@@ -801,9 +824,15 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     }
     let scores = Index::of_scores(model, previous.as_ref().map(|p| (&p.layout.scores, p.model)));
     let mut order = display_order(model, state);
-    let scroll = state.list.scroll.clamp(0.0, fits(geo.extent - geo.viewport));
+    let resting = tops_of(model, &order, &geo, cx);
+    let (scroll, whole) = {
+        let add = if drilled { f32::INFINITY } else { geo.lanes_extent + st.row_gap };
+        let track = widget_core::Track::new(geo.extent, geo.viewport, |y| lane_band(&order, &resting, add, geo.extent, y));
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
     let lifted = dragged(&mut order, model, state, geo.row_h + st.row_gap, geo.rows_top, scroll);
-    let tops = tops_of(model, &order, &geo, cx);
+    let tops = if lifted.is_some() { tops_of(model, &order, &geo, cx) } else { resting };
     let hour_x = |m: &LanesModel| geo.x(m.hour + 1);
     let playhead = Tween::new(hour_x(model), next.map_or(hour_x(model), hour_x));
     let prior_playhead_chip = previous.as_ref().and_then(|p| p.layout.playhead_chip.as_ref());
@@ -844,7 +873,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         prev_index = Some(pl.index);
     }
     let first = order.partition_point(|&i| tops[i].0 + tops[i].1 <= scroll);
-    let end = order.partition_point(|&i| tops[i].0 < scroll + geo.viewport).max(first);
+    let end = order.partition_point(|&i| tops[i].0 < scroll + whole).max(first);
     let mut shown: Vec<usize> = order[first..end].to_vec();
     if let Some(i) = lifted.filter(|i| !shown.contains(i)) {
         shown.push(i);
@@ -903,6 +932,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     LanesLayout {
         geo,
         scroll,
+        whole,
         tops,
         order,
         window: (first, end),

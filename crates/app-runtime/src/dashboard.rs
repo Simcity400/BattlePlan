@@ -1162,7 +1162,7 @@ impl Dashboard {
                     Input::Leave => panel.pointer_leave(cx),
                     Input::Press(p, b) => panel.press(cx, local(p), b),
                     Input::Release(p, b) => panel.release(cx, local(p), b),
-                    Input::Wheel { at: p, delta } => panel.wheel(cx, local(p), delta),
+                    Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
                 };
