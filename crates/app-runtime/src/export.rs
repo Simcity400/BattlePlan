@@ -962,7 +962,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, drill: None };
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
@@ -980,9 +980,10 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
     let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
-    let job = job_of(args, &recording)?;
+    let mut job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
     let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();
+    job.framed.map.fog = app_state::map::resolve(&settings.map, notes.of(&recording.id).map(|notes| &notes.map), None).fog;
     let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
     let campaign = notes.of(&recording.id).map(|notes| &*notes.map.choices);
     let map = crate::map_settings::resolve(&game, app_state::map::MapScopes { global: &settings.map.choices, campaign, tile: None });

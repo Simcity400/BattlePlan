@@ -56,7 +56,7 @@ fn rows_clip(l: &LanesLayout) -> Rect {
     if l.drill.grow.is_some() {
         return l.drill.clip;
     }
-    Rect::new(g.body.x0, g.rows_top, g.body.x1, g.rows_top + g.viewport)
+    Rect::new(g.body.x0, g.rows_top, g.body.x1, g.rows_top + l.whole)
 }
 
 fn plot_clip(l: &LanesLayout) -> Rect {
@@ -64,7 +64,7 @@ fn plot_clip(l: &LanesLayout) -> Rect {
     if l.drill.grow.is_some() {
         return Rect::new(g.plot.x0, l.drill.clip.y0, g.plot.x1, l.drill.clip.y1);
     }
-    Rect::new(g.plot.x0, g.rows_top, g.plot.x1, g.rows_top + g.viewport)
+    Rect::new(g.plot.x0, g.rows_top, g.plot.x1, g.rows_top + l.whole)
 }
 
 fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bool, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {

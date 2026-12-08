@@ -236,6 +236,7 @@ pub struct BreakdownLive {
 
 impl BreakdownLive {
     pub fn new(shape: Shape, size: (f32, f32)) -> Self {
+        widget_frame::install();
         let mut panel = Panel::new(frame(shape, true), subject(), size);
         if shape == Shape::DrilledParts {
             panel.set_state(BreakdownState { path: vec![Step::Row(widget_core::model::RowKey::from("war:0"))], ..BreakdownState::default() });

@@ -322,7 +322,7 @@ fn fifteen_hundred_lanes_place_only_the_visible_ones() {
     let kit = Kit::new();
     let m = big(1500);
     let mut state = LanesState::default();
-    state.list.scroll = 30.0 * 700.0;
+    state.list.scroll = widget_core::Scroll::new(30.0 * 700.0);
     let d = draw::<HeatLanes>(&kit, &m, None, &state, body(700.0, 500.0));
     assert!(d.layout.visible.len() < 30, "{} lanes placed", d.layout.visible.len());
     assert!(d.layout.visible[0].index > 600);
@@ -639,7 +639,7 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&spec);
         let mut state = LanesState::default();
-        state.list.scroll = scroll;
+        state.list.scroll = widget_core::Scroll::new(scroll);
         let a = draw::<HeatLanes>(&kit, &m, None, &state, body(w, h));
         let b = draw::<HeatLanes>(&kit, &m, None, &state, body(w, h));
         prop_assert_eq!(a.patch, b.patch);

@@ -1487,7 +1487,7 @@ impl Shell {
                 self.due_for("widget timer", next - now);
             }
             if let Some(after) = self.dashboard.due() {
-                self.due_for("rank cue", f64::from(after));
+                self.due_for("widget motion", f64::from(after));
             }
             self.passes.end(Pass::Dashboard);
         }
@@ -1549,7 +1549,7 @@ impl Shell {
         }
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None };
+        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: self.app.map_options(MapSurface::Page) };
         let job = app_state::export::Job { recording: key.0.clone(), branch: key.1, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
             (Ok(inputs), Some(reader)) => (inputs, reader),
@@ -2961,7 +2961,7 @@ impl Shell {
             out.extend(app_base::usage::used(&scene.painted(), &probed.painted()).into_iter().map(|key| (Marked::Menus, key)));
         }
         if self.app.page() == Location::Analytics {
-            out.extend(self.dashboard.probe(&probe, &live, &mut self.renderer).into_iter().map(|(id, key)| (Marked::Widget(id), key)));
+            out.extend(self.dashboard.probe(&probe, &live).into_iter().map(|(id, key)| (Marked::Widget(id), key)));
         }
         out
     }
@@ -3037,7 +3037,7 @@ impl Shell {
                 probed.reconcile(self.chrome.probe_menus(&probe, s), scene_marks::Fades::NONE);
                 (scene.painted(), probed.painted())
             }
-            Marked::Widget(id) => match self.dashboard.probe_one(id, &probe, &live, &mut self.renderer) {
+            Marked::Widget(id) => match self.dashboard.probe_one(id, &probe, &live) {
                 Some(pair) => pair,
                 None => return false,
             },
@@ -4546,7 +4546,7 @@ impl Shell {
                 {
                     let rect = self.dashboard.widgets()[over].rect;
                     let converted = widget_wheel_delta(*unit, *delta, ppp, self.styles.table.row_height.normal, self.dashboard.zoom_of(over), rect);
-                    let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted };
+                    let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted, step: widget_wheel_step(*unit, *delta) };
                     let handled = self.dashboard.input(over, &cx, input);
                     used_wheel = handled.used;
                     intents.extend(handled.intents);
@@ -5908,6 +5908,16 @@ fn widget_wheel_delta(unit: egui::MouseWheelUnit, delta: egui::Vec2, ppp: f32, r
     scene_marks::Point::new(-delta.x * sx, -delta.y * sy)
 }
 
+fn widget_wheel_step(unit: egui::MouseWheelUnit, delta: egui::Vec2) -> widget_core::Step {
+    let turns = -delta.y;
+    let whole = turns != 0.0 && turns.fract() == 0.0 && turns.abs() <= i32::MAX as f32;
+    match unit {
+        egui::MouseWheelUnit::Line if whole => widget_core::Step::Notches(turns as i32),
+        egui::MouseWheelUnit::Page if whole => widget_core::Step::Pages(turns as i32),
+        egui::MouseWheelUnit::Point | egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => widget_core::Step::Free,
+    }
+}
+
 fn nav(key: egui::Key) -> Option<widget_core::Nav> {
     use widget_core::Nav;
     Some(match key {
@@ -6264,6 +6274,12 @@ mod tests {
         assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Point, egui::vec2(-10.0, -40.0), 1.5, 36.0, 1.0, rect), scene_marks::Point::new(15.0, 60.0));
         assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Line, egui::vec2(0.0, -3.0), 1.0, 36.0, 1.5, rect), scene_marks::Point::new(0.0, 162.0));
         assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Page, egui::vec2(-1.0, -1.0), 1.0, 36.0, 1.0, rect), scene_marks::Point::new(400.0, 300.0));
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Line, egui::vec2(0.0, -3.0)), widget_core::Step::Notches(3));
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Line, egui::vec2(0.0, 1.0)), widget_core::Step::Notches(-1));
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Line, egui::vec2(0.0, -0.35)), widget_core::Step::Free);
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Line, egui::vec2(-2.0, 0.0)), widget_core::Step::Free);
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Page, egui::vec2(0.0, -1.0)), widget_core::Step::Pages(1));
+        assert_eq!(super::widget_wheel_step(egui::MouseWheelUnit::Point, egui::vec2(0.0, -40.0)), widget_core::Step::Free);
         assert_eq!(super::nav(egui::Key::T), Some(widget_core::Nav::Char('t')));
         assert_eq!(super::nav(egui::Key::Num7), Some(widget_core::Nav::Char('7')));
     }

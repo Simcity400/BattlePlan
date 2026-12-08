@@ -34,12 +34,13 @@ struct Clips {
 
 fn clips(l: &MatrixLayout) -> Clips {
     let g = &l.geo;
+    let bottom = (g.grid.y0 + l.whole).min(g.grid.y1);
     Clips {
-        cells: g.grid,
-        heads: Rect::new(g.body.x0, g.grid.y0, g.grid.x0, g.grid.y1),
+        cells: Rect::new(g.grid.x0, g.grid.y0, g.grid.x1, bottom),
+        heads: Rect::new(g.body.x0, g.grid.y0, g.grid.x0, bottom),
         cols: Rect::new(g.grid.x0, g.top, g.grid.x1, g.grid.y0),
-        margin: g.margin,
-        rows: Rect::new(g.body.x0, g.grid.y0, g.margin.map_or(g.grid.x1, |m| m.x1), g.grid.y1),
+        margin: g.margin.map(|m| Rect::new(m.x0, m.y0, m.x1, m.y1.min(bottom))),
+        rows: Rect::new(g.body.x0, g.grid.y0, g.margin.map_or(g.grid.x1, |m| m.x1), bottom),
     }
 }
 

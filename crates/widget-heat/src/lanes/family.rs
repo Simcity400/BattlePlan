@@ -140,6 +140,10 @@ impl Family for HeatLanes {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn scroll(state: &mut LanesState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
+    }
+
     fn settle(model: &LanesModel, layout: &LanesLayout, state: &LanesState) -> LanesState {
         let order = state.order.clone().filter(|keys| {
             let now: Vec<&RowKey> = model.lanes.rows().iter().map(|r| &r.key).collect();
