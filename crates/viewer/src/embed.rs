@@ -373,7 +373,7 @@ impl Map {
         }
     }
 
-    pub fn game_buttons(&mut self) -> Vec<(String, String)> {
+    pub fn game_buttons(&mut self) -> Option<Vec<(String, String)>> {
         self.held().viewer.game_buttons.clone()
     }
 

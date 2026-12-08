@@ -668,7 +668,7 @@ pub struct Viewer {
     diagnostics_open: bool,
     host_diagnostics: bool,
     pub(crate) keys: crate::keys::Keys,
-    pub(crate) game_buttons: Vec<(String, String)>,
+    pub(crate) game_buttons: Option<Vec<(String, String)>>,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -1273,7 +1273,7 @@ impl Viewer {
             diagnostics_open: false,
             host_diagnostics: false,
             keys: crate::keys::Keys::default(),
-            game_buttons: Vec::new(),
+            game_buttons: None,
             audio: None,
             audio_focus: true,
             campaign_tab: false,
@@ -4768,7 +4768,9 @@ impl Viewer {
                 held,
             }
         }).unwrap_or_default());
-        self.game_buttons = self.authored_buttons(document, extent);
+        if let Some(read) = self.authored_buttons(document, extent) {
+            self.game_buttons = Some(read);
+        }
         if takes_keys && reaches {
             let filter = if !free_mode {
                 CameraKeyFilter::default()
