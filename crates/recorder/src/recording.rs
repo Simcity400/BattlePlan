@@ -898,7 +898,6 @@ struct Options {
     game_score: bool,
     operation_outcomes: bool,
     politics_capture: bool,
-    #[cfg(feature = "alloc-fault-injection")]
     alloc_fault: Option<AllocationFault>,
 }
 
@@ -1013,7 +1012,6 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         game_score: true,
         operation_outcomes: true,
         politics_capture: true,
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: None,
     };
     let mut args = args.into_iter();

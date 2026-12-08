@@ -36,7 +36,6 @@ pub fn status(host: &Host) -> Value {
             "spoolBytes": snapshot.spool_bytes,
             "session": snapshot.session,
             "stopping": snapshot.stopping,
-            "captureMode": snapshot.capture_mode,
         })
     });
     let mut out = json!({
@@ -46,8 +45,7 @@ pub fn status(host: &Host) -> Value {
         "settings": {
             "recordEveryCampaign": settings.record_every_campaign,
             "autoSave": settings.auto_save,
-            "captureMode": format!("{:?}", settings.capture_mode).to_lowercase(),
-            "saveFolder": crate::worker::save_folder(&settings),
+            "saveFolder": save_folder(),
         },
     });
     if let Some(problem) = &snapshot.problem {
@@ -57,6 +55,11 @@ pub fn status(host: &Host) -> Value {
         out["buildWarning"] = json!(warning);
     }
     out
+}
+
+fn save_folder() -> std::path::PathBuf {
+    let (folders, default, _) = crate::worker::shared_folders();
+    folders.recordings.unwrap_or(default)
 }
 
 fn wait(host: &Host, within: Duration, done: impl Fn(&Snapshot) -> bool) -> Option<Snapshot> {
