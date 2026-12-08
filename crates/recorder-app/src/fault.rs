@@ -54,18 +54,14 @@ impl Fault {
     }
 }
 
-fn written_for_people(text: &str) -> bool {
-    text.chars().next().is_some_and(char::is_uppercase)
-        && text.contains(char::is_whitespace)
-        && text.ends_with(['.', '!', '?'])
-        && !text.contains(['\\', '/', ':', '(', ')', '[', ']'])
-        && !text.as_bytes().windows(2).any(|pair| pair[0] == b'.' && (pair[1] as char).is_alphanumeric())
-}
-
 impl From<String> for Fault {
     fn from(message: String) -> Self {
         let trimmed = message.trim();
-        if written_for_people(trimmed) { Self::bare(Cause::Said(trimmed.to_owned())) } else { Self::new(Cause::Unknown, message) }
+        match chrome_controls::status::short_reason(trimmed) {
+            Some(said) if said == trimmed => Self::bare(Cause::Said(said.to_owned())),
+            Some(said) => Self::new(Cause::Said(said.to_owned()), message.clone()),
+            None => Self::new(Cause::Unknown, message),
+        }
     }
 }
 
@@ -175,10 +171,12 @@ mod tests {
     fn a_message_the_recorder_wrote_for_people_is_the_reason_and_anything_else_is_details() {
         let said = Fault::from("BattlePlan Recorder had already begun saving this session, so nothing was changed.".to_owned());
         assert_eq!((said.reason(), said.details.as_deref()), (Some("BattlePlan Recorder had already begun saving this session, so nothing was changed."), None));
-        for raw in ["access is denied", r"spool retained at C:\Recordings\sessions\7", "Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.", "error sending request for url (https://example.invalid/feed.json)", "Opened Spain.battleplan."] {
+        for raw in ["access is denied", r"spool retained at C:\Recordings\sessions\7", r"C:\Users\Player\My Recordings: Access is denied. (os error 5)", "error sending request for url (https://example.invalid/feed.json): connection refused", "Opened Spain.battleplan."] {
             let fault = Fault::from(raw.to_owned());
             assert_eq!((fault.reason(), fault.details.as_deref()), (None, Some(raw)), "{raw}");
         }
+        let headed = Fault::from("Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.".to_owned());
+        assert_eq!((headed.reason(), headed.details.as_deref()), (Some("Couldn’t find BattlePlan"), Some("Couldn’t find BattlePlan: C:\\x\\battleplan.exe is missing.")), "a plain head is the reason and the whole text stays in Details");
     }
 
     #[test]
