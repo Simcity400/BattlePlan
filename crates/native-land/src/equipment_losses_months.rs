@@ -160,6 +160,65 @@ impl Rollup {
     }
 }
 
+#[derive(Default)]
+struct IndexedEntries {
+    rows: HashMap<Entry, Amounts>,
+    by_date: BTreeMap<(u32, u32, u8, i32, u16, u32), Option<i64>>,
+}
+
+impl IndexedEntries {
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.by_date.clear();
+    }
+
+    fn update(&mut self, input: &In<'_>, stale: bool, ledger: Ledger, cols: [usize; 2]) -> bool {
+        if input.whole || stale {
+            self.clear();
+            for (row, k) in input.rows() {
+                let entry = entry_key(k);
+                if !ledger.holds(entry.2) {
+                    continue;
+                }
+                let value = (input.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), input.number(cols[1], row));
+                if let Some(date) = value.0 {
+                    self.by_date.insert((entry.0, entry.1, entry.2, date, entry.3, entry.4), value.1);
+                }
+                self.rows.insert(entry, value);
+            }
+            return true;
+        }
+        let mut dirty = false;
+        for &(_, k) in input.deleted() {
+            let entry = entry_key(k);
+            if !ledger.holds(entry.2) {
+                continue;
+            }
+            if let Some((Some(date), _)) = self.rows.remove(&entry) {
+                self.by_date.remove(&(entry.0, entry.1, entry.2, date, entry.3, entry.4));
+            }
+            dirty = true;
+        }
+        for (row, k) in input.touched() {
+            let entry = entry_key(k);
+            if !ledger.holds(entry.2) {
+                continue;
+            }
+            let value = (input.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), input.number(cols[1], row));
+            if let Some((Some(old_date), _)) = self.rows.insert(entry, value)
+                && Some(old_date) != value.0
+            {
+                self.by_date.remove(&(entry.0, entry.1, entry.2, old_date, entry.3, entry.4));
+            }
+            if let Some(date) = value.0 {
+                self.by_date.insert((entry.0, entry.1, entry.2, date, entry.3, entry.4), value.1);
+            }
+            dirty = true;
+        }
+        dirty
+    }
+}
+
 pub struct EquipmentMonths {
     definitions: Arc<Definitions>,
     ledger: Ledger,
@@ -167,10 +226,11 @@ pub struct EquipmentMonths {
     carried: Carried,
     armies: Armies,
     headers: Mirror<(u32, u32, u8, u32), i32>,
-    listed: Mirror<Entry, Amounts>,
-    dropped: Mirror<Entry, Amounts>,
+    listed: IndexedEntries,
+    dropped: IndexedEntries,
     enemy: Mirror<(u32, u32, u32, u32), (Option<u64>, Option<i64>)>,
     reads: Mirror<(u32, u32), i32>,
+    type_cache: HashMap<u64, (u64, String, NameKey)>,
     stale: bool,
     refused: bool,
     header_date: usize,
@@ -186,8 +246,36 @@ fn entry_key(k: u128) -> Entry {
     ((k >> 88) as u32, (k >> 56) as u32, (k >> 48) as u8, (k >> 32) as u16, k as u32)
 }
 
-fn amounts(cols: [usize; 2]) -> impl Fn(&In<'_>, u32) -> Option<Amounts> {
-    move |rows, row| Some((rows.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), rows.number(cols[1], row)))
+fn resolve_type_part(
+    definitions: &Definitions,
+    equipment_token: usize,
+    literal: usize,
+    variants: &In<'_>,
+    lexical: &In<'_>,
+    variant: u64,
+    cache: &mut HashMap<u64, (u64, String, NameKey)>,
+) -> (u64, String, NameKey) {
+    if let Some(part) = cache.get(&variant) {
+        return part.clone();
+    }
+    let archetype = || -> Result<String, String> {
+        if !variants.complete() {
+            return Err(variants.refusal(TableId::VariantDefinitions));
+        }
+        let token = variants
+            .find(u128::from(variant))
+            .and_then(|row| variants.number(equipment_token, row))
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| format!("Equipment design {variant} is not defined at this hour"))?;
+        let spelling = template::literal(lexical, literal, token)?;
+        definitions.equipment_archetype(&spelling)?.ok_or_else(|| format!("Equipment {spelling} names no equipment type"))
+    };
+    let part = match archetype() {
+        Ok(archetype) => (type_code(&archetype), format!("t:{archetype}"), equipment_type_key(&archetype)),
+        Err(why) => (UNCLASSIFIED, "unclassified".to_owned(), unclassified_key(&why)),
+    };
+    cache.insert(variant, part.clone());
+    part
 }
 
 impl EquipmentMonths {
@@ -199,10 +287,11 @@ impl EquipmentMonths {
             carried: Carried::new(Arc::clone(&facts.names), &COLUMNS),
             armies: Armies::new(),
             headers: Mirror::default(),
-            listed: Mirror::default(),
-            dropped: Mirror::default(),
+            listed: IndexedEntries::default(),
+            dropped: IndexedEntries::default(),
             enemy: Mirror::default(),
             reads: Mirror::default(),
+            type_cache: HashMap::new(),
             stale: true,
             refused: false,
             header_date: fold::column(TableId::CombatLogMonths, "date"),
@@ -218,74 +307,44 @@ impl EquipmentMonths {
     fn refuse(&mut self, why: &str) {
         self.armies.clear();
         self.headers.rows.clear();
-        self.listed.rows.clear();
-        self.dropped.rows.clear();
+        self.listed.clear();
+        self.dropped.clear();
         self.enemy.rows.clear();
         self.reads.rows.clear();
+        self.type_cache.clear();
         self.stale = true;
         self.refused = true;
         self.carried.refuse(Some(why));
     }
 
-    fn type_part(&self, variants: &In<'_>, lexical: &In<'_>, variant: u64, memo: &mut HashMap<u64, (u64, String, NameKey)>) -> (u64, String, NameKey) {
-        if let Some(part) = memo.get(&variant) {
-            return part.clone();
-        }
-        let archetype = || -> Result<String, String> {
-            if !variants.complete() {
-                return Err(variants.refusal(TableId::VariantDefinitions));
-            }
-            let token = variants
-                .find(u128::from(variant))
-                .and_then(|row| variants.number(self.equipment_token, row))
-                .and_then(|v| u32::try_from(v).ok())
-                .ok_or_else(|| format!("Equipment design {variant} is not defined at this hour"))?;
-            let spelling = template::literal(lexical, self.literal, token)?;
-            self.definitions.equipment_archetype(&spelling)?.ok_or_else(|| format!("Equipment {spelling} names no equipment type"))
-        };
-        let part = match archetype() {
-            Ok(archetype) => (type_code(&archetype), format!("t:{archetype}"), equipment_type_key(&archetype)),
-            Err(why) => (UNCLASSIFIED, "unclassified".to_owned(), unclassified_key(&why)),
-        };
-        memo.insert(variant, part.clone());
-        part
-    }
-
     fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>, hour: i32) {
         let active = self.armies.active(held);
-        let equipment_table = TableId::CombatLogEquipment.index() as u32;
-        let reads: HashMap<u32, i32> = self.reads.rows.iter().filter(|((table, _), _)| *table == equipment_table).map(|(&(_, owner), &hour)| (owner, hour)).collect();
-        let mut arrays: BTreeMap<Array, Vec<i32>> = BTreeMap::new();
-        for (&(country, group, kind, _), &date) in &self.headers.rows {
-            if kind != ENEMY_KIND && active.contains_key(&(country, group)) {
-                arrays.entry((country, group, kind)).or_default().push(date);
-            }
-        }
-        for dates in arrays.values_mut() {
-            dates.sort_unstable();
-        }
-        let mut memo: HashMap<u64, (u64, String, NameKey)> = HashMap::new();
+        let mut arrays: Option<BTreeMap<Array, Vec<i32>>> = None;
         let mut rollup = Rollup::default();
         for (&(country, group, kind, ordinal), &date) in &self.headers.rows {
             let Some(&(slot, handle)) = active.get(&(country, group)) else { continue };
-            if !self.ledger.holds(kind) {
+            let month = month_index(date);
+            if self.carried.is_frozen((slot, month)) {
                 continue;
             }
-            let month = month_index(date);
+            let by_group = self.by_group;
+            let armies = &self.armies;
+            let definitions = &self.definitions;
+            let equipment_token = self.equipment_token;
+            let literal = self.literal;
+            let type_cache = &mut self.type_cache;
             let mut part = |variant: u64| -> (u64, String, NameKey) {
-                if self.by_group {
-                    let group = self.armies.group_of(handle);
-                    (group, Armies::group_text(group), self.armies.group_key(group))
+                if by_group {
+                    let group = armies.group_of(handle);
+                    (group, Armies::group_text(group), armies.group_key(group))
                 } else {
-                    self.type_part(variants, lexical, variant, &mut memo)
+                    resolve_type_part(definitions, equipment_token, literal, variants, lexical, variant, type_cache)
                 }
             };
             if kind == ENEMY_KIND {
-                let held_rows: Vec<(Option<u64>, Option<i64>)> = self.enemy.rows.range((country, group, ordinal, 0)..=(country, group, ordinal, u32::MAX)).map(|(_, &v)| v).collect();
-                if held_rows.is_empty() {
-                    rollup.recorded.insert((slot, month));
-                }
-                for (variant, amount) in held_rows {
+                let mut had_enemy = false;
+                for (_, &(variant, amount)) in self.enemy.rows.range((country, group, ordinal, 0)..=(country, group, ordinal, u32::MAX)) {
+                    had_enemy = true;
                     match variant {
                         Some(variant) => {
                             let p = part(variant);
@@ -296,18 +355,22 @@ impl EquipmentMonths {
                         }
                     }
                 }
-                continue;
-            }
-            let range = (country, group, kind, 0, 0)..=(country, group, kind, u16::MAX, u32::MAX);
-            let listed: Vec<(u32, Option<i64>)> = self.listed.rows.range(range.clone()).filter(|(_, (d, _))| *d == Some(date)).map(|(k, &(_, amount))| (k.4, amount)).collect();
-            if !listed.is_empty() {
-                for (variant, amount) in listed {
-                    let p = part(u64::from(variant) << 32 | u64::from(COMBAT_LOG_VARIANT_TYPE));
-                    rollup.add(slot, month, p, amount);
+                if !had_enemy {
+                    rollup.recorded.insert((slot, month));
                 }
                 continue;
             }
-            let Some(&read) = reads.get(&country) else {
+            let range = (country, group, kind, date, 0, 0)..=(country, group, kind, date, u16::MAX, u32::MAX);
+            let mut had_listed = false;
+            for (&(_, _, _, _, _, variant), &amount) in self.listed.by_date.range(range.clone()) {
+                had_listed = true;
+                let p = part(u64::from(variant) << 32 | u64::from(COMBAT_LOG_VARIANT_TYPE));
+                rollup.add(slot, month, p, amount);
+            }
+            if had_listed {
+                continue;
+            }
+            let Some(&read) = self.reads.rows.get(&(TableId::CombatLogEquipment.index() as u32, country)) else {
                 rollup.unknown.entry((slot, month)).or_insert(NO_READ_YET);
                 continue;
             };
@@ -315,14 +378,27 @@ impl EquipmentMonths {
                 rollup.unknown.entry((slot, month)).or_insert(AFTER_READ);
                 continue;
             }
-            let kept: Vec<(u32, Option<i64>)> = self.dropped.rows.range(range).filter(|(_, (d, _))| *d == Some(date)).map(|(k, &(_, amount))| (k.4, amount)).collect();
-            if !kept.is_empty() {
-                for (variant, amount) in kept {
-                    let p = part(u64::from(variant) << 32 | u64::from(COMBAT_LOG_VARIANT_TYPE));
-                    rollup.add(slot, month, p, amount);
-                }
+            let mut had_kept = false;
+            for (&(_, _, _, _, _, variant), &amount) in self.dropped.by_date.range(range) {
+                had_kept = true;
+                let p = part(u64::from(variant) << 32 | u64::from(COMBAT_LOG_VARIANT_TYPE));
+                rollup.add(slot, month, p, amount);
+            }
+            if had_kept {
                 continue;
             }
+            let arrays = arrays.get_or_insert_with(|| {
+                let mut built: BTreeMap<Array, Vec<i32>> = BTreeMap::new();
+                for (&(c, g, k, _), &d) in &self.headers.rows {
+                    if k != ENEMY_KIND && active.contains_key(&(c, g)) {
+                        built.entry((c, g, k)).or_default().push(d);
+                    }
+                }
+                for dates in built.values_mut() {
+                    dates.sort_unstable();
+                }
+                built
+            });
             let dates = arrays.get(&(country, group, kind)).map_or(&[][..], Vec::as_slice);
             let newer = dates[dates.partition_point(|&d| d <= date)..].iter().take_while(|&&d| d <= read).count();
             if newer <= 1 {
@@ -361,23 +437,38 @@ impl Fold for EquipmentMonths {
             }
         }
         let stale = self.stale;
+        let ledger = self.ledger;
         let mut dirty = stale || held.whole() || !held.changed().is_empty();
         dirty |= self.armies.update(&links, &orders, &groups, stale);
         let header_date = self.header_date;
-        dirty |= self.headers.update(&headers, stale, |k| ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32), |rows, row| rows.number(header_date, row).and_then(|v| i32::try_from(v).ok()));
+        dirty |= self.headers.update_filtered(
+            &headers,
+            stale,
+            |k| ((k >> 72) as u32, (k >> 40) as u32, (k >> 32) as u8, k as u32),
+            |k| ledger.holds(k.2),
+            |rows, row| rows.number(header_date, row).and_then(|v| i32::try_from(v).ok()),
+        );
         if own {
-            dirty |= self.listed.update(&listed, stale, entry_key, amounts(self.listed_cols));
-            dirty |= self.dropped.update(&dropped, stale, entry_key, amounts(self.dropped_cols));
+            dirty |= self.listed.update(&listed, stale, ledger, self.listed_cols);
+            dirty |= self.dropped.update(&dropped, stale, ledger, self.dropped_cols);
             let read_hour = self.read_hour;
-            dirty |= self.reads.update(&reads, stale, |k| ((k >> 32) as u32, k as u32), |rows, row| rows.number(read_hour, row).and_then(|v| i32::try_from(v).ok()));
+            let equipment_table = TableId::CombatLogEquipment.index() as u32;
+            dirty |= self.reads.update_filtered(
+                &reads,
+                stale,
+                |k| ((k >> 32) as u32, k as u32),
+                |k| k.0 == equipment_table,
+                |rows, row| rows.number(read_hour, row).and_then(|v| i32::try_from(v).ok()),
+            );
         } else {
             let cols = self.enemy_cols;
             dirty |= self.enemy.update(&enemy, stale, |k| ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32), |rows, row| {
                 Some((rows.number(cols[0], row).and_then(|v| u64::try_from(v).ok()), rows.number(cols[1], row)))
             });
         }
-        if !self.by_group {
-            dirty |= variants.whole || lexical.whole || !variants.quiet() || !lexical.quiet();
+        if !self.by_group && (variants.whole || lexical.whole || !variants.quiet() || !lexical.quiet()) {
+            self.type_cache.clear();
+            dirty = true;
         }
         self.stale = false;
 
@@ -401,10 +492,12 @@ impl Fold for EquipmentMonths {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.armies.settle();
         self.carried.take(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.armies.settle();
         self.carried.settle()
     }
 
@@ -421,18 +514,22 @@ impl Fold for EquipmentMonths {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export(out)
+        self.carried.export(out) && self.armies.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
+        self.armies.import(records)?;
+        self.type_cache.clear();
         self.refused = self.carried.shown().missing.is_some();
         self.stale = true;
         Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed(out)
+        let carried = self.carried.changed(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn reach(&self) -> Option<u32> {
@@ -440,18 +537,22 @@ impl Fold for EquipmentMonths {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.carried.export_kept(out)
+        self.carried.export_kept(out) && self.armies.export(out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import_kept(records)?;
+        self.armies.import(records)?;
+        self.type_cache.clear();
         self.refused = false;
         self.stale = true;
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        self.carried.changed_kept(out)
+        let carried = self.carried.changed_kept(out);
+        let armies = self.armies.changed(out);
+        carried && armies
     }
 
     fn keys(&self) -> Option<&Keyed> {

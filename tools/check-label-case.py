@@ -28,6 +28,9 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
   and `.quantity(...)`;
 - in every crate, the status names of ALWAYS: the title of a `Status::new` or `Status::failed`, the
   title and action of a `status::failure`, and the text of a map HUD `show_pill`;
+- in the crates of CRATE_CALLS, the label argument of that crate's own calls: the tray app's
+  buttons, groups, headings, settings rows and switches, and the title of each notice it shows
+  (`Notice::failed`, `warning`, `of` and `new`), whose failed operation leads in Title Case;
 - in the crates of TABLES (the app's settings, map gear and menus), every label table: each
   string at the one `&str` place of a `const` typed as a list of tuples, such as
   `&[(Switch, &str)]` or `&[(&str, &[Item])]`, and of a tuple-list field of a struct literal
@@ -79,6 +82,21 @@ CALLS = {
     ("MenuItem", "new"): (0,),
     (".", "field"): (3,),
     (".", "field_with"): (3,),
+}
+CRATE_CALLS = {
+    "recorder-app": {
+        ("kit", "button"): (3,),
+        (".", "button"): (2,),
+        ("kit", "group"): (2,),
+        ("kit", "heading"): (2,),
+        (".", "top"): (2,),
+        (".", "switch"): (1,),
+        (".", "row"): (1,),
+        ("Notice", "new"): (1,),
+        ("Notice", "failed"): (0,),
+        ("Notice", "warning"): (0,),
+        ("Notice", "of"): (0,),
+    },
 }
 STATUS_CALLS = {(".", "action"): (0,), (".", "quantity"): (0,)}
 ALWAYS = {
@@ -460,7 +478,7 @@ def sites(tokens, calls=True, tables_too=False):
             owner = tokens[i - 2][1] if before == "::" and i >= 2 else "." if before == "." else None
             at = ALWAYS.get((owner, value), ())
             if calls:
-                at = (*at, *(CALLS.get((owner, value)) or CALLS.get((None, value)) or ()))
+                at = (*at, *(CALLS.get((owner, value)) or CALLS.get((None, value)) or CRATE_CALLS.get(CRATE[0], {}).get((owner, value)) or ()))
             if tables_too:
                 at = (*at, *STATUS_CALLS.get((owner, value), ()))
             when = NAMED_WHEN.get((owner, value)) if calls else None
@@ -524,9 +542,9 @@ def checked(relative):
 
 def product(relative):
     """Whether a checked file builds what the user sees, where the CALLS sites are labels: the
-    native views, their shared parts and the desktop app. Elsewhere those calls take keys."""
+    native views, their shared parts, the desktop app and the tray app. Elsewhere those calls take keys."""
     crate = relative.parts[1]
-    return crate.startswith("native-") or crate in ("views", "app-shell", "app-ui")
+    return crate.startswith("native-") or crate in ("views", "app-shell", "app-ui") or crate in CRATE_CALLS
 
 
 def refusals(text, calls=True, tables_too=False):
