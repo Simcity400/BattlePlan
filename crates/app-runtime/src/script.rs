@@ -26,6 +26,7 @@ pub enum Step {
     Frames { count: u32, dt: f64 },
     Settle,
     Shot(PathBuf),
+    PopoutShot(PathBuf),
     Snapshot(PathBuf),
     Hide,
     Unhide,
@@ -117,6 +118,7 @@ pub enum Action {
     UnconfirmWrites(u32),
     Resize([u32; 2]),
     Shot(PathBuf),
+    PopoutShot(PathBuf),
     Snapshot(PathBuf),
     Draw(bool),
     FullScreen(bool),
@@ -171,6 +173,7 @@ impl Action {
             | Action::WaitInput
             | Action::Resize(_)
             | Action::Shot(_)
+            | Action::PopoutShot(_)
             | Action::Snapshot(_)
             | Action::Draw(_)
             | Action::FullScreen(_)
@@ -205,6 +208,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Frames { count, dt } => Action::Frames { count, dt },
         Step::Settle => Action::Settle,
         Step::Shot(path) => Action::Shot(path),
+        Step::PopoutShot(path) => Action::PopoutShot(path),
         Step::Snapshot(path) => Action::Snapshot(path),
         Step::Hide => Action::Visible(false),
         Step::Unhide => Action::Visible(true),

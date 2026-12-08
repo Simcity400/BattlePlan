@@ -362,23 +362,6 @@ impl Kit {
         Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame }
     }
 
-    pub fn busy(&self, ui: &Ui, area: egui::Rect) {
-        let f = &self.frame;
-        let at = scene_marks::Rect::new(area.min.x, area.min.y, area.max.x, area.max.y);
-        let dots = widget_core::states::busy_dots_of(at, f);
-        let now = ui.ctx().input(|input| input.time) as f32;
-        let ink = self.ink(f.busy_mark);
-        for (i, dot) in dots.iter().enumerate() {
-            let wave = scene_marks::Wave::between(f.busy_low_opacity, 1.0, widget_core::pose::seconds(f.busy_period_ms)).phased(widget_core::states::busy_phase(i, dots.len()));
-            let opacity = if self.reduced { 1.0 } else { wave.at(1.0, now) };
-            let rect = egui::Rect::from_min_max(egui::pos2(dot.x0, dot.y0), egui::pos2(dot.x1, dot.y1));
-            ui.painter().rect_filled(rect, CornerRadius::same(widget_core::states::busy_dot_radius(*dot).round().clamp(0.0, f32::from(u8::MAX)) as u8), ink.gamma_multiply(opacity));
-        }
-        if !self.reduced {
-            ui.ctx().request_repaint();
-        }
-    }
-
     pub fn ink(&self, role: ColourRole) -> Color32 {
         colour(&self.tokens, role)
     }
@@ -1183,7 +1166,6 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
         .constrain(false)
         .interactable(true)
         .show(ctx, |ui| {
-            ui.set_clip_rect(area);
             ui.multiply_opacity(opacity);
             let card = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
                 ui.set_width(inner_w);
@@ -1200,6 +1182,15 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
             response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, title));
             response
         });
+    let plate = shown_area.response.rect;
+    let fit = (area.width() / plate.width()).min(area.height() / plate.height()).min(1.0);
+    let transform = if fit < 1.0 && fit > 0.0 {
+        let centre = area.center().to_vec2();
+        egui::emath::TSTransform::from_translation(centre) * egui::emath::TSTransform::from_scaling(fit) * egui::emath::TSTransform::from_translation(-centre)
+    } else {
+        egui::emath::TSTransform::IDENTITY
+    };
+    ctx.set_transform_layer(shown_area.response.layer_id, transform);
     let response = shown_area.inner;
     if response.hovered() {
         return Some(on_hover_tooltip(response, kit, &parts, false));

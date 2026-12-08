@@ -502,7 +502,7 @@ impl Chrome {
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
-                                kit.busy(ui, tile);
+                                kit_ui::loading_state(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), crate::map::LOADING_MAP, shown.map_loading.as_deref());
                             }
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
