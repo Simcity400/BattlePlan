@@ -490,7 +490,7 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, editing, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to);
+                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
@@ -534,7 +534,7 @@ impl Chrome {
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
-            let size = view.size() * pixels_per_point * zoom;
+            let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
             crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
@@ -826,6 +826,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn scroll_by(&mut self, points: f32) {
         Chrome::scroll_by(self, points);
+    }
+
+    fn expansion(&self) -> Option<app_base::ui_types::Expansion> {
+        self.frame.motion.expansion()
     }
 
     fn focus_search(&mut self) {
@@ -1498,6 +1502,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         editing: crate::arrange::editing(app).is_some(),
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
+        expanded: app.expanded().filter(|_| app.page() == Location::Analytics),
     };
     frame.motion.aim(&goals, &kit.tokens.motion, kit.reduced);
     frame.motion.step(dt);
@@ -1959,7 +1964,7 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
@@ -1967,6 +1972,8 @@ fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) 
         held
     });
     let area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
+    let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {
         Some(offset) => area.vertical_scroll_offset(offset),
         None => area,
@@ -2379,7 +2386,7 @@ mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None, false).1);
                 }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));

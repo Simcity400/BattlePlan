@@ -402,6 +402,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 

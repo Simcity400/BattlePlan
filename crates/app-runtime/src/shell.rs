@@ -335,6 +335,7 @@ struct Routing {
     typed_key: Option<char>,
     shortcut_text: Option<char>,
     copied_key: bool,
+    header_press: Option<(app_state::layout::PlacementId, f64, egui::Pos2)>,
 }
 
 #[derive(Default)]
@@ -489,6 +490,7 @@ pub struct Shell {
     installed: Installed,
     announcement: Option<String>,
     lift: Option<crate::arrange::Lift>,
+    raised: Option<app_state::layout::PlacementId>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -821,6 +823,7 @@ impl Shell {
             installed: Installed::Unasked,
             announcement: None,
             lift: None,
+            raised: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -1951,6 +1954,10 @@ impl Shell {
         Some(crate::groups::shown_hour(time, sampled, branch.extent))
     }
 
+    pub(crate) fn dashboard_area(&self) -> scene_marks::Rect {
+        pixels(self.central, self.pixels_per_point)
+    }
+
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
         let (scope, _) = self.country_scope()?;
         read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
@@ -2580,6 +2587,20 @@ impl Shell {
             let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
             rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
         }
+        let expansion = self.chrome.expansion().filter(|expansion| rects.contains_key(&expansion.placement));
+        if let Some(expansion) = expansion
+            && let Some(tile) = rects.get(&expansion.placement).copied()
+        {
+            let (edge, offset) = (inset * ppp, self.dashboard.offset());
+            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + edge + offset, area.x1 - edge, area.y1 - edge + offset);
+            let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
+            rects.insert(expansion.placement, scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1)));
+            if self.raised != Some(expansion.placement) {
+                self.dashboard.raise(expansion.placement, &mut self.renderer);
+            }
+        }
+        self.raised = expansion.map(|expansion| expansion.placement);
+        self.dashboard.set_solo(expansion.map(|expansion| (expansion.placement, expansion.others)), &mut self.renderer);
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let mut placements = self.app.pages().placements().to_vec();
@@ -2602,6 +2623,7 @@ impl Shell {
         let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
         let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
+        let expanded = self.app.expanded();
         let shown = crate::dashboard::Shown {
             placements: &placements,
             page: self.app.pages().shown(),
@@ -2613,6 +2635,7 @@ impl Shell {
             player: player_tag.as_deref(),
             countries: countries_list.as_ref(),
             editing,
+            expanded,
             groups: &held_groups,
             group_hours,
             compared: compared.clone(),
@@ -2631,6 +2654,9 @@ impl Shell {
             let catalogue = self.app.pages().catalogue();
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
+                presentation.expand = Some(if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand });
+            }
             for placement in &placements {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
                 let Some(choices) = spec.kind.choices() else { continue };
@@ -4470,6 +4496,7 @@ impl Shell {
         let mut scroll = None;
         let mut used_wheel = false;
         let mut from = focused;
+        let mut expand = None;
         let time_ms = (self.time * 1000.0) as u64;
         match event {
             egui::Event::PointerMoved(at) => {
@@ -4488,6 +4515,17 @@ impl Shell {
                     egui::PointerButton::Secondary => Some(widget_core::Button::Secondary),
                     egui::PointerButton::Middle | egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
                 };
+                if let (Some(over), Some(widget_core::Button::Primary), true) = (focused, button, *pressed) {
+                    let placement = self.dashboard.widgets()[over].placement;
+                    let header = self.seen.on_header_background(placement, px(*pos));
+                    let (delay, reach) = self.chrome.context().options(|options| (options.input_options.max_double_click_delay, options.input_options.max_click_dist));
+                    let now = self.time;
+                    let twice = header && self.routing.header_press.take_if(|(held, at, from)| *held == placement && now - *at <= delay && from.distance(*pos) <= reach).is_some();
+                    self.routing.header_press = (header && !twice).then_some((placement, now, *pos));
+                    if twice {
+                        expand = Some(app_state::frame::Expand::Toggle(placement));
+                    }
+                }
                 if let (Some(over), Some(button)) = (focused, button) {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
@@ -4540,6 +4578,13 @@ impl Shell {
                     intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
             }
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt && !modifiers.shift => {
+                let placement = focused.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement).or(self.app.expanded());
+                expand = placement.map(app_state::frame::Expand::Toggle);
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } if self.app.expanded().is_some() && focused.is_none_or(|at| self.dashboard.drilled(at).is_none()) => {
+                expand = Some(app_state::frame::Expand::Restore);
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } => match (focused, nav(*key)) {
                 (Some(widget), Some(nav)) => {
                     if let widget_core::Nav::Char(ch) = nav
@@ -4581,8 +4626,12 @@ impl Shell {
         if let Some(key) = scroll {
             self.scroll_key(key);
         }
+        if let Some(expand) = expand {
+            self.act(AppEvent::Expand(expand));
+        }
         if let egui::Event::MouseWheel { unit, delta, .. } = event
             && !used_wheel
+            && self.app.expanded().is_none()
         {
             let per = match unit {
                 egui::MouseWheelUnit::Point => 1.0,
@@ -4610,6 +4659,9 @@ impl Shell {
     }
 
     fn scroll_key(&mut self, key: egui::Key) {
+        if self.app.expanded().is_some() {
+            return;
+        }
         let page = self.central.height();
         let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
         let by = match key {
@@ -4706,6 +4758,11 @@ impl Shell {
                         let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
                         let value = if option == views::common::COUNTRIES.name { app_state::layout::OptionValue::Countries(keys) } else { app_state::layout::OptionValue::Rows(keys) };
                         self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_owned(), value))));
+                    }
+                }
+                IntentAction::Expand => {
+                    if let Some(placement) = placement {
+                        self.act(AppEvent::Expand(app_state::frame::Expand::Toggle(placement)));
                     }
                 }
                 IntentAction::ChromeOnly => {}
@@ -5802,6 +5859,7 @@ enum IntentAction {
     Retry,
     ShowDetails(String),
     Rows(&'static str, Vec<Arc<str>>),
+    Expand,
     ChromeOnly,
 }
 
@@ -5825,6 +5883,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
             FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
+            FrameControl::Expand => IntentAction::Expand,
             FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
@@ -6182,6 +6241,7 @@ mod tests {
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
             (Intent::Control(FrameControl::Measure), IntentAction::OpenPopover(Popover::Measure)),
+            (Intent::Control(FrameControl::Expand), IntentAction::Expand),
             (Intent::Control(FrameControl::Grip), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Icon), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),

@@ -42,6 +42,7 @@ fn content() -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 
@@ -84,6 +85,50 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
     assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
     assert_eq!((tiny.folded, tiny.icon), (vec![FrameControl::ViewMenu, FrameControl::Time], None), "and the widget icon goes");
+}
+
+#[test]
+fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_px_then_folds_into_the_gear_with_view_and_time() {
+    use widget_core::Expand;
+    crate::install();
+    let k = kit();
+    let f = &k.styles.frame;
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let map = FrameContent { title: "Campaign Map".into(), icon: Some(Art::new("icon:map", "M")), expand: Some(Expand::Expand), ..FrameContent::default() };
+    let long = FrameContent { title: "Military Production Spending".into(), measure: Some("Fielded Manpower".into()), expand: Some(Expand::Restore), ..content() };
+    for c in [FrameContent { expand: Some(Expand::Expand), ..content() }, long, map] {
+        let named = format!("{} {}", c.expand.unwrap().label(), c.title);
+        for w in (120..=1000).rev().step_by(5) {
+            let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+            let at = l.controls.iter().position(|p| p.control == FrameControl::Expand);
+            if (w as f32) < f.fold_time_width {
+                assert!(at.is_none(), "below 230 px the header has no Expand button: {w} px");
+                assert!(l.folded.contains(&FrameControl::Expand), "the gear offers it with the folded controls: {w} px {:?}", l.folded);
+                continue;
+            }
+            assert!(!l.folded.contains(&FrameControl::Expand), "at {w} px the button is in the header, so the gear does not offer it");
+            let at = at.unwrap_or_else(|| panic!("at {w} px the header keeps its Expand button"));
+            let (button, gear) = (&l.controls[at], &l.controls[at + 1]);
+            assert_eq!(gear.control, FrameControl::Menu, "at {w} px Expand is the last control before the gear");
+            assert_eq!((button.rect.width(), button.rect.height(), button.rect.y0), (gear.rect.width(), gear.rect.height(), gear.rect.y0), "it is the gear's own size and line");
+            assert!([f.control_gap, f.tight_control_gap].contains(&(gear.rect.x0 - button.rect.x1)), "at {w} px it keeps the control gap to the gear");
+            assert!(button.hit.width() >= f.hit_target - 1e-3);
+            assert_eq!(button.name, named);
+            let clear = |r: &Rect| r.x1 <= button.rect.x0 || r.x0 >= button.rect.x1;
+            for p in l.controls.iter().filter(|p| p.control != FrameControl::Expand) {
+                assert!(clear(&p.rect), "at {w} px {:?} {:?} meets the Expand button {:?}", p.control, p.rect, button.rect);
+            }
+            assert!(l.measure.as_ref().is_none_or(|p| clear(&p.rect)), "at {w} px the measure meets the Expand button");
+            let (x, title) = l.title.as_ref().expect("a title");
+            assert!(x + title.width <= button.rect.x0, "at {w} px the title ends before the Expand button");
+        }
+    }
+    for exempt in [FrameContent { editing: true, expand: Some(Expand::Expand), ..content() }, FrameContent { expand: None, ..content() }] {
+        for w in [900.0, 200.0] {
+            let l = frame::layout(&exempt, w, 300.0, true, &cx);
+            assert!(!l.controls.iter().any(|p| p.control == FrameControl::Expand) && !l.folded.contains(&FrameControl::Expand), "edit mode and a frame offered no expansion lay no Expand button anywhere: {w} px");
+        }
+    }
 }
 
 #[test]
@@ -214,7 +259,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let c = content();
+    let c = FrameContent { expand: Some(widget_core::Expand::Expand), ..content() };
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
     frame::marks(&c, &l, None, true, false, &cx, &mut out);
@@ -223,7 +268,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     scene.reconcile(build, Fades::NONE);
     let nodes = scene.semantics();
     let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
-    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
+    for want in ["Configure Army size", "Expand Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
     for p in &l.controls {

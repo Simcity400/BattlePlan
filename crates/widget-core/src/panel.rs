@@ -707,6 +707,12 @@ impl<F: Family> Panel<F> {
             let anchor = self.frame_layout.as_ref().map(|l| Rect::new(l.body.x0, l.body.y1 - 1.0, l.body.x1, l.body.y1))?;
             return Some(Tooltip::new(frame::TOTAL, None, Vec::new(), anchor).note(Some(why.to_owned())));
         }
+        if self.hover == Some(FrameControl::Expand)
+            && let Some(expand) = self.frame.expand
+        {
+            let anchor = self.frame_layout.as_ref().and_then(|l| l.controls.iter().find(|p| p.control == FrameControl::Expand)).map(|p| p.rect)?;
+            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).sub(Some(expand.key().to_owned())));
+        }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()
         {

@@ -187,6 +187,7 @@ pub struct Export {
     pub recording: Option<RecordingId>,
     pub why: Option<String>,
     pub output: Option<std::path::PathBuf>,
+    pub viewport: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -370,10 +371,10 @@ impl App {
         };
         let unsaved = self.unsaved().items.into_iter().collect();
         let export = match self.export().state() {
-            Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None, output: None },
-            Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()), output: None },
-            Exporting::Done { job, output, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: Some(output.clone()) },
-            Exporting::Configuring { job, .. } | Exporting::Running { job, .. } | Exporting::Saving { job, .. } | Exporting::Cancelled { job } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: None },
+            Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None, output: None, viewport: None },
+            Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()), output: None, viewport: job.framed.viewport },
+            Exporting::Done { job, output, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: Some(output.clone()), viewport: job.framed.viewport },
+            Exporting::Configuring { job, .. } | Exporting::Running { job, .. } | Exporting::Saving { job, .. } | Exporting::Cancelled { job } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: None, viewport: job.framed.viewport },
         };
         let (version, why) = match self.update().state() {
             Updating::Disabled { why } => (None, Some(why.clone())),
