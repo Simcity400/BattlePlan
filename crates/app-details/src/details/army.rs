@@ -16,7 +16,7 @@ use widget_data::ctx::baseline;
 use widget_data::date::format_date_time;
 use widget_data::format::format_shown;
 use crate::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
-use widget_data::{Art, Format, Value};
+use widget_data::{Format, Value};
 
 use super::host::pixels;
 use super::reading::Handle;
@@ -728,50 +728,6 @@ fn format_share(permille: u32) -> String {
 }
 
 
-#[expect(clippy::too_many_arguments, reason = "draws a framed country flag sprite or named placeholder in one helper")]
-fn draw_art(
-    b: &mut SceneBuilder,
-    k: Key,
-    rect: Rect,
-    art: Option<&Art>,
-    fallback: &str,
-    radius: f32,
-    atlas: &dyn ArtAtlas,
-    tokens: &Tokens,
-    text: &dyn TextMeasure,
-) -> Option<(Arc<str>, scene_marks::ArtSize)> {
-    let size = widget_data::art::pixels(rect);
-    let rect = widget_data::art::snapped(rect);
-    let wanted = art.filter(|a| a.why_missing().is_none());
-    match wanted.and_then(|a| atlas.sprite(&a.handle, size)) {
-        Some(id) => {
-            b.art(k, rect, id, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-            None
-        }
-        None => {
-            let stroke = tokens.space.get(SpaceRole::Hair);
-            b.rect(
-                k,
-                rect,
-                &RectStyle::fill(tokens.colour(ColourRole::FillControl).into())
-                    .radius(radius)
-                    .stroke(stroke, tokens.colour(ColourRole::Hairline).into()),
-            );
-            let label_text = art.map_or(fallback, |a| &*a.short);
-            let style = tokens.type_scale.get(TypeRole::Micro);
-            let shaped = text.shape(label_text, &style, Some(rect.width()));
-            let x = (rect.x0 + half(rect.width() - shaped.width)).max(rect.x0);
-            b.text(
-                k.child("short"),
-                Point::new(x, baseline(rect.y0, rect.height(), &shaped)),
-                &shaped,
-                tokens.colour(ColourRole::TextSecondary).into(),
-            );
-            wanted.map(|a| (Arc::clone(&a.handle), size))
-        }
-    }
-}
-
 #[expect(clippy::too_many_arguments, reason = "draws a header or filter control through the shared adapter and records its hit, node and state")]
 fn draw_button(
     b: &mut SceneBuilder,
@@ -887,7 +843,7 @@ fn lay_size(
     let flag_rect = Rect::new(pad, half(header_h - flag_h).max(0.0), pad + flag_w, half(header_h + flag_h));
     let country_art = detail_ref.and_then(|d| d.country_art.as_ref());
     let fallback_tag = detail_ref.map_or(subject.as_str(), |d| d.tag.as_str());
-    let wants: Vec<(Arc<str>, scene_marks::ArtSize)> = draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text).into_iter().collect();
+    let wants: Vec<(Arc<str>, scene_marks::ArtSize)> = super::controls::flag(&mut b, &widget_core::flag::Look { tokens, styles, atlas: art }, Key::of("army size flag"), flag_rect, country_art, fallback_tag).into_iter().collect();
 
     let title_x = flag_rect.x1 + gap;
     let title_text = window_title(held, read);

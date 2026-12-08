@@ -40,7 +40,7 @@ fn put(menu: &Menu, set: &dyn Fn(Change) -> Act, choices: Choices) -> Act {
 
 fn padded<R>(m: &mut menu::Menu<'_>, add: impl FnOnce(&mut menu::Menu<'_>) -> R) -> R {
     let c = m.kit.c;
-    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(c.menu_item_gap) }, add)
+    m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
 pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
@@ -50,7 +50,7 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
     let c = m.kit.c;
     let id = egui::Id::new(("table columns", menu.columns.len()));
     m.separator();
-    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_row_gap) }, |m| {
+    m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, |m| {
         m.label(COLUMNS, c.group_font, c.group_ink, false);
         if menu.order_changed && m.button_as(id.with("reset order"), Kind::Quiet, Size::Small, None, RESET_ORDER, true).clicked() {
             acts.push(put(menu, set, menu.choices().reset_order()));

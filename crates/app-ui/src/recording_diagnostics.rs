@@ -190,8 +190,8 @@ pub fn rows(m: &mut Menu<'_>, recording: &Recording, shown: u64) {
     let title = recording.path.file_stem().map_or_else(|| recording.name.clone(), |stem| stem.to_string_lossy().into_owned());
     let status = status(recording);
     settings_row(m, "diagnostics.recording", true, Height::Row, |m| {
-        m.row(c.menu_row_gap, |m| {
-            m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) }, |m| {
+        m.row(m.kit.menu.gap, |m| {
+            m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(m.kit.menu.compact_pad)) }, |m| {
                 m.label(&title, TypeRole::BodyStrong, c.overlay_ink, false);
                 m.label(&span(recording), TypeRole::Label, c.quiet_ink, false);
             });

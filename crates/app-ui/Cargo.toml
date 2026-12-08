@@ -21,6 +21,7 @@ native-air.workspace = true
 native-production.workspace = true
 native-wars.workspace = true
 playback-clock.workspace = true
+scene-controls.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true

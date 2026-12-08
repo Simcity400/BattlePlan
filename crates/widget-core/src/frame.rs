@@ -11,7 +11,7 @@ pub use widget_data::frame::{BACK_TO, Drill, Foot, Scope, TOTAL, Total};
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct FootContent<'a> {
     pub title: &'a str,
     pub path: Option<&'a Drill>,
