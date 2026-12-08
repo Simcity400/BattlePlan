@@ -16,24 +16,41 @@ import sys
 from functools import cache
 from pathlib import Path, PurePosixPath
 
+_TOOLS = str(Path(__file__).resolve().parent)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import check_support
+
 ROOT = Path(__file__).resolve().parents[1]
 ADR_DIR = "docs/adr/"
 ALLOWED_DOCS = {"README.md", "AGENTS.md", ".github/pull_request_template.md"}
 SKIPPED = ("vendor/", "LICENSES/")
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\s]+)\)|<img\s[^>]*src=\"([^\"]+)\"")
 ADR_MENTION = re.compile(r"\bADR (\d{4})(?![\w])")
+HEADING_RE = re.compile(r"#{1,6}\s+(.*?)\s*#*\s*$")
+SLUG_STRIP = re.compile(r"[`*_~]|\[([^\]]*)\]\([^)]*\)")
+SLUG_NONWORD = re.compile(r"[^\w\- ]")
+SLUG_SPACE = re.compile(r"\s")
+CODE_SPAN = re.compile(r"`[^`]*`")
+URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 TEXT_SUFFIXES = {".md", ".rs", ".py", ".mjs", ".ts", ".tsx", ".toml", ".ps1", ".yml", ".yaml", ".json"}
 
 
 def tracked(root=ROOT):
+    if Path(root).resolve() == ROOT.resolve():
+        snapshot = check_support.load_ci_snapshot(ROOT)
+        if snapshot and "tree" in snapshot:
+            return list(snapshot["tree"])
     listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
                             cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
-    return sorted(name for name in listed.split("\0") if name and (root / name).is_file())
+    deleted = set(subprocess.run(["git", "ls-files", "--deleted", "-z"],
+                                 cwd=root, capture_output=True, check=True).stdout.decode("utf-8").split("\0"))
+    return sorted(name for name in listed.split("\0") if name and name not in deleted)
 
 
 def slug(heading):
-    text = re.sub(r"[`*_~]|\[([^\]]*)\]\([^)]*\)", r"\1", heading.strip().lower())
-    return re.sub(r"\s", "-", re.sub(r"[^\w\- ]", "", text))
+    text = SLUG_STRIP.sub(r"\1", heading.strip().lower())
+    return SLUG_SPACE.sub("-", SLUG_NONWORD.sub("", text))
 
 
 def anchors(text):
@@ -42,7 +59,7 @@ def anchors(text):
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        elif not fenced and (match := re.match(r"#{1,6}\s+(.*?)\s*#*\s*$", line)):
+        elif not fenced and (match := HEADING_RE.match(line)):
             base = slug(match.group(1))
             count = seen.get(base, 0)
             seen[base] = count + 1
@@ -58,9 +75,12 @@ def links(text):
             continue
         if fenced:
             continue
-        for match in LINK.finditer(re.sub(r"`[^`]*`", "", line)):
+        if "(" not in line and "<img" not in line:
+            continue
+        cleaned = CODE_SPAN.sub("", line) if "`" in line else line
+        for match in LINK.finditer(cleaned):
             target = match.group(1) or match.group(2)
-            if not re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE):
+            if not URL_SCHEME.match(target):
                 yield number, target
 
 
@@ -83,8 +103,9 @@ def check(names, read):
         if PurePosixPath(name).suffix not in TEXT_SUFFIXES:
             continue
         text = read(name)
-        for number in sorted({m.group(1) for m in ADR_MENTION.finditer(text)} - adr_numbers):
-            failures.append(f"{name}: adr-number: ADR {number} has no file in {ADR_DIR}")
+        if "ADR " in text:
+            for number in sorted({m.group(1) for m in ADR_MENTION.finditer(text)} - adr_numbers):
+                failures.append(f"{name}: adr-number: ADR {number} has no file in {ADR_DIR}")
         if not name.endswith(".md"):
             continue
         for line, target in links(text):
@@ -108,9 +129,16 @@ def _normal(path):
     return parts or ["."]
 
 
+def _fast_read(name):
+    data = (ROOT / name).read_bytes()
+    if not name.endswith(".md") and b"ADR " not in data:
+        return ""
+    return data.decode("utf-8", errors="replace")
+
+
 def main():
     names = tracked()
-    failures = check(names, lambda name: (ROOT / name).read_text(encoding="utf-8", errors="replace"))
+    failures = check(names, _fast_read)
     for failure in failures:
         print(failure)
     return 1 if failures else 0

@@ -1,11 +1,10 @@
 use app_state::layout::Change;
-use egui::{WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 use widget_models::table::{BarsMode, Choices, Density, Menu};
 
 use app_base::ui_types::Act;
-use crate::components::{Kind, Size};
-use crate::icons::Icon;
+use crate::components::{Availability, Kind, Size};
+use crate::menu::build::Segments;
 use crate::menu::{self, Look, build};
 
 pub const BARS: &str = "Bars Behind Figures";
@@ -69,11 +68,8 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let (rect, handle) = line(m, key, label, Some(!column.locked), |m| {
                 if column.locked {
                     m.text(ALWAYS, TypeRole::Label, m.kit.c.overlay_quiet_ink);
-                } else {
-                    let mut shown = column.shown;
-                    if m.switch(key.with("shown"), &mut shown, &column_switch(label, column.shown)).changed() {
-                        acts.push(put(menu, set, menu.shown(&column.key, shown)));
-                    }
+                } else if let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
+                    acts.push(put(menu, set, menu.shown(&column.key, shown)));
                 }
             });
             rows.push(rect);
@@ -92,9 +88,8 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
                 }
             }
             if let Some(names) = column.names {
-                under(m, NAMES, |m| {
-                    let mut on = names;
-                    if m.switch(key.with("names"), &mut on, &names_switch(label)).changed() {
+                under(m, key.with("names row"), NAMES, |m| {
+                    if let Some(on) = m.switch(key.with("names"), names, &names_switch(label), Availability::Open).to {
                         acts.push(put(menu, set, menu.choices().named_as(&column.key, on)));
                     }
                 });
@@ -127,7 +122,7 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
         m.label(ROW_HEIGHT, TypeRole::Body, c.overlay_ink, false);
         let labels: Vec<&str> = ROW_HEIGHTS.iter().map(|(_, label)| *label).collect();
         let at = ROW_HEIGHTS.iter().position(|(density, _)| *density == menu.density);
-        if let Some(chosen) = m.named(id.with("height"), egui::accesskit::Role::Group, ROW_HEIGHT, |m| m.segments(id.with("height"), &labels, &[], at, false))
+        if let Some(chosen) = m.segments(id.with("height"), &Segments::new(ROW_HEIGHT, &labels, at))
             && ROW_HEIGHTS[chosen].0 != menu.density
         {
             acts.push(put(menu, set, Choices { density: Some(ROW_HEIGHTS[chosen].0), ..menu.choices().clone() }));
@@ -136,8 +131,7 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
     extra(m, acts);
     if menu.ranked {
         line(m, id.with("rank"), RANK_CHANGES, None, |m| {
-            let mut on = menu.rank;
-            if m.switch(id.with("rank switch"), &mut on, RANK_CHANGES).changed() {
+            if let Some(on) = m.switch(id.with("rank switch"), menu.rank, RANK_CHANGES, Availability::Open).to {
                 acts.push(put(menu, set, Choices { rank: Some(on), ..menu.choices().clone() }));
             }
         });
@@ -147,7 +141,7 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
             m.label(BARS, TypeRole::Body, c.overlay_ink, false);
             let labels: Vec<&str> = BARS_CHOICES.iter().map(|(_, label)| *label).collect();
             let at = BARS_CHOICES.iter().position(|(mode, _)| *mode == menu.bars);
-            if let Some(chosen) = m.named(id.with("bars"), egui::accesskit::Role::Group, BARS, |m| m.segments(id.with("bars"), &labels, &[], at, false))
+            if let Some(chosen) = m.segments(id.with("bars"), &Segments::new(BARS, &labels, at))
                 && BARS_CHOICES[chosen].0 != menu.bars
             {
                 acts.push(put(menu, set, Choices { bars: Some(BARS_CHOICES[chosen].0), ..menu.choices().clone() }));
@@ -160,36 +154,26 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
 }
 
 fn line(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, grip: Option<bool>, controls: impl FnOnce(&mut menu::Menu<'_>)) -> (Option<egui::Rect>, Option<egui::Response>) {
-    let c = m.kit.c;
     let rect = m.prev_rect(id);
-    let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_row_gap) };
-    let (_, handle) = m.hit(id, Look::Bare, egui::Sense::hover(), style, |m, _| {
-        let handle = grip.and_then(|movable| {
-            let sense = if movable { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-            let (handle, ()) = m.hit(id.with("grip"), Look::Ghost { danger: false }, sense, build::fixed(c.menu_icon_size, c.menu_icon_size), |m, _| {
-                m.icon(Icon::Grip, c.menu_icon_size, c.overlay_quiet_ink, !movable);
-            });
-            if !movable {
-                return None;
-            }
-            handle.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, drag_handle(label)));
-            if handle.hovered() || handle.dragged() {
-                handle.ctx.set_cursor_icon(if handle.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-            }
-            Some(handle)
-        });
-        m.label(label, TypeRole::Body, c.overlay_ink, false);
-        controls(m);
-        handle
-    });
+    let (handle, ()) = m.setting_row_with(
+        id,
+        label,
+        false,
+        |m| {
+            grip.and_then(|movable| {
+                let handle = m.grip(id.with("grip"), &drag_handle(label), if movable { Availability::Open } else { Availability::Held("") });
+                if handle.hovered() || handle.dragged() {
+                    handle.ctx.set_cursor_icon(if handle.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                movable.then_some(handle)
+            })
+        },
+        controls,
+    );
     (rect, handle)
 }
 
-fn under(m: &mut menu::Menu<'_>, label: &str, controls: impl FnOnce(&mut menu::Menu<'_>)) {
-    let c = m.kit.c;
-    let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: taffy::Rect { left: taffy::prelude::length(c.menu_row_pad_x + c.menu_row_gap + c.menu_icon_size), right: taffy::prelude::length(c.menu_row_pad_x), top: taffy::prelude::length(0.0), bottom: taffy::prelude::length(0.0) }, ..build::row(c.menu_row_gap) };
-    m.boxed(style, |m| {
-        m.label(label, TypeRole::Label, c.overlay_quiet_ink, false);
-        controls(m);
-    });
+fn under(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, controls: impl FnOnce(&mut menu::Menu<'_>)) {
+    let hit = m.kit.icon_button().hit;
+    m.setting_row_with(id, label, true, |m| m.space_x(hit), controls);
 }

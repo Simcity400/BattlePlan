@@ -220,7 +220,7 @@ fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
     let frame = |time: f64, events: Vec<egui::Event>| {
         let mut button = egui::Rect::NOTHING;
         ctx.run_ui(input(time, events), |ui| {
-            let draw = |m: &mut Menu<'_>| m.ghost(ghost, crate::icons::Icon::Plus, "Add Bars", false, 28.0, 16.0).rect;
+            let draw = |m: &mut Menu<'_>| m.icon_button(ghost, crate::icons::Icon::Plus, "Add Bars", false, chrome_controls::Availability::Open).rect;
             button = if modal_open {
                 modal(ui.ctx(), &kit, &shape, draw).inner
             } else {

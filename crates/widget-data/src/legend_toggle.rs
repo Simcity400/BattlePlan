@@ -5,6 +5,12 @@ pub const OTHER_ID: &str = "@other";
 pub const MORE_ID: &str = "@more";
 pub const SHOWN: &str = "Shown";
 pub const HIDDEN: &str = "Hidden";
+pub const MORE: &str = "More";
+pub const FEWER: &str = "Fewer";
+
+pub fn more_label(folded: usize) -> String {
+    format!("+{folded} {MORE}")
+}
 
 pub fn is_more(id: &str) -> bool {
     id == MORE_ID
