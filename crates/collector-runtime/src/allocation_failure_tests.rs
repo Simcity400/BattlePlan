@@ -755,9 +755,6 @@ fn the_spool_sweep_counts_the_same_allocations_in_the_same_order_every_run() {
 #[test]
 fn a_refused_allocation_on_a_collector_thread_names_its_own_phase() {
     for phase in ["spool-helper", "spool", "journal", "hook"] {
-        if phase == "journal" && false {
-            continue;
-        }
         let output = child("thread-label", phase, 1);
         successful(&output, "thread-label", phase, 1);
     }

@@ -443,6 +443,7 @@ impl<M: Memory> Memory for Prepared<'_, '_, M> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[derive(Default)]
     struct Quiet {
