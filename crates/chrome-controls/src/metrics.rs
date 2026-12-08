@@ -99,6 +99,10 @@ pub fn icon_button(c: &ChromeStyle, density: Density) -> IconButton {
     }
 }
 
+pub fn caption(c: &ChromeStyle) -> IconButton {
+    IconButton { hit: c.caption_width, glyph: c.caption_glyph_size }
+}
+
 pub fn shell_icon_button(c: &ChromeStyle) -> IconButton {
     IconButton { hit: c.gear_size, glyph: c.gear_glyph_size }
 }

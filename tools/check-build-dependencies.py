@@ -18,7 +18,7 @@ _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 import check_support
-from dev_visual import visual_crates
+from dev_visual import separate_crates, visual_crates
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,7 +252,7 @@ def dependencies(graph, roots):
     return found
 
 
-def visual_boundaries(normal, visual, profile):
+def visual_boundaries(normal, visual, profile, separate=frozenset()):
     failures = []
     binary = "app-dev"
     groups = {name for name in normal if name.startswith("dev-dylib-")}
@@ -274,6 +274,11 @@ def visual_boundaries(normal, visual, profile):
         failures.append(f"{name}: register this editable crate in workspace.metadata.dev-app.visual or link the heavy crate through a dev dylib")
     for group in sorted(groups - dev):
         failures.append(f"{group}: connect the dev dylib to {binary}'s link feature")
+    for name in sorted(separate):
+        if name not in normal:
+            failures.append(f"{name}: workspace.metadata.dev-app.separate names no workspace crate")
+        elif name in dev:
+            failures.append(f"{' -> '.join(path_to(normal, binary, {name}))}: {binary} links {name}; remove it from workspace.metadata.dev-app.separate")
     for name in sorted(normal.keys() - dev - {"app-shell"}):
         if any(fnmatchcase(name, pattern) for pattern in DEPTH):
             path = path_to(normal, name, visual)
@@ -330,7 +335,7 @@ def main():
     failures = check(normal, all_targets)
     profile = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8")).get("profile", {}).get("dev-app", {}).get("package", {})
     visual = visual_crates(ROOT)
-    failures += visual_boundaries(normal, visual, profile)
+    failures += visual_boundaries(normal, visual, profile, separate_crates(ROOT))
     failures += dylib_links(ROOT, normal, visual)
     ratcheted, notes = ratchets(normal, all_targets, ROOT)
     failures += ratcheted
