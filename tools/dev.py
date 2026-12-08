@@ -43,6 +43,7 @@ import argparse
 import contextlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -228,7 +229,7 @@ def shot_plan(args, work):
     """Each run's scheme, picture folder and the folder only that run uses (its app copy, settings and profile), and the
     settings folder given instead, all inside scratch. Each run gets a new folder, so runs from several worktrees or at
     once share nothing."""
-    run = record.new_id("shot", f"{ROOT.name}-{os.getpid()}")
+    run = record.new_id("shot", f"{secrets.token_hex(4)}-{ROOT.name}-{os.getpid()}")
     out = scratch.within(Path(args.out), work) if args.out else work / "shot" / run
     data = scratch.within(Path(args.data), work) if args.data else None
     schemes = SCHEMES[args.scheme]
