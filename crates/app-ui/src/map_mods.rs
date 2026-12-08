@@ -19,7 +19,7 @@ pub const NONE_FOUND: &str = "No Installed Mods Found.";
 pub const NONE_MATCH: &str = "No Matching Installed Mods.";
 pub const GONE: &str = "No Longer Installed";
 pub const SHOW_NONE: &str = "Show No Visual Mods";
-pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
+pub const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";
 pub const RESET_MODS: &str = "Reset Mods";
 
@@ -125,13 +125,11 @@ fn inherit(m: &mut Menu<'_>, scoped: &Scoped, chosen: &[VisualMod], acts: &mut V
     let clear = || Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(None)));
     let opener = if scoped.scope == MapScope::Global { SHOW_NONE.to_owned() } else { format!("Use {} for mods", scoped.parent_label) };
     let key = egui::Id::new(("visual mods reset", format!("{:?}", scoped.scope)));
-    let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
-    let list = names.join(", ");
-    let (title, detail, action) = match scoped.scope {
-        MapScope::Global => (SHOW_NONE_TITLE.to_owned(), format!("{list} {} showing over every campaign’s maps and widgets. Mods chosen for a campaign or map widget stay.", if names.len() == 1 { "stops" } else { "stop" }), SHOW_NONE_ACTION),
-        _ => (format!("Use {} for mods?", scoped.parent_label), format!("{list}, chosen here, {} cleared, and these maps show the mods from {}.", if names.len() == 1 { "is" } else { "are" }, scoped.parent_label), RESET_MODS),
+    let (title, action) = match scoped.scope {
+        MapScope::Global => (SHOW_NONE_TITLE.to_owned(), SHOW_NONE_ACTION),
+        _ => (format!("Use {} For Mods?", scoped.parent_label), RESET_MODS),
     };
-    let asked = (!chosen.is_empty()).then_some(crate::map_gear::Ask { title: &title, detail: &detail, action });
+    let asked = (!chosen.is_empty()).then_some(crate::map_gear::Ask { title: &title, action });
     match crate::map_gear::ask(m, key, &opener, None, asked) {
         Some(crate::map_gear::Asked::Confirmed) => acts.push(clear()),
         Some(crate::map_gear::Asked::Pressed) if chosen.is_empty() => acts.push(clear()),

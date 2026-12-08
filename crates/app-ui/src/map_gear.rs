@@ -28,7 +28,7 @@ pub const SOME_CHANGED: &str = "Some Settings Changed Here";
 pub const GAME_SETTINGS: &str = "Game Settings";
 pub const REVERT_TO_GAME: &str = "Revert To Game Settings";
 pub const FOLLOWING_GAME: &str = "Following The Game";
-pub const REVERT_TITLE: &str = "Revert to your game settings?";
+pub const REVERT_TITLE: &str = "Revert To Your Game Settings?";
 pub const REVERT: &str = "Revert";
 pub const RESET: &str = "Reset";
 pub const CANCEL: &str = "Cancel";
@@ -494,7 +494,6 @@ fn confirming_key(scope: &MapScope) -> egui::Id {
 
 pub struct Ask<'a> {
     pub title: &'a str,
-    pub detail: &'a str,
     pub action: &'a str,
 }
 
@@ -507,7 +506,7 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
     let c = m.kit.c;
     let ctx = m.ctx();
     let confirming = asked.is_some() && ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    let Some(Ask { title, detail, action }) = asked.filter(|_| confirming) else {
+    let Some(Ask { title, action }) = asked.filter(|_| confirming) else {
         let pressed = m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..build::row(0.0) }, |m| m.button_as(key.with("open"), Kind::Secondary, Size::Small, icon, opener, true).clicked());
         if pressed {
             ctx.data_mut(|data| data.insert_temp(key, true));
@@ -517,17 +516,16 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
     let mut chosen = None;
     m.column(c.popover_compact_pad, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
-        m.note(detail);
-        m.row(c.button_gap, |m| {
-            if m.button_as(key.with("confirm"), Kind::Primary, Size::Small, None, action, true).clicked() {
-                chosen = Some(Asked::Confirmed);
-                ctx.data_mut(|data| data.remove::<bool>(key));
-            }
+        m.boxed(Style { justify_content: taffy::JustifyContent::FLEX_END, ..build::row(c.button_gap) }, |m| {
             let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
             if escaped {
                 m.scope.consume_escape();
             }
-            if m.button_as(key.with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() || escaped {
+            if m.button_as(key.with("cancel"), Kind::Quiet, Size::Small, None, CANCEL, true).clicked() || escaped {
+                ctx.data_mut(|data| data.remove::<bool>(key));
+            }
+            if m.button_as(key.with("confirm"), Kind::Primary, Size::Small, None, action, true).clicked() {
+                chosen = Some(Asked::Confirmed);
                 ctx.data_mut(|data| data.remove::<bool>(key));
             }
         });
@@ -535,35 +533,17 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
     chosen
 }
 
-pub fn reset_scope(m: &mut Menu<'_>, scoped: &Scoped, changed: &str, acts: &mut Vec<Act>) {
+pub fn reset_scope(m: &mut Menu<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
     if !scoped.own.overrides() {
         return;
     }
-    let (title, detail, action, opener) = match scoped.scope {
-        MapScope::Global => (REVERT_TITLE.to_owned(), format!("{changed} you changed here follow your game settings again, and music returns to off. Campaign and map widget overrides and visual mods stay."), REVERT, REVERT_TO_GAME.to_owned()),
-        _ => (format!("Use {} again?", scoped.parent_label), format!("{changed} you changed here follow {} again. Visual mods stay.", scoped.parent_label), RESET, format!("Use {}", scoped.parent_label)),
+    let (title, action, opener) = match scoped.scope {
+        MapScope::Global => (REVERT_TITLE.to_owned(), REVERT, REVERT_TO_GAME.to_owned()),
+        _ => (format!("Use {} Again?", scoped.parent_label), RESET, format!("Use {}", scoped.parent_label)),
     };
-    if let Some(Asked::Confirmed) = ask(m, confirming_key(&scoped.scope), &opener, Some(Icon::Refresh), Some(Ask { title: &title, detail: &detail, action })) {
+    if let Some(Asked::Confirmed) = ask(m, confirming_key(&scoped.scope), &opener, Some(Icon::Refresh), Some(Ask { title: &title, action })) {
         acts.push(scoped.set(MapChange::Inherit));
     }
-}
-
-pub fn changed_groups(own: &MapChoices) -> String {
-    let groups: Vec<&str> = [
-        (!own.switches.is_empty() || own.samples.is_some() || own.texture.is_some(), "map graphics"),
-        (!own.volumes.is_empty(), "sound volumes"),
-        (own.counters.is_some(), "the counter filter"),
-    ]
-    .into_iter()
-    .filter_map(|(on, name)| on.then_some(name))
-    .collect();
-    let list = match groups.as_slice() {
-        [] => "settings".to_owned(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    let mut chars = list.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 fn advanced_open_key(scope: &MapScope) -> egui::Id {
@@ -655,5 +635,5 @@ pub fn body(m: &mut Menu<'_>, app: &App, inputs: &Inputs<'_>, scoped: &Scoped, a
     for (sound, label) in SOUNDS {
         volume_row(m, scoped, *sound, label, acts);
     }
-    reset_scope(m, scoped, &changed_groups(&scoped.own), acts);
+    reset_scope(m, scoped, acts);
 }
