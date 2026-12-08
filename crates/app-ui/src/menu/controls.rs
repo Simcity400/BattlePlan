@@ -338,7 +338,7 @@ impl Menu<'_> {
     pub fn check(&mut self, shown: bool) {
         let c = self.kit.c;
         if shown {
-            self.icon(Icon::Check, self.kit.menu.icon, c.primary_band, false);
+            self.icon(Icon::Check, self.kit.menu.icon, c.switch_on_band, false);
         } else {
             self.add(fixed(self.kit.menu.icon, self.kit.menu.icon), Kind::Box);
         }
@@ -580,6 +580,16 @@ impl Menu<'_> {
             _ => access::button(&response, label, availability),
         }
         self.held_tip(response, availability)
+    }
+
+    pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {
+        let c = self.kit.c;
+        let style = centred(Style { size: Size { width: auto(), height: length(c.pill_height) }, flex_shrink: 0.0, padding: pad(c.pill_pad_x, 0.0), ..row(0.0) });
+        let (response, ()) = self.hit(id, Look::Pill { open }, Sense::click(), style, |m, _| {
+            m.crossfade(id.with("digits"), text, c.pill_font, c.overlay_quiet_ink);
+        });
+        access::button(&response, label, Availability::Open);
+        response
     }
 
     pub fn icon_button(&mut self, id: Id, icon: Icon, label: &str, danger: bool, availability: Availability<'_>) -> Response {

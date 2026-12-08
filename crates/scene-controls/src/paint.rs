@@ -86,7 +86,7 @@ pub fn slider(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, at: f32
     let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * at.clamp(0.0, 1.0);
     let y = f32::midpoint(rect.y0, rect.y1);
     let track = f32::midpoint(c.slider_track_height * p.scale, 0.0);
-    let fill = if live.held { c.quiet_ink } else { c.primary_band };
+    let fill = if live.held { c.quiet_ink } else { c.switch_on_band };
     b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(shown.ink(c.tab_track_band)).radius(track));
     b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(shown.ink(fill)).radius(track));
     let face = Rect::new(x - thumb, y - thumb, x + thumb, y + thumb);
@@ -157,6 +157,16 @@ pub fn button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, kind: K
     }
     if live.ring {
         ring(b, p, key, rect, p.chip(), false);
+    }
+}
+
+pub fn pill(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, open: bool, live: Live) {
+    let c = p.c;
+    let radius = f32::midpoint(rect.height(), 0.0);
+    let fill = if live.pressed || live.active() || open { c.button_press_band } else { c.row_hover_band };
+    b.rect(key, rect, &RectStyle::fill(p.held(live).ink(fill)).radius(radius));
+    if live.ring || open {
+        ring(b, p, key, rect, radius, false);
     }
 }
 

@@ -610,6 +610,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
         note: None,
         selected,
         is_unset: false,
+        ruled: false,
     }
 }
 
@@ -1382,7 +1383,7 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
         let picked = |selected: bool| selected && (inherited.is_none() || overridden);
         let entries: Vec<_> = default_label
             .as_deref()
-            .map(|label| picker::pinned_entry(USE_DEFAULT_KEY, label, Icon::Undo, !overridden))
+            .map(|label| picker::PickerEntry { ruled: true, ..picker::pinned_entry(USE_DEFAULT_KEY, label, Icon::Undo, !overridden) })
             .into_iter()
             .chain([picker::unset_entry(SELECTED_COUNTRY, Icon::Target, picked(following)), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, picked(current == Some(&OptionValue::NoCountry)))])
             .chain(chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))

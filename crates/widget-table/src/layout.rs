@@ -170,6 +170,7 @@ pub struct Placed {
     pub hour: Option<i32>,
     pub cx: Option<RowCx>,
     pub stamp: Stamp,
+    pub selected: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1022,6 +1023,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         hour: None,
         cx: None,
         stamp: Stamp::fresh(),
+        selected: None,
     };
     if kind != PlacedKind::Row {
         divider_line(g, pane, line, &mut p);
@@ -1225,12 +1227,9 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     p.name = cells::name_of(&info.name).spoken;
     let band = Rect::new(x0, 0.0, x1, height);
     if r.followed {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_band }));
+        p.selected = Some(band);
     } else if r.hovered {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
-    }
-    if r.followed {
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0, eased: false }));
     }
     if st.show_dividers && r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));

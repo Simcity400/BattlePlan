@@ -7,7 +7,7 @@ use app_state::widget_defaults::Key;
 use taffy::prelude::*;
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, AnchorRect, Availability, ConfirmChoice, Confirmation, Kind, MenuItem, PopoverAlign, PopoverConfig, Size};
+use crate::components::{self as kit_ui, AnchorRect, Availability, ConfirmChoice, Confirmation, MenuItem, PopoverAlign, PopoverConfig};
 use crate::icons::Icon;
 use crate::menu::build::{Height, Segments};
 use crate::menu::{Look, Menu, build};
@@ -212,8 +212,8 @@ fn overrides(m: &mut Menu<'_>, key: Key, id: egui::Id, held: &[Held], acts: &mut
     let count = widgets_count(held.len());
     let menu_id = id.with("overrides");
     let confirming_id = id.with("confirming");
-    let pill = m.button_held(id.with("pill"), Kind::Quiet, Size::Small, None, &count, Availability::Open);
-    let pill = kit_ui::on_hover_tooltip(pill, &m.kit, &overridden_head(held.len()), false);
+    let open = kit_ui::popover_is_open(&ctx, menu_id);
+    let pill = m.pill(id.with("pill"), &count, &count, open);
     if pill.clicked() {
         ctx.data_mut(|data| data.remove::<bool>(confirming_id));
         kit_ui::popover_toggle(&ctx, menu_id, Some(pill.id));

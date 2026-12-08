@@ -2808,6 +2808,7 @@ fn highlight_and_rank_changes_reach_a_views_options_beside_its_schema_and_its_ba
     assert_eq!(names, [crate::common::HIGHLIGHT.name, crate::common::RANK_CHANGES.name], "a Race with a followed row offers both");
     let table: Vec<&str> = crate::army_size::TABLE.looks().iter().map(|spec| spec.name).collect();
     assert_eq!(table, [crate::common::HIGHLIGHT.name], "a table offers the highlight; its rank changes are table choices");
+    assert!(crate::VIEWS.iter().chain(std::iter::once(&&crate::army_size::RACE)).all(|view| view.looks().is_empty() || matches!(view.family, crate::Family::Bars | crate::Family::Table | crate::Family::TimeChart)), "only families that draw a followed row offer the highlight");
     let plain = race.options(Vec::new()).unwrap();
     assert!(plain.emphasis() && plain.cues(), "both default on");
     let off = race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Toggle(false)), (crate::common::RANK_CHANGES.name.to_owned(), OptionValue::Toggle(false))]).unwrap();
