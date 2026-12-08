@@ -638,7 +638,6 @@ pub const NAME_A_SET: &str = "Enter a name for the colour set.";
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";
     const VERSION: u32 = 2;
-    const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
         let mut ids = std::collections::BTreeSet::new();

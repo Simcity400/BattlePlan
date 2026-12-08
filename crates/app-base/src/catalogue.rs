@@ -550,7 +550,7 @@ pub fn build() -> Catalogue {
             category: category(view.kind, view.group).to_owned(),
             min: MIN,
             size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
-            options: view.options.iter().map(option).collect(),
+            options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
             times: time_kinds(view),
             totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
             map: false,
@@ -575,7 +575,7 @@ pub fn build() -> Catalogue {
         };
         page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
     }
-    Catalogue { views, presets: crate::presets::static_presets(), pages }
+    Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
 }
 
 const RANGED: &[&str] = &[
@@ -691,7 +691,8 @@ fn followed(given: &std::collections::BTreeMap<String, OptionValue>, time: app_s
 }
 
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
-    let given = given.iter().filter(|(name, _)| view.options.iter().any(|spec| spec.name == name.as_str())).map(|(name, value)| {
+    let looks = view.looks();
+    let given = given.iter().filter(|(name, _)| view.options.iter().chain(looks.iter().copied()).any(|spec| spec.name == name.as_str())).map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),

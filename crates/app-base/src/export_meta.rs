@@ -12,8 +12,6 @@ pub const CANCELLED: &str = "The export was cancelled";
 pub const NO_MAP_AUDIO: &str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames. The standalone viewer's export includes it.";
 pub const NO_AUDIO_SOURCE: &str = "A page or widget export has no audio source: the native app has no map widget to take sound from, so turn audio off";
 pub const CROP_MAP_ONLY: &str = "Only a map export can be cropped";
-pub const FOLLOW_HELD: &str = "Follow isn't in this BattlePlan's export yet: it would export the fixed camera instead";
-pub const SIZE_LIMIT_HELD: &str = "A size limit isn't applied by this BattlePlan's export yet: the file would not be held to it";
 
 pub fn grid() -> GridMetrics {
     let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
@@ -24,12 +22,6 @@ pub fn refused(job: &Job) -> Option<&'static str> {
     let map = matches!(job.target, Target::Map);
     if job.config.audio && job.config.output == Output::Video {
         return Some(if map { NO_MAP_AUDIO } else { NO_AUDIO_SOURCE });
-    }
-    if map && job.framed.camera.mode == app_state::export::CameraMode::Follow {
-        return Some(FOLLOW_HELD);
-    }
-    if job.config.size_limit.is_some() && job.config.output.moving() {
-        return Some(SIZE_LIMIT_HELD);
     }
     (!map && !job.config.crop.is_full()).then_some(CROP_MAP_ONLY)
 }
@@ -84,9 +76,9 @@ mod tests {
         let job = Job { recording: app_state::session::RecordingId("r".into()), branch: 0, extent, target: Target::Map, config: ExportConfig::new(extent), destination: None, framed: Framed::default() };
         assert_eq!(refused(&job), None);
         let follow = Job { framed: Framed { camera: Box::new(CameraSpec { mode: CameraMode::Follow, ..CameraSpec::default() }), ..Framed::default() }, ..job.clone() };
-        assert_eq!(refused(&follow), Some(FOLLOW_HELD), "Follow is refused rather than exported as the fixed camera");
+        assert_eq!(refused(&follow), None, "Follow is exported");
         let limited = Job { config: ExportConfig { size_limit: Some(20.0), ..job.config }, ..job.clone() };
-        assert_eq!(refused(&limited), Some(SIZE_LIMIT_HELD), "a limit is refused rather than ignored");
+        assert_eq!(refused(&limited), None, "a size limit is planned and held by the encoder");
         let picture = Job { config: ExportConfig { size_limit: Some(20.0), output: Output::Picture, ..job.config }, ..job };
         assert_eq!(refused(&picture), None, "a picture has no size limit");
     }

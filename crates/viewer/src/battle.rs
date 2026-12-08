@@ -107,6 +107,7 @@ pub struct Output {
     pub hover: Option<Hover>,
     pub repaint: Option<Duration>,
     pub picture: Option<[f32; 4]>,
+    pub native: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,6 +198,7 @@ struct Reader {
     notes: Vec<String>,
     settling: Arc<AtomicBool>,
     hovered: Option<[f32; 2]>,
+    tip: Option<(String, viewer_native_gui::tooltip_state::TooltipPosition)>,
     animated: Option<Instant>,
     closes: bool,
 }
@@ -329,6 +331,7 @@ impl View {
             out.picture = Some(placed(picture));
         }
         out.repaint = reader.repaint();
+        out.native = self.picture.as_ref().map(|picture| picture.rect).filter(|[w, h]| *w > 0.0 && *h > 0.0);
         out
     }
 
@@ -485,6 +488,7 @@ impl Reader {
             notes: Vec::new(),
             settling: Arc::default(),
             hovered: None,
+            tip: None,
             animated: None,
             closes: false,
         })
@@ -507,9 +511,11 @@ impl Reader {
         let extent = body;
         let animating = self.window.gui_active();
         let since = self.animated.map(|at| at.elapsed());
+        let tip = self.game_tooltip();
+        let tip_moved = tip != self.tip;
         let redraw = match prepared {
             Prepared::Read(_) => true,
-            Prepared::Kept => self.drew != Some((extent, version)) || input.is_some() || (animating && since.is_none_or(|since| since >= ANIMATION_FRAME)) || self.window.loading_title(),
+            Prepared::Kept => self.drew != Some((extent, version)) || input.is_some() || tip_moved || (animating && since.is_none_or(|since| since >= ANIMATION_FRAME)) || self.window.loading_title(),
             Prepared::Loading | Prepared::Closed => false,
         };
         let mut drawn = None;
@@ -572,13 +578,20 @@ impl Reader {
     }
 
     fn repaint(&self) -> Option<Duration> {
+        let tip = self.window.tooltip_repaint_after(self.document.icons.combat.tooltip_defines.as_ref().ok(), Instant::now());
         if !self.queue.is_empty() || self.drew.is_none() && self.drawn.is_some() {
             Some(Duration::ZERO)
         } else if self.animated.is_some() || self.window.loading_title() || self.window.loading_art() {
-            Some(ANIMATION_FRAME)
+            Some(tip.map_or(ANIMATION_FRAME, |tip| tip.min(ANIMATION_FRAME)))
         } else {
-            None
+            tip
         }
+    }
+
+    fn game_tooltip(&mut self) -> Option<(String, viewer_native_gui::tooltip_state::TooltipPosition)> {
+        let defines = self.document.icons.combat.tooltip_defines.as_ref().ok();
+        let drawn = self.drawn.as_ref()?;
+        self.window.tooltip(Some(drawn), defines, self.hovered, None, Instant::now()).map(|(text, at)| (text.to_owned(), at))
     }
 
     fn learn(&mut self) {
@@ -795,6 +808,11 @@ impl Reader {
         let fit = (body[0] as f32 / scale / width).min(body[1] as f32 / scale / height).min(1.0);
         let size = [width, height].map(|side| ((side * fit * scale).ceil() as u32).max(1));
         self.drawn = Some(drawn);
+        self.tip = self.game_tooltip();
+        if let (Some((text, at)), Some(drawn)) = (&self.tip, self.drawn.as_mut()) {
+            let refused = self.document.content.draw_game_tooltip(&mut drawn.batch, text, *at, EXTENT.map(|side| side as u32), [width, height], time).map_err(|error| format!("Could not draw the game's tooltip: {error}"))?;
+            self.notes.extend(refused.into_iter().map(|(reason, count)| format!("{reason} ({count} times)")));
+        }
         Ok((None, clicked, Some(Made { size, fit, scale, rect: [width, height] })))
     }
 

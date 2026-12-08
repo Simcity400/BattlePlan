@@ -2812,3 +2812,21 @@ fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals
     let again = crate::series::chart(&LOOK, &lines(), &played.slice(12), 12).unwrap();
     assert_eq!(facts(&again, "KAA", 12), [("Country collaboration: Brell".to_owned(), share(3_000_000)), ("Country collaboration: Covet".to_owned(), share(500_000))]);
 }
+
+#[test]
+fn highlight_and_rank_changes_reach_a_views_options_beside_its_schema_and_its_bars_binding() {
+    let race = &crate::army_size::RACE;
+    let names: Vec<&str> = race.looks().iter().map(|spec| spec.name).collect();
+    assert_eq!(names, [crate::common::HIGHLIGHT.name, crate::common::RANK_CHANGES.name], "a Race with a followed row offers both");
+    let table: Vec<&str> = crate::army_size::TABLE.looks().iter().map(|spec| spec.name).collect();
+    assert_eq!(table, [crate::common::HIGHLIGHT.name], "a table offers the highlight; its rank changes are table choices");
+    assert!(crate::VIEWS.iter().chain(std::iter::once(&&crate::army_size::RACE)).all(|view| view.looks().is_empty() || matches!(view.family, crate::Family::Bars | crate::Family::Table | crate::Family::TimeChart)), "only families that draw a followed row offer the highlight");
+    let plain = race.options(Vec::new()).unwrap();
+    assert!(plain.emphasis() && plain.cues(), "both default on");
+    let off = race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Toggle(false)), (crate::common::RANK_CHANGES.name.to_owned(), OptionValue::Toggle(false))]).unwrap();
+    assert!(!off.emphasis() && !off.cues());
+    assert_ne!(off, plain, "flipping the highlight rebuilds the widget");
+    let bind = crate::common::countries(widget_models::bars::Bind::race("value"), &off);
+    assert!(!bind.emphasis && !bind.cues, "the Race's binding draws no band and no triangles");
+    assert!(matches!(race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Count(None))]), Err(ViewError::Option(_))), "a value of another kind is refused by name");
+}

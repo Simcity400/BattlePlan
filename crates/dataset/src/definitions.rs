@@ -717,6 +717,10 @@ impl Definitions {
         Self { backing: Backing::Source(source), pictures: None }
     }
 
+    pub fn has_source(&self) -> bool {
+        matches!(self.backing, Backing::Source(_))
+    }
+
     pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
         Self { backing: self.backing.clone(), pictures: Some(pictures) }
     }

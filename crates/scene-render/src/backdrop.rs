@@ -155,7 +155,7 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Chain {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene backdrop"),
             source: wgpu::ShaderSource::Wgsl(include_str!("backdrop.wgsl").into()),
@@ -208,7 +208,7 @@ impl Chain {
                     targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         Chain {
@@ -390,9 +390,9 @@ pub(crate) struct Backdrop {
 }
 
 impl Backdrop {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, cache: Option<&wgpu::PipelineCache>) -> Self {
         Backdrop {
-            chain: Chain::new(device, format),
+            chain: Chain::new(device, format, cache),
             spec: None,
             size: (0, 0),
             dirty: true,

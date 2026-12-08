@@ -50,7 +50,7 @@ pub use reader::{Limits, Reader, ReaderMemory};
 pub use reads::SampledAt;
 pub use rows::HourRows;
 pub use scan::TableMaskChanges;
-pub use threads::{Threads, release_scratch};
+pub use threads::{Threads, release_scratch, run_inline};
 
 pub type Hour = i32;
 pub type BranchId = u64;

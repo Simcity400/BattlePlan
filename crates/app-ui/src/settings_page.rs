@@ -69,7 +69,7 @@ pub const FFMPEG: &str = "FFmpeg";
 
 pub use app_base::ui_types::Folder;
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::About, "About & Data")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::Widgets, "Widgets"), (Section::KeyBindings, "Key Bindings"), (Section::About, "About & Data")];
 pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
 
 pub fn same_section(a: Section, b: Section) -> bool {
@@ -96,6 +96,8 @@ fn section_icon(section: Section) -> Icon {
         Section::Folders => Icon::Folder,
         Section::Appearance => Icon::Palette,
         Section::Map(_) => Icon::Map,
+        Section::Widgets => Icon::Grid,
+        Section::KeyBindings => Icon::Keyboard,
         Section::About => Icon::Info,
     }
 }
@@ -143,6 +145,21 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.muted", section: SOUND, title: "Mute Map Audio", keywords: "sound volume quiet" },
     SettingEntry { id: "map.sound", section: SOUND, title: "Volumes", keywords: "sound volume music ambient voice audio" },
     SettingEntry { id: "map.visual_mods", section: VISUAL_MODS, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
+    SettingEntry { id: "widgets.highlight", section: Section::Widgets, title: "Highlight Selected Country", keywords: "selected followed band tint emphasis widgets" },
+    SettingEntry { id: "widgets.always_show", section: Section::Widgets, title: "Always Show", keywords: "selected country pinned row follow widgets" },
+    SettingEntry { id: "widgets.top", section: Section::Widgets, title: "Countries Shown", keywords: "count top rows rankings widgets" },
+    SettingEntry { id: "widgets.rank_changes", section: Section::Widgets, title: "Rank Changes", keywords: "triangles rankings race tables widgets" },
+    SettingEntry { id: "widgets.row_height", section: Section::Widgets, title: "Row Height", keywords: "tables compact comfortable density widgets" },
+    SettingEntry { id: "widgets.bars", section: Section::Widgets, title: "Bars Behind Figures", keywords: "tables columns sorted widgets" },
+    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend", keywords: "charts key top bottom side widgets" },
+    SettingEntry { id: "widgets.end_labels", section: Section::Widgets, title: "End Labels", keywords: "charts lines names widgets" },
+    SettingEntry { id: "widgets.bar_labels", section: Section::Widgets, title: "Labels On Bars And Rings", keywords: "charts bars rings parts values widgets" },
+    SettingEntry { id: "widgets.area", section: Section::Widgets, title: "Area Fill", keywords: "charts lines shading widgets" },
+    SettingEntry { id: "widgets.ratio", section: Section::Widgets, title: "Butterfly Ratio", keywords: "charts butterfly paired widgets" },
+    SettingEntry { id: "widgets.time_axis", section: Section::Widgets, title: "Time Axis", keywords: "charts months fold true time unrecorded widgets" },
+    SettingEntry { id: "widgets.art", section: Section::Widgets, title: "Game Artwork", keywords: "timelines logs icons pictures widgets" },
+    SettingEntry { id: "widgets.ended", section: Section::Widgets, title: "Ended Items", keywords: "timelines former dissolved shown hidden widgets" },
+    SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -159,6 +176,7 @@ pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
     }
     ENTRIES
         .iter()
+        .chain(crate::settings_keys::entries())
         .filter(|entry| {
             let haystack = format!("{} {} {} {}", entry.title, entry.keywords, section_label(entry.section), page_label(entry.section)).to_lowercase();
             terms.iter().all(|term| haystack.contains(term.as_str()))
@@ -218,11 +236,12 @@ fn nav_info(response: &egui::Response, label: &str, selected: bool) {
     });
 }
 
-fn nav(m: &mut Menu<'_>, at: Section, height: f32, acts: &mut Vec<Act>) {
+fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act>) {
+    let search_key = app.keymap().first(app_state::keys::Action::Search);
     let c = m.kit.c;
     let ctx = m.ctx();
     let mut query = ctx.data(|data| data.get_temp::<String>(search_query_key())).unwrap_or_default();
-    let search = m.search(search_id(), &mut query, SEARCH_SETTINGS_LABEL, SEARCH_SETTINGS, "/");
+    let search = m.search(search_id(), &mut query, SEARCH_SETTINGS_LABEL, SEARCH_SETTINGS, search_key);
     let field = &search.field;
     let results = matching_settings(&query);
     let mut selected = if search.cleared { 0 } else { ctx.data(|data| data.get_temp::<usize>(search_index_key())).unwrap_or(0) };
@@ -351,6 +370,7 @@ pub struct Inputs<'a> {
     pub diagnostics: Option<&'a str>,
     pub map: &'a crate::map_gear::Inputs<'a>,
     pub encoders: Option<&'a Encoders>,
+    pub version: &'a str,
 }
 
 pub fn closed(ctx: &egui::Context, kit: &Kit) {
@@ -387,7 +407,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
             let nav_width = nav_width(&c, window);
             let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, flex_shrink: 0.0, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);
-            m.boxed(side, |m| nav(m, at, results, acts));
+            m.boxed(side, |m| nav(m, app, at, results, acts));
             hairline(m, false);
             m.boxed(build::grow(build::column(0.0)), |m| {
                 let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_modal_header_height) }, flex_shrink: 0.0, padding: build::pad(c.settings_modal_header_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Xs)) };
@@ -482,7 +502,7 @@ pub fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Heig
     settings_row_in(m, target_id, first, height, None, add);
 }
 
-pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<scene_style::ColourRole>, add: impl FnOnce(&mut Menu<'_>)) {
+pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<(scene_style::ColourRole, f32)>, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     if !first {
         hairline(m, true);
@@ -492,7 +512,7 @@ pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: H
     let style = m.row_style(height);
     let kind = match (shown, ground) {
         (Some((strength, _)), _) => Mark::Fill { role: c.placeholder_band, radius: 0.0, opacity: strength },
-        (None, Some(role)) => Mark::Fill { role, radius: 0.0, opacity: 1.0 },
+        (None, Some((role, opacity))) => Mark::Fill { role, radius: 0.0, opacity },
         (None, None) => Mark::Box,
     };
     let at = m.keyed(key, style, kind);
@@ -561,6 +581,8 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
                 Section::Folders => folders(m, app, drafts, acts),
                 Section::Appearance => appearance(m, app, settings, (row_room(&c, width), compact), acts),
                 Section::Map(page) => crate::settings_map::page(m, app, settings, inputs.map, page, compact, acts),
+                Section::Widgets => crate::settings_widgets::page(m, app, settings, row_room(&c, width), acts),
+                Section::KeyBindings => crate::settings_keys::page(m, app, settings, acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
         });
@@ -684,7 +706,7 @@ pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, ope
     let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), title).align(kit_ui::PopoverAlign::End).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let just = m.scope.just_opened;
-        match m.confirm(Confirmation { title, detail: "", action }, just) {
+        match m.confirm(Confirmation { title, action }, just) {
             ConfirmChoice::Confirm => {
                 confirmed = true;
                 m.scope.close();
@@ -838,7 +860,15 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
     use app_state::settings::{Channel, ExportBackend};
     let mut out = Vec::new();
     section(m, "Version And Channel", None, |_| {}, |m| {
-        row(m, "about.version", true, "Version", |m| status(m, env!("CARGO_PKG_VERSION")));
+        row(m, "about.version", true, "Version", |m| {
+            status(m, inputs.version);
+            if let Some((label, event)) = crate::update_entry::about(app.update().state())
+                && m.button_as(egui::Id::new("settings update"), Kind::Secondary, Size::Small, None, &label, event.is_some()).clicked()
+                && let Some(event) = event
+            {
+                acts.push(Act::app(event));
+            }
+        });
         row(m, "about.channel", false, "Channel", |m| {
             let options = [(Channel::Stable, "Stable".to_owned()), (Channel::Nightly, "Nightly".to_owned())];
             if let Some(channel) = select(m, egui::Id::new("settings channel"), "Channel", &settings.channel, &options) {
@@ -990,7 +1020,7 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
             if m.button_as(id.with("keep"), Kind::Secondary, Size::Regular, None, prompt.keep, true).clicked() {
                 acts.push(leave(LeavingEvent::Stay));
             }
-            if asking && m.button_as(id.with("discard"), Kind::Danger, Size::Regular, None, prompt.discard, true).clicked() {
+            if asking && m.button_as(id.with("discard"), if prompt.loses { Kind::Danger } else { Kind::Primary }, Size::Regular, None, prompt.discard, true).clicked() {
                 acts.push(leave(LeavingEvent::Discard));
             }
             if asking && prompt.save && m.button_as(id.with("save"), Kind::Primary, Size::Regular, None, "Save", true).clicked() {
@@ -1014,9 +1044,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_sections_are_the_four_pages_and_map_holds_four_more() {
+    fn settings_sections_are_the_five_pages_and_map_holds_four_more() {
         let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
-        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::About]);
+        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Widgets, Section::KeyBindings, Section::About]);
+        assert_eq!(section_label(Section::Widgets), "Widgets");
         assert_eq!(section_label(Section::About), "About & Data");
         assert_eq!((section_label(Section::Map(MapPage::Layers)), page_label(Section::Map(MapPage::Layers))), ("Map", "Layers"));
         assert_eq!(MAP_PAGES.iter().map(|(_, label)| *label).collect::<Vec<_>>(), ["Graphics", "Layers", "Sound", "Visual Mods"]);
@@ -1054,6 +1085,13 @@ mod tests {
         assert!(matching_settings("graphics anti").iter().any(|entry| entry.id == "map.anti_aliasing"), "a page's name finds its settings");
         assert_eq!(marked("Aircraft Missions", "missions"), Some((9, 17)));
         assert_eq!(marked("Aircraft Missions", "flights"), None, "a keyword match marks nothing in the title");
+        let counted: Vec<(&str, Section)> = matching_settings("count").iter().map(|entry| (entry.title, entry.section)).collect();
+        assert!(counted.contains(&("Countries Shown", Section::Widgets)) && counted.contains(&("Expeditionary Forces Count For", Section::Widgets)), "{counted:?}");
+        assert!(matching_settings("triangles").iter().any(|entry| entry.id == "widgets.rank_changes"));
+        for key in app_state::widget_defaults::Key::ALL {
+            let id = crate::settings_widgets::search_id(key);
+            assert!(ENTRIES.iter().any(|entry| entry.id == id && entry.title == key.label() && entry.section == Section::Widgets), "{id} is searchable under its own label");
+        }
     }
 
     #[test]
@@ -1158,7 +1196,7 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
                 let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
-                let inputs = Inputs { diagnostics: None, map: &map, encoders: None };
+                let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
                 let mut acts = Vec::new();
                 if let Location::Settings(at) = app.location() {
                     modal(ui.ctx(), &kit, app, at, &inputs, &mut BTreeMap::new(), &mut acts);
@@ -1186,11 +1224,24 @@ mod tests {
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             vec![vec![egui::Event::PointerMoved(at), press(true)], vec![press(false)]]
         };
-        let mut nodes = Vec::new();
-        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::About, Section::Map(MapPage::Layers)] {
+        for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::Widgets, Section::KeyBindings, Section::About, Section::Map(MapPage::Layers)] {
             app.step(AppEvent::Go(Location::Settings(at)));
-            nodes = settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
+            settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
         }
+        let mut keyed = app.settings().value().clone();
+        keyed.keys.insert(app_state::keys::Action::Sidebar.id().to_owned(), vec!["Ctrl+K".parse().unwrap()]);
+        assert!(app.step(AppEvent::Settings(keyed)).applied());
+        app.step(AppEvent::Go(Location::Settings(Section::KeyBindings)));
+        let keys = settles(&app, Vec::new()).expect("Key Bindings under Reduced Motion snaps");
+        settles(&app, click(&keys, &|name| name == "Change Search, /")).expect("recording starts at once");
+        let ctrl_k = |pressed| egui::Event::Key { key: egui::Key::K, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::CTRL };
+        let keys = settles(&app, vec![vec![ctrl_k(true)], vec![ctrl_k(false)]]).expect("the Move Key question opens at once");
+        assert!(keys.iter().any(|(label, _)| label == crate::settings_keys::MOVE_KEY), "Ctrl+K is Toggle Sidebar's, so the page asks");
+        let keys = settles(&app, click(&keys, &|name| name == crate::settings_keys::MOVE_KEY)).expect("Move Key settles at once");
+        let keys = settles(&app, click(&keys, &|name| name == crate::settings_keys::RESET_ALL)).expect("the Reset All question opens at once");
+        settles(&app, click(&keys, &|name| name == crate::settings_keys::CANCEL)).expect("and closes at once");
+        app.step(AppEvent::Go(Location::Settings(Section::Map(MapPage::Layers))));
+        let nodes = settles(&app, Vec::new()).expect("back on Layers");
         let nodes = settles(&app, click(&nodes, &|name| name.starts_with("Borders ·"))).expect("opening a layer's parts snaps");
         assert!(nodes.iter().any(|(label, _)| label == "Land Borders"), "the parts open in place");
         let mut draft = app_state::look::built_in_theme(app_state::look::reference());
@@ -1258,7 +1309,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
             let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
-            let inputs = Inputs { diagnostics: None, map: &map, encoders: None };
+            let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
             let mut acts = Vec::new();
             if let Location::Settings(at) = app.location() {
                 modal(ui.ctx(), kit, app, at, &inputs, &mut BTreeMap::new(), &mut acts);

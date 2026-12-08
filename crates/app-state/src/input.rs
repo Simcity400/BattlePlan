@@ -32,13 +32,8 @@ pub enum Button {
     Other(u16),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Key {
-    Char(char),
-    F(u8),
-    Escape,
-    Other(u32),
-}
+pub use crate::keys::Key;
+use crate::keys::{Action, Chord, Keymap, Scope};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Mods {
@@ -48,16 +43,7 @@ pub struct Mods {
     pub logo: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shortcut {
-    ToggleSidebar,
-    ToggleDiagnostics,
-    FindCampaign,
-    SpeedLevel(u8),
-    SpeedUp,
-    SpeedDown,
-    PlayPause,
-}
+pub type Shortcut = Action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Holder {
@@ -72,6 +58,8 @@ pub struct Input {
     keys: BTreeMap<u32, Holder>,
     grab: Option<Surface>,
     speed_keys: bool,
+    keymap: Keymap,
+    recording: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,30 +138,7 @@ impl Kind for InputEffect {
 
 impl Default for Input {
     fn default() -> Self {
-        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new(), grab: None, speed_keys: false }
-    }
-}
-
-fn shortcut(key: Key, mods: Mods) -> Option<Shortcut> {
-    let plain = !mods.ctrl && !mods.alt && !mods.logo;
-    match key {
-        Key::Char('b' | 'B') if mods.ctrl && !mods.alt && !mods.logo => Some(Shortcut::ToggleSidebar),
-        Key::F(3) if mods.ctrl && !mods.alt && !mods.logo => Some(Shortcut::ToggleDiagnostics),
-        Key::Char('/') if plain => Some(Shortcut::FindCampaign),
-        _ => None,
-    }
-}
-
-fn speed_shortcut(key: Key, mods: Mods) -> Option<Shortcut> {
-    if mods.ctrl || mods.alt || mods.logo {
-        return None;
-    }
-    match key {
-        Key::Char(digit @ '1'..='5') => digit.to_digit(10).map(|n| Shortcut::SpeedLevel(n as u8)),
-        Key::Char('+' | '=') => Some(Shortcut::SpeedUp),
-        Key::Char('-') => Some(Shortcut::SpeedDown),
-        Key::Char(' ') if !mods.shift => Some(Shortcut::PlayPause),
-        _ => None,
+        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new(), grab: None, speed_keys: false, keymap: Keymap::default(), recording: false }
     }
 }
 
@@ -196,6 +161,31 @@ impl Input {
 
     pub fn grab(&self) -> Option<Surface> {
         self.grab
+    }
+
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    pub fn set_keymap(&mut self, keymap: Keymap) {
+        self.keymap = keymap;
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    pub fn set_recording(&mut self, recording: bool) {
+        self.recording = recording;
+    }
+
+    fn shortcut(&self, key: Key, mods: Mods) -> Option<Shortcut> {
+        if self.recording {
+            return None;
+        }
+        let chord = Chord::of(key, mods)?;
+        let app = self.keymap.action(&[Scope::App], chord).filter(|found| *found == Action::Diagnostics || !self.typing());
+        app.or_else(|| self.keymap.action(&[Scope::Playback], chord).filter(|_| self.speed_keys && !self.typing()))
     }
 
     fn deliver(to: Surface, input: Delivery) -> Outcome<InputEffect> {
@@ -242,11 +232,11 @@ impl Machine for Input {
                 Some(Holder::Shortcut) => Outcome::Ignored(Ignored::Unchanged),
                 None => Outcome::Ignored(Ignored::NotNow),
             },
-            InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|found| *found == Shortcut::ToggleDiagnostics || !self.typing()).or_else(|| speed_shortcut(key, mods).filter(|_| self.speed_keys && !self.typing())) {
+            InputEvent::KeyDown { code, key, mods, repeat: false } => match self.shortcut(key, mods) {
                 Some(found) => {
                     self.keys.insert(code, Holder::Shortcut);
                     let mut out = Vec::new();
-                    if found == Shortcut::FindCampaign {
+                    if found == Action::Search {
                         self.focus = Surface::Text(Field::Search);
                         if self.grab.take().is_some() {
                             out.push(InputEffect::Grab(false));

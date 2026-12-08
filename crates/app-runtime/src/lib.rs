@@ -1,9 +1,11 @@
+pub mod agent;
 pub mod dashboard;
 pub mod data;
 pub mod entry;
 pub mod export;
 pub mod export_nv12;
 pub use export_nv12 as export_nv;
+pub mod gpu_startup;
 pub mod headless;
 pub mod instance;
 pub mod linux_update;

@@ -1,29 +1,30 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use app_state::details::{DetailId, Details, Fit, Window};
+use app_state::details::{Area, DetailId, Details, Fit, Window};
+use app_state::settings::{BattleSide, BattleView};
 use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::Tokens;
+use scene_style::{MotionRole, Motions, Tokens};
+use std::time::Instant;
 use viewer::battle as surface;
+use widget_data::art::ArtAtlas;
 
+use super::battle_layout::{self, Arranged, Form, Metrics};
+use super::battle_rows::BattleRows;
 use super::{Spec, land_battle, naval_battle};
 use app_base::draw_pass::PixelClip;
 
 pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
 pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
-pub const SIZE: (f32, f32) = (1040.0, 760.0);
+pub const SIZE: (f32, f32) = (1080.0, 709.0);
 pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
 pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
 pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
 
-pub const HEADER: f32 = app_state::details::HEADER;
-pub const NOTES: f32 = 24.0;
-pub const TRANSPORT: f32 = 40.0;
-pub const TAB: f32 = 72.0;
 pub const DAY: i32 = 24;
 pub const PLAY_SECONDS: f64 = 12.0;
 
@@ -31,55 +32,133 @@ pub const LAND_TITLE: &str = "Land Battle";
 pub const NAVAL_TITLE: &str = "Naval Battle";
 pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
-pub const MAP_OTHER_WINDOW: &str = "The map is showing the battle in the window above. Raise this window to show it here.";
-pub const MAP_LENT: &str = "The map is showing a battle in its window.";
-pub const MAP_WAITS: &str = "The battle map waits for the campaign’s map to open.";
+pub const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
+pub const MAP_WAITS: &str = "Campaign Map Loading";
 pub const MAP_PLACE: &str = crate::missing::LOCATION_UNKNOWN;
 pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
-pub const CLOSE: &str = "Close Battle Viewer";
-pub const BATTLE_TAB: &str = "Battle";
+pub const CLOSE: &str = "Close";
 pub const MAP_TAB: &str = "Map";
 pub const DETAILS_TAB: &str = land_battle::DETAILS_TAB;
+pub const HIDE_PANEL: &str = "Hide Panel";
+pub const SHOW_PANEL: &str = "Show Panel";
 pub const BATTLE_WINDOW: &str = "Battle Window";
+pub const ATTACKER_WON: &str = "Attacker Won";
+pub const DEFENDER_WON: &str = "Defender Won";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
 pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
+pub const ROWS_UNREAD: &str = "The battle's hours couldn't be read";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Tab {
-    Battle,
-    Map,
+pub enum Side {
     Details,
+    Map,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Side {
+    fn of(saved: BattleSide) -> Self {
+        match saved {
+            BattleSide::Details => Self::Details,
+            BattleSide::Map => Self::Map,
+        }
+    }
+
+    fn saved(self) -> BattleSide {
+        match self {
+            Self::Details => BattleSide::Details,
+            Self::Map => BattleSide::Map,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Section {
+    Course,
+    Equipment,
+    Forces,
+    Reinforcements,
+    Tactics,
+    Ships,
+    Damage,
+    Sources,
+    Sunk,
+    Damaged,
+    Fleet,
+    Weather,
+}
+
+impl Section {
+    pub const LAND: [Section; 6] = [Section::Course, Section::Equipment, Section::Forces, Section::Reinforcements, Section::Tactics, Section::Weather];
+    pub const NAVAL: [Section; 7] = [Section::Ships, Section::Damage, Section::Sources, Section::Sunk, Section::Damaged, Section::Fleet, Section::Weather];
+
+    pub fn of(kind: BattleKind) -> &'static [Section] {
+        match kind {
+            BattleKind::Land => &Self::LAND,
+            BattleKind::Naval => &Self::NAVAL,
+        }
+    }
+
+    pub fn saved_key(self, kind: BattleKind) -> String {
+        let side = match kind {
+            BattleKind::Land => "land",
+            BattleKind::Naval => "naval",
+        };
+        format!("{side}.{self:?}")
+    }
+
+    pub fn open_at_first(self) -> bool {
+        matches!(self, Section::Course | Section::Forces | Section::Damage | Section::Fleet)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hit {
     Title,
+    Result,
+    Side(Side),
+    Panel,
     Close,
-    Tab(Tab),
     Play,
     Scrub,
     Retry,
+    Game,
+    Pane,
+    Fold(Section),
+    Segment(Section, u8),
+    Overflow(Section),
+    More(Section, u8),
+    Item(Section, u16),
     Body,
-    Notes,
 }
 
 pub fn key(hit: Hit) -> Key {
     match hit {
         Hit::Title => Key::of("battle title"),
+        Hit::Result => Key::of("battle result"),
+        Hit::Side(side) => Key::of(("battle side", side as u8)),
+        Hit::Panel => Key::of("battle panel"),
         Hit::Close => Key::of("battle close"),
-        Hit::Tab(tab) => Key::of(("battle tab", tab as u8)),
         Hit::Play => Key::of("battle play"),
         Hit::Scrub => Key::of("battle scrub"),
         Hit::Retry => Key::of("battle retry"),
+        Hit::Game => Key::of("battle game"),
+        Hit::Pane => Key::of("battle pane"),
+        Hit::Fold(section) => Key::of(("battle fold", section as u8)),
+        Hit::Segment(section, at) => Key::of(("battle segment", section as u8, at)),
+        Hit::Overflow(section) => Key::of(("battle overflow", section as u8)),
+        Hit::More(section, side) => Key::of(("battle more", section as u8, side)),
+        Hit::Item(section, at) => Key::of(("battle item", section as u8, at)),
         Hit::Body => Key::of("battle body"),
-        Hit::Notes => Key::of("battle notes"),
     }
 }
 
-const FOCUS_ORDER: [Hit; 6] = [Hit::Close, Hit::Tab(Tab::Battle), Hit::Tab(Tab::Map), Hit::Tab(Tab::Details), Hit::Play, Hit::Scrub];
+pub fn presses(hit: Hit) -> bool {
+    matches!(hit, Hit::Close | Hit::Side(_) | Hit::Panel | Hit::Play | Hit::Retry | Hit::Fold(_) | Hit::Segment(..) | Hit::Overflow(_) | Hit::More(..))
+}
+
+const FOCUS_ORDER: [Hit; 6] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub];
 
 pub fn subject(key: &str, occurrence: OccurrenceId) -> String {
     format!("{key}@{}.{}", occurrence.born, occurrence.id)
@@ -384,8 +463,6 @@ impl Local {
 pub struct Ending {
     pub until: i32,
     pub from: i32,
-    pub headline: String,
-    pub detail: Option<String>,
 }
 
 impl Ending {
@@ -398,11 +475,7 @@ impl Ending {
                     return None;
                 }
                 let until = span.first.max(span.last.min(live.unwrap_or(span.last - 1)));
-                let headline = match selection.end_hour {
-                    Some(hour) => format!("The battle ended on {}.", widget_data::date::format_day(hour)),
-                    None => format!("The battle ended on {}.", crate::missing::DASH),
-                };
-                Some(Self { until, from: span.last, headline, detail: None })
+                Some(Self { until, from: span.last })
             }
             BattleKind::Naval => {
                 if selection.result.is_some() {
@@ -412,9 +485,7 @@ impl Ending {
                 if live >= selection.as_of_hour {
                     return None;
                 }
-                let ended = if selection.end_seen { widget_data::date::format_day(live + 1) } else { crate::missing::DASH.to_owned() };
-                let headline = format!("The battle ended on {ended}.");
-                Some(Self { until: span.first.max(live), from: span.last, headline, detail: Some(crate::missing::RESULT_UNKNOWN.to_owned()) })
+                Some(Self { until: span.first.max(live), from: span.last })
             }
         }
     }
@@ -483,6 +554,8 @@ pub struct Lend {
     pub body: Rect,
     pub sample: playback_clock::Sample,
     pub province: u32,
+    pub combat: u64,
+    pub naval: bool,
 }
 
 pub fn request(selection: &BattleSelection, clock: &Local, ending: Option<&Ending>) -> Result<surface::Request, String> {
@@ -510,6 +583,83 @@ pub fn battle_of(selection: &BattleSelection) -> Option<surface::Battle> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowsState {
+    Wanted,
+    Loading,
+    Ready(Arc<BattleRows>),
+    Failed(String),
+}
+
+impl RowsState {
+    pub fn rows(&self) -> Option<&BattleRows> {
+        match self {
+            Self::Ready(rows) => Some(rows),
+            _ => None,
+        }
+    }
+
+    fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        std::mem::discriminant(self).hash(hasher);
+        match self {
+            Self::Ready(rows) => (rows.reached, rows.done, rows.land.hours().len(), rows.naval.hours().len(), rows.naval.ships().len()).hash(hasher),
+            Self::Failed(why) => why.hash(hasher),
+            Self::Wanted | Self::Loading => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackdropKey {
+    pub size: [u32; 2],
+    pub jumps: u64,
+    pub province: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backdrop {
+    pub key: BackdropKey,
+    pub tiles: Vec<(Rect, scene_marks::ArtId)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WantedBackdrop {
+    pub id: DetailId,
+    pub key: BackdropKey,
+    pub hour: i32,
+    pub branch: u64,
+}
+
+pub const BACKDROP_HEIGHT: f32 = 80.0;
+pub const BACKDROP_TILE: u32 = 1024;
+
+pub fn backdrop_tiles(size: [u32; 2]) -> Vec<(u32, u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut y = 0;
+    while y < size[1] {
+        let h = BACKDROP_TILE.min(size[1] - y);
+        let mut x = 0;
+        while x < size[0] {
+            let w = BACKDROP_TILE.min(size[0] - x);
+            out.push((y, x, w, h));
+            x += w;
+        }
+        y += h;
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WantedRows {
+    pub id: DetailId,
+    pub kind: BattleKind,
+    pub combat: u64,
+    pub branch: u64,
+    pub hours: HourSpan,
+    pub province: Option<u32>,
+}
+
 pub struct Held {
     pub kind: BattleKind,
     pub sinking_window: bool,
@@ -519,7 +669,20 @@ pub struct Held {
     pub naval_detail: naval_battle::DetailState,
     pub sinking: naval_battle::SinkingState,
     pub detail_key: Option<NavalBattleKey>,
-    pub tab: Tab,
+    pub side: Side,
+    pub collapsed: bool,
+    pub open: BTreeMap<Section, bool>,
+    pub choice: BTreeMap<Section, u8>,
+    pub overflow: Option<Section>,
+    pub expanded: BTreeSet<(Section, u8)>,
+    fade: Option<MotionRole>,
+    fading: bool,
+    share: Spring,
+    opened: Option<Instant>,
+    folds: BTreeMap<Section, Spring>,
+    pub fold_shares: BTreeMap<Section, f32>,
+    pub fold_heights: BTreeMap<Section, f32>,
+    pub rows: RowsState,
     pub scroll: f32,
     pub content_height: f32,
     pub clock: Option<Local>,
@@ -530,12 +693,17 @@ pub struct Held {
     pub note: Option<String>,
     pub notes: Vec<String>,
     pub hover: Option<surface::Hover>,
+    pub pane_pointer: Option<[f32; 2]>,
+    pub native: Option<[f32; 2]>,
     pub reached: bool,
     pub failed: bool,
     pub focus: Option<Hit>,
     pub keys: bool,
     pub scrubbing: bool,
     pub pointer: Option<surface::Pointer>,
+    pub arranged: Option<Arranged>,
+    pub backdrop: Option<Backdrop>,
+    backdrop_asked: Option<BackdropKey>,
     widget: Option<WidgetId>,
     scene: Scene,
     rect: Rect,
@@ -546,10 +714,16 @@ pub struct Held {
 impl Held {
     #[cfg(test)]
     fn new(kind: BattleKind, subject: String) -> Self {
-        Self::new_window(kind, false, subject)
+        Self::new_window(kind, false, subject, &BattleView::default())
     }
 
-    fn new_window(kind: BattleKind, sinking_window: bool, subject: String) -> Self {
+    fn new_window(kind: BattleKind, sinking_window: bool, subject: String, saved: &BattleView) -> Self {
+        let side = Side::of(match kind {
+            BattleKind::Land => saved.land,
+            BattleKind::Naval => saved.naval,
+        });
+        let open = Section::of(kind).iter().map(|&section| (section, saved.folds.get(&section.saved_key(kind)).copied().unwrap_or(section.open_at_first()))).collect();
+        let choice = Section::of(kind).iter().filter_map(|&section| saved.choices.get(&section.saved_key(kind)).map(|&at| (section, at))).collect();
         Self {
             kind,
             sinking_window,
@@ -559,7 +733,20 @@ impl Held {
             naval_detail: naval_battle::DetailState::Wanted,
             sinking: if sinking_window { naval_battle::SinkingState::Loading } else { naval_battle::SinkingState::None },
             detail_key: None,
-            tab: Tab::Battle,
+            side,
+            collapsed: saved.collapsed,
+            open,
+            choice,
+            overflow: None,
+            expanded: BTreeSet::new(),
+            fade: None,
+            fading: false,
+            share: Spring::at(if saved.collapsed { 0.0 } else { 1.0 }),
+            opened: None,
+            folds: BTreeMap::new(),
+            fold_shares: BTreeMap::new(),
+            fold_heights: BTreeMap::new(),
+            rows: RowsState::Wanted,
             scroll: 0.0,
             content_height: 0.0,
             clock: None,
@@ -570,18 +757,47 @@ impl Held {
             note: None,
             notes: Vec::new(),
             hover: None,
+            pane_pointer: None,
+            native: None,
             reached: false,
             failed: false,
             focus: None,
             keys: false,
             scrubbing: false,
             pointer: None,
+            arranged: None,
+            backdrop: None,
+            backdrop_asked: None,
             widget: None,
             scene: Scene::new(),
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             laid: None,
             drawn: None,
         }
+    }
+
+    pub fn saved(&self, base: &BattleView) -> BattleView {
+        let mut next = base.clone();
+        match self.kind {
+            BattleKind::Land => next.land = self.side.saved(),
+            BattleKind::Naval => next.naval = self.side.saved(),
+        }
+        next.collapsed = self.collapsed;
+        for (&section, &open) in &self.open {
+            next.folds.insert(section.saved_key(self.kind), open);
+        }
+        for (&section, &at) in &self.choice {
+            next.choices.insert(section.saved_key(self.kind), at);
+        }
+        next
+    }
+
+    pub fn is_open(&self, section: Section) -> bool {
+        self.open.get(&section).copied().unwrap_or(section.open_at_first())
+    }
+
+    pub fn chosen(&self, section: Section) -> u8 {
+        self.choice.get(&section).copied().unwrap_or(0)
     }
 
     pub fn land_course_loaded(&mut self, result: Result<Option<game_model::land_battle::LandBattleCourse>, String>) {
@@ -600,6 +816,13 @@ impl Held {
         };
     }
 
+    pub fn rows_loaded(&mut self, result: Result<Arc<BattleRows>, String>) {
+        self.rows = match result {
+            Ok(rows) => RowsState::Ready(rows),
+            Err(why) => RowsState::Failed(why),
+        };
+    }
+
     pub fn sinking_resolved(&mut self, result: Result<SinkingResolution, String>) {
         match result {
             Ok(SinkingResolution { summary, linked: Ok((selection, key)), .. }) => {
@@ -613,19 +836,11 @@ impl Held {
             }
             Ok(SinkingResolution { summary, linked: Err(why), retryable }) => {
                 self.link = Link::Refused(why.clone());
-                self.sinking = naval_battle::SinkingState::Unlinked {
-                    summary: summary.map(Arc::new),
-                    reason: why,
-                    retryable,
-                };
+                self.sinking = naval_battle::SinkingState::Unlinked { summary: summary.map(Arc::new), reason: why, retryable };
             }
             Err(why) => {
                 self.link = Link::Refused(why.clone());
-                self.sinking = naval_battle::SinkingState::Unlinked {
-                    summary: None,
-                    reason: why,
-                    retryable: true,
-                };
+                self.sinking = naval_battle::SinkingState::Unlinked { summary: None, reason: why, retryable: true };
             }
         }
     }
@@ -676,21 +891,21 @@ impl Held {
         self.reached
     }
 
+    pub fn shown_hour(&self) -> Option<i32> {
+        let clock = self.clock.as_ref()?;
+        Some(match &self.ending {
+            Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
+            _ => clock.hour(),
+        })
+    }
+
     pub fn battle_note(&self) -> Option<String> {
         let selection = match &self.link {
             Link::Wanted | Link::Asked => return Some(crate::missing::BUSY.into()),
             Link::Refused(why) => return Some(why.clone()),
             Link::Ready(selection) => selection,
         };
-        let Some(clock) = &self.clock else { return Some(crate::missing::NOT_RECORDED.into()) };
-        if self.reached {
-            let ending = self.ending.as_ref()?;
-            return Some(ending.detail.as_ref().map_or_else(|| ending.headline.clone(), |detail| format!("{} {detail}", ending.headline)));
-        }
-        let hour = match &self.ending {
-            Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
-            _ => clock.hour(),
-        };
+        let Some(hour) = self.shown_hour() else { return Some(crate::missing::NOT_RECORDED.into()) };
         match selection.battle_tab_refusal(hour) {
             Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
             Some(_) => Some(crate::missing::NOT_RECORDED.to_owned()),
@@ -699,24 +914,51 @@ impl Held {
     }
 
     pub fn wants_view(&self) -> bool {
-        !self.showing_unlinked_sinking()
-            && self.tab == Tab::Battle
-            && !self.reached
-            && self.selection().zip(self.clock.as_ref()).is_some_and(|(selection, clock)| {
-                let hour = match &self.ending {
-                    Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
-                    _ => clock.hour(),
-                };
-                selection.battle_tab_refusal(hour).is_none()
-            })
+        !self.showing_unlinked_sinking() && self.selection().zip(self.shown_hour()).is_some_and(|(selection, hour)| selection.battle_tab_refusal(hour).is_none())
+    }
+
+    pub fn wants_rows(&self) -> bool {
+        self.rows == RowsState::Wanted && self.selection().is_some_and(|selection| selection.combat.is_some() && selection.playback_span.is_some())
     }
 
     pub fn press(&mut self, hit: Hit) -> bool {
+        let menu = self.overflow.take();
+        self.fade = match hit {
+            Hit::Side(_) => Some(MotionRole::Page),
+            Hit::Panel => Some(MotionRole::Exit),
+            Hit::Fold(_) | Hit::More(..) => Some(MotionRole::Fold),
+            Hit::Segment(..) | Hit::Overflow(_) => Some(MotionRole::Settle),
+            _ => self.fade,
+        };
         match hit {
-            Hit::Tab(tab) => {
-                let changed = self.tab != tab;
-                self.tab = tab;
+            Hit::Overflow(section) => {
+                self.overflow = (menu != Some(section)).then_some(section);
+                true
+            }
+            Hit::More(section, side) => {
+                if !self.expanded.remove(&(section, side)) {
+                    self.expanded.insert((section, side));
+                }
+                true
+            }
+            Hit::Side(side) => {
+                let changed = self.side != side;
+                self.side = side;
                 changed
+            }
+            Hit::Panel => {
+                self.collapsed = !self.collapsed;
+                true
+            }
+            Hit::Fold(section) => {
+                let open = !self.is_open(section);
+                self.open.insert(section, open);
+                true
+            }
+            Hit::Segment(section, at) => {
+                let changed = self.chosen(section) != at;
+                self.choice.insert(section, at);
+                changed || menu.is_some()
             }
             Hit::Play => {
                 if let Some(clock) = &mut self.clock {
@@ -733,6 +975,10 @@ impl Held {
                     self.naval_detail = naval_battle::DetailState::Wanted;
                     return true;
                 }
+                if matches!(self.rows, RowsState::Failed(_)) {
+                    self.rows = RowsState::Wanted;
+                    return true;
+                }
                 if matches!(self.sinking, naval_battle::SinkingState::Unlinked { retryable: true, .. }) {
                     self.link = Link::Wanted;
                     self.sinking = naval_battle::SinkingState::Loading;
@@ -740,42 +986,37 @@ impl Held {
                 }
                 false
             }
-            _ => false,
+            _ => menu.is_some(),
         }
     }
 
-    pub fn key(&mut self, key: egui::Key, shift: bool) -> bool {
+    pub fn saves(hit: Hit) -> bool {
+        matches!(hit, Hit::Side(_) | Hit::Panel | Hit::Fold(_) | Hit::Segment(..))
+    }
+
+    pub fn key(&mut self, key: egui::Key, shift: bool, play: bool) -> bool {
         self.keys = true;
-        if self.tab == Tab::Details || self.showing_unlinked_sinking() {
-            let page = self.laid.as_ref().map_or(240.0, |laid| laid.body.height().max(40.0));
-            match key {
-                egui::Key::ArrowUp => {
-                    self.scroll_by(-40.0);
-                    return true;
-                }
-                egui::Key::ArrowDown => {
-                    self.scroll_by(40.0);
-                    return true;
-                }
-                egui::Key::PageUp => {
-                    self.scroll_by(-page);
-                    return true;
-                }
-                egui::Key::PageDown => {
-                    self.scroll_by(page);
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        let Some(clock) = &mut self.clock else { return false };
+        let page = self.laid.as_ref().and_then(|laid| laid.pane).map_or(240.0, |pane| pane.height().max(40.0));
+        let line = page.min(40.0);
         match key {
-            egui::Key::Space => clock.toggle(),
-            egui::Key::ArrowLeft => clock.step(if shift { -DAY } else { -1 }),
-            egui::Key::ArrowRight => clock.step(if shift { DAY } else { 1 }),
-            egui::Key::Home => clock.seek(f64::from(clock.span().first)),
-            egui::Key::End => clock.seek(f64::from(clock.span().last)),
-            _ => return false,
+            egui::Key::ArrowUp => self.scroll_by(-line),
+            egui::Key::ArrowDown => self.scroll_by(line),
+            egui::Key::PageUp => self.scroll_by(-page),
+            egui::Key::PageDown => self.scroll_by(page),
+            _ => {
+                let Some(clock) = &mut self.clock else { return false };
+                if play {
+                    clock.toggle();
+                    return true;
+                }
+                match key {
+                    egui::Key::ArrowLeft => clock.step(if shift { -DAY } else { -1 }),
+                    egui::Key::ArrowRight => clock.step(if shift { DAY } else { 1 }),
+                    egui::Key::Home => clock.seek(f64::from(clock.span().first)),
+                    egui::Key::End => clock.seek(f64::from(clock.span().last)),
+                    _ => return false,
+                }
+            }
         }
         true
     }
@@ -791,8 +1032,16 @@ impl Held {
         clock.seek((f64::from(span.first) + f64::from(at) * f64::from(span.last - span.first)).round());
     }
 
+    fn absolute(&self, local: Rect) -> Rect {
+        Rect::new(self.rect.x0 + local.x0, self.rect.y0 + local.y0, self.rect.x0 + local.x1, self.rect.y0 + local.y1)
+    }
+
     pub fn body(&self) -> Option<Rect> {
-        self.laid.as_ref().map(|laid| Rect::new(self.rect.x0 + laid.body.x0, self.rect.y0 + laid.body.y0, self.rect.x0 + laid.body.x1, self.rect.y0 + laid.body.y1))
+        self.arranged.map(|arranged| self.absolute(arranged.game))
+    }
+
+    pub fn pane(&self) -> Option<Rect> {
+        self.arranged.and_then(|arranged| arranged.pane).map(|pane| self.absolute(pane))
     }
 
     pub fn ring(&self, hit: Hit) -> bool {
@@ -811,22 +1060,108 @@ impl Held {
         };
         self.focus.is_some()
     }
+
+    fn fold_springs(&mut self, motion: &Motions, reduced: bool, now: f64) {
+        let fold = (!reduced).then(|| motion.get(MotionRole::Fold));
+        for &section in Section::of(self.kind) {
+            let target = if self.is_open(section) { 1.0 } else { 0.0 };
+            let spring = self.folds.entry(section).or_insert_with(|| Spring::at(target));
+            let share = spring.toward(target, fold, now);
+            self.fold_shares.insert(section, share);
+        }
+    }
+
+    fn pane_share(&mut self, motion: &Motions, reduced: bool, now: f64) -> f32 {
+        let target = if self.collapsed { 0.0 } else { 1.0 };
+        self.share.toward(target, (!reduced).then(|| motion.get(MotionRole::Layout)), now)
+    }
+
+    pub fn animating(&self) -> bool {
+        self.share.moving() || self.folds.values().any(Spring::moving) || self.fading || self.opened.is_some_and(|at| at.elapsed().as_secs_f32() < OPEN_SECONDS_CAP)
+    }
+
+    pub fn hover_pane(&mut self, at: Option<[f32; 2]>) -> bool {
+        let inside = |area: Rect, at: [f32; 2]| at[0] >= area.x0 && at[0] < area.x1 && at[1] >= area.y0 && at[1] < area.y1;
+        let ours = |at: [f32; 2]| inside(self.rect, at) && !self.body().is_some_and(|game| inside(game, at));
+        let local = at.filter(|at| ours(*at)).map(|at| [at[0] - self.rect.x0, at[1] - self.rect.y0]);
+        let changed = self.pane_pointer != local;
+        self.pane_pointer = local;
+        changed
+    }
+}
+
+const OPEN_SECONDS_CAP: f32 = 1.0;
+
+struct Closing {
+    id: DetailId,
+    widget: WidgetId,
+    scene: Scene,
+    rect: Rect,
+    since: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spring {
+    value: f32,
+    from: f32,
+    target: f32,
+    since: Option<f64>,
+}
+
+impl Spring {
+    fn at(value: f32) -> Self {
+        Self { value, from: value, target: value, since: None }
+    }
+
+    fn toward(&mut self, target: f32, motion: Option<scene_style::Motion>, now: f64) -> f32 {
+        if (target - self.target).abs() > f32::EPSILON {
+            self.from = self.value;
+            self.target = target;
+            self.since = Some(now);
+        }
+        match (motion, self.since) {
+            (Some(motion), Some(since)) => {
+                let t = motion.progress((now - since).max(0.0) as f32);
+                self.value = self.from + (self.target - self.from) * t;
+                if (self.value - self.target).abs() < 0.002 {
+                    self.value = self.target;
+                    self.since = None;
+                }
+            }
+            _ => {
+                self.value = self.target;
+                self.since = None;
+            }
+        }
+        self.value
+    }
+
+    fn moving(&self) -> bool {
+        self.since.is_some()
+    }
 }
 
 pub struct Laid {
     pub hits: Vec<(Rect, Hit)>,
     pub nodes: Vec<crate::access::Node>,
+    pub pane: Option<Rect>,
     pub controls: Vec<crate::access::Control>,
-    pub body: Rect,
+    pub folds: Vec<(Section, f32)>,
     pub track: Rect,
     pub content_height: f32,
     pub max_scroll: f32,
+    pub wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Default)]
 pub struct Battles {
     held: BTreeMap<DetailId, Held>,
     viewport: Option<Rect>,
+    reduced: bool,
+    closing: Vec<Closing>,
+    origin: Option<Instant>,
+    resizes: Vec<(DetailId, Area)>,
+    freed_art: Vec<scene_marks::ArtId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -850,16 +1185,43 @@ fn meet(a: Rect, b: Rect) -> Option<Rect> {
     (cut.x1 > cut.x0 && cut.y1 > cut.y0).then_some(cut)
 }
 
-pub enum Body<'a> {
-    Battle(&'a mut surface::View, Rect, PixelClip),
-    Map(PixelClip),
-}
-
 pub struct Pane<'a> {
     pub id: DetailId,
     pub widget: WidgetId,
     pub clip: PixelClip,
-    pub body: Option<Body<'a>>,
+    pub game: Option<(&'a mut surface::View, Rect, PixelClip, f32)>,
+    pub map: Option<PixelClip>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    pub metrics: Metrics,
+    pub land: (f32, f32),
+    pub naval: (f32, f32),
+    pub motion: Motions,
+    pub rise: f32,
+}
+
+impl Style {
+    fn provisional(&self, kind: BattleKind) -> (f32, f32) {
+        match kind {
+            BattleKind::Land => self.land,
+            BattleKind::Naval => self.naval,
+        }
+    }
+}
+
+pub type StyleFn = fn(&Tokens) -> Style;
+
+static STYLE_HOOK: std::sync::OnceLock<StyleFn> = std::sync::OnceLock::new();
+
+pub fn register_style(f: StyleFn) {
+    let _ = STYLE_HOOK.set(f);
+}
+
+pub fn style(tokens: &Tokens) -> Style {
+    let f = STYLE_HOOK.get().expect("battle window style was not registered; call app_details_ui::install()");
+    f(tokens)
 }
 
 impl Battles {
@@ -879,21 +1241,34 @@ impl Battles {
         self.held.keys().copied().collect()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer) -> Vec<Wanted> {
+    pub fn take_resizes(&mut self) -> Vec<(DetailId, Area)> {
+        std::mem::take(&mut self.resizes)
+    }
+
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| laid.wants.iter().cloned()).collect()
+    }
+
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, saved: &BattleView) -> Vec<Wanted> {
         let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
-            if let Some(held) = self.held.remove(&id)
-                && let Some(widget) = held.widget
-            {
-                let _ = renderer.remove_widget(widget);
+            if let Some(held) = self.held.remove(&id) {
+                self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
+                match held.widget {
+                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, scene: held.scene, rect: held.rect, since: Instant::now() }),
+                    Some(widget) => {
+                        let _ = renderer.remove_widget(widget);
+                    }
+                    None => {}
+                }
             }
         }
         let mut wanted = Vec::new();
         for window in open {
             let Some(kind) = kind(&window.endpoint) else { continue };
             let sinking = is_sinking(&window.endpoint);
-            let held = self.held.entry(window.id).or_insert_with(|| Held::new_window(kind, sinking, window.subject.clone()));
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new_window(kind, sinking, window.subject.clone(), saved));
             if held.link == Link::Wanted {
                 held.link = Link::Asked;
                 wanted.push(Wanted { id: window.id, kind, sinking, subject: window.subject.clone(), as_of: window.hour });
@@ -927,25 +1302,29 @@ impl Battles {
                     if held.sinking_window {
                         if let Some(key) = held.detail_key {
                             held.naval_detail = naval_battle::DetailState::Loading;
-                            wanted.push(WantedCourse {
-                                id: window.id,
-                                kind: BattleKind::Naval,
-                                subject: key.encode(),
-                                as_of: window.hour,
-                            });
+                            wanted.push(WantedCourse { id: window.id, kind: BattleKind::Naval, subject: key.encode(), as_of: window.hour });
                         }
                     } else {
                         held.naval_detail = naval_battle::DetailState::Loading;
-                        wanted.push(WantedCourse {
-                            id: window.id,
-                            kind: BattleKind::Naval,
-                            subject: window.subject.clone(),
-                            as_of: window.hour,
-                        });
+                        wanted.push(WantedCourse { id: window.id, kind: BattleKind::Naval, subject: window.subject.clone(), as_of: window.hour });
                     }
                 }
                 _ => {}
             }
+        }
+        wanted
+    }
+
+    pub fn follow_rows(&mut self) -> Vec<WantedRows> {
+        let mut wanted = Vec::new();
+        for (&id, held) in &mut self.held {
+            if !held.wants_rows() {
+                continue;
+            }
+            let Some(selection) = held.selection() else { continue };
+            let (Some(combat), Some(hours)) = (selection.combat, selection.playback_span) else { continue };
+            wanted.push(WantedRows { id, kind: held.kind, combat, branch: selection.scope.branch, hours, province: selection.province });
+            held.rows = RowsState::Loading;
         }
         wanted
     }
@@ -956,71 +1335,142 @@ impl Battles {
         }
     }
 
+    pub fn follow_backdrops(&mut self) -> Vec<WantedBackdrop> {
+        let mut wanted = Vec::new();
+        for (&id, held) in &mut self.held {
+            if held.kind != BattleKind::Naval {
+                continue;
+            }
+            let (Some(arranged), Some(selection), Some(clock), Some(hour)) = (held.arranged, held.selection(), held.clock.as_ref(), held.shown_hour()) else { continue };
+            let Some(province) = selection.province else { continue };
+            let branch = selection.scope.branch;
+            let size = [arranged.game.width(), arranged.game.height()].map(|side| side.round().max(1.0) as u32);
+            let key = BackdropKey { size, jumps: clock.jumps(), province };
+            if held.backdrop.as_ref().is_some_and(|backdrop| backdrop.key == key) || held.backdrop_asked == Some(key) {
+                continue;
+            }
+            held.backdrop_asked = Some(key);
+            wanted.push(WantedBackdrop { id, key, hour, branch });
+        }
+        wanted
+    }
+
+    pub fn backdrop_waits(&mut self, id: DetailId) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.backdrop_asked = None;
+        }
+    }
+
+    pub fn backdrop_drawn(&mut self, id: DetailId, backdrop: Backdrop) -> Vec<scene_marks::ArtId> {
+        match self.held.get_mut(&id) {
+            Some(held) if held.backdrop_asked == Some(backdrop.key) => {
+                let old = held.backdrop.replace(backdrop);
+                old.map(|old| old.tiles.into_iter().map(|(_, art)| art).collect()).unwrap_or_default()
+            }
+            _ => backdrop.tiles.into_iter().map(|(_, art)| art).collect(),
+        }
+    }
+
+    pub fn take_freed_art(&mut self) -> Vec<scene_marks::ArtId> {
+        std::mem::take(&mut self.freed_art)
+    }
+
     pub fn naval_detail_loaded(&mut self, id: DetailId, result: Result<Option<game_model::naval_battle::NavalBattleDetail>, String>) {
         if let Some(held) = self.held.get_mut(&id) {
             held.naval_detail_loaded(result);
         }
     }
 
+    pub fn rows_loaded(&mut self, id: DetailId, result: Result<Arc<BattleRows>, String>) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.rows_loaded(result);
+        }
+    }
+
     pub fn advance(&mut self, seconds: f64) -> bool {
-        let mut playing = false;
+        let mut moving = false;
         for held in self.held.values_mut() {
             if let Some(clock) = &mut held.clock {
                 clock.advance(seconds);
-                playing |= clock.playing();
+                moving |= clock.playing();
             }
+            if held.fading {
+                held.scene.advance(seconds as f32);
+            }
+            moving |= held.animating();
         }
-        playing
+        moving || !self.closing.is_empty()
+    }
+
+    pub fn animating(&self) -> bool {
+        !self.closing.is_empty() || self.held.values().any(Held::animating)
+    }
+
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
     }
 
     pub fn borrow_map(&self) -> bool {
-        self.held.values().any(|held| held.tab != Tab::Details)
+        self.held.values().any(|held| !held.showing_unlinked_sinking())
     }
 
     pub fn waiting(&self) -> bool {
-        self.held.values().any(|held| held.tab == Tab::Battle && held.view.is_none() && held.note.as_deref() == Some(viewer::embed::BATTLE_WAITS))
+        self.held.values().any(|held| held.view.is_none() && held.note.as_deref() == Some(viewer::embed::BATTLE_WAITS))
     }
 
     pub fn lend(&self, details: &Details) -> Option<Lend> {
-        let window = details.windows().iter().rev().find(|window| self.held.get(&window.id).is_some_and(|held| held.tab == Tab::Map))?;
+        let window = details.windows().iter().rev().find(|window| self.held.get(&window.id).is_some_and(|held| held.side == Side::Map && !held.collapsed))?;
         let held = self.held.get(&window.id)?;
         let selection = held.selection()?;
         let province = selection.province?;
         let clock = held.clock.as_ref()?;
-        let body = held.body()?;
+        let body = held.pane()?;
         let body = self.viewport.map_or(Some(body), |view| meet(body, view))?;
-        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province })
+        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one pass over every battle window: its state, size, style and the shared renderer")]
-    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, text: &dyn TextMeasure, ppp: f32, revision: u64, lent: Option<DetailId>, map_ready: bool) -> Result<(), String> {
-        self.sync_with_countries(details, viewport, renderer, tokens, text, ppp, revision, lent, map_ready, &|_| None, 0)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "one pass over every battle window with country-name resolution")]
-    pub fn sync_with_countries(
+    #[expect(clippy::too_many_arguments, reason = "one pass over every battle window: its state, size, style, art and the shared renderer")]
+    pub fn sync(
         &mut self,
         details: &Details,
         viewport: Rect,
         renderer: &mut Renderer,
         tokens: &Tokens,
         text: &dyn TextMeasure,
+        art: &dyn ArtAtlas,
         ppp: f32,
         revision: u64,
         lent: Option<DetailId>,
         map_ready: bool,
-        resolve_country: &dyn Fn(u32) -> Option<String>,
+        countries: &dyn Fn(u32) -> Option<Country>,
         country_revision: u64,
     ) -> Result<(), String> {
         self.viewport = Some(viewport);
+        let style = style(tokens);
+        let metrics = style.metrics;
+        let now = Instant::now();
+        let clock = self.origin.get_or_insert(now).elapsed().as_secs_f64();
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
+            let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
+            let share = held.pane_share(&style.motion, self.reduced, clock);
+            held.fold_springs(&style.motion, self.reduced, clock);
+            let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
+            if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
+                let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
+                let off = |a: f32, b: f32| (a - b).abs() > 0.5;
+                if off(area.x, window.rect.x) || off(area.y, window.rect.y) || off(area.w, window.rect.w) || off(area.h, window.rect.h) {
+                    self.resizes.push((window.id, area));
+                }
+            }
+            held.arranged = Some(arranged);
             let widget = match held.widget {
                 Some(widget) => widget,
                 None => {
                     let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
+                    held.opened = (!self.reduced).then_some(now);
                     widget
                 }
             };
@@ -1028,30 +1478,63 @@ impl Battles {
                 renderer.set_placement(widget, Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                 held.rect = rect;
             }
+            let opening = held.opened.is_some();
+            if let Some(at) = held.opened {
+                let t = style.motion.get(MotionRole::OverlayIn).progress(now.saturating_duration_since(at).as_secs_f32());
+                let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
+                if t >= 1.0 {
+                    held.opened = None;
+                }
+                renderer.set_placement(widget, Placement { rect: Rect::new(rect.x0, rect.y0 + rise, rect.x1, rect.y1 + rise), layer: Layer::Detached }).map_err(|why| why.to_string())?;
+                held.scene.set_opacity(opacity);
+            }
             held.caught();
-            let map_note = match (held.tab, held.selection()) {
-                (Tab::Map, Some(selection)) if selection.province.is_none() => Some(MAP_PLACE.to_owned()),
-                (Tab::Map, Some(_)) if lent != Some(window.id) && lent.is_some() => Some(MAP_OTHER_WINDOW.to_owned()),
-                (Tab::Map, Some(_)) if !map_ready => Some(MAP_WAITS.to_owned()),
-                (Tab::Map, None) => held.battle_note(),
-                (Tab::Map, Some(_)) | (Tab::Details, _) => None,
-                (Tab::Battle, _) => held.battle_note(),
+            let map_note = match held.selection() {
+                Some(selection) if selection.province.is_none() => Some(MAP_PLACE),
+                Some(_) if lent != Some(window.id) && lent.is_some() => Some(MAP_OTHER_WINDOW),
+                Some(_) if !map_ready => Some(MAP_WAITS),
+                _ => None,
             };
-            let picture = held.tab == Tab::Battle && map_note.is_none() && held.view.as_ref().is_some_and(|view| view.cost().targets > 0);
+            let picture = held.view.as_ref().is_some_and(|view| view.cost().targets > 0) && held.battle_note().is_none();
             let (stamp, made) = {
-                let look = Look { title: &window.title, as_of: window.hour, held, note: map_note.as_deref(), picture, resolve_country, country_revision };
+                let look = Look { title: &window.title, as_of: window.hour, held, map_note, picture, countries, country_revision, art };
                 let stamp = look.stamp(rect, revision);
                 (stamp, (held.drawn != Some(stamp)).then(|| lay(&look, (rect.width(), rect.height()), ppp, tokens, text)))
             };
             if let Some((build, laid)) = made {
-                held.scene.reconcile(build, Fades::NONE);
+                let fades = match held.fade.take() {
+                    Some(role) if !self.reduced => {
+                        let seconds = style.motion.get(role).seconds();
+                        Fades { enter: seconds, exit: seconds }
+                    }
+                    _ => Fades::NONE,
+                };
+                held.scene.reconcile(build, fades);
+                held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.content_height = laid.content_height;
+                held.fold_heights.extend(laid.folds.iter().copied());
                 held.scroll = held.scroll.clamp(0.0, laid.max_scroll);
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
+            } else if held.fading || opening {
+                held.fading = !held.scene.is_settled();
+                renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
         }
+        let out = style.motion.get(MotionRole::OverlayOut);
+        let mut kept = Vec::new();
+        for mut closing in std::mem::take(&mut self.closing) {
+            let t = out.progress(now.saturating_duration_since(closing.since).as_secs_f32());
+            if t >= 1.0 {
+                let _ = renderer.remove_widget(closing.widget);
+                continue;
+            }
+            closing.scene.set_opacity(1.0 - t);
+            renderer.apply(closing.widget, &closing.scene.patch()).map_err(|why| why.to_string())?;
+            kept.push(closing);
+        }
+        self.closing = kept;
         Ok(())
     }
 
@@ -1082,17 +1565,21 @@ impl Battles {
             let Some(held) = held.remove(&id) else { continue };
             let Some(widget) = held.widget else { continue };
             let Some(clip) = viewport.map_or(Some(held.rect), |view| meet(held.rect, view)).and_then(|rect| clip_of(rect, size)) else { continue };
-            let body_rect = held.body().and_then(|body| viewport.map_or(Some(body), |view| meet(body, view)));
-            let body = match (held.tab, body_rect) {
-                (Tab::Map, Some(body)) if lent == Some(id) => clip_of(body, size).map(Body::Map),
-                (Tab::Battle, Some(body)) if !held.reached && held.note_free() => {
-                    let origin = held.body().unwrap_or(body);
-                    let clip = clip_of(body, size);
-                    held.view.as_mut().zip(clip).map(|(view, clip)| Body::Battle(view, origin, clip))
-                }
+            let seen = |rect: Option<Rect>| rect.and_then(|rect| viewport.map_or(Some(rect), |view| meet(rect, view)));
+            let map = (held.side == Side::Map && lent == Some(id)).then(|| seen(held.pane())).flatten().and_then(|pane| clip_of(pane, size));
+            let shown = seen(held.body());
+            let showing = held.note_free();
+            let scale = held.arranged.map_or(1.0, |arranged| arranged.scale);
+            let game = match (held.body(), shown) {
+                (Some(origin), Some(shown)) if showing => clip_of(shown, size).and_then(|clip| held.view.as_mut().map(|view| (view, origin, clip, scale))),
                 _ => None,
             };
-            out.push(Pane { id, widget, clip, body });
+            out.push(Pane { id, widget, clip, game, map });
+        }
+        for closing in &self.closing {
+            if let Some(clip) = viewport.map_or(Some(closing.rect), |view| meet(closing.rect, view)).and_then(|rect| clip_of(rect, size)) {
+                out.push(Pane { id: closing.id, widget: closing.widget, clip, game: None, map: None });
+            }
         }
         out
     }
@@ -1131,6 +1618,7 @@ impl Battles {
     }
 
     pub fn forget(&mut self) {
+        self.closing.clear();
         for held in self.held.values_mut() {
             held.widget = None;
             held.laid = None;
@@ -1141,6 +1629,9 @@ impl Battles {
     }
 
     pub fn drop_all(&mut self, renderer: &mut Renderer) {
+        for closing in std::mem::take(&mut self.closing) {
+            let _ = renderer.remove_widget(closing.widget);
+        }
         for (_, held) in std::mem::take(&mut self.held) {
             if let Some(widget) = held.widget {
                 let _ = renderer.remove_widget(widget);
@@ -1149,13 +1640,35 @@ impl Battles {
     }
 }
 
+fn placed(before: Option<&Arranged>, after: &Arranged, rect: Rect, viewport: Rect) -> Option<Rect> {
+    let (w, h) = after.size;
+    if after.form == Form::Narrow {
+        return Some(viewport);
+    }
+    let centred = || {
+        let x = viewport.x0 + ((viewport.width() - w) / 2.0).max(0.0);
+        let y = viewport.y0 + ((viewport.height() - h) / 2.0).max(0.0);
+        Rect::new(x, y, x + w, y + h)
+    };
+    let Some(before) = before else { return Some(centred()) };
+    if before == after && (rect.width() - w).abs() < 0.5 && (rect.height() - h).abs() < 0.5 {
+        return None;
+    }
+    if before.form == Form::Narrow {
+        return Some(centred());
+    }
+    let battle = rect.x0 + (before.game.x0 + before.game.x1) / 2.0;
+    let x = battle - (after.game.x0 + after.game.x1) / 2.0;
+    let x = x.clamp(viewport.x0, (viewport.x1 - w).max(viewport.x0));
+    let y = rect.y0.clamp(viewport.y0, (viewport.y1 - h).max(viewport.y0));
+    Some(Rect::new(x, y, x + w, y + h))
+}
+
 impl Held {
     fn note_free(&self) -> bool {
         self.battle_note().is_none() || self.view.as_ref().is_some_and(|view| view.cost().targets > 0) && self.note.is_none()
     }
-}
 
-impl Held {
     pub fn point(&mut self, at: Option<[f32; 2]>, press: Option<bool>, wheel: f32, modifiers: egui::Modifiers) {
         let local = self.body().zip(at).map(|(body, at)| [at[0] - body.x0, at[1] - body.y0]);
         if at.is_none() {
@@ -1194,37 +1707,52 @@ impl app_base::draw_pass::PreparedPass for Pass<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Country {
+    pub name: String,
+    pub art: Option<Arc<str>>,
+}
+
 pub struct Look<'a> {
     pub title: &'a str,
     pub as_of: i32,
     pub held: &'a Held,
-    pub note: Option<&'a str>,
+    pub map_note: Option<&'a str>,
     pub picture: bool,
-    pub resolve_country: &'a dyn Fn(u32) -> Option<String>,
-    country_revision: u64,
+    pub countries: &'a dyn Fn(u32) -> Option<Country>,
+    pub country_revision: u64,
+    pub art: &'a dyn ArtAtlas,
 }
 
 impl Look<'_> {
     fn stamp(&self, rect: Rect, revision: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let held = self.held;
         self.title.hash(&mut hasher);
         self.as_of.hash(&mut hasher);
         self.country_revision.hash(&mut hasher);
+        self.art.revision().hash(&mut hasher);
         [rect.width().to_bits(), rect.height().to_bits()].hash(&mut hasher);
         revision.hash(&mut hasher);
-        self.held.tab.hash(&mut hasher);
-        self.held.scroll.to_bits().hash(&mut hasher);
-        self.held.focus.map(key).map(|key| key.0).hash(&mut hasher);
-        self.note.hash(&mut hasher);
+        (held.side, held.collapsed, &held.open, &held.choice, held.overflow, &held.expanded).hash(&mut hasher);
+        held.fold_shares.iter().map(|(section, share)| (*section, share.to_bits())).collect::<Vec<_>>().hash(&mut hasher);
+        held.scroll.to_bits().hash(&mut hasher);
+        held.pane_pointer.map(|[x, y]| (x.to_bits(), y.to_bits())).hash(&mut hasher);
+        held.focus.map(key).map(|key| key.0).hash(&mut hasher);
+        held.arranged.map(|arranged| [arranged.game.x0, arranged.game.y0, arranged.game.x1, arranged.game.y1, arranged.size.0, arranged.size.1].map(f32::to_bits)).hash(&mut hasher);
+        self.map_note.hash(&mut hasher);
         self.picture.hash(&mut hasher);
-        self.held.notes.hash(&mut hasher);
-        self.held.hover.as_ref().map(|hover| (&hover.label, &hover.detail)).hash(&mut hasher);
-        self.held.land_course.hash_into(&mut hasher);
-        self.held.naval_detail.hash_into(&mut hasher);
-        self.held.sinking.hash_into(&mut hasher);
-        if let Some(clock) = &self.held.clock {
+        held.reached.hash(&mut hasher);
+        held.battle_note().hash(&mut hasher);
+        held.land_course.hash_into(&mut hasher);
+        held.naval_detail.hash_into(&mut hasher);
+        held.sinking.hash_into(&mut hasher);
+        held.rows.hash_into(&mut hasher);
+        held.backdrop.as_ref().map(|backdrop| (backdrop.key.size, backdrop.key.jumps, backdrop.tiles.iter().map(|(_, art)| art.0).collect::<Vec<_>>())).hash(&mut hasher);
+        if let Some(clock) = &held.clock {
             [clock.hour(), clock.span().first, clock.span().last].hash(&mut hasher);
+            clock.position().to_bits().hash(&mut hasher);
             clock.playing().hash(&mut hasher);
         }
         hasher.finish()
@@ -1343,7 +1871,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_land_battle_shows_its_ending_once_the_window_has_shown_its_last_live_hour() {
+    fn an_ended_land_battle_keeps_its_last_live_hour_in_the_game_window_with_no_ending_text() {
         let chosen = selection(BattleKind::Land);
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
         held.linked(Ok(chosen));
@@ -1355,7 +1883,8 @@ mod tests {
         assert!(!held.caught(), "the ending waits until the window has shown the last live hour");
         held.presented = Some((130, clock.moved()));
         assert!(held.caught());
-        assert_eq!(held.battle_note().unwrap(), ending.headline);
+        assert_eq!(held.battle_note(), None, "the game window stays on its last live hour; the result chip says how it ended");
+        assert!(held.wants_view());
         held.presented = None;
         assert!(held.caught(), "once reached the ending stays while the clock is past the end");
         held.clock.as_mut().unwrap().seek(120.0);
@@ -1386,17 +1915,93 @@ mod tests {
     }
 
     #[test]
+    fn a_backdrop_wider_than_an_art_page_is_cut_into_tiles_that_cover_it_once() {
+        let tiles = backdrop_tiles([2096, 1462]);
+        assert_eq!(tiles.len(), 6, "three columns by two rows at twice the scale: {tiles:?}");
+        let area: u64 = tiles.iter().map(|&(_, _, w, h)| u64::from(w) * u64::from(h)).sum();
+        assert_eq!(area, 2096 * 1462);
+        assert!(tiles.iter().all(|&(_, _, w, h)| w <= BACKDROP_TILE && h <= BACKDROP_TILE));
+        assert_eq!(backdrop_tiles([1048, 731]), [(0, 0, 1024, 731), (0, 1024, 24, 731)]);
+    }
+
+    #[test]
+    fn a_naval_window_asks_for_one_backdrop_per_size_and_jump_and_none_while_it_plays() {
+        let mut battles = Battles::default();
+        let mut held = Held::new(BattleKind::Naval, "combat:42:100@100.7".into());
+        let mut chosen = selection(BattleKind::Naval);
+        chosen.result = None;
+        held.linked(Ok(chosen));
+        let metrics = Metrics { header: 44.0, transport: 56.0, land_pane: 520.0, naval_pane: 460.0, narrow_at: 800.0, narrow_scale: 0.74, margin: 16.0 };
+        held.arranged = Some(battle_layout::arrange(BattleKind::Naval, (1048.0, 731.0), (1600.0, 1000.0), 1.0, &metrics));
+        battles.held.insert(DetailId(1), held);
+        let first = battles.follow_backdrops();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].key.size, [1048, 731]);
+        assert!(battles.follow_backdrops().is_empty(), "one still per opening while it is drawn");
+        let clock = battles.get_mut(DetailId(1)).unwrap().clock.as_mut().unwrap();
+        clock.play();
+        clock.advance(2.0);
+        assert!(battles.follow_backdrops().is_empty(), "playing never asks for another still");
+        battles.get_mut(DetailId(1)).unwrap().clock.as_mut().unwrap().seek(120.0);
+        assert_eq!(battles.follow_backdrops().len(), 1, "a jump asks for a new still");
+    }
+
+    #[test]
     fn keys_drive_the_battle_clock_and_nothing_else() {
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
         held.linked(Ok(selection(BattleKind::Land)));
-        assert!(held.key(egui::Key::ArrowRight, true));
+        assert!(held.key(egui::Key::ArrowRight, true, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 124);
-        assert!(held.key(egui::Key::Home, false));
+        assert!(held.key(egui::Key::Home, false, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 100);
-        assert!(held.key(egui::Key::End, false));
+        assert!(held.key(egui::Key::End, false, false));
         assert_eq!(held.clock.as_ref().unwrap().hour(), 131);
-        assert!(held.key(egui::Key::Space, false));
+        assert!(!held.key(egui::Key::Space, false, false), "Space is Play Or Pause's only while bound to it");
+        assert!(held.key(egui::Key::P, false, true), "the battle clock follows Play Or Pause, whatever its key");
         assert!(held.clock.as_ref().unwrap().playing());
-        assert!(!held.key(egui::Key::A, false));
+        assert!(!held.key(egui::Key::A, false, false));
+    }
+
+    #[test]
+    fn a_folded_toggle_menu_closes_on_any_other_press_and_more_opens_one_side() {
+        let mut held = Held::new(BattleKind::Naval, "combat:42:100@100.7".into());
+        assert!(held.press(Hit::Overflow(Section::Ships)));
+        assert_eq!(held.overflow, Some(Section::Ships));
+        assert!(held.press(Hit::Segment(Section::Ships, 3)), "choosing from the menu closes it even when the choice is unchanged");
+        assert_eq!((held.overflow, held.chosen(Section::Ships)), (None, 3));
+        held.press(Hit::Overflow(Section::Ships));
+        held.press(Hit::Overflow(Section::Ships));
+        assert_eq!(held.overflow, None, "pressing the folded segment again closes its menu");
+        held.press(Hit::Overflow(Section::Ships));
+        held.press(Hit::Fold(Section::Damage));
+        assert_eq!(held.overflow, None, "any other press closes the menu");
+        assert!(held.press(Hit::More(Section::Ships, 1)));
+        assert!(held.expanded.contains(&(Section::Ships, 1)) && !held.expanded.contains(&(Section::Ships, 0)));
+        held.press(Hit::More(Section::Ships, 1));
+        assert!(held.expanded.is_empty(), "Fewer folds the side back");
+    }
+
+    #[test]
+    fn a_fold_springs_open_and_shut_over_its_motion_and_snaps_under_reduced_motion() {
+        let motion = Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Light), scene_style::Scale::ONE).motion;
+        let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
+        held.fold_springs(&motion, false, 0.0);
+        assert_eq!(held.fold_shares.get(&Section::Equipment), Some(&0.0), "a shut section starts with no height");
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&motion, false, 1.0);
+        held.fold_springs(&motion, false, 1.12);
+        let opening = held.fold_shares[&Section::Equipment];
+        assert!(opening > 0.05 && opening < 1.0, "part-way open while the fold moves: {opening}");
+        assert!(held.animating());
+        held.fold_springs(&motion, false, 2.0);
+        assert_eq!(held.fold_shares[&Section::Equipment], 1.0);
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&motion, false, 3.0);
+        held.fold_springs(&motion, false, 3.12);
+        let shutting = held.fold_shares[&Section::Equipment];
+        assert!(shutting > 0.0 && shutting < 0.95, "part-way shut while the fold moves: {shutting}");
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&motion, true, 3.2);
+        assert_eq!(held.fold_shares[&Section::Equipment], 1.0, "Reduced Motion opens at once");
     }
 }

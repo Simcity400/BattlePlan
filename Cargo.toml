@@ -74,12 +74,13 @@ unify-windows-core = { package = "windows-core", version = "0.62.2", default-fea
 unify-windows-link = { package = "windows-link", version = "0.2.1", default-features = false, features = [] }
 unify-windows-sys-0-52 = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 unify-windows-sys-0-61 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
-unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "default", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
+unify-winit = { package = "winit", version = "0.30.13", default-features = false, features = ["ahash", "bytemuck", "memmap2", "percent-encoding", "rwh_06", "sctk", "sctk-adwaita", "wayland", "wayland-backend", "wayland-client", "wayland-csd-adwaita-notitle", "wayland-dlopen", "wayland-protocols", "wayland-protocols-plasma", "x11", "x11-dl", "x11rb"] }
 unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false, features = ["allow-unsafe-code", "as-raw-xcb-connection", "dl-libxcb", "libc", "libloading", "once_cell", "randr", "render", "resource_manager", "shape", "xfixes", "xinput", "xkb", "xtest"] }
 unify-zerocopy = { package = "zerocopy", version = "0.8.57", default-features = false, features = ["derive", "simd", "zerocopy-derive"] }
 # End generated declarations.
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
+app-agent = { path = "crates/app-agent" }
 app-base = { path = "crates/app-base" }
 app-details = { path = "crates/app-details" }
 app-details-ui = { path = "crates/app-details-ui" }
@@ -100,6 +101,7 @@ dataset-fixtures = { path = "crates/dataset-fixtures" }
 fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
+recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
 branch-links = { path = "crates/branch-links" }
 views = { path = "crates/views" }
@@ -408,6 +410,7 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 gif = { version = "0.13", default-features = false, features = ["std"] }
 color_quant = "1.1"
+webp-animation = { version = "0.9", default-features = false }
 pollster = "1"
 taffy = "0.16.1"
 accesskit = "0.24.1"
@@ -461,6 +464,7 @@ replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
 libloading = "0.8.9"
 egui = { version = "0.36.2", default-features = false, features = ["bytemuck", "default_fonts"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 egui-wgpu = { version = "0.36.2", features = ["capture"] }
 rfd = "0.17"
 wgpu = "30.0.1"

@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+app-agent.workspace = true
 app-base.workspace = true
 app-capture.workspace = true
 app-details.workspace = true
@@ -67,7 +68,7 @@ views.workspace = true
 wgpu = "30.0.1"
 widget-core.workspace = true
 widget-models.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 app-update = { workspace = true }

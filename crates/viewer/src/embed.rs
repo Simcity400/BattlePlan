@@ -38,19 +38,69 @@ impl Gpu {
             return Err("The map’s device setup isn’t its own".into());
         };
         let lifecycle = shader_pipeline::gpu::device_lifecycle();
-        pollster::block_on(async {
-            let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-            let adapter = match &setup.native_adapter_selector {
-                Some(select) => select(&adapters, compatible)?,
-                None => return Err("The map names no adapter choice".to_owned()),
-            };
-            let (device, queue) = adapter
-                .request_device(&(setup.device_descriptor)(&adapter))
-                .await
-                .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
-            drop(lifecycle);
-            Ok(Self { instance: instance.clone(), adapter, adapters, device, queue })
+        let adapters = dashboard_base::stamps::span("gpu: enumerate adapters", || {
+            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+        });
+        let adapter = dashboard_base::stamps::span("gpu: select adapter", || match &setup.native_adapter_selector {
+            Some(select) => select(&adapters, compatible),
+            None => Err("The map names no adapter choice".to_owned()),
+        })?;
+        let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
+        let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
+            pollster::block_on(adapter.request_device(&descriptor))
         })
+        .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
+        drop(lifecycle);
+        Ok(Self { instance: instance.clone(), adapter, adapters, device, queue })
+    }
+
+    pub fn open_with<F>(mut make_surface: F) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
+    where
+        F: FnMut(&wgpu::Instance) -> Result<Option<wgpu::Surface<'static>>, String>,
+    {
+        let egui_wgpu::WgpuSetup::CreateNew(setup) = render::configuration().wgpu_setup else {
+            return Err("The map’s device setup isn’t its own".into());
+        };
+        let select = setup.native_adapter_selector.as_ref().ok_or_else(|| "The map names no adapter choice".to_owned())?;
+        let has_override = std::env::var_os("WGPU_BACKEND").is_some_and(|value| !value.is_empty());
+        if !cfg!(windows) || has_override {
+            let instance = dashboard_base::stamps::span("gpu: instance", instance);
+            let surface = make_surface(&instance)?;
+            let gpu = Self::new(&instance, surface.as_ref())?;
+            return Ok((gpu, surface));
+        }
+
+        let probe = |backends: wgpu::Backends, make_surface: &mut F| -> Result<(wgpu::Instance, Option<wgpu::Surface<'static>>, Vec<wgpu::Adapter>, wgpu::Adapter), String> {
+            let instance = dashboard_base::stamps::span("gpu: instance", || shader_pipeline::gpu::instance_for(backends));
+            let surface = make_surface(&instance)?;
+            let adapters = dashboard_base::stamps::span("gpu: enumerate adapters", || {
+                pollster::block_on(instance.enumerate_adapters(backends))
+            });
+            let adapter = dashboard_base::stamps::span("gpu: select adapter", || select(&adapters, surface.as_ref()))?;
+            Ok((instance, surface, adapters, adapter))
+        };
+
+        let lifecycle = shader_pipeline::gpu::device_lifecycle();
+        let vulkan = probe(wgpu::Backends::VULKAN, &mut make_surface);
+        let chosen = match vulkan {
+            Ok(found) if found.3.get_info().device_type != wgpu::DeviceType::Cpu => Ok(found),
+            vulkan_software_or_err => match probe(wgpu::Backends::DX12, &mut make_surface) {
+                Ok(dx12) => Ok(dx12),
+                Err(dx12_err) => match vulkan_software_or_err {
+                    Ok(software) => Ok(software),
+                    Err(vk_err) => Err(format!("Vulkan: {vk_err}; DirectX 12: {dx12_err}")),
+                },
+            },
+        };
+        let (instance, surface, adapters, adapter) = chosen?;
+        let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
+        let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
+            pollster::block_on(adapter.request_device(&descriptor))
+        })
+        .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
+        drop(lifecycle);
+        shader_pipeline::gpu::share_instance(instance.clone());
+        Ok((Self { instance, adapter, adapters, device, queue }, surface))
     }
 
     pub fn surface_format(&self, surface: &wgpu::Surface<'_>) -> Result<wgpu::TextureFormat, String> {
@@ -334,9 +384,7 @@ impl Map {
     }
 
     pub fn input(&mut self, event: egui::Event) {
-        if !app::is_diagnostics_shortcut(&event) {
-            self.held().events.push(event);
-        }
+        self.held().events.push(event);
     }
 
     #[must_use]
@@ -367,6 +415,22 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn keys(&mut self, keys: &crate::keys::Keys) {
+        let held = self.held();
+        if held.viewer.keys != *keys {
+            held.viewer.keys = keys.clone();
+            held.ctx.request_repaint();
+        }
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
+        self.held().viewer.game_buttons.clone()
+    }
+
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held().viewer.document.as_ref().map(|document| document.content.game_keybinds.clone())
+    }
+
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
         held.viewer.host_diagnostics(shown);
@@ -376,6 +440,12 @@ impl Map {
     pub fn focus_province(&mut self, province: Option<u32>) {
         let held = self.held();
         held.viewer.focus_province(province);
+        held.ctx.request_repaint();
+    }
+
+    pub fn focus_battle(&mut self, province: u32, combat: u64, naval: bool) {
+        let held = self.held();
+        held.viewer.focus_battle(Some(crate::app::find_view::Battle { province, combat, naval }));
         held.ctx.request_repaint();
     }
 
@@ -389,6 +459,35 @@ impl Map {
         let held = self.held();
         held.viewer.place_camera(viewer_gpu::camera::Placement { center: [x, z], height, pose: viewer_gpu::camera::Pose::Map });
         held.ctx.request_repaint();
+    }
+
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.0.as_ref()?.viewer.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.reframed(viewer_gpu::camera::Placement::map([from.x, from.z], from.height), frame, drag, notches, at)?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
+        let [x, y, width, height] = crop;
+        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height })?;
+        Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
+    }
+
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
+        let crop = self.0.as_ref()?.viewer.camera_crop(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, viewer_gpu::camera::Placement::map([framing.x, framing.z], framing.height), output)?;
+        Some([crop.x, crop.y, crop.width, crop.height])
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.0.as_ref()?.viewer.camera_limits()
     }
 
     pub fn interface_scale(&mut self, scale: Option<f32>) {
@@ -587,6 +686,12 @@ impl Map {
         let held = self.0.as_ref().expect("held until dropped");
         let (content, replay) = held.viewer.battle_source().ok_or(BATTLE_WAITS)?;
         Ok(crate::battle::View::open(content, replay, battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
+    }
+
+    pub fn sea_anchor(&self, province: u32) -> Option<[f32; 2]> {
+        let held = self.0.as_ref()?;
+        let (content, _) = held.viewer.battle_source()?;
+        content.counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
     }
 
     pub fn holds(&self, battle: &crate::battle::View) -> bool {

@@ -21,6 +21,7 @@ pub const NOT_MOVED: &str = "Couldn’t move the pop-out map";
 pub const POPOUT_TITLE: &str = "BattlePlan Map";
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "Map Couldn’t Open";
+pub const BATTLE_MAP_FAILED: &str = "The campaign map couldn’t open, so the battle window can’t show the game";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
 pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
@@ -46,6 +47,13 @@ pub fn loading_parts(parts: &[&str]) -> String {
     line.join(", ")
 }
 
+pub fn battle_unavailable(map: &app_state::map::MapView, why: String) -> String {
+    match map {
+        app_state::map::MapView::Failed { why: failure, .. } => format!("{BATTLE_MAP_FAILED}: {failure}"),
+        _ => why,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -56,6 +64,17 @@ mod tests {
         assert_eq!(super::loading_parts(&six), "A, B, C, D, E, F", "six fit");
         let nine = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         assert_eq!(super::loading_parts(&nine), "A, B, C, D, E, +4 More", "more than six show the first five and how many more");
+    }
+
+    #[test]
+    fn a_battle_window_names_a_failed_map_instead_of_waiting_for_it() {
+        use app_state::map::{Camera, MapView, Showing};
+        let showing = Showing { recording: app_state::session::RecordingId("r1".into()), path: "r1.battleplan".into(), branch: 1, revision: String::new(), joins: Default::default() };
+        let waits = || viewer::embed::BATTLE_WAITS.to_owned();
+        assert_eq!(super::battle_unavailable(&MapView::Closed { camera: Camera::default(), showing: Some(showing.clone()) }, waits()), waits(), "a map not yet open is waited for");
+        let failed = MapView::Failed { camera: Camera::default(), showing, why: "The game folder isn’t set.".into() };
+        let note = super::battle_unavailable(&failed, waits());
+        assert!(note != waits() && note.contains("The game folder isn’t set."), "a failed map is named with its reason, never waited for: {note}");
     }
 }
 
@@ -188,6 +207,44 @@ impl MapView {
         if let Some(held) = self.held.as_mut() {
             held.map.place(place.x, place.z, place.height);
         }
+    }
+
+    pub fn focus(&mut self, province: u32) -> bool {
+        match self.held.as_mut() {
+            Some(held) => {
+                held.map.focus_province(Some(province));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        self.held.as_ref()?.map.follow_provinces()
+    }
+
+    pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.reframed(viewer::embed::Place { x: from.x, z: from.z, height: from.height }, frame, drag, notches, at)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.crop_camera(viewer::embed::Place { x: reference.x, z: reference.z, height: reference.height }, view, crop)?;
+        Some(Place { x: placed.x, z: placed.z, height: placed.height })
+    }
+
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
+        let to = |place: Place| viewer::embed::Place { x: place.x, z: place.z, height: place.height };
+        self.held.as_ref()?.map.camera_crop(to(reference), view, to(framing), output)
+    }
+
+    pub fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.held.as_ref()?.map.camera_limits()
     }
 
     pub fn interface_scale(&mut self, scale: Option<f32>) {
@@ -361,8 +418,26 @@ impl MapView {
         held.map.settings(settings).then_some(held.token)
     }
 
+    pub fn keys(&mut self, keys: &viewer::keys::Keys) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.keys(keys);
+        }
+    }
+
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held.as_mut().and_then(|held| held.map.game_keybinds())
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
+        self.held.as_mut().and_then(|held| held.map.game_buttons())
+    }
+
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
+    }
+
+    pub fn camera(&self) -> Option<Place> {
+        self.held.as_ref().and_then(|held| held.moving.or(held.placed))
     }
 
     pub fn is_open(&self) -> bool {
@@ -373,16 +448,20 @@ impl MapView {
         self.held.as_ref().ok_or(embed::BATTLE_WAITS)?.map.battle(battle, format, wake)
     }
 
+    pub fn sea_anchor(&self, province: u32) -> Option<[f32; 2]> {
+        self.held.as_ref()?.map.sea_anchor(province)
+    }
+
     pub fn holds(&self, battle: &viewer::battle::View) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds(battle))
     }
 
-    pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, province: Option<u32>) {
+    pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, battle: Option<(u32, u64, bool)>) {
         if let Some(held) = &mut self.held {
             held.sent = None;
             held.map.configure(options);
-            if province.is_some() {
-                held.map.focus_province(province);
+            if let Some((province, combat, naval)) = battle {
+                held.map.focus_battle(province, combat, naval);
             }
         }
     }

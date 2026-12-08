@@ -449,8 +449,20 @@ fn merge(mut runs: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     out
 }
 
+pub const SHADER_SOURCES: [&str; 2] = [include_str!("marks.wgsl"), include_str!("backdrop.wgsl")];
+
 impl Renderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RendererOptions, text: Arc<TextSystem>) -> Result<Self, OptionsError> {
+        Self::new_with_cache(device, format, options, text, None)
+    }
+
+    pub fn new_with_cache(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        options: RendererOptions,
+        text: Arc<TextSystem>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self, OptionsError> {
         assert!(!format.is_srgb(), "the presenter composites sRGB-encoded values and draws to a non-sRGB target");
         let dl = device.limits();
         let (max_side, max_layers) = (dl.max_texture_dimension_2d.min(u32::from(u16::MAX)), dl.max_texture_array_layers.max(1));
@@ -557,7 +569,7 @@ impl Renderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("scene linear"),
@@ -592,7 +604,7 @@ impl Renderer {
         let glyph_texture = array_texture(device, "scene glyph atlas", options.glyph_page, glyph_layers, wgpu::TextureFormat::R8Unorm);
         let art_texture = array_texture(device, "scene art atlas", options.art_page, 1, wgpu::TextureFormat::Rgba8Unorm);
         let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
-        let backdrop = Backdrop::new(device, format);
+        let backdrop = Backdrop::new(device, format, cache);
         let band_uniform = || {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene glass band"),

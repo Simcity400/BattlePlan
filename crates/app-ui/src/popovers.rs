@@ -113,13 +113,13 @@ pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
 
 fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction, MenuItem<'_>)> {
     let only_page = count <= 1;
-    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE });
+    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, action: CONFIRM_DELETE });
     vec![
-        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).hint("F2")),
+        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY))),
         (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
         (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= count)),
         (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
-        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset All Pages" })),
+        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: "Reset All Pages" })),
     ]
 }
 
@@ -235,12 +235,10 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), offer, acts),
-        Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard your changes?", detail: "The layout returns to how it was saved.", action: CONFIRM_DISCARD }, acts),
-        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: RESET_DETAIL, action: CONFIRM_RESET }, acts),
+        Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard Changes?", action: CONFIRM_DISCARD }, acts),
+        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset This Layout?", action: CONFIRM_RESET }, acts),
     }
 }
-
-pub const RESET_DETAIL: &str = "The page returns to its default widgets.";
 
 pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.pages().task() {
@@ -251,7 +249,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
             let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
             let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
             let title = format!("Delete “{label}”?");
-            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }, acts);
+            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: CONFIRM_DELETE }, acts);
         }
     }
 }
@@ -279,8 +277,9 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
 
 fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
-    let text = format!("“{title}” was reset.");
-    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(left.ceil().max(0.0) as u32), lasts: false };
+    let text = format!("{title} {}", crate::arrange::RESET);
+    let countdown = crate::menu::toast::Countdown { left, total: app_state::frame::UNDO_SECONDS };
+    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(countdown), lasts: false };
     if crate::menu::toast::toast(ctx, kit, &shown) == crate::menu::toast::Outcome::Action {
         acts.push(frames(FramesEvent::Undo));
     }
@@ -383,9 +382,9 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some())), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
-            Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
+            Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
             Popover::Measure => measure_menu(m, placement, acts, &set),
@@ -610,6 +609,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
         note: None,
         selected,
         is_unset: false,
+        ruled: false,
     }
 }
 
@@ -649,14 +649,57 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
-    chart.sort_by_key(|option| option.name != views::chart::LEGEND.name);
+    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
+    chart.sort_by_key(rank);
     chart
+}
+
+pub const USE_DEFAULT: &str = "Use Default";
+
+pub fn use_default(label: &str) -> String {
+    format!("{USE_DEFAULT} ({label})")
+}
+
+pub struct Inherit {
+    pub label: String,
+    pub value: OptionValue,
+    pub overridden: bool,
+}
+
+impl Inherit {
+    pub fn tip(&self) -> Option<String> {
+        self.overridden.then(|| use_default(&self.label))
+    }
+}
+
+pub fn value_label_of_switch(on: bool) -> &'static str {
+    app_state::widget_defaults::Key::Highlight.value_label(if on { "on" } else { "off" })
+}
+
+pub fn value_label(view: &ViewRef, option: &OptionEntry, value: &OptionValue) -> String {
+    match value {
+        OptionValue::Choice(choice) => crate::catalogue::choice_label(view, &option.name, choice).map_or_else(|| choice.clone(), str::to_owned),
+        OptionValue::Toggle(on) => value_label_of_switch(*on).to_owned(),
+        OptionValue::Count(Some(count)) => count.to_string(),
+        OptionValue::Count(None) => ALL_COUNTRIES.to_owned(),
+        OptionValue::Country(None) => SELECTED_COUNTRY.to_owned(),
+        OptionValue::NoCountry => NONE.to_owned(),
+        OptionValue::Country(Some(tag)) => tag.clone(),
+        OptionValue::Number(_) | OptionValue::Countries(_) | OptionValue::Row(_) | OptionValue::Rows(_) => String::new(),
+    }
+}
+
+pub fn inherit(catalogue: &app_state::layout::Catalogue, placement: &Placement, option: &OptionEntry) -> Option<Inherit> {
+    app_state::widget_defaults::bound(option)?;
+    let value = catalogue.followed_default(option);
+    Some(Inherit { label: value_label(&placement.view, option, &value), value, overridden: placement.options.contains_key(&option.name) })
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
-    produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
+    let look = option.name == views::common::HIGHLIGHT.name || option.name == views::common::RANK_CHANGES.name;
+    look || produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
 fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
@@ -691,7 +734,11 @@ fn folded_expand(spot: &Spot, expanded: Option<PlacementId>, editing: bool) -> O
     folded.then_some(if expanded == Some(spot.placement) { widget_core::Expand::Restore } else { widget_core::Expand::Expand })
 }
 
-fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>) {
+pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand) -> Option<app_state::keys::Chord> {
+    app_state::keys::expand_key(keymap, expand == widget_core::Expand::Restore)
+}
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand): (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
@@ -708,8 +755,8 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
             acts.push(frames(FramesEvent::Open(placement.id, popover)));
         }
     }
-    if let Some(expand) = expand
-        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).hint(expand.key())).clicked()
+    if let Some((expand, key)) = expand
+        && m.item(&MenuItem::new(expand.label()).icon(expand.icon()).key(key)).clicked()
     {
         acts.push(Act::app(AppEvent::Expand(app_state::frame::Expand::Toggle(placement.id))));
         m.scope.close();
@@ -720,7 +767,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<widget_core::Expand>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: (&[Popover], Option<&str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -737,14 +784,17 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, folded, acts);
-    let chosen = with_path(&placement.options, drilled, &placement.root);
-    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
+    let catalogue = app.pages().catalogue();
+    let resolved = catalogue.resolved(placement);
+    let chosen = with_path(&resolved, drilled, &placement.root);
+    let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
+    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
     if !show.is_empty() {
         m.caption(SHOW);
     }
     for option in show {
-        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen, held_why(held, &option.name)) {
+        if let Some(value) = control(m, option) {
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
@@ -754,7 +804,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     for option in data {
         let next = match option.kind {
             OptionKind::Row { unset } | OptionKind::Rows { unset } => rows_option(m, placement, option, unset, chooser),
-            _ => option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen, held_why(held, &option.name)),
+            _ => control(m, option),
         };
         if let Some(value) = next {
             acts.push(set(Change::Option(option.name.clone(), value)));
@@ -762,14 +812,28 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     match table {
         Some(menu) => {
+            let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
             crate::table_menu::columns(m, menu, acts, set);
-            crate::table_menu::table(m, menu, acts, set, |m, acts| {
-                for option in &chart {
-                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen, held_why(held, &option.name)) {
-                        acts.push(set(Change::Option(option.name.clone(), value)));
+            crate::table_menu::table(
+                m,
+                menu,
+                acts,
+                set,
+                |m, acts| {
+                    for option in &chart {
+                        if let Some(value) = control(m, option) {
+                            acts.push(set(Change::Option(option.name.clone(), value)));
+                        }
                     }
-                }
-            });
+                },
+                |m, acts| {
+                    for option in &highlight {
+                        if let Some(value) = control(m, option) {
+                            acts.push(set(Change::Option(option.name.clone(), value)));
+                        }
+                    }
+                },
+            );
         }
         None => {
             if !chart.is_empty() {
@@ -777,7 +841,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
                 m.caption(CHART);
             }
             for option in legend_first(chart) {
-                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &chosen, held_why(held, &option.name)) {
+                if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
             }
@@ -947,7 +1011,7 @@ fn held_why<'a>(held: &'a [widget_core::HeldOption], option: &str) -> Option<&'a
     held.iter().find(|held| &*held.option == option).map(|held| &*held.why)
 }
 
-pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>, held: Option<&str>) -> Option<OptionValue> {
+pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
     match &option.kind {
         OptionKind::Choice { choices, default } => {
             let labelled = crate::catalogue::labelled(view, &option.name);
@@ -958,7 +1022,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 _ => None,
             };
             let greyed: Vec<Option<&str>> = shown.iter().map(|(name, _)| held.or_else(|| greyed(view, &option.name, Some(name), &lookup))).collect();
-            choice_option(m, &option.label, &shown, default, value, &greyed)
+            choice_option(m, &option.label, &shown, default, value, &greyed, inherit)
         }
         OptionKind::Toggle { default } => {
             let lookup = |name: &str| match chosen.get(name) {
@@ -966,10 +1030,13 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 Some(OptionValue::Toggle(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
                 _ => None,
             };
-            toggle_option(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)))
+            toggle_option(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)), inherit)
         }
         OptionKind::Count { min, max, default } => {
-            m.caption(&option.label);
+            let tip = inherit.and_then(Inherit::tip);
+            if m.caption_edited(Id::new(("use default", option.label.as_str())), &option.label, tip.as_deref()) {
+                return inherit.map(|inherit| inherit.value.clone());
+            }
             count_option(m, &option.label, *min, *max, *default, value)
         }
         OptionKind::Number { min, max } => {
@@ -1000,7 +1067,8 @@ fn padded<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
-fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>]) -> Option<OptionValue> {
+fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>], inherit: Option<&Inherit>) -> Option<OptionValue> {
+    let tip = inherit.and_then(Inherit::tip);
     let saved = match value {
         Some(OptionValue::Choice(choice)) => choice.as_str(),
         _ => default,
@@ -1010,7 +1078,9 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
     let labels: Vec<&str> = choices.iter().map(|(_, shown)| *shown).collect();
     let menu_id = Id::new(("choice menu", label));
     if choices.len() <= m.kit.c.popover_inline_view_count as usize && seg_fits(m, &labels) {
-        m.caption(label);
+        if m.caption_edited(menu_id.with("use default"), label, tip.as_deref()) {
+            return inherit.map(|inherit| inherit.value.clone());
+        }
         let at = choices.iter().position(|(name, _)| *name == current);
         let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
         let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
@@ -1020,7 +1090,10 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
     let ctx = m.ctx();
     let open = kit_ui::popover_is_open(&ctx, menu_id);
-    let button = m.setting_row(label, Height::Row, |m| m.select_trigger(menu_id.with("button"), label, shown, None, open));
+    let (used, button) = m.setting_row_edited(menu_id.with("use default"), label, tip.as_deref(), |m| m.select_trigger(menu_id.with("button"), label, shown, None, open));
+    if used {
+        return inherit.map(|inherit| inherit.value.clone());
+    }
     if button.clicked() {
         kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
@@ -1029,11 +1102,27 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
     }
     let c = m.kit.c;
     let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), label).align(PopoverAlign::End).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    let overridden = inherit.is_some_and(|inherit| inherit.overridden);
     sub_popover(m, config, |s| {
         let mut out = None;
         let mut rows = Vec::new();
+        if let Some(inherit) = inherit {
+            let following = !inherit.overridden;
+            let response = s.item(&MenuItem::new(&use_default(&inherit.label)).checked(following).reserve_icon_slot(false));
+            rows.push(response.id);
+            if following {
+                s.scope.autofocus(&response);
+            }
+            if response.clicked() {
+                if inherit.overridden {
+                    out = Some(inherit.value.clone());
+                }
+                s.scope.close();
+            }
+            s.separator();
+        }
         for (at, (name, shown)) in choices.iter().enumerate() {
-            let checked = *name == current;
+            let checked = *name == current && (inherit.is_none() || overridden);
             let why = greyed.get(at).copied().flatten();
             let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false);
             let item = match why {
@@ -1066,14 +1155,19 @@ fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
     labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
 
-fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>) -> Option<OptionValue> {
+fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
     let on = match value {
         Some(OptionValue::Toggle(on)) => *on,
         _ => default,
     };
     let id = Id::new(("toggle option", label));
     let availability = held.map_or(Availability::Open, Availability::Held);
-    m.setting_row(label, Height::Row, |m| m.switch(id, on, label, availability)).to.map(OptionValue::Toggle)
+    let tip = inherit.and_then(Inherit::tip);
+    let (used, flip) = m.setting_row_edited(id.with("use default"), label, tip.as_deref(), |m| m.switch(id, on, label, availability));
+    if used {
+        return inherit.map(|inherit| inherit.value.clone());
+    }
+    flip.to.map(OptionValue::Toggle)
 }
 
 fn count_text(value: f64) -> String {
@@ -1209,11 +1303,15 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
 
 pub const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
 
-fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let resolved = catalogue.resolved(placement);
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
         Some(option) => {
-            m.caption(&option.label);
-            let current = match (placement.options.get(&option.name), &option.kind) {
+            let tip = inherit(catalogue, placement, option).and_then(|inherit| inherit.tip());
+            if m.caption_edited(Id::new(("top use default", placement.id.0)), &option.label, tip.as_deref()) {
+                acts.push(set(Change::UseDefault(option.name.clone())));
+            }
+            let current = match (resolved.get(&option.name), &option.kind) {
                 (Some(OptionValue::Count(count)), _) => *count,
                 (_, OptionKind::Count { default, .. }) => *default,
                 _ => None,
@@ -1236,7 +1334,7 @@ fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, cho
         None => padded(m, |m| m.note(EVERY_COUNTRY)),
     }
     if let Some(follow) = entry.options.iter().find(|option| option.kind == OptionKind::Country && option.name == views::common::FOLLOW.name) {
-        always_show(m, placement, follow, chooser, acts, set);
+        always_show(m, catalogue, placement, follow, chooser, acts, set);
     }
 }
 
@@ -1244,7 +1342,7 @@ fn shows_top(entry: &ViewEntry) -> bool {
     entry.options.iter().any(|option| option.name == views::common::TOP.name)
 }
 
-fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, follow: &OptionEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker;
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1252,7 +1350,10 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     let mut expanded = ctx.data(|data| data.get_temp::<bool>(expanded_key)).unwrap_or(false);
     let name = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
     let followed_name = chooser.shown.map(name);
-    let current = placement.options.get(&follow.name);
+    let resolved = catalogue.resolved(placement);
+    let inherited = inherit(catalogue, placement, follow);
+    let overridden = inherited.as_ref().is_some_and(|inherit| inherit.overridden);
+    let current = resolved.get(&follow.name);
     let fixed = match current {
         Some(OptionValue::Country(Some(tag))) => Some(tag.as_str()),
         _ => None,
@@ -1264,7 +1365,10 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
         _ => (None, fixed.map(name).unwrap_or_default()),
     };
     let ids = Id::new(("always show", placement.id.0));
-    m.caption(&follow.label);
+    let tip = inherited.as_ref().and_then(Inherit::tip);
+    if m.caption_edited(ids.with("use default"), &follow.label, tip.as_deref()) {
+        acts.push(set(Change::UseDefault(follow.name.clone())));
+    }
     let unfollowed = following && followed_name.is_none();
     if padded(m, |m| {
         let clicked = m.button_as(ids.with("pick"), Kind::Secondary, Size::Small, icon, &current_label, true).clicked();
@@ -1278,18 +1382,24 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     if expanded {
         let chosen: Vec<&str> = fixed.into_iter().collect();
         let (pending, error) = picker::countries_status(&ctx);
-        let entries: Vec<_> = [picker::unset_entry(SELECTED_COUNTRY, Icon::Target, following), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry))]
+        let default_label = inherited.as_ref().map(|inherit| use_default(&inherit.label));
+        let picked = |selected: bool| selected && (inherited.is_none() || overridden);
+        let entries: Vec<_> = default_label
+            .as_deref()
+            .map(|label| picker::PickerEntry { ruled: true, ..picker::pinned_entry(USE_DEFAULT_KEY, label, Icon::Undo, !overridden) })
             .into_iter()
+            .chain([picker::unset_entry(SELECTED_COUNTRY, Icon::Target, picked(following)), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, picked(current == Some(&OptionValue::NoCountry)))])
             .chain(chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))
             .collect();
         let config = country_picker_config(Id::new(("widget follow picker", placement.id.0)), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, true);
         let action = picker::picker(m, config, &entries);
         if let Some(action) = action.filter(|action| !retried(action, acts)) {
             let next = match action {
-                picker::PickerAction::Choose(key) if key == NONE_KEY => OptionValue::NoCountry,
-                action => apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries),
+                picker::PickerAction::Choose(key) if key == USE_DEFAULT_KEY => Change::UseDefault(follow.name.clone()),
+                picker::PickerAction::Choose(key) if key == NONE_KEY => Change::Option(follow.name.clone(), OptionValue::NoCountry),
+                action => Change::Option(follow.name.clone(), apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries)),
             };
-            acts.push(set(Change::Option(follow.name.clone(), next)));
+            acts.push(set(next));
             expanded = false;
         }
     }
@@ -1299,11 +1409,12 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
 pub const SELECTED_COUNTRY: &str = "Selected Country";
 pub const NO_COUNTRY_SELECTED: &str = "No Country Selected";
 const NONE_KEY: &str = "__none__";
+const USE_DEFAULT_KEY: &str = "__default__";
 
 pub const NONE: &str = "None";
 
 #[expect(clippy::too_many_arguments, reason = "multi-country picker draws mode tabs, chosen chips and inline country list")]
-fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1333,7 +1444,7 @@ fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, o
     ctx.data_mut(|data| data.insert_temp(mode_key, mode));
     match mode {
         MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
-        MultiMode::Top => return top_countries(m, placement, entry, chooser, acts, set),
+        MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, acts, set),
         MultiMode::Choose => {}
     }
     let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
@@ -1463,7 +1574,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     }
 }
 
-fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1483,7 +1594,7 @@ fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser
             m.caption(&option.label);
         }
         match option.kind {
-            OptionKind::Countries => multi_countries(m, placement, entry, option, chooser, per_height, acts, set),
+            OptionKind::Countries => multi_countries(m, catalogue, placement, entry, option, chooser, per_height, acts, set),
             OptionKind::Country => {
                 let chosen: Vec<&str> = match placement.options.get(&option.name) {
                     Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
@@ -1895,12 +2006,7 @@ pub(crate) mod tests {
         assert_eq!(held(2, 3), [(PageAction::MoveDown, None)], "the last page cannot move down");
         assert_eq!(held(1, 3), [], "a middle page holds nothing");
         assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
-        assert_eq!(page_menu(0, 3, "")[0].1.hint, Some("F2"), "Rename shows its key");
-    }
-
-    #[test]
-    fn the_reset_layout_confirmation_is_one_line() {
-        assert_eq!(RESET_DETAIL.matches(". ").count() + usize::from(RESET_DETAIL.ends_with('.')), 1, "one sentence: {RESET_DETAIL}");
+        assert_eq!(page_menu(0, 3, "")[0].1.key, Some(app_state::keys::RENAME_KEY), "Rename shows its key");
     }
 
     #[test]
@@ -1966,8 +2072,8 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                     let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
-                        toggle_option(m, "Count Refits", true, None, Some(why));
-                        choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)]);
+                        toggle_option(m, "Count Refits", true, None, Some(why), None);
+                        choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)], None);
                         m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
                     });
                 });

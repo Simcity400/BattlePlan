@@ -13,11 +13,17 @@ doctest = false
 name = "battleplan"
 path = "src/main.rs"
 
+[[bin]]
+name = "battleplan-cli"
+path = "src/cli.rs"
+test = false
+
 [dependencies]
 widget-models.workspace = true
 widget-timeline.workspace = true
 widget-flow.workspace = true
 widget-card.workspace = true
+app-agent.workspace = true
 taffy.workspace = true
 widget-time-chart.workspace = true
 notify.workspace = true
@@ -97,9 +103,10 @@ widget-table.workspace = true
 widget-core.workspace = true
 widget-frame.workspace = true
 dashboard-host.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+recorder.workspace = true
 app-update = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
@@ -137,9 +144,9 @@ dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
+recorder-oracle-support = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
-replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }

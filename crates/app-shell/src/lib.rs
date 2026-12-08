@@ -34,9 +34,17 @@ pub fn install() {
     app_ui::install();
 }
 
+pub mod dev;
+
 pub mod entry {
     pub fn main() -> std::process::ExitCode {
-        crate::install();
+        dashboard_base::stamps::start();
+        dashboard_base::stamps::span("startup: install", crate::install);
         app_runtime::entry::main()
+    }
+
+    pub fn cli() -> std::process::ExitCode {
+        crate::install();
+        app_runtime::entry::cli()
     }
 }

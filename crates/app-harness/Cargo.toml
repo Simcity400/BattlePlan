@@ -43,7 +43,7 @@ widget-meter.workspace = true
 widget-timeline.workspace = true
 widget-card.workspace = true
 wgpu = "30.0.1"
-winit = "=0.30.13"
+winit.workspace = true
 pollster.workspace = true
 taffy.workspace = true
 accesskit.workspace = true

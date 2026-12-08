@@ -98,6 +98,11 @@ fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 pub fn tabular_primary_font() -> Option<Vec<u8>> {
+    static TABULAR: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    TABULAR.get_or_init(build_tabular_primary_font).clone()
+}
+
+fn build_tabular_primary_font() -> Option<Vec<u8>> {
     let bytes = BUNDLED[0].bytes;
     let font = FontRef::new(bytes).ok()?;
     let shaper_data = harfrust::ShaperData::new(&font);
@@ -303,6 +308,11 @@ impl Catalogue {
         SYSTEM.get().cloned()
     }
 
+    pub fn bundled_shared() -> Arc<Catalogue> {
+        static BUNDLED: OnceLock<Arc<Catalogue>> = OnceLock::new();
+        Arc::clone(BUNDLED.get_or_init(|| Arc::new(Catalogue::bundled())))
+    }
+
     pub fn bundled() -> Catalogue {
         let mut db = fontdb::Database::new();
         with_theme_faces(&mut db);
@@ -401,7 +411,7 @@ pub(crate) struct Fonts {
     bundled: usize,
     source: Source,
     catalogue: Option<Arc<Catalogue>>,
-    loaded: HashMap<fontdb::ID, u16>,
+    loaded: HashMap<(bool, fontdb::ID), u16>,
     coverage: HashMap<char, Option<u16>>,
     chosen: crate::Families,
     picked: HashMap<(usize, u16), Option<u16>>,
@@ -435,10 +445,7 @@ impl Fonts {
     fn catalogue(&mut self) -> Option<Arc<Catalogue>> {
         if self.catalogue.is_none() {
             self.catalogue = match &self.source {
-                Source::Bundled => {
-                    static BUNDLED_CATALOGUE: OnceLock<Arc<Catalogue>> = OnceLock::new();
-                    Some(Arc::clone(BUNDLED_CATALOGUE.get_or_init(|| Arc::new(Catalogue::bundled()))))
-                }
+                Source::Bundled => Some(Catalogue::bundled_shared()),
                 Source::System => Some(Catalogue::system()),
                 Source::Given(given) => Some(Arc::clone(given)),
             };
@@ -477,22 +484,29 @@ impl Fonts {
     }
 
     fn pick(&mut self, at: usize, weight: u16) -> Option<u16> {
-        let catalogue = self.catalogue()?;
         let name = self.chosen[at].clone()?;
+        if matches!(self.source, Source::System) {
+            let bundled = Catalogue::bundled_shared();
+            let mut db = bundled.lock();
+            if let Some(id) = Catalogue::best(&db, &name, weight) {
+                return self.load(true, &mut db, id);
+            }
+        }
+        let catalogue = self.catalogue()?;
         let mut db = catalogue.lock();
         let id = Catalogue::best(&db, &name, weight)?;
-        self.load(&mut db, id)
+        self.load(false, &mut db, id)
     }
 
-    fn load(&mut self, db: &mut fontdb::Database, id: fontdb::ID) -> Option<u16> {
-        if let Some(&i) = self.loaded.get(&id) {
+    fn load(&mut self, bundled: bool, db: &mut fontdb::Database, id: fontdb::ID) -> Option<u16> {
+        if let Some(&i) = self.loaded.get(&(bundled, id)) {
             return Some(i);
         }
         let (data, index, name) = Catalogue::shared(db, id)?;
         let face = Face::load(data, index, name)?;
         self.faces.push(face);
         let idx = u16::try_from(self.faces.len() - 1).ok()?;
-        self.loaded.insert(id, idx);
+        self.loaded.insert((bundled, id), idx);
         Some(idx)
     }
 
@@ -533,11 +547,11 @@ impl Fonts {
     fn system_face_for(&mut self, cluster: &[char]) -> Option<u16> {
         let catalogue = self.catalogue()?;
         let mut db = catalogue.lock();
-        let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(id) {
+        let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(&(false, *id)) {
             Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
             None => db.with_face_data(*id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))).unwrap_or(false),
         })?;
-        self.load(&mut db, id)
+        self.load(false, &mut db, id)
     }
 
     pub fn primary(&self) -> &Face {
@@ -546,5 +560,21 @@ impl Fonts {
 
     pub fn face(&self, first: Option<u16>) -> &Face {
         first.map_or_else(|| self.primary(), |at| &self.faces[usize::from(at)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_theme_face_resolves_without_scanning_system_fonts() {
+        let mut fonts = Fonts::new(true);
+        let mut chosen: crate::Families = Default::default();
+        chosen[TypeFamily::Display.index()] = Some(theme_faces()[0].family.to_owned());
+        assert!(fonts.choose(chosen));
+        let face = fonts.first(TypeFamily::Display, 400.0);
+        assert!(face.is_some());
+        assert!(fonts.catalogue.is_none(), "bundled theme faces must not trigger system font discovery");
     }
 }

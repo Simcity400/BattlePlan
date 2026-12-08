@@ -516,7 +516,7 @@ impl EphemeralKey {
         self.sign_minisign(*b"ED", &prehash, trusted_comment)
     }
 
-    pub fn sign_legacy(&self, payload: &[u8], trusted_comment: &str) -> String {
+    pub fn sign_whole_file(&self, payload: &[u8], trusted_comment: &str) -> String {
         self.sign_minisign(*b"Ed", payload, trusted_comment)
     }
 }

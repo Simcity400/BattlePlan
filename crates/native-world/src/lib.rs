@@ -16,6 +16,7 @@ pub mod territory_breakdown;
 pub mod threat_events;
 pub mod world_tension;
 pub mod weather;
+pub mod battle_weather;
 pub mod weather_modifiers;
 
 pub static DATASETS: &[dataset::Registration] = &[dataset::Registration::Stream(&score::DATASET), dataset::Registration::Stream(&air_force::DATASET), dataset::Registration::Chain(&air_force_parts::DATASET), dataset::Registration::Stream(&navy::DATASET), dataset::Registration::Chain(&navy_classes::DATASET), dataset::Registration::Stream(&nuclear::DATASET), dataset::Registration::Chain(&nuclear_types::DATASET), dataset::Registration::Stream(&territory::DATASET), dataset::Registration::Stream(&political_power::DATASET), dataset::Registration::Chain(&game_scores::DATASET), dataset::Registration::Chain(&score_multipliers::DATASET), dataset::Registration::Chain(&territory_share::DATASET), dataset::Registration::Chain(&territory_breakdown::DATASET), dataset::Registration::Stream(&threat_events::DATASET), dataset::Registration::Stream(&world_tension::DATASET), dataset::Registration::Chain(&weather::DATASET), dataset::Registration::Chain(&weather_modifiers::DATASET), dataset::Registration::Chain(&weather_modifiers::NAMES_DATASET)];

@@ -10,6 +10,7 @@ Tasks:
   runs        the ledger of every run as a Markdown table
   scratch     the scratch folder's size; --clean deletes it
   shot        build the app as `app` does and write PNGs of it without a window, once (shot --help for the steps)
+  startup-bench  time a pre-built release `battleplan.exe` across truly cold and normal relaunches against ADR 1430
 
 Folders: --scratch or BATTLEPLAN_DEV_SCRATCH (recording copies, the recorder's cache; never inside the repository or
 %LOCALAPPDATA%\\BattlePlan) and --results or BATTLEPLAN_DEV_RESULTS (one folder per run and runs.jsonl). Nothing
@@ -64,6 +65,7 @@ import machine
 import record
 import recordings
 import scratch
+import startup_bench
 
 
 def folders(args):
@@ -91,18 +93,28 @@ def recordings_task(args):
 
 
 CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
-RECORDER_CLI = {"battleplan-recorder-cli", "battleplan-recorder-cli.exe", "recorder", "recorder.exe"}
+CLI = {"battleplan-cli", "battleplan-cli.exe"}
+GONE = {"battleplan-recorder-cli", "battleplan-recorder-cli.exe", "recorder", "recorder.exe"}
+CAPTURING = {"record", "detach", "refresh", "finalize"}
+
+
+def standalone_recorder(names):
+    """Whether a command runs the standalone recorder (`battleplan-cli dev record|detach|refresh|finalize`)."""
+    return any(name in CLI and names[at + 1:at + 2] == ["dev"] and names[at + 2:at + 3] and names[at + 2] in CAPTURING for at, name in enumerate(names))
 
 
 def capture_guard(command, work):
     """Refuses a recorder or smoke command that does not send its output into scratch (their defaults are the user's
     own capture library), and the tray recorder, which writes to its configured save folder whatever it is given."""
-    if any(" " in part.strip() and ("recorder" in part.lower() or "smoke.ps1" in part.lower()) for part in command):
+    if any(" " in part.strip() and ("recorder" in part.lower() or "battleplan-cli" in part.lower() or "smoke.ps1" in part.lower()) for part in command):
         raise RuntimeError("give a recorder or smoke command as separate arguments, not inside one shell string")
-    names = {Path(part.strip('"')).name.lower() for part in command}
+    listed = [Path(part.strip('"')).name.lower() for part in command]
+    names = set(listed)
     if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
         raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
-    recorder_cli = bool(RECORDER_CLI & names)
+    if GONE & names:
+        raise RuntimeError("battleplan-recorder-cli.exe is gone: run `battleplan-cli dev …` (standalone recording is `battleplan-cli dev record --out DIR --confirm`)")
+    recorder_cli = standalone_recorder(listed)
     if not recorder_cli and "smoke.ps1" not in names:
         return
     given = [command[index + 1] for index, part in enumerate(command[:-1]) if part.lower() in CAPTURE_FLAGS]
@@ -207,6 +219,7 @@ Steps (crates/app-runtime/src/script.rs holds them all):
                                            {"Pages": "Picker"}, {"Playback": {"Seek": HOUR}}, {"Playback": "Play"}
   {"press": "Label"}                       click what the accessibility tree labels so (end.json lists the labels)
   {"until": {"label": "Label", "frames": 300}}  wait until it appears
+  {"wait": 5000}                           turn at the display rate for that many real milliseconds, for work on other threads
   {"until-pictured": {"name": "map", "seconds": 60}}  wait until the map and widgets are drawn (prints a measure to app.log)
   {"move": {"x": X, "y": Y}}               hover there; {"click": {"x": X, "y": Y, "button": "secondary"}} right-clicks
   {"wheel": {"x": X, "y": Y, "dy": -120}}  scroll; {"key": {"name": "Escape"}}, {"text": "abc"} type
@@ -373,6 +386,29 @@ def bench_task(args):
         return 0 if passed else 1
 
 
+def startup_bench_task(args):
+    work = scratch.root(args.scratch)
+    budget = startup_bench.load_budget(ROOT / "docs/adr/1430-desktop-cold-start.md")
+    exe = Path(args.bin).resolve()
+    recording_path = Path(recordings.get(work, args.recording)["path"]) if args.recording else None
+    run_dir = work / "startup-bench"
+    shots_dir = scratch.within(Path(args.shots), work) if args.shots else None
+    json_out = scratch.within(Path(args.json), work) if args.json else None
+    passed, report = startup_bench.run_benchmark(
+        exe=exe,
+        work_dir=run_dir,
+        recording_path=recording_path,
+        cold_runs=args.cold_runs,
+        relaunch_runs=args.runs,
+        budget_ms=float(budget["relaunch_ms"]),
+        shots_dir=shots_dir,
+    )
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    return 0 if passed else 1
+
+
 def runs_task(args):
     found = record.read(record.results_dir(args.results))
     found = [run for run in found if (not args.only_task or run["task"] == args.only_task) and (not args.label or args.label in run["label"])
@@ -409,6 +445,14 @@ def parse(argv):
     one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
     one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
     frame_cost.add_parser(tasks)
+    one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
+    one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
+    one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")
+    one.add_argument("--runs", type=int, default=5, help="number of normal-relaunch runs per scenario (default 5)")
+    one.add_argument("--cold-runs", type=int, default=3, help="number of truly-cold runs per scenario (default 3)")
+    one.add_argument("--json", help="optional JSON summary path inside scratch")
+    one.add_argument("--shots", help="optional folder inside scratch for first-frame and settled PNGs")
+    one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
     one = tasks.add_parser("app", help="run the desktop app with live styles, rebuilding and relaunching it on a source change")
     one.add_argument("--recording", help="open this recording on the first launch (later launches reopen where the app was)")
     one.add_argument("--data", help="the app's settings and pages folder (default the user's own, as an installed BattlePlan)")
@@ -452,7 +496,17 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"app": app_task, "bench": bench_task, "frame-cost": frame_cost.run, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
+TASKS = {
+    "app": app_task,
+    "bench": bench_task,
+    "frame-cost": frame_cost.run,
+    "recordings": recordings_task,
+    "run": run_task,
+    "runs": runs_task,
+    "scratch": scratch_task,
+    "shot": shot_task,
+    "startup-bench": startup_bench_task,
+}
 
 
 def main(argv):
