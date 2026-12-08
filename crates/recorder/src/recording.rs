@@ -12,7 +12,7 @@ use content_reader_layers::content::{GatherOptions, GatheredContent, gather_canc
 use content_reader_localisation::localisation::Localisation;
 use history_requests::HistoryRequest;
 use recorder_platform::games::{Discovery, GameProcess, OtherGames, choose_game};
-use replay_settings::recorder_settings::RecorderSettings;
+use replay_settings::{recorder_settings::RecorderSettings, shared_folders::Store as SharedFolders};
 use replay_data::identity::IdentityCodec;
 use replay_data::{identity::SessionStart, scope::CaptureMode};
 use replay_data::{witness::TerminalWitness, witness::WITNESS_FILE_NAME};
@@ -5149,9 +5149,12 @@ fn root_of(session: &Path) -> Result<&Path, String> {
 }
 
 fn installed_content() -> Result<content_reader_layers::ResolveOptions, String> {
-    let settings = RecorderSettings::load()
-        .map_err(|error| format!("the recorder settings could not be read: {error}"))?;
-    let user_dir = match settings.user_folder {
+    let store = SharedFolders::process()
+        .map_err(|error| format!("the shared folders could not be located: {error}"))?;
+    let shared = store
+        .read()
+        .map_err(|error| format!("the shared folders could not be read: {error}"))?;
+    let user_dir = match shared.folders.user {
         Some(folder) => folder,
         None => resolve_user_directory()?,
     };
@@ -5175,9 +5178,7 @@ static INSTALLED_CONTENT: Mutex<Option<(SettingsStamp, Instant, InstalledContent
     Mutex::new(None);
 
 fn cached_installed_content() -> InstalledContent {
-    let stamp = fs::metadata(RecorderSettings::path())
-        .ok()
-        .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len())));
+    let stamp = SharedFolders::process().ok().and_then(|store| store.stamp());
     let now = Instant::now();
     let mut cached = locked(&INSTALLED_CONTENT);
     if let Some((known, checked, content)) = &*cached

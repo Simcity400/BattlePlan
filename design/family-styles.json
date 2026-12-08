@@ -2769,6 +2769,7 @@
   "captionHeight": 52,
   "captionGlyphSize": 10,
   "captionResizeEdge": 6,
+  "trayHeaderHeight": 36,
   "lineHeight": 72,
   "lineBaseY": 32,
   "lineLabelY": 57,

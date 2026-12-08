@@ -1,20 +1,19 @@
 use crate::{
-    commands::{SettingsPatch, SettingsView},
-    fault::{Cause, Fault},
+    commands::SettingsView,
+    fault::{Fault, Notice},
     flags::FlagImage,
     kit::{self, Kit},
-    model::{Act, Model, Plain, Reply, Retry, Save, View},
+    model::{Act, Model, Reply, Retry, View},
     panel::{self, Prompt},
     recordings::{Recordings, Saved, Status as Row, Unreadable, Unsaved},
-    snapshot::{OmissionReason, OmittedLoads, Phase, Snapshot},
+    snapshot::{Light, OmissionReason, OmittedLoads, Phase, Snapshot},
     tray, words,
     view::{self, Pictures},
 };
 use chrome_controls::status;
 use recorder::controller::Trouble;
-use app_update::{Channel, ReleaseNotes, Status, UpdateState};
+use app_update::{Channel, Status, UpdateState};
 use egui::{Color32, Rect, Vec2, pos2};
-use replay_settings::recorder_settings::RecorderSettings;
 use scene_style::Mode;
 use std::path::Path;
 
@@ -210,16 +209,22 @@ fn hour(year: i32, month: usize, day: i32) -> i32 {
     HOUR_EPOCH + days * HOURS_PER_DAY
 }
 
-fn flag() -> FlagImage {
+const SPR_BYTES: u64 = 979_406_431;
+
+fn spain_flag() -> FlagImage {
     let (width, height) = (60_u32, 40_u32);
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for _ in 0..height {
+    for y in 0..height {
         for x in 0..width {
-            pixels.extend_from_slice(match x * 3 / width {
-                0 => &[0x1f, 0x4e, 0x8c, 0xff],
-                1 => &[0xf2, 0xf2, 0xf2, 0xff],
-                _ => &[0xc8, 0x2a, 0x2a, 0xff],
-            });
+            let band = y * 4 / height;
+            let red = [0xc6, 0x0b, 0x1e, 0xff];
+            let yellow = [0xff, 0xc4, 0x00, 0xff];
+            let mut pixel = if band == 0 || band == 3 { red } else { yellow };
+            let (cx, cy) = (x as i32 - 20, y as i32 - 20);
+            if band != 0 && band != 3 && cx * cx + cy * cy < 36 {
+                pixel = [0x9c, 0x6b, 0x2f, 0xff];
+            }
+            pixels.extend_from_slice(&pixel);
         }
     }
     FlagImage { width, height, pixels }
@@ -229,46 +234,44 @@ fn recording() -> Snapshot {
     Snapshot {
         phase: Phase::Recording,
         campaign: Some(CAMPAIGN.into()),
-        recording: Some(format!(r"C:\Recordings\{CAMPAIGN}.battleplan")),
-        name: Some("Kestrel Union 1936–1943".into()),
+        recording: Some(r"C:\Recordings\SPR 1936–1943 (Multiplayer).battleplan".into()),
+        name: Some("SPR 1936–1943 (Multiplayer)".into()),
         continued: true,
-        hour: Some(hour(1943, 6, 12)),
+        hour: Some(hour(1943, 6, 3)),
         first_hour: Some(hour(1936, 1, 1)),
-        spool_bytes: Some(1229 * MB),
-        saved_bytes: Some(214 * MB),
-        started_at: Some(NOW - (2 * 60 + 14) * 60_000),
+        spool_bytes: Some(160 * MB),
+        saved_bytes: Some(SPR_BYTES),
+        size_bytes: Some(SPR_BYTES + 160 * MB),
+        started_at: Some(NOW - (60 + 12) * 60_000),
         automatic: true,
         session: Some(r"C:\Recordings\sessions\7".into()),
-        flag: Some(flag()),
+        flag: Some(spain_flag()),
         session_key: Some(3),
         revision: 1,
         ..Snapshot::default()
     }
 }
 
-fn settings_view() -> SettingsView {
-    SettingsView { settings: RecorderSettings::default(), effective_save_folder: r"C:\Users\Player\Documents\BattlePlan\Recordings".into(), start_with_windows: true, warning: None }
+fn temporary() -> Snapshot {
+    Snapshot { name: Some("Nationalist Spain 1943 (Recording)".into()), recording: None, continued: false, saved_bytes: None, spool_bytes: Some(148 * MB), size_bytes: Some(148 * MB), ..recording() }
 }
 
-fn update(available: bool) -> UpdateState {
+fn settings_view() -> SettingsView {
+    SettingsView { settings: replay_settings::recorder_settings::RecorderSettings::default(), recordings_folder: r"D:\BattlePlan Recordings".into(), folders_unread: None, start_with_windows: true, warning: None }
+}
+
+fn update(status: Status, available: Option<&str>, downloaded: Option<&str>) -> UpdateState {
     UpdateState {
         enabled: true,
-        status: if available { Status::Available } else { Status::UpToDate },
+        status,
         channel: Channel::Nightly,
         build: app_update::Build::Nightly,
         current_version: "0.1.412",
-        available_version: available.then(|| "0.1.418".into()),
-        downloaded_version: None,
-        releases: if available {
-            vec![
-                ReleaseNotes { version: "0.1.418".into(), since: Some("0.1.417".into()), date: Some("2026-12-01T07:00:00Z".into()), changes: 3, highlights: None, more: None, pulls: vec![app_update::Pull { number: 1880, title: "Columnar writer: PATCH keeps list runs behind a changed count".into() }, app_update::Pull { number: 1881, title: "Tray: refresh the recordings list after a save".into() }] },
-                ReleaseNotes { version: "0.1.417".into(), since: Some("0.1.416".into()), date: Some("2026-11-30T07:00:00Z".into()), changes: 2, highlights: Some(Vec::new()), more: None, pulls: Vec::new() },
-            ]
-        } else {
-            Vec::new()
-        },
+        available_version: available.map(str::to_owned),
+        downloaded_version: downloaded.map(str::to_owned),
+        releases: Vec::new(),
         unlisted: false,
-        download_percent: None,
+        download_percent: Some(42.0),
         checked_at: Some(NOW - 600_000),
         message: None,
         error_context: None,
@@ -280,21 +283,21 @@ fn update(available: bool) -> UpdateState {
 }
 
 fn model(snapshot: Snapshot) -> Model {
-    let mut model = Model::new("shot".into(), snapshot, false, Some(Ok(update(false))));
+    let mut model = Model::new("shot".into(), snapshot, false, Some(Ok(update(Status::UpToDate, None, None))));
     model.settings = Some(settings_view());
     model.recordings = Some(Recordings::default());
+    model.held_size = words::card_size(&model.snapshot);
     model
 }
 
 fn listing() -> Recordings {
     Recordings {
         unsaved: vec![
-            Unsaved { session: "s1".into(), campaign: CAMPAIGN.into(), recording: None, name: Some("Kestrel Union 1936–1943".into()), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1943, 6, 12)), spool_bytes: Some(1229 * MB), status: Row::Recording, flag: Some(flag()) },
-            Unsaved { session: "s0".into(), campaign: CAMPAIGN.into(), recording: Some(r"C:\Recordings\Ostmark.battleplan".into()), name: Some("Ostmark 1936–1939".into()), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1939, 9, 1)), spool_bytes: Some(380 * MB), status: Row::Waiting, flag: None },
+            Unsaved { session: "s0".into(), campaign: CAMPAIGN.into(), recording: Some(r"C:\Recordings\Ostmark 1936–1939.battleplan".into()), name: Some("Ostmark 1936–1939".into()), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1939, 9, 1)), spool_bytes: Some(380 * MB), status: Row::Waiting, flag: None },
         ],
         saved: vec![
-            Saved { path: r"C:\Recordings\Germany 1936–1941.battleplan".into(), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1941, 6, 22)), bytes: 2048 * MB, flag: Some(flag()) },
-            Saved { path: r"C:\Recordings\Spain.battleplan".into(), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1939, 4, 1)), bytes: 640 * MB, flag: None },
+            Saved { path: r"C:\Recordings\SPR 1936–1943 (Multiplayer).battleplan".into(), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1943, 5, 20)), bytes: SPR_BYTES, flag: Some(spain_flag()) },
+            Saved { path: r"C:\Recordings\Germany 1936–1941.battleplan".into(), first_hour: Some(hour(1936, 1, 1)), last_hour: Some(hour(1941, 6, 22)), bytes: 2048 * MB, flag: None },
         ],
         unreadable: None,
     }
@@ -304,72 +307,130 @@ fn panel_of(model: Model) -> Scene {
     Scene::Panel(Box::new(model), None)
 }
 
-fn details_of(model: Model) -> Scene {
-    Scene::Panel(Box::new(model), Some(status::DETAILS))
-}
-
 fn os(code: i32, path: &str) -> Fault {
     let error = std::io::Error::from_raw_os_error(code);
     Fault::io(&error, format!("{path}: {error}"))
 }
 
+fn with_problem(snapshot: Snapshot, problem: Notice) -> Scene {
+    panel_of(model(Snapshot { problem: Some(problem), ..snapshot }))
+}
+
 fn scenes() -> Vec<(&'static str, Scene)> {
-    let mut scenes = Vec::new();
-    scenes.push(("home-recording", panel_of(model(recording()))));
-    scenes.push(("home-waiting", panel_of(model(Snapshot { automatic: true, ..Snapshot::default() }))));
-    let claimed = words::trouble(Trouble::AnotherRecorder, "the collector is already loaded in process 4120");
-    scenes.push(("home-another-recorder", panel_of(model(Snapshot { problem: Some(claimed), automatic: true, ..Snapshot::default() }))));
-    let saved = Snapshot { phase: Phase::Saved, omitted: Some(OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Off) }), spool_bytes: None, ..recording() };
-    scenes.push(("home-saved-omitted", panel_of(model(saved))));
-    let dropped = words::dropped_hours(2, 2, "queue full");
-    scenes.push(("home-dropped-hours", panel_of(model(Snapshot { problem: Some(dropped), ..recording() }))));
-    let mut folder = model(recording());
-    folder.reply(Reply::Plain { result: Err(os(5, r"C:\Users\Player\Documents\BattlePlan\Recordings")), plain: Plain::Folder });
-    let mut opened_folder = model(recording());
-    opened_folder.reply(Reply::Plain { result: Err(os(5, r"C:\Users\Player\Documents\BattlePlan\Recordings")), plain: Plain::Folder });
-    scenes.push(("home-folder-failed", panel_of(folder)));
-    scenes.push(("home-folder-failed-details", details_of(opened_folder)));
-    let mut campaign = model(recording());
-    campaign.reply(Reply::Saved { result: Err(Fault::new(Cause::Gone, "\"7f3c\" isn’t a campaign identifier")), save: Save::Campaign("7f3c".into(), Some(false), None) });
-    scenes.push(("home-campaign-unknown", panel_of(campaign)));
+    let mut scenes = vec![
+        ("01-waiting", panel_of(model(Snapshot { automatic: true, ..Snapshot::default() }))),
+        ("02-waiting-auto-off", panel_of(model(Snapshot { automatic: false, ..Snapshot::default() }))),
+        ("03-not-recording", panel_of(model(Snapshot { phase: Phase::NotRecording, spool_bytes: None, ..recording() }))),
+        ("04-recording-final-name", panel_of(model(recording()))),
+        ("05-recording-temporary-name", panel_of(model(temporary()))),
+    ];
+    let mut saving = model(recording());
+    saving.status(Snapshot { phase: Phase::Saving, stopping: true, revision: 2, ..recording() });
+    scenes.push(("06-saving", panel_of(saving)));
+    scenes.push(("07-saved", panel_of(model(Snapshot { phase: Phase::Saved, spool_bytes: None, ..recording() }))));
+    scenes.push(("08-discarded", panel_of(model(Snapshot { phase: Phase::Discarded, ..recording() }))));
     let mut stop = model(recording());
     stop.act(Act::ToggleAsk, 1);
-    stop.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
-    scenes.push(("home-stop-failed", panel_of(stop)));
-    let mut stop_details = model(recording());
-    stop_details.act(Act::ToggleAsk, 1);
-    stop_details.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
-    scenes.push(("home-stop-failed-details", details_of(stop_details)));
-    let mut discard = model(Snapshot { prompt: Some(Prompt { id: 1, quitting: false, discarding: true, session_key: 3 }), ..recording() });
-    discard.opened = Some(3);
-    scenes.push(("home-discard", panel_of(discard)));
+    scenes.push(("09-stop-question", panel_of(stop)));
+    let mut discard = model(recording());
+    discard.act(Act::ToggleAsk, 1);
+    discard.act(Act::AskDiscard, 1);
+    scenes.push(("10-discard-continued", panel_of(discard)));
+    let mut discard_new = model(temporary());
+    discard_new.act(Act::ToggleAsk, 1);
+    discard_new.act(Act::AskDiscard, 1);
+    scenes.push(("11-discard-new-file", panel_of(discard_new)));
+    let quit = model(Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() });
+    scenes.push(("12-quit-question", panel_of(quit)));
+    let mut failed = model(recording());
+    failed.act(Act::ToggleAsk, 1);
+    failed.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    scenes.push(("13-save-failed", panel_of(failed)));
+    scenes.push(("14-popup-hours-not-recorded", with_problem(recording(), words::dropped_hours(2, 2, "queue full at hour 59001232"))));
+    scenes.push(("15-popup-stopped-early", with_problem(Snapshot { phase: Phase::Unsaved, spool_bytes: Some(1069 * MB), ..recording() }, words::stopped_early("collector detached: the game closed its pipe"))));
+    scenes.push(("16-popup-folder-unwritable", with_problem(recording(), words::trouble(Trouble::NotStarted, r"Recordings folder D:\BattlePlan Recordings: Access is denied. (os error 5)"))));
+    scenes.push(("17-popup-disk-full", with_problem(recording(), words::trouble(Trouble::Stopped, "spool write: There is not enough space on the disk. (os error 112)"))));
+    scenes.push(("18-popup-another-recorder", with_problem(Snapshot { automatic: true, ..Snapshot::default() }, words::trouble(Trouble::AnotherRecorder, "the collector is already loaded in process 4120"))));
+    scenes.push(("19-popup-nothing-recorded", with_problem(Snapshot { automatic: true, ..Snapshot::default() }, words::trouble(Trouble::UnknownBuild, "withheld: the game build is unrecognised"))));
+    scenes.push(("20-popup-loads-not-recorded", panel_of(model(Snapshot { omitted: Some(OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Settings) }), ..recording() }))));
+    scenes.push(("21-falling-behind", panel_of(model(Snapshot { behind: Some(14), ..recording() }))));
+    scenes.push(("22-unrecognised-build", panel_of(model(Snapshot { build_warning: Some("game build 1.16.9 isn’t in the verified list".into()), ..recording() }))));
+    scenes.push(("23-name-not-applied", with_problem(temporary(), words::name_not_updated(&[r"C:\Recordings\Nationalist Spain 1943 (Recording).battleplan".to_owned()]))));
+    scenes.push(("24-loads-not-recorded-quiet", panel_of(model(Snapshot { phase: Phase::NotRecording, omitted: Some(OmittedLoads { loads: 2, hours: 46, reason: Some(OmissionReason::Off) }), spool_bytes: None, ..recording() }))));
+    let mut waiting = model(Snapshot { phase: Phase::NotRecording, spool_bytes: None, ..recording() });
+    waiting.recordings = Some(listing());
+    scenes.push(("25-waiting-to-save", panel_of(waiting)));
+    let mut ready = model(recording());
+    ready.update = Some(update(Status::Available, Some("0.1.418"), Some("0.1.418")));
+    scenes.push(("26-update-ready", panel_of(ready)));
+    let mut restart = model(Snapshot { phase: Phase::NotRecording, spool_bytes: None, ..recording() });
+    restart.update = Some(update(Status::Available, Some("0.1.418"), Some("0.1.418")));
+    restart.act(Act::UpdatePress, 1);
+    scenes.push(("27-restart-question", panel_of(restart)));
     let mut list = model(recording());
     list.view = View::Recordings;
-    list.recordings = Some(Recordings { unreadable: Some(Unreadable { whole: false, detail: r"C:\Recordings\old: Access is denied. (os error 5)".into() }), ..listing() });
-    scenes.push(("recordings", panel_of(list)));
-    let mut opened = model(recording());
-    opened.view = View::Recordings;
-    opened.recordings = Some(listing());
-    opened.reply(Reply::Plain { result: Err(os(2, r"C:\Recordings\Spain.battleplan")), plain: Plain::Open(Some(r"C:\Recordings\Spain.battleplan".into())) });
-    scenes.push(("recordings-open-failed", panel_of(opened)));
-    let mut settings = model(recording());
-    settings.view = View::Settings;
-    settings.update = Some(update(true));
-    scenes.push(("settings", panel_of(settings)));
-    let mut failed = model(recording());
-    failed.view = View::Settings;
-    failed.update = Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Check), message: Some("error sending request for url (https://example.invalid/feed.json): connection refused (os error 10061)".into()), ..update(false) });
-    scenes.push(("settings-update-failed", panel_of(failed)));
-    let mut unsaved = model(recording());
-    unsaved.view = View::Settings;
-    unsaved.reply(Reply::Saved { result: Err(os(5, r"C:\Users\Player\AppData\Roaming\BattlePlan\recorder\settings.json")), save: Save::Patch(SettingsPatch { auto_save: Some(false), ..SettingsPatch::default() }) });
-    scenes.push(("settings-not-saved", panel_of(unsaved)));
-    let asking = Snapshot { name: Some("Kestrel Union Grand Campaign With A Long Name 1936–1948".into()), behind: Some(14), prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() };
-    scenes.push(("tray-asking", Scene::Tooltip(tray::tooltip(&asking))));
-    scenes.push(("tray-behind", Scene::Tooltip(tray::tooltip(&Snapshot { behind: Some(14), ..recording() }))));
-    let claimed = words::trouble(Trouble::AnotherRecorder, "");
-    scenes.push(("tray-problem", Scene::Tooltip(tray::tooltip(&Snapshot { problem: Some(claimed), ..Snapshot::default() }))));
+    list.recordings = Some(listing());
+    scenes.push(("28-recordings", panel_of(list)));
+    let mut reading = model(recording());
+    reading.view = View::Recordings;
+    reading.recordings = None;
+    scenes.push(("29-recordings-reading", panel_of(reading)));
+    let mut unreadable = model(recording());
+    unreadable.view = View::Recordings;
+    unreadable.recordings = Some(Recordings { unreadable: Some(Unreadable { whole: false, detail: r"C:\Recordings\old: Access is denied. (os error 5)".into() }), ..listing() });
+    scenes.push(("30-recordings-unreadable", panel_of(unreadable)));
+    let mut empty = model(recording());
+    empty.view = View::Recordings;
+    scenes.push(("31-recordings-empty", panel_of(empty)));
+    let mut menu = model(recording());
+    menu.view = View::Recordings;
+    menu.recordings = Some(listing());
+    menu.act(Act::RowMenu(Some(r"C:\Recordings\SPR 1936–1943 (Multiplayer).battleplan".into())), 1);
+    scenes.push(("32-recordings-row-menu", panel_of(menu)));
+    for (name, state) in [("33-settings-up-to-date", update(Status::UpToDate, None, None)), ("34-settings-available", update(Status::Available, Some("0.1.418"), None)), ("35-settings-downloading", update(Status::Downloading, Some("0.1.418"), None)), ("36-settings-ready", update(Status::Available, Some("0.1.418"), Some("0.1.418")))] {
+        let mut settings = model(recording());
+        settings.view = View::Settings;
+        settings.update = Some(state);
+        scenes.push((name, panel_of(settings)));
+    }
+    let mut check_failed = model(recording());
+    check_failed.view = View::Settings;
+    check_failed.update = Some(UpdateState { status: Status::Error, error_context: Some(app_update::Action::Check), message: Some("error sending request for url (https://example.invalid/feed.json): connection refused (os error 10061)".into()), ..update(Status::UpToDate, None, None) });
+    scenes.push(("37-settings-check-failed", panel_of(check_failed)));
+    let mut details = model(recording());
+    details.reply(Reply::Plain { result: Err(os(5, r"D:\BattlePlan Recordings")), plain: crate::model::Plain::Folder });
+    scenes.push(("38-action-error-details", Scene::Panel(Box::new(details), Some(status::DETAILS))));
+    let long = Snapshot { name: Some("Kingdom Of The Two Sicilies Under Regency 1936–1948 (Multiplayer)".into()), ..recording() };
+    scenes.push(("39-long-name", panel_of(model(long.clone()))));
+    let long_temporary = Snapshot { name: Some("Kingdom Of The Two Sicilies Under Regency 1943 (Recording)".into()), ..temporary() };
+    scenes.push(("40-long-temporary-name", panel_of(model(long_temporary.clone()))));
+    scenes.push(("41-long-temporary-name-error", with_problem(long_temporary, words::dropped_hours(2, 2, "queue full at hour 59001232"))));
+    scenes.push(("42-not-recording-long-name", panel_of(model(Snapshot { phase: Phase::NotRecording, ..long.clone() }))));
+    scenes.push(("43-saved-long-name", panel_of(model(Snapshot { phase: Phase::Saved, ..long.clone() }))));
+    scenes.push(("tooltip-recording", Scene::Tooltip(tray::tooltip(&long))));
+    scenes.push(("tooltip-question", Scene::Tooltip(tray::tooltip(&Snapshot { prompt: Some(Prompt { id: 1, quitting: true, discarding: false, session_key: 3 }), ..recording() }))));
+    scenes.push(("tooltip-error", Scene::Tooltip(tray::tooltip(&Snapshot { problem: Some(words::dropped_hours(2, 2, "")), ..recording() }))));
+    scenes.push(("tooltip-behind", Scene::Tooltip(tray::tooltip(&Snapshot { behind: Some(14), ..recording() }))));
     scenes
+}
+
+fn icons(folder: &Path) {
+    for (light, state) in [(Light::Idle, "idle"), (Light::Recording, "recording"), (Light::Saving, "saving"), (Light::Attention, "attention"), (Light::RecordingAttention, "rec-attention"), (Light::Error, "error")] {
+        for (light_taskbar, taskbar, ground) in [(true, "light", [0xee_u8, 0xee, 0xee]), (false, "dark", [0x1c_u8, 0x1c, 0x1c])] {
+            for size in [16_u32, 32] {
+                let pixels = tray::icon_pixels(light, size, light_taskbar);
+                let mut over = Vec::with_capacity(pixels.len());
+                for pixel in pixels.chunks_exact(4) {
+                    let alpha = u32::from(pixel[3]);
+                    for channel in 0..3 {
+                        over.push(((u32::from(pixel[channel]) * alpha + u32::from(ground[channel]) * (255 - alpha)) / 255) as u8);
+                    }
+                    over.push(255);
+                }
+                write_png(&folder.join(format!("{state}-{taskbar}-{size}.png")), [size, size], &over);
+            }
+        }
+    }
 }
 
 #[test]
@@ -385,4 +446,7 @@ fn panel_shots() {
             shoot(&mut gpu, &kit, &built, &folder.join(format!("{scene}.png")));
         }
     }
+    let folder = Path::new(&out).join("icons");
+    std::fs::create_dir_all(&folder).expect("the icon folder");
+    icons(&folder);
 }
