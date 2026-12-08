@@ -98,6 +98,7 @@ pub struct ChartSpec {
     pub area: bool,
     pub split: bool,
     pub followed: Option<RowKey>,
+    pub emphasis: bool,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
     pub empty: Option<Arc<str>>,
@@ -1374,6 +1375,7 @@ impl TimeChartBuilder {
                 area: false,
                 split: false,
                 followed: None,
+                emphasis: true,
                 first: None,
                 partly: Vec::new(),
                 empty: None,
@@ -1545,6 +1547,11 @@ impl TimeChartBuilder {
 
     pub fn follow(&mut self, key: &str) -> &mut Self {
         self.spec.followed = Some(RowKey::from(key));
+        self
+    }
+
+    pub fn emphasis(&mut self, on: bool) -> &mut Self {
+        self.spec.emphasis = on;
         self
     }
 
@@ -1914,6 +1921,7 @@ impl Codec for ChartSpec {
         w.bool(self.area);
         w.bool(self.split);
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.bool(self.emphasis);
         w.opt(&self.first, |w, h| w.i64(i64::from(*h)));
         w.list(&self.partly, |w, (a, z)| {
             w.i64(i64::from(*a));
@@ -1956,6 +1964,7 @@ impl Codec for ChartSpec {
         let area = r.bool()?;
         let split = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
+        let emphasis = r.bool()?;
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
@@ -1971,7 +1980,7 @@ impl Codec for ChartSpec {
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let moved = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft, placed, hidden, moved })
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft, placed, hidden, moved })
     }
 }
 

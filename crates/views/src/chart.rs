@@ -128,6 +128,7 @@ pub struct Asked {
     pub months: Option<Months>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
+    pub plain: bool,
 }
 
 impl Asked {
@@ -154,6 +155,7 @@ impl Asked {
             months: months(options),
             placed: legend_at(options),
             hidden: hidden(options),
+            plain: !options.emphasis(),
         }
     }
 
@@ -168,6 +170,7 @@ impl Asked {
         b.split(self.split);
         b.placed(self.placed);
         b.hidden(&self.hidden);
+        b.emphasis(!self.plain);
         if let Some(unit) = &self.unit {
             b.unit(unit);
         }

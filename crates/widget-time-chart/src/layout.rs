@@ -536,8 +536,9 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
         Role::Tail => cx.ink(st.tail_mark),
         _ => softened(model.paint(key), spec.soft, cx),
     };
+    let emphasised = spec.emphasis && spec.followed.as_ref() == Some(key);
     let followed = spec.followed.as_ref() == Some(key) || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key);
-    let width = cx.stroke(if followed {
+    let width = cx.stroke(if emphasised || state.focus.as_ref() == Some(key) || state.line.as_ref() == Some(key) {
         st.focus_stroke
     } else if spec.form != Form::Lines && role == Role::Ceiling {
         st.overlay_stroke
@@ -792,7 +793,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
     let room = fit(top);
     if spec.form == Form::Lines && labels.len() > room {
-        let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+        let first = |e: &EndLabel| [spec.followed.as_ref().filter(|_| spec.emphasis), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
         let mut order: Vec<usize> = (0..labels.len()).collect();
         order.sort_by_key(|&i| !first(&labels[i]));
         let mut keep = vec![false; labels.len()];

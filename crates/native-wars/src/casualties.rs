@@ -293,6 +293,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     if let Some(key) = &followed_key {
         b.follow(key.as_str());
     }
+    b.emphasis(options.emphasis());
     for (entry, label) in selected.into_iter().zip(labels) {
         let name = with_label(&entry.base_name, label);
         let who = match entry.paint {

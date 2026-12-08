@@ -20,6 +20,14 @@ pub struct Choices {
     pub rank: Option<bool>,
     pub order: Arc<[Arc<str>]>,
     pub columns: Arc<BTreeMap<Arc<str>, ColumnChoice>>,
+    pub inherited: Inherited,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Inherited {
+    pub density: Option<Density>,
+    pub bars: Option<BarsMode>,
+    pub rank: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,15 +48,27 @@ pub struct Arranged {
 
 impl Choices {
     pub fn density(&self, model: &TableModel) -> Density {
-        self.density.unwrap_or(model.spec().density)
+        self.density.unwrap_or_else(|| self.default_density(model))
+    }
+
+    pub fn default_density(&self, model: &TableModel) -> Density {
+        self.inherited.density.unwrap_or(model.spec().density)
     }
 
     pub fn bars(&self, model: &TableModel) -> BarsMode {
-        self.bars.unwrap_or(model.spec().bars)
+        self.bars.unwrap_or_else(|| self.default_bars(model))
+    }
+
+    pub fn default_bars(&self, model: &TableModel) -> BarsMode {
+        self.inherited.bars.unwrap_or(model.spec().bars)
+    }
+
+    pub fn default_ranks(&self, model: &TableModel) -> Ranks {
+        Choices { rank: None, ..self.clone() }.ranks(model)
     }
 
     pub fn ranks(&self, model: &TableModel) -> Ranks {
-        match (self.rank, model.spec().ranks) {
+        match (self.rank.or(self.inherited.rank), model.spec().ranks) {
             (None, ranks) | (_, ranks @ Ranks::Off) => ranks,
             (Some(true), _) => Ranks::Markers,
             (Some(false), _) => Ranks::On,
@@ -163,6 +183,7 @@ pub struct Menu {
     pub density: Density,
     pub bars: BarsMode,
     pub rank: bool,
+    pub defaults: (Density, BarsMode, bool),
     pub ranked: bool,
     pub heads: bool,
     pub bars_offered: bool,
@@ -181,6 +202,7 @@ impl Menu {
             density: choices.density(model),
             bars: choices.bars(model),
             rank: choices.ranks(model) == Ranks::Markers,
+            defaults: (choices.default_density(model), choices.default_bars(model), choices.default_ranks(model) == Ranks::Markers),
             ranked: model.spec().ranks != Ranks::Off,
             heads: model.spec().head,
             bars_offered: (1..model.columns().len()).any(|c| model.look(c).bars && !model.look(c).hidden),

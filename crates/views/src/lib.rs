@@ -27,7 +27,7 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -322,8 +322,30 @@ impl View {
         self.family == Family::Bars && matches!(self.view, "race" | "mix")
     }
 
+    pub fn looks(&self) -> Vec<&'static OptionSpec> {
+        let mut looks = Vec::new();
+        if self.options.iter().any(|spec| spec.name == common::FOLLOW.name) {
+            looks.push(&common::HIGHLIGHT);
+        }
+        if self.family == Family::Bars && self.view == "race" {
+            looks.push(&common::RANK_CHANGES);
+        }
+        looks
+    }
+
     pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {
-        Options::of(self.options, given).map_err(ViewError::Option)
+        let looks = self.looks();
+        let mut look = Look::default();
+        let mut rest = Vec::new();
+        for (name, value) in given {
+            match (looks.iter().find(|spec| spec.name == name), value) {
+                (Some(spec), OptionValue::Toggle(on)) if spec.name == common::HIGHLIGHT.name => look.emphasis = on,
+                (Some(_), OptionValue::Toggle(on)) => look.cues = on,
+                (Some(spec), _) => return Err(ViewError::Option(OptionError::Invalid { option: spec.name, why: "a value of another kind" })),
+                (None, value) => rest.push((name, value)),
+            }
+        }
+        Options::of(self.options, rest).map(|options| options.looking(look)).map_err(ViewError::Option)
     }
 
     pub fn unbound(&self, options: &Options) -> Option<Choose> {
