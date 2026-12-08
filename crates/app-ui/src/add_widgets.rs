@@ -457,7 +457,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             let at = m.add(side, Kind::Shape { fill: Some(c.row_hover_band), line: None, radius, corners: Corners::ROUND_LEFT });
             m.inside(at, |m| {
                 m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: length(0.0), bottom: length(0.0) }, size: Size { width: length(c.control_stroke), height: auto() }, ..Default::default() }, Kind::Rule);
-                typed = search_row(m, search_id, query, fresh);
+                typed = search_row(m, search_id, query, fresh, app.keymap().first(app_state::keys::Action::Search));
                 m.space(c.catalogue_search_margin_bottom);
                 let height = shape.size.y - c.catalogue_side_pad_y - c.catalogue_side_pad_y - c.catalogue_search_height - c.catalogue_search_margin_bottom;
                 m.scroll(id.with("rail"), height, |m| {
@@ -512,7 +512,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             });
             let mut height = shape.body;
             if !shape.side {
-                m.boxed(Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(0.0) }, ..column(0.0) }, |m| typed = search_row(m, search_id, query, fresh));
+                m.boxed(Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(0.0) }, ..column(0.0) }, |m| typed = search_row(m, search_id, query, fresh, app.keymap().first(app_state::keys::Action::Search)));
                 height -= c.catalogue_list_pad_y + c.catalogue_search_height;
             }
             let titled = headings(query, &filter);
@@ -743,9 +743,9 @@ fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, found: 
     added
 }
 
-fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool) -> Option<String> {
+fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool, search_key: Option<app_state::keys::Chord>) -> Option<String> {
     let mut text = query.to_owned();
-    let found = m.search(id, &mut text, crate::arrange::FIND_VIEW, SEARCH, "/");
+    let found = m.search(id, &mut text, crate::arrange::FIND_VIEW, SEARCH, search_key);
     if fresh {
         found.field.request_focus();
     }

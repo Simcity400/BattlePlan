@@ -12,7 +12,6 @@ use super::{Ctl, Enter, Frame, LibLine, Look, Model, PageActions, Tool};
 use crate::chrome::{Act, Shown, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit};
 
-pub const SEARCH_KEY: &str = "/";
 pub const SHOW_SIDEBAR: &str = "Show Sidebar";
 pub const OPEN_SIDEBAR: &str = "Open Sidebar";
 pub const CLOSE_SIDEBAR: &str = "Close Sidebar";

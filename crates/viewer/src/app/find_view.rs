@@ -380,7 +380,7 @@ impl Viewer {
         document: &Document,
         extent: [f32; 2],
         now: f32,
-        filter: super::CameraKeyFilter,
+        filter: &super::CameraKeyFilter,
     ) -> bool {
         if !self.picker.find.open {
             return false;

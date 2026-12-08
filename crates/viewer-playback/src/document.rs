@@ -236,6 +236,7 @@ pub struct Content {
     pub game_speeds: Result<viewer_gpu::frame::GameSpeeds, String>,
     pub game_display: Result<content_reader_settings::settings::Display, String>,
     pub game_options: content_reader_settings::settings::MapOptions,
+    pub game_keybinds: Result<content_reader_settings::keybinds::Keybinds, String>,
     pub game_full_resolution: bool,
     pub game_strategic_names: bool,
     pub game_audio: dashboard_core::protocol::MapAudio,
@@ -2004,6 +2005,7 @@ impl Document {
             ));
             }
             let (game_options, unread) = content_reader_settings::settings::MapOptions::read(&settings);
+            let game_keybinds = content_reader_settings::keybinds::read_layered(&content.layers, &options.user_dir);
             warnings.extend(
                 unread
                     .into_iter()
@@ -3212,6 +3214,7 @@ impl Document {
                 game_speeds,
                 game_display,
                 game_options,
+                game_keybinds,
                 game_full_resolution,
                 game_strategic_names,
                 game_audio,

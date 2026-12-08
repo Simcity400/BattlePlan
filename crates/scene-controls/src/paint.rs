@@ -279,3 +279,25 @@ pub fn samples(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, colour
         b.rect(key.child(("sample", at)), Rect::new(x0, inner.y0, x0 + width, inner.y1), &RectStyle::fill(faded(*colour, p.opacity)));
     }
 }
+
+pub fn keycap_face(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, lit: bool) {
+    let c = p.c;
+    let corner = p.tokens.radius.get(scene_style::RadiusRole::Mark);
+    let line = p.line();
+    let fill = if lit { c.button_hover_band } else { c.button_band };
+    b.rect(key, rect, &RectStyle::fill(p.ink(fill)).radius(corner).stroke(line, p.ink(c.control_line)));
+    let inset = corner.min(f32::midpoint(rect.width(), 0.0));
+    b.rect(key.child("lip"), Rect::new(rect.x0 + inset, rect.y1 - line - line, rect.x1 - inset, rect.y1 - line), &RectStyle::fill(p.ink(c.control_line)));
+}
+
+pub fn keycap_group(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, live: Live) {
+    if live.ring {
+        ring(b, p, key, rect, p.chip(), false);
+    }
+}
+
+pub fn keycap_field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused: bool) {
+    let c = p.c;
+    let line = if refused { c.negative_ink } else { c.focus_line };
+    b.rect(key, rect, &RectStyle::fill(p.ink(c.button_band)).radius(p.chip()).stroke(c.focus_stroke * p.scale, p.ink(line)));
+}

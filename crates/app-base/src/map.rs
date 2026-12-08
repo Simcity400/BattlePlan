@@ -414,6 +414,20 @@ impl MapView {
         held.map.settings(settings).then_some(held.token)
     }
 
+    pub fn keys(&mut self, keys: &viewer::keys::Keys) {
+        if let Some(held) = self.held.as_mut() {
+            held.map.keys(keys);
+        }
+    }
+
+    pub fn game_keybinds(&mut self) -> Option<Result<content_reader_settings::keybinds::Keybinds, String>> {
+        self.held.as_mut().and_then(|held| held.map.game_keybinds())
+    }
+
+    pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
+        self.held.as_mut().and_then(|held| held.map.game_buttons())
+    }
+
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
     }

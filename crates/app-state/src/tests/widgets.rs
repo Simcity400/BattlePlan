@@ -102,7 +102,7 @@ fn settings_version_4_reads_as_version_5_with_no_widget_defaults_and_writes_only
     assert!(written.contains("\"widgets\":{\"highlight\":false,\"top\":\"Fifteen\"}"), "{written}");
     assert_eq!(serde_json::from_str::<Stored<Settings>>(&written).unwrap().0, set);
     assert_eq!(set.widgets.with(Key::Top, Some("10")).top, None, "choosing the code default clears the global instead of pinning it");
-    assert_eq!(Settings::VERSION, 5);
+    assert!(Settings::VERSION >= 5, "later versions keep the widget defaults");
 }
 
 fn v15_document(catalogue: &Catalogue) -> PagesDocument {

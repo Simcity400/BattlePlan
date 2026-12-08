@@ -102,6 +102,7 @@ pub struct Frame {
     pub pad: Pad,
     pub pad_connected: bool,
     pub device: Device,
+    pub keys: crate::keys::Keys,
 }
 
 impl Frame {
@@ -109,16 +110,28 @@ impl Frame {
         self.held.contains(&key)
     }
 
-    pub fn pressed(&self, key: egui::Key) -> bool {
-        self.pressed.contains(&key)
-    }
-
     pub fn double_tapped(&self, key: egui::Key) -> bool {
         self.double_tapped.contains(&key)
     }
 
-    pub fn axis(&self, negative: egui::Key, positive: egui::Key) -> f32 {
-        f32::from(i8::from(self.held(positive)) - i8::from(self.held(negative)))
+    pub fn pressed_any(&self, chords: &[crate::keys::Chord]) -> bool {
+        chords.iter().any(|chord| chord.names().iter().any(|key| self.pressed.contains(key)) && self.modifiers.ctrl == chord.ctrl && self.modifiers.alt == chord.alt)
+    }
+
+    pub fn held_action(&self, id: &str) -> bool {
+        self.keys.held(id, &self.held, self.modifiers)
+    }
+
+    pub fn pressed_action(&self, id: &str) -> bool {
+        self.pressed_any(&self.keys.chords(id))
+    }
+
+    pub fn double_tapped_action(&self, id: &str) -> bool {
+        self.keys.chords(id).iter().any(|chord| chord.names().iter().any(|key| self.double_tapped(*key)))
+    }
+
+    pub fn axis_action(&self, negative: &str, positive: &str) -> f32 {
+        f32::from(i8::from(self.held_action(positive)) - i8::from(self.held_action(negative)))
     }
 
     pub fn moved_or_looked(&self) -> bool {
