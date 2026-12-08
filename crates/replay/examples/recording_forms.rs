@@ -9,7 +9,7 @@ use std::time::Instant;
 use recorder_forms::cache::stale_forms;
 use recorder_forms::rebuild::RebuildOptions;
 use recording_format::{CUTOVER_FORMAT, ColumnKind, RecordingFile};
-use replay::campaign::recorded::{Recorded, convert_v18_to_v19, rebuild_forms_file};
+use replay::campaign::recorded::rebuild_forms_file;
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 
 fn dump_schema(path: &PathBuf) -> io::Result<()> {
@@ -56,30 +56,6 @@ fn main() -> io::Result<()> {
             dump_schema(&dst)?;
             println!("Wrote schema baseline to {}", dst.display());
         }
-        Some("convert") => {
-            let src = PathBuf::from(args.get(2).expect("src v18 path"));
-            let dst = PathBuf::from(args.get(3).expect("dst v19 path"));
-            let t0 = Instant::now();
-            let report = convert_v18_to_v19(&src, &dst)?;
-            let elapsed = t0.elapsed();
-            let opened = RecordingFile::open(Arc::new(File::open(&dst)?)).map_err(io::Error::from)?;
-            let stale = stale_forms(&opened);
-            let recorded = Recorded::open_path(&dst)?;
-            println!(
-                "Converted {} -> {} in {:.2}s (format={}, runs={}, hours={}, rebuilt={}, fresh={}, orphans={}, stale_after={}, spans={})",
-                src.display(),
-                dst.display(),
-                elapsed.as_secs_f64(),
-                opened.format(),
-                report.runs,
-                report.total_hours,
-                report.rebuilt_groups,
-                report.fresh_groups,
-                report.dropped_orphans,
-                stale.groups.len(),
-                recorded.index.len(),
-            );
-        }
         Some("rebuild") => {
             let src = PathBuf::from(args.get(2).expect("src v19 path"));
             let dst = PathBuf::from(args.get(3).expect("dst v19 path"));
@@ -111,7 +87,7 @@ fn main() -> io::Result<()> {
             );
         }
         _ => {
-            eprintln!("Usage:\n  convert <src_v18> <dst_v19>\n  rebuild <src_v19> <dst_v19> [--force g1,g2]\n  dump-schema <dst.json>");
+            eprintln!("Usage:\n  rebuild <src_v19> <dst_v19> [--force g1,g2]\n  dump-schema <dst.json>");
             std::process::exit(2);
         }
     }

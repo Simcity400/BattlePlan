@@ -8,7 +8,7 @@ use crate::directory::{
 use crate::facts::{FACT_TABLE, FactTable};
 use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
-use crate::header::{HEADER_BYTES, LEGACY_CONVERT_FORMAT, check, check_legacy_v18};
+use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
 use crate::keys::KeyMap;
 use crate::lexicon::Lexicon;
@@ -19,7 +19,6 @@ use crate::refused::Refused;
 pub struct RecordingFile {
     read: Arc<dyn ReadAt + Send + Sync>,
     format: u32,
-    legacy_v18: bool,
     revision: Revision,
     root: Root,
     runs: Vec<RunRef>,
@@ -32,21 +31,9 @@ impl RecordingFile {
         let mut header = vec![0; (length as usize).min(HEADER_BYTES)];
         read.read_at(0, &mut header)?;
         let format = check(&header)?;
-        Self::open_checked(read, format, false)
-    }
-
-    pub fn open_legacy_v18(read: Arc<dyn ReadAt + Send + Sync>) -> Result<RecordingFile, Refused> {
-        let length = read.len()?;
-        let mut header = vec![0; (length as usize).min(HEADER_BYTES)];
-        read.read_at(0, &mut header)?;
-        check_legacy_v18(&header)?;
-        Self::open_checked(read, LEGACY_CONVERT_FORMAT, true)
-    }
-
-    fn open_checked(read: Arc<dyn ReadAt + Send + Sync>, format: u32, legacy_v18: bool) -> Result<RecordingFile, Refused> {
         let (footer, root) = last_footer(&*read)?;
-        let root = if legacy_v18 { Root::decode_v18(&root)? } else { Root::decode(&root)? };
-        let mut file = RecordingFile { read, format, legacy_v18, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new(), superseded: AtomicBool::new(false) };
+        let root = Root::decode(&root)?;
+        let mut file = RecordingFile { read, format, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new(), superseded: AtomicBool::new(false) };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
             None => Vec::new(),
@@ -138,11 +125,11 @@ impl RecordingFile {
     pub fn run_dir(&self, run: RunId) -> Result<RunDir, Refused> {
         let held = self.runs.iter().find(|held| held.run == run).ok_or_else(|| Refused::damaged("the root", format!("does not name run {}", run.0)))?;
         let directory = held.directory.ok_or_else(|| Refused::damaged("the root", format!("names run {} without its directory", run.0)))?;
-        let mut dir = if self.legacy_v18 { RunDir::decode_v18(&self.section(&directory)?)? } else { RunDir::decode(&self.section(&directory)?)? };
+        let mut dir = RunDir::decode(&self.section(&directory)?)?;
         let mut pages = Vec::new();
         let mut next = held.page;
         while let Some(extent) = next {
-            let page = if self.legacy_v18 { DirectoryPage::decode_v18(&self.section(&extent)?)? } else { DirectoryPage::decode(&self.section(&extent)?)? };
+            let page = DirectoryPage::decode(&self.section(&extent)?)?;
             next = page.previous;
             pages.push(page);
         }
