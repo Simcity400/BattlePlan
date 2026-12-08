@@ -222,10 +222,11 @@ fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_ha
     assert!(banded(&quiet).is_empty(), "with the highlight off no row is banded");
     assert_eq!(shown(&quiet), shown(&lit), "the followed row stays kept in sight");
     let (model, plain) = (project(&race, &t, 0).unwrap(), project(&plain_bind, &t, 0).unwrap());
-    assert!(model.spec().emphasis && !plain.spec().emphasis);
-    assert_eq!(value_at(&plain, "C38", col::RANK), value_at(&model, "C38", col::RANK), "and keeps its true rank");
+    assert!(model.spec.0.emphasis && !plain.spec.0.emphasis);
+    let rank = |model: &crate::model::BarsModel| model.rows.position(&RowKey::from("C38")).and_then(|row| model.rows.cell(row, model.rows.column(col::RANK).unwrap()).int());
+    assert_eq!((rank(&plain), rank(&model)), (Some(39), Some(39)), "and keeps its true rank");
     assert_eq!(value_at(&plain, "C38", col::VALUE), value_at(&model, "C38", col::VALUE), "and its value");
-    assert!(!project(&Bind { cues: false, ..race }, &t, 0).unwrap().spec().cues, "Rank Changes off reaches the race's model");
+    assert!(!project(&Bind { cues: false, ..race }, &t, 0).unwrap().spec.0.cues, "Rank Changes off reaches the race's model");
 }
 
 #[test]

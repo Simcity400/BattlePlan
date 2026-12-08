@@ -1163,6 +1163,7 @@ fn arb_choices() -> impl Strategy<Value = Choices> {
                 rank,
                 order: order.into(),
                 columns: std::sync::Arc::new(columns),
+                inherited: widget_models::table::Inherited::default(),
             }
         },
     )

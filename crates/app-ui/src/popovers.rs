@@ -1018,7 +1018,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 _ => None,
             };
             let greyed: Vec<Option<&str>> = shown.iter().map(|(name, _)| held.or_else(|| greyed(view, &option.name, Some(name), &lookup))).collect();
-            choice_option_inheriting(m, &option.label, &shown, default, value, &greyed, inherit)
+            choice_option(m, &option.label, &shown, default, value, &greyed, inherit)
         }
         OptionKind::Toggle { default } => {
             let lookup = |name: &str| match chosen.get(name) {
@@ -1026,7 +1026,7 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
                 Some(OptionValue::Toggle(on)) => Some(if *on { "on" } else { "off" }.to_owned()),
                 _ => None,
             };
-            toggle_option_inheriting(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)), inherit)
+            toggle_option(m, &option.label, *default, value, held.or_else(|| greyed(view, &option.name, None, &lookup)), inherit)
         }
         OptionKind::Count { min, max, default } => {
             let tip = inherit.and_then(Inherit::tip);
@@ -1063,11 +1063,7 @@ fn padded<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
-fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>]) -> Option<OptionValue> {
-    choice_option_inheriting(m, label, choices, default, value, greyed, None)
-}
-
-fn choice_option_inheriting(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>], inherit: Option<&Inherit>) -> Option<OptionValue> {
+fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>], inherit: Option<&Inherit>) -> Option<OptionValue> {
     let tip = inherit.and_then(Inherit::tip);
     let saved = match value {
         Some(OptionValue::Choice(choice)) => choice.as_str(),
@@ -1155,11 +1151,7 @@ fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
     labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
 
-fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>) -> Option<OptionValue> {
-    toggle_option_inheriting(m, label, default, value, held, None)
-}
-
-fn toggle_option_inheriting(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
+fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
     let on = match value {
         Some(OptionValue::Toggle(on)) => *on,
         _ => default,
@@ -2081,8 +2073,8 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                     let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
                     crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("held controls under test"), anchor, "Held"), |m| {
-                        toggle_option(m, "Count Refits", true, None, Some(why));
-                        choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)]);
+                        toggle_option(m, "Count Refits", true, None, Some(why), None);
+                        choice_option(m, "Count", &[("ic", "IC"), ("units", "Units")], "ic", None, &[Some(why), Some(why)], None);
                         m.item(&MenuItem::new("Delete Page").hint(why).disabled(true));
                     });
                 });
