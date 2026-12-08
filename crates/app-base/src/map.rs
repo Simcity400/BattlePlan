@@ -50,7 +50,6 @@ struct Held {
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
     placed: Option<Place>,
-    missed: Option<String>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     host: Host,
@@ -72,7 +71,6 @@ pub struct Frame {
     pub grab: Option<bool>,
     pub captured: bool,
     pub close: bool,
-    pub missed: Option<String>,
     pub cursor: egui::CursorIcon,
 }
 
@@ -149,7 +147,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -230,8 +228,6 @@ impl MapView {
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }
-        let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
-        held.missed = output.focus_missed;
         let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
         let place = output.place.map(|place| Place { x: place.x, z: place.z, height: place.height });
         if place.is_some() && place == held.moving && place != held.placed {
@@ -254,7 +250,6 @@ impl MapView {
             grab: output.grab,
             captured: output.captured,
             close: output.close,
-            missed,
             cursor: output.platform.cursor_icon,
             ..Frame::default()
         };

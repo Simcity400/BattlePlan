@@ -121,14 +121,6 @@ pub const VIEWER_ROUTES: &[ViewerRoute] = &[
         notes: "Operated by pointer on mode/toggle buttons or by the game's map-mode shortcuts while map is focused; custom sprite layer with no AccessKit nodes.",
     },
     ViewerRoute {
-        id: "O19",
-        name: "Strategic Navy fleet chooser",
-        in_code: Reach::Yes,
-        pointer: Reach::Yes,
-        keyboard_or_reader: Reach::Partial,
-        notes: "Opened by right-clicking the map in Strategic Navy mode (Shift multi-selects; shows loading/country reasons). Once open, its egui menu rows are grafted into AccessKit under the Map region, but opening the menu itself has no keyboard shortcut.",
-    },
-    ViewerRoute {
         id: "free-camera-hud",
         name: "Free-camera HUD and controls card",
         in_code: Reach::Yes,
@@ -143,13 +135,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_list_covers_o19_and_every_viewer_window_with_unique_ids() {
+    fn route_list_covers_every_viewer_window_with_unique_ids() {
         let mut ids = std::collections::BTreeSet::new();
         for route in VIEWER_ROUTES {
             assert!(ids.insert(route.id), "duplicate route id {}", route.id);
             assert!(!route.name.is_empty() && !route.notes.is_empty());
         }
-        for required in ["land-combat", "naval-combat", "naval-result", "air-region", "naval-region", "state-window", "raid-targets", "O19"] {
+        for required in ["land-combat", "naval-combat", "naval-result", "air-region", "naval-region", "state-window", "raid-targets"] {
             assert!(ids.contains(required), "route list must cover {required}");
         }
     }
