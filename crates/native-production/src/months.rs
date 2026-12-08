@@ -81,7 +81,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     inputs: INPUTS,
     kind: Kind::Series,
     seed: Seed::BranchStart,
-    open: |instance, _| Box::new(Months { counting: Counting::new(Scope::of(instance)), out: SeriesOut::new(ABSENT) }),
+    open: |instance, _| Box::new(Months { counting: Counting::new(Scope::of(instance)), out: SeriesOut::new(ABSENT), was_dark: true }),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +203,13 @@ pub struct Counting {
     told_last: Option<Option<Vec<u8>>>,
     told_last_ctx: Option<Option<Vec<u8>>>,
     tally_ready: bool,
+    tally_dirty: bool,
+    cached_tally: Tally,
+    holding_ver: u64,
+    repair_rates_ready: bool,
+    repair_rows: HashMap<u32, BTreeMap<u128, Option<i64>>>,
+    repair_totals: Vec<(u32, Option<i64>)>,
+    repair_total_ids: HashSet<u32>,
     prev_all: Option<Arc<str>>,
     contribs: HashMap<u128, (u32, u32, Contrib)>,
     id_counts: BTreeMap<(u32, u32), usize>,
@@ -316,6 +323,13 @@ impl Counting {
             told_last: None,
             told_last_ctx: None,
             tally_ready: false,
+            tally_dirty: true,
+            cached_tally: BTreeMap::new(),
+            holding_ver: u64::MAX,
+            repair_rates_ready: false,
+            repair_rows: HashMap::new(),
+            repair_totals: Vec::new(),
+            repair_total_ids: HashSet::new(),
             prev_all: None,
             contribs: HashMap::new(),
             id_counts: BTreeMap::new(),
@@ -327,11 +341,19 @@ impl Counting {
 
     fn invalidate_tally(&mut self) {
         self.tally_ready = false;
+        self.tally_dirty = true;
         self.contribs.clear();
         self.id_counts.clear();
         self.id_sums.clear();
         self.id_errs.clear();
         self.id_unres.clear();
+    }
+
+    fn clear_repair_cache(&mut self) {
+        self.repair_rates_ready = false;
+        self.repair_rows.clear();
+        self.repair_totals.clear();
+        self.repair_total_ids.clear();
     }
 
     fn reset(&mut self) {
@@ -354,6 +376,8 @@ impl Counting {
         self.base_ctx.clear();
         self.base_all = Some(Arc::from(STRETCH_START));
         self.joining = false;
+        self.holding_ver = u64::MAX;
+        self.clear_repair_cache();
         self.invalidate_tally();
     }
 
@@ -639,37 +663,88 @@ impl Counting {
         accs.into_iter().map(|(key, acc)| (key, acc.amount())).collect()
     }
 
-    fn count_repairs(&mut self, rates: &In<'_>) {
+    fn count_repairs(&mut self, rates: &In<'_>) -> bool {
         if !rates.complete() {
+            let changed = self.repairs_all.is_none();
             self.repairs_all.get_or_insert_with(|| Arc::from(REPAIRS_LOST));
-            return;
+            return changed;
         }
-        let mut totals: BTreeMap<u32, Option<i64>> = BTreeMap::new();
-        let mut rows = rates.rows();
-        rows.sort_unstable_by_key(|&(_, key)| key);
-        for (row, key) in rows {
-            if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
-                totals.entry((key >> 72) as u32).or_insert_with(|| rates.number(self.rate, row));
+        let mut cache_changed = false;
+        if !self.repair_rates_ready || rates.whole || rates.moved {
+            self.repair_rows.clear();
+            for (row, key) in rates.rows() {
+                if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                    self.repair_rows.entry((key >> 72) as u32).or_default().insert(key, rates.number(self.rate, row));
+                }
+            }
+            self.repair_rates_ready = true;
+            cache_changed = true;
+        } else if !rates.quiet() {
+            for &(_, key) in rates.deleted() {
+                if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                    let id = (key >> 72) as u32;
+                    if let Some(map) = self.repair_rows.get_mut(&id)
+                        && map.remove(&key).is_some()
+                    {
+                        if map.is_empty() {
+                            self.repair_rows.remove(&id);
+                        }
+                        cache_changed = true;
+                    }
+                }
+            }
+            for (row, key) in rates.touched() {
+                if (key >> 64) as u8 == DockyardRepairRateRow::TOTAL {
+                    let id = (key >> 72) as u32;
+                    let val = rates.number(self.rate, row);
+                    let map = self.repair_rows.entry(id).or_default();
+                    if map.insert(key, val) != Some(val) {
+                        cache_changed = true;
+                    }
+                }
             }
         }
-        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !totals.contains_key(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
+        if cache_changed {
+            self.repair_totals.clear();
+            self.repair_total_ids.clear();
+            for (&id, map) in &self.repair_rows {
+                if let Some(&rate) = map.values().next() {
+                    self.repair_totals.push((id, rate));
+                    self.repair_total_ids.insert(id);
+                }
+            }
+        }
+        let mut changed = false;
+        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !self.repair_total_ids.contains(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
         for id in lost {
             self.repairs.insert(id, Err(Arc::from(REPAIRS_LOST)));
+            changed = true;
         }
-        for (id, rate) in totals {
+        for &(id, rate) in &self.repair_totals {
             if matches!((self.repairs.get(&id), rate), (Some(Err(_)), _) | (Some(Ok(_)), Some(0))) {
                 continue;
             }
+            let prev = self.repairs.get(&id).cloned();
             let sum = self.repairs.get_or_insert_with(id, || Ok(0));
             match (sum.as_mut(), rate) {
-                (Ok(total), Some(rate)) => *total += i128::from(rate),
-                (Ok(_), None) => *sum = Err(Arc::from(REPAIRS_LOST)),
+                (Ok(total), Some(rate)) => {
+                    let before = rounded(*total);
+                    *total += i128::from(rate);
+                    if prev.is_none() || rounded(*total) != before {
+                        changed = true;
+                    }
+                }
+                (Ok(_), None) => {
+                    *sum = Err(Arc::from(REPAIRS_LOST));
+                    changed = true;
+                }
                 (Err(_), _) => {}
             }
         }
+        changed
     }
 
-    pub fn hour(&mut self, at: &Hour<'_>) -> Result<Tally, Arc<str>> {
+    pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), Arc<str>> {
         let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             if self.joining { self.restart() } else { self.reset() }
@@ -684,8 +759,13 @@ impl Counting {
         self.month = Some(month);
         self.month_first = first;
         self.holding.update(&at.input(0), &at.input(1));
-        if self.scope == Scope::Dockyards && !rebuilding {
-            self.count_repairs(&at.input(RATES));
+        let holding_ver = self.holding.version();
+        if holding_ver != self.holding_ver {
+            self.holding_ver = holding_ver;
+            self.tally_dirty = true;
+        }
+        if self.scope == Scope::Dockyards && !rebuilding && self.count_repairs(&at.input(RATES)) {
+            self.tally_dirty = true;
         }
         if let Some(why) = self.holding.refused() {
             let why = why.to_owned();
@@ -703,6 +783,7 @@ impl Counting {
         let full = !self.tally_ready || defs_all || totals.whole || totals.moved || countries.whole || countries.moved || !countries.quiet() || all != self.prev_all;
         if full {
             self.rebuild_all(&totals, &countries, &definitions, &all);
+            self.tally_dirty = true;
         } else {
             let mut dirty_keys: HashSet<u128> = HashSet::new();
             if !totals.quiet() {
@@ -730,11 +811,19 @@ impl Counting {
                     }
                 }
             }
-            for key in dirty_keys {
-                self.update_key(key, &definitions);
+            if !dirty_keys.is_empty() {
+                for key in dirty_keys {
+                    self.update_key(key, &definitions);
+                }
+                self.tally_dirty = true;
             }
         }
-        Ok(self.build_tally())
+        let changed = self.tally_dirty;
+        if changed {
+            self.cached_tally = self.build_tally();
+            self.tally_dirty = false;
+        }
+        Ok((&self.cached_tally, changed))
     }
 
     pub fn gap(&mut self) {
@@ -744,6 +833,10 @@ impl Counting {
 
     pub fn holding(&self) -> &Holding {
         &self.holding
+    }
+
+    pub fn cached_tally(&self) -> &Tally {
+        &self.cached_tally
     }
 
     pub fn unknown_month(&self) -> Option<Arc<str>> {
@@ -837,6 +930,8 @@ impl Counting {
         self.told.import();
         self.told_last = None;
         self.told_last_ctx = None;
+        self.holding_ver = u64::MAX;
+        self.clear_repair_cache();
         self.invalidate_tally();
         Ok(())
     }
@@ -908,22 +1003,29 @@ fn rounded(sum: i128) -> i128 {
 pub struct Months {
     counting: Counting,
     out: SeriesOut,
+    was_dark: bool,
 }
 
 impl Stream for Months {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         match self.counting.hour(at) {
-            Err(why) => self.out.dark(Dark::Blind(why)),
-            Ok(tally) => {
+            Err(why) => {
+                self.was_dark = true;
+                self.out.dark(Dark::Blind(why));
+            }
+            Ok((tally, changed)) => {
                 self.out.lit();
-                let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
-                let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
-                for key in gone {
-                    self.out.gone(key);
-                }
-                for ((slot, part), amount) in tally {
-                    self.out.set(part_key(u64::from(slot), part), amount.map_or_else(Reading::Missing, Reading::Value));
+                if changed || self.was_dark || at.fresh {
+                    self.was_dark = false;
+                    let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
+                    let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
+                    for key in gone {
+                        self.out.gone(key);
+                    }
+                    for (&(slot, part), amount) in tally {
+                        self.out.set(part_key(u64::from(slot), part), amount.clone().map_or_else(Reading::Missing, Reading::Value));
+                    }
                 }
             }
         }
@@ -931,6 +1033,7 @@ impl Stream for Months {
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.counting.gap();
+        self.was_dark = true;
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
     }
@@ -950,6 +1053,7 @@ impl Stream for Months {
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SERIES]].concat())?;
+        self.was_dark = true;
         self.counting.import(records)?;
         self.out.import(handover::SERIES, records)
     }
@@ -974,6 +1078,7 @@ impl Stream for Months {
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &KEPT_CLAIMED)?;
+        self.was_dark = true;
         self.counting.import_kept(records)
     }
 

@@ -40,6 +40,7 @@ pub struct Painter<'a> {
     pub c: &'a ChromeStyle,
     pub s: f32,
     pub tier: GlassTier,
+    pub reduced: bool,
 }
 
 #[derive(Clone, Copy)]

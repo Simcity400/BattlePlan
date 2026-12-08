@@ -16,7 +16,7 @@ const WORLD: &str = "worldmap_bg";
 const BORDER: &str = "border_container";
 const WORLD_SPRITE: &[u8] = b"GFX_minimap_world";
 
-pub const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping      circle never show";
+pub const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping circle never show";
 
 pub const TOOLTIP_ANCHOR: super::TooltipAnchor =
     super::TooltipAnchor::Authored(content_reader_gui::gui::native::TooltipAnchor {

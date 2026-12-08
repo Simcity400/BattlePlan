@@ -28,7 +28,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
         }
     }
     let replay =
-        replay::campaign::recorded::Recorded::open_path(Path::new(path)).map_err(|error| error.to_string())?;
+        replay::campaign::recorded::Recorded::open_path_cli(Path::new(path)).map_err(|error| error.to_string())?;
     let branches: Vec<_> = replay
         .branches
         .iter()

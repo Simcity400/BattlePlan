@@ -31,6 +31,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let is_country = |row: usize| !t.rows()[row].key.as_str().contains('/');
     let rows = tree(t, &mine, c[1], |row| !is_country(row));
     let mut b = TableBuilder::new(hour);
+    b.noun("Port", "Ports");
     let name = b.who("name", "Port").pinned().id();
     let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
     let priority = b.figure("priority", "Repair Priority", Format::Integer).absent(absent()).id();
@@ -45,7 +46,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         b.title(&title);
     }
     if rows.is_empty() {
-        b.empty("No repair ports at this date", None);
+        b.empty("No Repair Ports", None);
     }
     for (row, under) in rows {
         let mut port = who(t, row, c[2], c[3]);

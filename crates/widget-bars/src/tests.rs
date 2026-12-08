@@ -185,8 +185,8 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let heads: Vec<(Option<Head>, Option<String>)> = l.heads.iter().map(|h| (h.head, h.text.as_ref().map(glyph_string))).collect();
     assert_eq!(heads, [(Some(Head::Name), Some("Country".into())), (Some(Head::Left), Some("Industry Received".into())), (Some(Head::Right), Some("Industry Sent".into()))]);
     assert_eq!(l.heads[1].swatch.map(|(_, c)| c), Some(SWATCH_LEFT.resolve(cx.tokens)), "each side's head carries its colour");
-    let foot = l.foot.as_ref().expect("a footer");
-    assert_eq!((foot.left.as_deref(), foot.right.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
+    let foot = crate::layout::foot(&m);
+    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 10 By Industry Received"), "the ranking basis goes to the frame's foot; the side heads already name the unit");
     let x_of = |key: &str, said: &str| {
         l.placed(&RowKey::from(key)).unwrap().marks.iter().find_map(|m| match m {
             Mark::Text { origin, text, .. } if glyph_string(text) == said => Some(origin.from.x),
@@ -310,7 +310,7 @@ fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_
     assert_eq!(crate::tooltip(&m, &wide, &BarTarget::Head(Head::Left)), None, "a head drawn whole needs no hover");
     let tiny = layout_of(&kit, &m, None, 150.0, 200.0);
     assert!(tiny.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).all(|h| h.text.as_ref().is_none_or(|t| ["Taken", "Dealt", "Casualties Taken", "Casualties Dealt"].contains(&glyph_string(t).as_str()))), "a head too narrow for a whole word drops the word, never cuts it");
-    assert!(short.foot.as_ref().is_some_and(|f| f.left.is_some() && f.right.is_none()), "the unit leaves the footer when narrow");
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 10 By Casualties Taken"), "the foot keeps the ranking basis at every width");
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     let legend: Vec<String> = l.legend.as_ref().unwrap().1.iter().map(|e| e.label.clone()).collect();
     assert_eq!(legend, ["Part 0", "Part 1", "Part 2", "Part 3", "Part 4", "Part 5", "Part 6", "Other"], "the seven largest keep their colour, the rest are Other");
     assert!(l.legend.as_ref().unwrap().0.y1 <= l.rows_top, "the legend sits above the rows");
-    assert_eq!(l.foot.as_ref().and_then(|f| f.right.as_deref()), None, "no unit was given");
+    assert_eq!(crate::layout::foot(&shares).scope, None, "no unit was given");
     let texts = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyph_string(text)) } else { None }).collect::<Vec<_>>();
     assert!(texts(&l.visible[0]).contains(&"132".to_owned()), "the row ends with its total: {:?}", texts(&l.visible[0]));
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
@@ -418,11 +418,11 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     let l = layout_of(&kit, &counted, None, 640.0, 300.0);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
     assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
-    assert_eq!(l.foot.as_ref().and_then(|f| f.right.as_deref()), Some("Battalions"));
+    assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
     let shared = model(&|b| {
         b.unit("Battalions");
     });
-    assert_eq!(layout_of(&kit, &shared, None, 640.0, 300.0).foot.and_then(|f| f.right), Some("Share Of Battalions".to_owned()));
+    assert_eq!(crate::layout::foot(&shared).scope.map(|s| s.text).as_deref(), Some("Share Of Battalions"));
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
     b.share_row("huge", who("huge", 0), known(2_960_400), [(Arc::from("p0"), known(2_000_000)), (Arc::from("p1"), known(960_400))]);
     let huge = b.build().unwrap();
@@ -2596,63 +2596,6 @@ fn b2_the_kit_offers_a_shown_model_another_next_reading() {
 }
 
 #[test]
-fn two_ranked_rows_crossing_never_print_over_each_other_the_riser_passes_in_front_on_its_plate() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let race = |hour: i32, ita: i64, jap: i64| {
-        let mut b = BarsBuilder::race(hour, "Manpower", Format::Integer);
-        b.ranked();
-        let mut rows = [("SOV", "Soviet Union", 900), ("ITA", "Italy", ita), ("JAP", "Imperial Japan", jap), ("POL", "Poland", 100)];
-        rows.sort_by_key(|r| std::cmp::Reverse(r.2));
-        for (key, name, value) in rows {
-            b.row(key, who(name, 0), known(value));
-        }
-        b.build().unwrap()
-    };
-    let mut p = panel(&kit, (600.0, 240.0));
-    p.set_model(race(10, 605, 604), None);
-    p.rebuild(&cx, Fades::NONE);
-    p.pose(&cx, &Clock::still(0.0));
-    let slot = |row: &str| scene_marks::Key::of(("bars", "row", row));
-    let plate = |row: &str| scene_marks::Key::of(("bars", "lift", row));
-    let at = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(slot(row)).expect("a drawn row").translate.y;
-    let lifted = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(plate(row)).map_or(0.0, |t| t.opacity);
-    let height = p.layout().unwrap().visible[0].height;
-    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "rows at rest show no plate");
-    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 72.0, playing: true, reduced: false, reset: false };
-    let mut crossing = 0;
-    let mut before = (at(&p, "ITA"), at(&p, "JAP"));
-    for frame in 0..90 {
-        let (ita, jap) = if frame % 2 == 0 { (603, 604) } else { (604, 603) };
-        p.set_model(race(11 + frame, ita, jap), None);
-        p.rebuild(&cx, Fades::NONE);
-        p.pose(&cx, &tick);
-        let (y_ita, y_jap) = (at(&p, "ITA"), at(&p, "JAP"));
-        let was = std::mem::replace(&mut before, (y_ita, y_jap));
-        let step = |row: &str| if row == "ITA" { y_ita - was.0 } else { y_jap - was.1 };
-        if (y_ita - y_jap).abs() >= height - 0.5 {
-            assert!(lifted(&p, "ITA") == 0.0 && lifted(&p, "JAP") == 0.0, "frame {frame}: rows apart show no plate");
-            continue;
-        }
-        crossing += 1;
-        let (front, behind) = if lifted(&p, "JAP") == 1.0 { ("JAP", "ITA") } else { ("ITA", "JAP") };
-        assert_eq!((lifted(&p, front), lifted(&p, behind)), (1.0, 0.0), "frame {frame}: exactly one of the crossing rows lifts on its plate");
-        let (y_front, y_behind) = (at(&p, front), at(&p, behind));
-        if (y_front - y_behind).abs() >= 1.0 {
-            let list = p.scene().draw_list();
-            let ys = |y: f32| list.iter().enumerate().filter(move |(_, (_, s))| s.opacity > 0.0 && (s.translate[1] - y).abs() < 1e-3).map(|(i, _)| i);
-                let last_behind = ys(y_behind).max().expect("the row behind is drawn");
-            let first_front = ys(y_front).min().expect("the row in front is drawn");
-            assert!(first_front > last_behind, "frame {frame}: {front} at {y_front} paints its plate and text after every mark of {behind} at {y_behind}");
-        }
-        assert!(step(front) <= 0.0 && step(behind) >= 0.0, "frame {frame}: the row in front is the one rising to the better place");
-    }
-    assert!(crossing > 0, "the rows crossed");
-    p.pose(&cx, &Clock::still(0.0));
-    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "once the rows land no plate shows");
-}
-
-#[test]
 fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -2819,7 +2762,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
     let nodes = d.scene.semantics();
-    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty top race states why: {nodes:?}");
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
@@ -3209,4 +3152,30 @@ fn an_exported_copy_held_at_a_drill_reads_that_drill() {
     let held = p.drilling();
     assert_eq!(held.path(), [std::sync::Arc::from("c:interface_category_armor"), std::sync::Arc::from("y:heavy_tank")], "the exported widget reads the editor's drilled part, not its top level");
     assert!(!held.is_rooted(), "the drill stays a drill, so the export's breadcrumb and title are the drilled ones");
+}
+
+#[test]
+fn a_resized_race_lands_every_row_on_its_new_place_in_the_same_frame_rather_than_gliding_there() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let moving = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    let posed = |size: (f32, f32), grown: Option<(f32, f32)>| {
+        let mut p = panel(&kit, size);
+        p.set_model(big_race(12), None);
+        p.rebuild(&cx, Fades::NONE);
+        let _ = p.pose(&cx, &Clock::still(0.0));
+        if let Some(grown) = grown {
+            p.resize(grown);
+            p.rebuild(&cx, Fades::NONE);
+            let _ = p.pose(&cx, &moving);
+        }
+        p
+    };
+    let grown = posed((300.0, 160.0), Some((900.0, 640.0)));
+    let fresh = posed((900.0, 640.0), None);
+    let layout = layout_of(&kit, &big_race(12), None, 900.0, 640.0);
+    assert!(layout.visible.len() > 6, "the tall panel shows rows the short one could not");
+    for row in &layout.visible {
+        assert_eq!(grown.scene().transform(row.ids.slot), fresh.scene().transform(row.ids.slot), "row {} is where a panel laid out at this size draws it", row.index);
+    }
 }

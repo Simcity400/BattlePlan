@@ -79,6 +79,8 @@ pub struct Colour {
 }
 
 impl Colour {
+    pub const TRANSPARENT: Colour = Colour::new(Srgb8 { r: 0, g: 0, b: 0 }, 0.0);
+
     pub const fn new(srgb: Srgb8, alpha: f32) -> Self {
         Self { srgb, alpha }
     }

@@ -123,6 +123,7 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     t.scroll_when_narrow();
     t.row("a").who(who, Who::named("A")).figure(of, Figure::of(known(3)).out_of(at_least(20)));
     t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20)));
+    t.row("c").who(who, Who::named("C")).figure(of, Figure::of(Value::NotApplicable(reason("Nothing delivered"))).out_of(Value::NotRecorded(reason("Contract unread"))));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::Exact), "a lower-bound denominator is a plain number");
@@ -130,6 +131,8 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     let b = cell_of(placed(&d, "b"), of.index());
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
+    let c = cell_of(placed(&d, "c"), of.index());
+    assert_eq!(c.spoken, "Not applicable", "a fraction with no recorded whole is not spoken as one, and the part says its own state: {c:?}");
 }
 
 #[test]

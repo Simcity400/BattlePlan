@@ -8,7 +8,7 @@ use app_state::session::Branch;
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot};
+use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, Spot, UpdatingRecording};
 
 pub type Pixels = [u32; 2];
 
@@ -129,7 +129,8 @@ pub struct Shown<'a> {
     pub app: &'a App,
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
-    pub map_loading: bool,
+    pub map_loading: Option<String>,
+    pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
@@ -159,6 +160,7 @@ pub struct Shown<'a> {
     pub text: &'a dyn scene_marks::TextMeasure,
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,
+    pub full_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -206,8 +208,10 @@ pub trait ChromeHost: PreparedPass {
     fn catalogue_previews(&self) -> &[Preview];
     fn scroll_to(&mut self, points: f32);
     fn scroll_by(&mut self, points: f32);
+    fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
+    fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;
     fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId>;
     fn tree(&self) -> Vec<crate::ui_types::A11y>;
@@ -217,6 +221,8 @@ pub trait ChromeHost: PreparedPass {
     fn main_rect(&self) -> Option<scene_marks::Rect>;
     fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
+    fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
+    fn campaign_flag(&self) -> Option<widget_data::art::Art>;
     fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
     fn probe_frame(&self, cx: &widget_data::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
     fn probe_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> scene_marks::Build;

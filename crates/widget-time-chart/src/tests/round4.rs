@@ -124,12 +124,12 @@ fn empty_chart_draws_empty_sentence_and_never_hatches_not_recorded() {
     use widget_core::model::Codec;
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 24, "Score", Format::Integer);
-    b.empty("No country is above zero at this date.");
+    b.empty("No Country Above Zero");
     let m = b.build().unwrap().into_model();
-    assert_eq!(crate::TimeChartModel::from_bytes(&m.to_bytes()).unwrap().spec().empty.as_deref(), Some("No country is above zero at this date."));
+    assert_eq!(crate::TimeChartModel::from_bytes(&m.to_bytes()).unwrap().spec().empty.as_deref(), Some("No Country Above Zero"));
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     assert!(d.layout.unread.is_none(), "an empty chart with no series is empty, never hatched not recorded");
     let nodes = d.scene.semantics();
-    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty chart states why: {nodes:?}");
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty chart states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::Chart), "empty chart does not draw empty axes: {nodes:?}");
 }

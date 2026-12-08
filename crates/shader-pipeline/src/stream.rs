@@ -22,6 +22,19 @@ pub enum WarmPass {
     Recorded(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alpha {
+    Authored,
+    Cover,
+    Accumulate,
+}
+
+const OVER: wgpu::BlendComponent = wgpu::BlendComponent {
+    src_factor: wgpu::BlendFactor::One,
+    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+    operation: wgpu::BlendOperation::Add,
+};
+
 #[derive(Clone)]
 pub struct Binds {
     program: Option<(Selection, Layout)>,
@@ -461,15 +474,20 @@ impl Stream {
         (self.state.blend, self.state.write_mask)
     }
 
-    pub fn accumulate_alpha(&mut self) {
-        if let Some(blend) = &mut self.state.blend {
-            blend.alpha = wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            };
+    pub fn apply_alpha(&mut self, alpha: Alpha) {
+        match alpha {
+            Alpha::Authored => {}
+            Alpha::Cover => {
+                let blend = self.state.blend.get_or_insert(wgpu::BlendState::REPLACE);
+                blend.alpha = OVER;
+            }
+            Alpha::Accumulate => {
+                if let Some(blend) = &mut self.state.blend {
+                    blend.alpha = OVER;
+                }
+                self.state.write_mask = wgpu::ColorWrites::ALL;
+            }
         }
-        self.state.write_mask = wgpu::ColorWrites::ALL;
     }
 
     pub fn bind_program(&mut self, selection: Option<Selection>, vertices: Vec<gpu::VertexLayout>) {
@@ -749,7 +767,7 @@ impl Stream {
         &mut self,
         device: &wgpu::Device,
         selection: &Selection,
-        (default_blend, premultiply): (bool, bool),
+        (default_blend, alpha): (bool, Alpha),
         (format, samples, topology): Target,
     ) {
         let blend = |selection: &Selection| {
@@ -774,9 +792,7 @@ impl Stream {
         } else {
             self.bind_blend(blend, mask);
         }
-        if premultiply {
-            self.accumulate_alpha();
-        }
+        self.apply_alpha(alpha);
         for sampler in source.common.samplers.iter().chain(&source.pixel.samplers) {
             self.bind_texture(sampler.index, Stage::Pixel, None, Some(sampler));
         }
@@ -1777,13 +1793,13 @@ mod tests {
     }
 
     #[test]
-    fn a_premultiplied_layer_accumulates_alpha_over_the_bound_colour_terms() {
+    fn accumulating_or_covering_alpha_keeps_the_bound_colour_terms() {
         let mut stream = Stream::default();
         stream.bind_blend(
             Some(wgpu::BlendState::ALPHA_BLENDING),
             wgpu::ColorWrites::COLOR,
         );
-        stream.accumulate_alpha();
+        stream.apply_alpha(Alpha::Accumulate);
         let blend = stream.state.blend.unwrap();
         assert_eq!(blend.color, wgpu::BlendState::ALPHA_BLENDING.color);
         assert_eq!(
@@ -1806,14 +1822,26 @@ mod tests {
             }),
             wgpu::ColorWrites::RED,
         );
-        stream.accumulate_alpha();
+        stream.apply_alpha(Alpha::Accumulate);
         let blend = stream.state.blend.unwrap();
         assert_eq!(blend.color.dst_factor, wgpu::BlendFactor::One);
         assert_eq!(blend.alpha.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
         stream.bind_blend(None, wgpu::ColorWrites::RED);
-        stream.accumulate_alpha();
+        stream.apply_alpha(Alpha::Accumulate);
         assert_eq!(stream.state.blend, None);
         assert_eq!(stream.state.write_mask, wgpu::ColorWrites::ALL);
+        stream.bind_blend(Some(wgpu::BlendState::ALPHA_BLENDING), wgpu::ColorWrites::RED);
+        stream.apply_alpha(Alpha::Cover);
+        assert_eq!(stream.state.blend.unwrap().color, wgpu::BlendState::ALPHA_BLENDING.color);
+        assert_eq!(stream.state.blend.unwrap().alpha, OVER);
+        assert_eq!(stream.state.write_mask, wgpu::ColorWrites::RED, "covering never widens what the effect writes");
+        stream.bind_blend(None, wgpu::ColorWrites::ALL);
+        stream.apply_alpha(Alpha::Cover);
+        assert_eq!(
+            stream.state.blend,
+            Some(wgpu::BlendState { color: wgpu::BlendComponent::REPLACE, alpha: OVER }),
+            "an unblended draw still replaces colour and covers alpha"
+        );
     }
 
     #[test]

@@ -21,7 +21,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "No campaign clock figure was recorded for this stretch.",
     missing: "The dataset holds no campaign clock",
-    empty: "No player clock entries at this date.",
+    empty: "No Player Clock Entries",
+    noun: Some(("Stretch", "Stretches")),
 };
 
 fn campaign_clock(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

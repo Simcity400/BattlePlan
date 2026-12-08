@@ -218,7 +218,7 @@ pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Re
         names: &names,
     };
     let named = host.clone();
-    let listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
+    let listed = library.list_with_open(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named), |path| host.open_recorded(path));
     Ok(listed)
 }
 

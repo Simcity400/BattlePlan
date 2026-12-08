@@ -85,7 +85,6 @@ pub enum Mark {
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
-    Plate { rect: Rect },
     Follow(Option<Tween<Point>>),
     Shown { field: &'static str, shown: Shown },
 }
@@ -548,8 +547,6 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let anchor = |g: &NodeGeo| Point::new(0.0, if e.side == Side::Centre { g.bar.0 } else { g.bar.0 + f32::midpoint(g.bar.1, 0.0) });
     let follows = c.then.map(|(t, _)| t.nodes[i]).filter(|_| glide.is_some());
     pen.marks.push(Mark::Follow(Some(Tween::new(anchor(&g), anchor(&follows.unwrap_or(g))))));
-    let plate_at = pen.marks.len();
-    let moved = follows.is_some_and(|t| (anchor(&t).y - anchor(&g).y).abs() > f32::midpoint(g.slot.1, 0.0));
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
         let text = cx.fit_whole(&name.drawn, st.name_strong_font, room);
@@ -579,10 +576,6 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         g.slot.0 + g.slot.1,
     );
     let slot = if e.side == Side::Centre { Rect::new(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1) } else { slot };
-    if moved && e.side != Side::Centre {
-        let lift = cx.styles.bars.lift_pad_x;
-        pen.marks.insert(plate_at, Mark::Plate { rect: Rect::new(slot.x0 - lift, slot.y0, slot.x1 + lift, slot.y1) });
-    }
     let ring = (focused(c.state) == Some(&target)).then_some(slot);
     let row_key = match &e.end {
         End::Node(k) => Some(k.clone()),

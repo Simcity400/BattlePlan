@@ -17,7 +17,8 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no open request for this row at this hour.",
     missing: "The dataset holds no market requests",
-    empty: "No open market requests at this date.",
+    empty: "No Open Market Requests",
+    noun: Some(("Request", "Requests")),
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::REQUEST_SUBJECT))) };
