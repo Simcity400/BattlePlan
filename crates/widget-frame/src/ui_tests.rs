@@ -42,6 +42,7 @@ fn content() -> FrameContent {
         window: None,
         back: None,
         exported: None,
+        expand: None,
     }
 }
 
@@ -88,6 +89,50 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
     let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
     assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
+}
+
+#[test]
+fn the_expand_button_sits_just_left_of_the_gear_clear_of_every_chip_down_to_230_px_then_folds_into_the_gear_with_view_and_time() {
+    use widget_core::Expand;
+    crate::install();
+    let k = kit();
+    let f = &k.styles.frame;
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let map = FrameContent { title: "Campaign Map".into(), icon: Some(Art::new("icon:map", "M")), expand: Some(Expand::Expand), ..FrameContent::default() };
+    let long = FrameContent { title: "Military Production Spending".into(), measure: Some("Fielded Manpower".into()), expand: Some(Expand::Restore), ..content() };
+    for c in [FrameContent { expand: Some(Expand::Expand), ..content() }, long, map] {
+        let named = format!("{} {}", c.expand.unwrap().label(), c.title);
+        for w in (120..=1000).rev().step_by(5) {
+            let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+            let at = l.controls.iter().position(|p| p.control == FrameControl::Expand);
+            if (w as f32) < f.fold_time_width {
+                assert!(at.is_none(), "below 230 px the header has no Expand button: {w} px");
+                assert!(l.folded.contains(&FrameControl::Expand), "the gear offers it with the folded controls: {w} px {:?}", l.folded);
+                continue;
+            }
+            assert!(!l.folded.contains(&FrameControl::Expand), "at {w} px the button is in the header, so the gear does not offer it");
+            let at = at.unwrap_or_else(|| panic!("at {w} px the header keeps its Expand button"));
+            let (button, gear) = (&l.controls[at], &l.controls[at + 1]);
+            assert_eq!(gear.control, FrameControl::Menu, "at {w} px Expand is the last control before the gear");
+            assert_eq!((button.rect.width(), button.rect.height(), button.rect.y0), (gear.rect.width(), gear.rect.height(), gear.rect.y0), "it is the gear's own size and line");
+            assert!([f.control_gap, f.tight_control_gap].contains(&(gear.rect.x0 - button.rect.x1)), "at {w} px it keeps the control gap to the gear");
+            assert!(button.hit.width() >= f.hit_target - 1e-3);
+            assert_eq!(button.name, named);
+            let clear = |r: &Rect| r.x1 <= button.rect.x0 || r.x0 >= button.rect.x1;
+            for p in l.controls.iter().filter(|p| p.control != FrameControl::Expand) {
+                assert!(clear(&p.rect), "at {w} px {:?} {:?} meets the Expand button {:?}", p.control, p.rect, button.rect);
+            }
+            assert!(l.measure.as_ref().is_none_or(|p| clear(&p.rect)), "at {w} px the measure meets the Expand button");
+            let (x, title) = l.title.as_ref().expect("a title");
+            assert!(x + title.width <= button.rect.x0, "at {w} px the title ends before the Expand button");
+        }
+    }
+    for exempt in [FrameContent { editing: true, expand: Some(Expand::Expand), ..content() }, FrameContent { expand: None, ..content() }] {
+        for w in [900.0, 200.0] {
+            let l = frame::layout(&exempt, w, 300.0, true, &cx);
+            assert!(!l.controls.iter().any(|p| p.control == FrameControl::Expand) && !l.folded.contains(&FrameControl::Expand), "edit mode and a frame offered no expansion lay no Expand button anywhere: {w} px");
+        }
+    }
 }
 
 #[test]
@@ -218,7 +263,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let c = content();
+    let c = FrameContent { expand: Some(widget_core::Expand::Expand), ..content() };
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
     frame::marks(&c, &l, None, true, false, &cx, &mut out);
@@ -227,7 +272,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     scene.reconcile(build, Fades::NONE);
     let nodes = scene.semantics();
     let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
-    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
+    for want in ["Configure Army size", "Expand Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
     for p in &l.controls {
@@ -953,7 +998,7 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
-fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
+fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     crate::install();
     use widget_core::out::Ranked;
     use widget_core::pose::{cue_opacity, jumped, seconds};
@@ -972,8 +1017,8 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
-            for slot in [slots.plate, slots.up, slots.down] {
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
+            for slot in [slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
             }
@@ -1008,7 +1053,6 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
     let early = names.map(|name| y(&scene, name));
     assert!(early.iter().zip([0.0, 20.0, 40.0, 60.0]).all(|(now, from)| (now - from).abs() > 0.0), "all four rows set off together, none waits for another: {early:?}");
     let mut piled = 0;
-    let mut lifted = 0;
     for _ in 0..120 {
         pose.apply(&reversed, &tick, &k.tokens, &mut scene);
         let at = names.map(|name| y(&scene, name));
@@ -1016,9 +1060,6 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
             assert_eq!(opacity(&scene, row(name)), 1.0, "{name} itself is never faded");
             let (from, to) = (i as f32 * 20.0, place as f32 * 20.0);
             assert!(at[i] >= from.min(to) - 0.5 && at[i] <= from.max(to) + 0.5, "{name} moves only between where it was and its place: {}", at[i]);
-            let in_front = order.iter().enumerate().any(|(j, &(_, other))| j != i && (at[i] - at[j]).abs() < 19.5 && place < other);
-            assert_eq!(opacity(&scene, row(name).child("plate")), if in_front { 1.0 } else { 0.0 }, "{name} lifts on its plate exactly while it crosses a row bound for a worse place");
-            lifted += usize::from(in_front);
         }
         let mut sorted = at;
         sorted.sort_by(f32::total_cmp);
@@ -1026,7 +1067,6 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
     }
     assert_eq!(piled, 0, "every row moves at once toward its own place: two rows crossing pass each other, but rows never collapse onto one place");
     assert!(order.iter().all(|&(name, place)| (y(&scene, name) - place as f32 * 20.0).abs() < 1.0), "and all land on their places");
-    assert!(lifted > 0 && names.iter().all(|&name| opacity(&scene, row(name).child("plate")) == 0.0), "crossing rows lifted, and every plate is down once they land");
     assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
     let mut held = 0.0;
     while held < show + fade + tick.dt {
@@ -1081,7 +1121,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down"), lift: false });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1431,7 +1471,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down"), lift: false });
+            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {

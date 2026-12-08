@@ -383,6 +383,9 @@ fn localise(loc: &Localisation, key: &str, args: &[(&str, Arg<'_>)]) -> Result<S
         .map_err(|e| e.to_string())
 }
 
+pub const GUN_EMPLACEMENT: &str = "Gun emplacement";
+pub const SPECIAL_FACILITY: &str = "Special facility";
+
 fn line(out: &mut Tooltip, name: &str, indent: usize, value: Result<String, String>) {
     match value {
         Ok(value) if !value.is_empty() => {
@@ -871,7 +874,7 @@ impl Context<'_> {
         for (site, kind, key) in [
             (sites[0], 0, "PROVINCE_AIRBASE_TOOLTIP"),
             (sites[1], 1, "PROVINCE_ROCKET_TOOLTIP"),
-            (sites[2], 2, "Gun emplacement"),
+            (sites[2], 2, GUN_EMPLACEMENT),
         ] {
             if !site {
                 continue;
@@ -942,7 +945,7 @@ impl Context<'_> {
                         .iter()
                         .any(|r| r.country == self.vision.ours() && r.province == p.id)
                     {
-                        "Special facility".into()
+                        SPECIAL_FACILITY.into()
                     } else {
                         String::new()
                     },

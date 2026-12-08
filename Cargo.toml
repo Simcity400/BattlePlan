@@ -397,6 +397,8 @@ content-reader-save = { path = "crates/content-reader-save" }
 content-reader-save-core = { path = "crates/content-reader-save-core" }
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
+gif = { version = "0.13", default-features = false, features = ["std"] }
+color_quant = "1.1"
 pollster = "1"
 taffy = "0.16.1"
 accesskit = "0.24.1"

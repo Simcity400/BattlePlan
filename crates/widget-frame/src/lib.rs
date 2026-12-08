@@ -172,18 +172,29 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     if let Some(shown) = content.exported {
         return exported_layout(content, shown, width, height, cx);
     }
-    if width < cx.styles.frame.fold_time_width && content.time.is_some() {
-        let folded = FrameContent { time: None, ..content.clone() };
+    let expand = expand_of(content).is_some();
+    if width < cx.styles.frame.fold_time_width && (content.time.is_some() || expand) {
+        let timed = content.time.is_some();
+        let folded = FrameContent { time: None, expand: None, ..content.clone() };
         let mut l = laid(&folded, width, height, show_summary, cx);
         let whole = cx.text.width(&shown_title(content), &cx.ty(cx.styles.frame.title_font));
         if folded.icon.is_some() && l.title.as_ref().is_some_and(|(_, t)| t.width + cx.styles.frame.fit_slack < whole) {
             l = laid(&FrameContent { icon: None, ..folded }, width, height, show_summary, cx);
         }
-        l.folded.push(FrameControl::Time);
-        l.stage = TIME_FOLDED;
+        if timed {
+            l.folded.push(FrameControl::Time);
+            l.stage = TIME_FOLDED;
+        }
+        if expand {
+            l.folded.push(FrameControl::Expand);
+        }
         return l;
     }
     laid(content, width, height, show_summary, cx)
+}
+
+fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
+    content.expand.filter(|_| !content.editing && content.exported.is_none())
 }
 
 pub const TIME_FOLDED: u8 = DropStage::ViewFolded as u8 + 1;
@@ -207,11 +218,13 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
     let country_w = |form: Form| content.country.as_ref().map_or(0.0, |c| m.country(c, form));
     let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
     let time_w = |form: Form| content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), form, content.busy));
+    let expand = expand_of(content);
+    let expand_w = if expand.is_some() { f.menu_width } else { 0.0 };
     let fits = |s: &Stage| {
         let tight = s.kind >= DropStage::Tight;
         let (pads, gap, control_gap) = if tight { (f.tight_pad_left + f.tight_pad_right, f.tight_gap, f.tight_control_gap) } else { (f.header_pad_left + f.header_pad_right, f.title_gap, f.control_gap) };
         let views = has_views && s.view.is_some();
-        let right_count = usize::from(content.country.is_some()) + usize::from(views) + usize::from(content.time.is_some()) + 1;
+        let right_count = usize::from(content.country.is_some()) + usize::from(views) + usize::from(content.time.is_some()) + usize::from(expand.is_some()) + 1;
         let leading = (usize::from(content.editing) + usize::from(has_icon)) as f32 * gap;
         let controls_gaps = right_count.saturating_sub(1) as f32 * control_gap;
         let summary = if s.summary && has_summary { gap + summary_w } else { 0.0 };
@@ -222,7 +235,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
             _ => 0.0,
         };
         let view = s.view.map_or(0.0, view_w);
-        let used = grip_w + icon_w + f.menu_width + leading + gap + controls_gaps + summary + title_w + measure + view + country_w(s.country) + time_w(s.time);
+        let used = grip_w + icon_w + f.menu_width + expand_w + leading + gap + controls_gaps + summary + title_w + measure + view + country_w(s.country) + time_w(s.time);
         used <= (width - pads).max(0.0)
     };
 
@@ -279,6 +292,9 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
         scene_style::FrameControlsOrder::TimeViewCountry => [time_item, view_item, country_item],
     };
     let mut placed_widths: Vec<(FrameControl, f32)> = ordered.into_iter().flatten().collect();
+    if expand.is_some() {
+        placed_widths.push((FrameControl::Expand, f.menu_width));
+    }
     placed_widths.push((FrameControl::Menu, f.menu_width));
 
     let chip_top = (header.centre().y - f32::midpoint(f.control_height, 0.0)).round();
@@ -286,7 +302,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
     let mut x = width - pad_right;
     let mut controls = Vec::new();
     for (control, w) in placed_widths.iter().rev() {
-        let rect = if *control == FrameControl::Menu {
+        let rect = if matches!(control, FrameControl::Menu | FrameControl::Expand) {
             Rect::new(x - w, menu_top, x, menu_top + f.menu_height)
         } else {
             Rect::new(x - w, chip_top, x, chip_top + f.control_height)
@@ -438,6 +454,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
+        FrameControl::Expand => Placed { control, rect, hit, name: format!("{} {title}", expand_of(content).map_or(widget_core::frame::EXPAND, widget_core::Expand::label)), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total | FrameControl::Scope => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
@@ -695,7 +712,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(f.menu_hover_band)).radius(round));
                 }
                 let ink = if hovered { f.menu_hover_mark } else { f.menu_mark };
-                icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), Icon::Settings, cx.ink(ink));
+                let glyph = match (p.control, expand_of(content)) {
+                    (FrameControl::Expand, Some(expand)) => expand.icon(),
+                    _ => Icon::Settings,
+                };
+                icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink));
             }
         }
         let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
