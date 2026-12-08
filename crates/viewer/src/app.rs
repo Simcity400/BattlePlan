@@ -938,6 +938,7 @@ pub struct Viewer {
     failure: Arc<Mutex<Option<String>>>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
     profile_frame: u32,
+    gpu_time_seq: u64,
     laps: Option<Laps>,
 }
 
@@ -1077,8 +1078,18 @@ fn first_scene(
             cache: &document.political_gpu,
         },
     )?;
+    drop(apply);
+    content_reader_layers::stop::check()?;
+    {
+        let _stage = stage("scene.map_frame_resident");
+        scene.warm_map_frame_residency(device, queue)?;
+    }
+    content_reader_layers::stop::check()?;
     let warm_started = Instant::now();
-    apply("scene.pipelines", SceneInput::WarmPipelines)?;
+    {
+        let _stage = stage("scene.pipelines");
+        scene.apply(device, queue, SceneInput::WarmPipelines)?;
+    }
     crate::perf_log::since("pipeline_warmup", warm_started);
     let warm_started = Instant::now();
     let icons = &document.icons;
@@ -1543,8 +1554,17 @@ impl Viewer {
             failure,
             gpu,
             profile_frame: 0,
+            gpu_time_seq: 0,
             laps: None,
         }
+    }
+
+    pub(crate) fn take_gpu_frame_ms(&mut self, device: &wgpu::Device) -> Option<f64> {
+        let main = self.scene.as_mut().and_then(|scene| {
+            scene.gpu_frame_times(device).into_iter().filter_map(|(_, r)| r.ok()).next_back()
+        });
+        let early = self.early.take_gpu_frame_ms(device);
+        main.or(early)
     }
 
     fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
@@ -4479,12 +4499,10 @@ impl Viewer {
                         let settled = side.on_screen().is_some_and(|on| {
                             !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
                         });
-                        let wait = if settled {
+                        let wait = if settled || (playing && !self.scrubbing) {
                             Duration::ZERO
-                        } else if playing && !self.scrubbing {
-                            Duration::from_millis(10)
                         } else {
-                            Duration::from_millis(12)
+                            Duration::from_millis(4)
                         };
                         side.window_for(serial, wait)
                     }
@@ -4499,6 +4517,9 @@ impl Viewer {
                             .map(|why| format!("A saved frame draws the models and plan of its own hour {hour}: {why}"));
                     }
                     if let Some(scene) = self.scene.as_mut() {
+                        if self.early.has_ready() {
+                            self.early.release_political();
+                        }
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
                         window.upload(&mut gpu);
                     }
@@ -4544,6 +4565,9 @@ impl Viewer {
                 shown_head = shown_head.map(|head| viewer_native_gui::frame_head::shown(head, Some(covered)));
             }
             if let Some(scene) = self.scene.as_mut() {
+                if self.early.has_ready() {
+                    self.early.release_political();
+                }
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
@@ -5882,6 +5906,13 @@ impl Viewer {
                         if self.rendered.is_some() && !art_moved {
                             break;
                         }
+                        if self.playing && !saved {
+                            let prepared = self.prepared_overlay.as_ref().expect("held above");
+                            if !prepared.retries().is_empty() || document.icons.lazy.has_pending() {
+                                ui.ctx().request_repaint();
+                            }
+                            break;
+                        }
                         let prepared = self.prepared_overlay.as_ref().expect("held above");
                         let pending = prepared.retries();
                         if rounds.next(&pending) {
@@ -6764,8 +6795,12 @@ impl Viewer {
         let laid_out = overlay.quads.len();
         overlay.quads.extend(additions.quads);
         let timed = !self.dashboard_map;
-        if timed && let Some(frame) = crate::perf_log::frame_id() {
+        let perf_frame = timed.then(crate::perf_log::frame_id).flatten();
+        if let Some(frame) = perf_frame {
             scene.time_frame(frame);
+        } else if viewer_gpu::gpu_frame_time::requested() {
+            self.gpu_time_seq = self.gpu_time_seq.wrapping_add(1);
+            scene.time_frame(self.gpu_time_seq);
         }
         let rendered = scene
             .render(
@@ -6798,7 +6833,7 @@ impl Viewer {
                 },
             );
         overlay.quads.truncate(laid_out);
-        if timed {
+        if perf_frame.is_some() {
             crate::perf_log::gpu_times(scene.gpu_frame_times(&state.device));
         }
         rendered.map_err(|e| e.to_string())?;

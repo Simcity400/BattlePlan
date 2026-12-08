@@ -339,9 +339,12 @@ pub struct Renderer {
     page_uniform: wgpu::Buffer,
     bands: [Band; 3],
     gens: [u64; BANDS],
+    backdrop_gen: u64,
     waves: [u64; BANDS],
     clock: f64,
     external_still: bool,
+    backdrop_drawn: bool,
+    external_dirty: Option<[u32; 4]>,
     last_size: (u32, u32),
     tier: GlassTier,
     text_gamma: [f32; 2],
@@ -355,7 +358,7 @@ struct Band {
     uniform: wgpu::Buffer,
     sent: Option<BandGpu>,
     bind: Option<wgpu::BindGroup>,
-    seen: Option<(u64, Vec<([u32; 4], BlurShape)>)>,
+    seen: Vec<Option<(u64, bool, [u32; 4], BlurShape)>>,
 }
 
 #[derive(Default)]
@@ -598,7 +601,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: None });
+        let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: Vec::new() });
         let page_uniform = band_uniform();
         Ok(Renderer {
             id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
@@ -619,9 +622,12 @@ impl Renderer {
             page_uniform,
             bands,
             gens: [0; BANDS],
+            backdrop_gen: 0,
             waves: [0; BANDS],
             clock: 0.0,
             external_still: false,
+            backdrop_drawn: false,
+            external_dirty: None,
             last_size: (0, 0),
             marks,
             layout,
@@ -725,6 +731,16 @@ impl Renderer {
         self.external_still = true;
     }
 
+    pub fn mark_external_dirty(&mut self, rect: [u32; 4]) {
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return;
+        }
+        self.external_dirty = Some(match self.external_dirty {
+            Some(prev) => [prev[0].min(rect[0]), prev[1].min(rect[1]), prev[2].max(rect[2]), prev[3].max(rect[3])],
+            None => rect,
+        });
+    }
+
     pub fn set_clock(&mut self, seconds: f64) {
         if self.clock.to_bits() == seconds.to_bits() {
             return;
@@ -796,7 +812,7 @@ impl Renderer {
     pub fn set_tier(&mut self, tier: GlassTier) {
         if self.tier != tier {
             self.tier = tier;
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
@@ -807,13 +823,13 @@ impl Renderer {
     pub fn set_text_gamma(&mut self, dark_ink: f32, light_ink: f32) {
         if self.text_gamma != [dark_ink, light_ink] {
             self.text_gamma = [dark_ink, light_ink];
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
     pub fn set_backdrop(&mut self, spec: BackdropSpec) {
         if self.backdrop.set(spec) {
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
@@ -828,7 +844,7 @@ impl Renderer {
         }
         self.ramps_dirty = true;
         self.ramps_known[usize::from(id.0)] = true;
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
     }
 
     pub fn set_lens(&mut self, id: LensId, lens: &Lens) {
@@ -840,7 +856,7 @@ impl Renderer {
         *slot = gpu;
         self.lenses_dirty = true;
         self.lenses_known[usize::from(id.0)] = true;
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
     }
 
     pub fn set_faces(&mut self, glass: &scene_style::LiquidGlass) {
@@ -854,7 +870,7 @@ impl Renderer {
         if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {
             return Err(ArtError::IdBeyondTable { id: id.0, limit });
         }
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
     }
 
@@ -871,7 +887,7 @@ impl Renderer {
             self.art.release(id.0);
         }
         if !released.is_empty() {
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
         released
     }
@@ -1346,12 +1362,14 @@ impl Renderer {
         self.bake_backdrop(device, queue, encoder, target.size);
         let mut pass = begin(encoder, target.view, None);
         self.backdrop.draw_sharp(&mut pass);
+        self.backdrop_drawn = true;
+        self.external_dirty = None;
     }
 
     fn bake_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
         if self.last_size != size {
             self.last_size = size;
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
         let page = self.page_glass().filter(|_| self.tier.blurs()).map(|sigma| (sigma, self.tier == GlassTier::Lite));
         if self.backdrop.bake(device, queue, encoder, size, page) {
@@ -1369,7 +1387,9 @@ impl Renderer {
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
-        let mut fresh = [false; 3];
+        let backdrop_drawn = std::mem::take(&mut self.backdrop_drawn);
+        let external_dirty = self.external_dirty.take();
+        let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
@@ -1380,17 +1400,34 @@ impl Renderer {
             } else if lite && plan.is_some() {
                 shared = Some(k);
             }
-            let beneath: u64 = self.gens[..layer.band()].iter().sum();
             let band = &mut self.bands[k];
             let gpu = match &plan {
                 Some(regions) => {
                     let shaped: Vec<([u32; 4], BlurShape)> = regions.iter().map(|r| (r.rect, BlurShape::of(r.sigma[1], 1.0, lite))).collect();
-                    if band.live.ensure(device, queue, format, &shaped) {
+                    let rebuilt = band.live.ensure(device, queue, format, &shaped);
+                    if rebuilt {
                         band.bind = None;
+                        band.seen.clear();
                     }
-                    let key = (beneath, shaped);
-                    fresh[k] = !(still && band.seen.as_ref() == Some(&key));
-                    band.seen = Some(key);
+                    band.seen.resize(shaped.len(), None);
+                    let mut mask = 0u32;
+                    for (i, &(rect, shape)) in shaped.iter().enumerate() {
+                        let touches_external = external_dirty.is_some_and(|ext| {
+                            rect[0] < ext[2] && rect[2] > ext[0] && rect[1] < ext[3] && rect[3] > ext[1]
+                        });
+                        let pure_backdrop = !still && backdrop_drawn && !touches_external;
+                        let beneath: u64 = if pure_backdrop {
+                            self.backdrop_gen + self.gens[1..layer.band()].iter().sum::<u64>()
+                        } else {
+                            self.backdrop_gen + self.gens[..layer.band()].iter().sum::<u64>()
+                        };
+                        let key = (beneath, !pure_backdrop, rect, shape);
+                        if !((still || pure_backdrop) && band.seen[i] == Some(key)) {
+                            mask |= 1u32 << i;
+                        }
+                        band.seen[i] = Some(key);
+                    }
+                    fresh[k] = mask;
                     let mut g = BandGpu { count: regions.len() as u32, ..BandGpu::default() };
                     for (i, r) in regions.iter().enumerate() {
                         g.rects[i] = r.rect.map(|v| v as f32);
@@ -1402,7 +1439,7 @@ impl Renderer {
                     if band.live.clear() {
                         band.bind = None;
                     }
-                    band.seen = None;
+                    band.seen.clear();
                     BandGpu::default()
                 }
             };
@@ -1436,11 +1473,11 @@ impl Renderer {
             self.draw_layer(&mut pass, Layer::Page);
         }
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
-            if fresh[k]
+            if fresh[k] != 0
                 && let Some(texture) = target.texture
             {
                 drop(pass);
-                self.bands[k].live.capture(encoder, texture);
+                self.bands[k].live.capture(encoder, texture, fresh[k]);
                 pass = begin(encoder, target.view, Some(()));
                 pass.set_pipeline(&self.marks);
                 pass.set_bind_group(0, &bind, &[]);
@@ -1476,6 +1513,7 @@ impl Renderer {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        self.mark_external_dirty([x0, y0, x1, y1]);
         if self.sent_uniforms.is_none_or(|s| s.page != [target.size.0 as f32, target.size.1 as f32]) {
             self.send_uniforms(queue, target.size);
         }
@@ -1518,7 +1556,10 @@ impl Renderer {
             if x1 <= x0 || y1 <= y0 {
                 return;
             }
+            self.mark_external_dirty([x0, y0, x1, y1]);
             pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        } else {
+            self.mark_external_dirty([0, 0, target.size.0, target.size.1]);
         }
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);

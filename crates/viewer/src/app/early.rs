@@ -1,19 +1,23 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::time::Duration;
 
 use eframe::{egui, wgpu};
 use job_priority::SpawnCarried as _;
 use recording::Generation;
 use replay_data::{BranchId, Hour};
+use viewer_borders::border_pass::ClassPlan;
+use viewer_borders::demilitarized::ZonePlan;
 use viewer_gpu::camera::{Camera, MapSize, Placement};
 use viewer_gpu::frame::DayNight;
 use viewer_layer_core::layers::{Inputs, Layer, Read, Settling, View};
 use viewer_layer_core::playhead_host::at_hour::{HourTables, Moved};
 use viewer_layers_political::political::{self, Political};
+use map_display_data::landscape::Regions;
 use viewer_native_gui::lazy_icons::LazyTextures;
 use viewer_playback::document::EarlyMap;
+use viewer_playback::on_reader::OnReader;
 use viewer_runtime::retirement::Dropper;
 use viewer_world::scene::{Overlay, Request, Scene, SceneInput};
 
@@ -26,15 +30,40 @@ pub(super) struct EarlyState {
     ready: Option<EarlyReady>,
 }
 
+struct StepRequest {
+    target: Option<(BranchId, Hour)>,
+    stop: bool,
+}
+
+struct EarlyStep {
+    branch: BranchId,
+    hour: Hour,
+    regions: Arc<Regions>,
+    plans: Option<(ClassPlan, ZonePlan)>,
+    _warmed_borders: Vec<Arc<wgpu::Buffer>>,
+}
+
+struct EarlyStepper {
+    req: Arc<(Mutex<StepRequest>, Condvar)>,
+    latest: Arc<Mutex<Option<EarlyStep>>>,
+}
+
+impl Drop for EarlyStepper {
+    fn drop(&mut self) {
+        let mut req = self.req.0.lock().unwrap_or_else(PoisonError::into_inner);
+        req.stop = true;
+        self.req.1.notify_one();
+    }
+}
+
 struct EarlyReady {
     map: EarlyMap,
     scene: Scene,
-    tables: HourTables,
-    declared: BTreeMap<usize, Read>,
-    political: Political,
-    generation: Generation,
+    stepper: EarlyStepper,
+    requested: (BranchId, Hour),
     branch: BranchId,
     hour: Hour,
+    gpu_time_seq: u64,
 }
 
 impl Drop for EarlyState {
@@ -57,13 +86,25 @@ impl EarlyState {
             stop.request();
             retire(dropper, receiver);
         }
-        if let Some(ready) = self.ready.take() {
+        if let Some(mut ready) = self.ready.take() {
+            ready.scene.release_political();
             retire(dropper, ready);
         }
     }
 
     pub(super) fn has_ready(&self) -> bool {
         self.ready.is_some()
+    }
+
+    pub(super) fn release_political(&mut self) {
+        if let Some(ready) = self.ready.as_mut() {
+            ready.scene.release_political();
+        }
+    }
+
+    pub(super) fn take_gpu_frame_ms(&mut self, device: &wgpu::Device) -> Option<f64> {
+        let ready = self.ready.as_mut()?;
+        ready.scene.gpu_frame_times(device).into_iter().filter_map(|(_, r)| r.ok()).next_back()
     }
 
     pub(super) fn poll(
@@ -89,7 +130,7 @@ impl EarlyState {
                             .spawn_carried(move || {
                                 let _entered = job_stop.enter();
                                 let _stage = viewer_runtime::load_record::stage("load.early_scene");
-                                let built = build_early(early, &device, &queue, graphics, &workers, target)
+                                let built = build_early(early, &device, &queue, graphics, &workers, target, wake.clone())
                                     .map_err(|error| error.to_string());
                                 let _ = sender.send(built);
                                 viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
@@ -143,13 +184,23 @@ impl EarlyState {
             (rect.width() * ppp).round().max(1.0) as u32,
             (rect.height() * ppp).round().max(1.0) as u32,
         ];
+        if let Some(step) = ready.stepper.latest.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = apply_snapshot(&step.regions, step.plans.as_ref(), &state.device, &state.queue, &mut ready.scene);
+            ready.branch = step.branch;
+            ready.hour = step.hour;
+        }
         if let Some(sample) = sample {
-            let target_hour = sample.hour();
-            if sample.branch != ready.branch && ready.map.on.records(sample.branch, target_hour) {
-                let _ = ready.switch_branch(sample.branch, target_hour, &state.device, &state.queue, Some(Instant::now() + Duration::from_millis(8)));
-            } else if sample.branch == ready.branch && target_hour != ready.hour && ready.map.on.records(ready.branch, target_hour) {
-                let _ = ready.step_to(target_hour, &state.device, &state.queue, Some(Instant::now() + Duration::from_millis(8)));
+            let target = (sample.branch, sample.hour());
+            if target != ready.requested && ready.map.on.records(target.0, target.1) {
+                ready.requested = target;
+                let mut req = ready.stepper.req.0.lock().unwrap_or_else(PoisonError::into_inner);
+                req.target = Some(target);
+                ready.stepper.req.1.notify_one();
             }
+        }
+        if viewer_gpu::gpu_frame_time::requested() {
+            ready.gpu_time_seq = ready.gpu_time_seq.wrapping_add(1);
+            ready.scene.time_frame(ready.gpu_time_seq);
         }
         let map_size = MapSize::of(&ready.map.map);
         let mut camera = Camera::fit(map_size, ready.map.map_defines, pixels);
@@ -237,54 +288,55 @@ impl EarlyState {
     }
 }
 
-impl EarlyReady {
-    fn switch_branch(
-        &mut self,
-        branch: BranchId,
-        hour: Hour,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        deadline: Option<Instant>,
-    ) -> io::Result<()> {
-        let mut tables = viewer_playback::map_open::reading_of(&self.map.on, branch)?.tables();
-        tables.declare(&self.declared);
-        tables.declare_interest();
-        let generation = Generation::new(0);
-        let Ok(moved) = tables.advance(hour, &generation, deadline, &mut ()) else {
-            return Ok(());
-        };
-        if !matches!(moved, Moved::Whole { ref behind } if behind.is_empty()) {
-            return Ok(());
-        }
-        self.tables = tables;
-        self.generation = generation;
-        self.branch = branch;
-        self.hour = hour;
-        self.political.compose(self.tables.mirrors())?;
-        self.political.settle(self.tables.mirrors(), Settling::Whole)?;
-        apply_political(&self.political, device, queue, &mut self.scene)
-    }
+struct StepWorker {
+    on: Arc<OnReader>,
+    device: wgpu::Device,
+    tables: HourTables,
+    declared: BTreeMap<usize, Read>,
+    political: Political,
+    generation: Generation,
+    branch: BranchId,
+    hour: Hour,
+    prev_classes: Option<ClassPlan>,
+}
 
-    fn step_to(
-        &mut self,
-        hour: Hour,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        deadline: Option<Instant>,
-    ) -> io::Result<()> {
-        let Ok(moved) = self.tables.advance(hour, &self.generation, deadline, &mut ()) else {
-            return Ok(());
+impl StepWorker {
+    fn advance(&mut self, branch: BranchId, hour: Hour) -> io::Result<Option<EarlyStep>> {
+        if branch != self.branch {
+            let mut tables = viewer_playback::map_open::reading_of(&self.on, branch)?.tables();
+            tables.declare(&self.declared);
+            tables.declare_interest();
+            let generation = Generation::new(0);
+            let Ok(moved) = tables.advance(hour, &generation, None, &mut ()) else {
+                return Ok(None);
+            };
+            if !matches!(moved, Moved::Whole { ref behind } if behind.is_empty()) {
+                return Ok(None);
+            }
+            self.tables = tables;
+            self.generation = generation;
+            self.branch = branch;
+            self.hour = hour;
+            self.political.compose(self.tables.mirrors())?;
+            self.political.settle(self.tables.mirrors(), Settling::Whole)?;
+            return Ok(Some(self.snapshot()));
+        }
+        if hour == self.hour {
+            return Ok(None);
+        }
+        let Ok(moved) = self.tables.advance(hour, &self.generation, None, &mut ()) else {
+            return Ok(None);
         };
         match moved {
             Moved::Same => {
                 self.hour = hour;
-                Ok(())
+                Ok(None)
             }
             Moved::Whole { behind } if behind.is_empty() => {
                 self.political.compose(self.tables.mirrors())?;
                 self.political.settle(self.tables.mirrors(), Settling::Whole)?;
                 self.hour = hour;
-                apply_political(&self.political, device, queue, &mut self.scene)
+                Ok(Some(self.snapshot()))
             }
             Moved::Step { step, reset, behind, .. } if behind.is_empty() => {
                 if reset.is_empty() {
@@ -294,11 +346,62 @@ impl EarlyReady {
                 }
                 self.political.settle(self.tables.mirrors(), Settling::Whole)?;
                 self.hour = hour;
-                apply_political(&self.political, device, queue, &mut self.scene)
+                Ok(Some(self.snapshot()))
             }
-            Moved::Whole { .. } | Moved::Step { .. } => Ok(()),
+            Moved::Whole { .. } | Moved::Step { .. } => Ok(None),
         }
     }
+
+    fn snapshot(&mut self) -> EarlyStep {
+        let (regions, mut plans) = self.political.snapshot_for_scene();
+        let mut warmed_borders = Vec::new();
+        if let Some((classes, _)) = plans.as_mut() {
+            if let Some(prev) = &self.prev_classes {
+                classes.share(prev);
+            }
+            if let Ok(buffers) = viewer_borders::border_pass::warm_plan(&self.device, classes) {
+                warmed_borders = buffers;
+            }
+            self.prev_classes = Some(classes.clone());
+        }
+        EarlyStep {
+            branch: self.branch,
+            hour: self.hour,
+            regions,
+            plans,
+            _warmed_borders: warmed_borders,
+        }
+    }
+}
+
+fn spawn_stepper(mut worker: StepWorker, wake: egui::Context) -> EarlyStepper {
+    let req = Arc::new((Mutex::new(StepRequest { target: None, stop: false }), Condvar::new()));
+    let latest = Arc::new(Mutex::new(None));
+    let worker_req = Arc::clone(&req);
+    let worker_latest = Arc::clone(&latest);
+    let _ = std::thread::Builder::new()
+        .name("native map early step".into())
+        .spawn_carried(move || {
+            loop {
+                let target = {
+                    let mut guard = worker_req.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    while !guard.stop && guard.target.is_none() {
+                        guard = worker_req.1.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    if guard.stop {
+                        return;
+                    }
+                    guard.target.take()
+                };
+                if let Some((branch, hour)) = target
+                    && let Ok(Some(step)) = worker.advance(branch, hour)
+                {
+                    *worker_latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
+                    viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
+                }
+            }
+        });
+    EarlyStepper { req, latest }
 }
 
 fn build_early(
@@ -308,6 +411,7 @@ fn build_early(
     graphics: dashboard_core::protocol::MapGraphics,
     workers: &viewer_runtime::parallel::Workers,
     target: Option<(BranchId, Hour)>,
+    wake: egui::Context,
 ) -> io::Result<EarlyReady> {
     content_reader_layers::stop::check()?;
     engine_executable::executable_tables::scope(early.tables, || {
@@ -363,30 +467,68 @@ fn build_early(
             .map_err(|unread| io::Error::other(format!("early political read failed: {unread:?}")))?;
         political.compose(tables.mirrors())?;
         political.settle(tables.mirrors(), Settling::Whole)?;
-        apply_political(&political, device, queue, &mut scene)?;
+        let (regions, plans) = political.snapshot_for_scene();
+        let prev_classes = plans.as_ref().map(|(classes, _)| classes.clone());
+        apply_snapshot(&regions, plans.as_ref(), device, queue, &mut scene)?;
+        content_reader_layers::stop::check()?;
+        let warm_camera = Camera::fit(MapSize::of(&early.map), early.map_defines, [64, 64]);
+        let mut warm_day_night = DayNight::at_hour(hour);
+        if !graphics.day_night {
+            warm_day_night.strength = 0.0;
+        }
+        let _ = scene.render(
+            device,
+            queue,
+            Request {
+                size: [64, 64],
+                camera: warm_camera,
+                day_night: warm_day_night,
+                animation_time: 0.0,
+                map_time: 0.0,
+                transition_time: None,
+                postfx: true,
+                no_water: false,
+                no_shadows: false,
+                overlay: Overlay::default(),
+                no_trees: true,
+            },
+        );
+        let stepper = spawn_stepper(
+            StepWorker {
+                on: Arc::clone(&early.on),
+                device: device.clone(),
+                tables,
+                declared,
+                political,
+                generation,
+                branch,
+                hour,
+                prev_classes,
+            },
+            wake,
+        );
         Ok(EarlyReady {
             map: early,
             scene,
-            tables,
-            declared,
-            political,
-            generation,
+            stepper,
+            requested: (branch, hour),
             branch,
             hour,
+            gpu_time_seq: 0,
         })
     })
 }
 
-fn apply_political(
-    political: &Political,
+fn apply_snapshot(
+    regions: &Arc<Regions>,
+    plans: Option<&(ClassPlan, ZonePlan)>,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scene: &mut Scene,
 ) -> io::Result<()> {
-    let (regions, plans) = political.snapshot_for_scene();
-    scene.set_political(device, queue, &regions)?;
+    scene.set_political(device, queue, regions)?;
     if let Some((classes, zone)) = plans {
-        scene.set_border_plans(device, &classes, &zone)?;
+        scene.set_border_plans(device, classes, zone)?;
     }
     Ok(())
 }

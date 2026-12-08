@@ -510,7 +510,10 @@ where
     }
 
     fn fresh_or_off(&mut self, content: &Content, hour: i32, sides: Vec<Side>, off: bool) -> Result<Model<P>, String> {
-        let fits = !off && (self.room == u64::MAX || self.projected.is_some_and(|cost| cost.ns <= self.room.min(400_000)));
+        let fits = !off
+            && (self.room == u64::MAX
+                || (content.slice().is_none()
+                    && self.projected.is_some_and(|cost| cost.ns <= self.room.min(400_000))));
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
             let began = dashboard_engine::page::now();

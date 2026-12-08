@@ -707,6 +707,10 @@ impl Page {
                 task.widget.set_room(u64::MAX);
                 if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
             };
+            let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
+            if heavy == 0 {
+                return tasks.into_iter().map(run_one).collect();
+            }
             let run_all = || tasks.into_par_iter().map(run_one).collect();
             match workers {
                 Some(pool) => pool.install(run_all),
@@ -1123,8 +1127,13 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
     let mut full = false;
     for mut task in heavy {
         if task.admitted && task.widget.in_flight() {
-            room(&mut task);
-            out.push(run(task));
+            if ran > 0 && now().saturating_sub(began) > budget {
+                out.push(defer(task));
+            } else {
+                room(&mut task);
+                ran += 1;
+                out.push(run(task));
+            }
             continue;
         }
         full |= ran > 0 && now().saturating_sub(began).saturating_add(task.estimate) > budget;

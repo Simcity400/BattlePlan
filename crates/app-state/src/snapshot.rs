@@ -261,6 +261,28 @@ impl App {
         Edit { state: self.edits().kind(), why }
     }
 
+    pub fn awaiting(&self) -> Vec<Awaited> {
+        let mut awaiting = Vec::new();
+        for (role, slot) in self.campaigns().roles() {
+            each(slot, Request::Campaign { role }, &mut awaiting);
+        }
+        for (role, header) in self.headers() {
+            each(header, Request::HeaderCountry { role }, &mut awaiting);
+        }
+        each(self.map(), Request::Map, &mut awaiting);
+        each(self.popout(), Request::PopOut, &mut awaiting);
+        each(self.library(), Request::Library, &mut awaiting);
+        each(self.edits(), Request::Edits, &mut awaiting);
+        awaiting.extend(self.folders_asked().map(|token| Awaited { request: Request::Folders, token }));
+        each(self.layouts(), Request::Layouts, &mut awaiting);
+        each(self.settings(), Request::Settings, &mut awaiting);
+        each(self.notes(), Request::Notes, &mut awaiting);
+        each(self.export(), Request::Export, &mut awaiting);
+        each(self.update(), Request::Update, &mut awaiting);
+        each(self.files(), Request::Files, &mut awaiting);
+        awaiting
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let notes = self.notes().value();
         let shown = self.campaigns().shown_role().zip(self.campaigns().shown()).map(|(role, (recording, branch))| Shown {
@@ -383,24 +405,7 @@ impl App {
             Updating::UpToDate { version, .. } | Updating::Available { version, .. } | Updating::Downloading { version, .. } | Updating::Downloaded { version, .. } | Updating::Installing { version, .. } => (Some(version.clone()), None),
             Updating::DownloadFailed { version, why, .. } | Updating::Blocked { version, why, .. } | Updating::InstallFailed { version, why, .. } => (Some(version.clone()), Some(why.clone())),
         };
-        let mut awaiting = Vec::new();
-        for (role, slot) in self.campaigns().roles() {
-            each(slot, Request::Campaign { role }, &mut awaiting);
-        }
-        for (role, header) in self.headers() {
-            each(header, Request::HeaderCountry { role }, &mut awaiting);
-        }
-        each(self.map(), Request::Map, &mut awaiting);
-        each(self.popout(), Request::PopOut, &mut awaiting);
-        each(self.library(), Request::Library, &mut awaiting);
-        each(self.edits(), Request::Edits, &mut awaiting);
-        awaiting.extend(self.folders_asked().map(|token| Awaited { request: Request::Folders, token }));
-        each(self.layouts(), Request::Layouts, &mut awaiting);
-        each(self.settings(), Request::Settings, &mut awaiting);
-        each(self.notes(), Request::Notes, &mut awaiting);
-        each(self.export(), Request::Export, &mut awaiting);
-        each(self.update(), Request::Update, &mut awaiting);
-        each(self.files(), Request::Files, &mut awaiting);
+        let awaiting = self.awaiting();
         Snapshot {
             location: self.location(),
             shown,

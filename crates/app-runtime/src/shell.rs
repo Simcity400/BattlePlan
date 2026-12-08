@@ -229,7 +229,7 @@ pub enum Done {
     GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
-    Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
+    Countries { scope: CountryScope, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
@@ -390,6 +390,8 @@ struct Routing {
 struct LiveLaneState {
     active: bool,
     clock_hour: i32,
+    clock_speed: f64,
+    ema_sec: f64,
     queue: Vec<LiveBatch>,
 }
 
@@ -399,7 +401,6 @@ struct LiveBatch {
     page_gen: u64,
     req_gen: u64,
     hour: i32,
-    urgent: bool,
     ask: u64,
     items: Vec<(Instance, dashboard_engine::Request)>,
     wanted: dashboard_engine::Wanted,
@@ -432,6 +433,7 @@ pub(crate) struct Usage {
 pub struct Shell {
     pub(crate) app: App,
     pub(crate) gpu: Gpu,
+    gpu_timer: Option<crate::headless::draw::GpuFrameTimer>,
     text: Arc<TextSystem>,
     pub(crate) tokens: Tokens,
     styles: FamilyStyles,
@@ -472,6 +474,15 @@ pub struct Shell {
     shared_known: SharedKnown,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
+    dev_theme_rev: u64,
+    restyle_key: Option<(u64, bool, bool, u32, u64)>,
+    arrangement_version: u64,
+    arrangement_cache: Option<(u64, u32, Option<(app_state::layout::PlacementId, app_state::layout::Cell)>, u64, Arc<app_state::layout::Arrangement>)>,
+    rects_cache: Option<(u64, scene_marks::Rect, u32, Option<(app_state::layout::PlacementId, app_state::layout::Rect)>, BTreeMap<app_state::layout::PlacementId, scene_marks::Rect>)>,
+    presets_loaded: Option<(Role, usize)>,
+    protected_key: Option<(u64, u64)>,
+    readers_rev: u64,
+    menu_empty: bool,
     dev_session: Option<crate::dev_session::DevSession>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
@@ -623,6 +634,17 @@ pub struct CountryScope {
     reader: std::sync::Weak<io::Reader>,
     pub branch: u64,
     pub hour: i32,
+    pub first: i32,
+    pub last: i32,
+}
+
+impl CountryScope {
+    fn covers(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.reader.ptr_eq(&other.reader)
+            && self.branch == other.branch
+            && (self.first..=self.last).contains(&other.hour)
+    }
 }
 
 impl PartialEq for CountryScope {
@@ -792,8 +814,10 @@ impl Shell {
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
+        let gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
         let mut shell = Self {
             app,
+            gpu_timer,
             text,
             revision: app_capture::ctx_revision(mode, ppp),
             look,
@@ -837,6 +861,15 @@ impl Shell {
                 (design, theme) => Some(crate::dev_styles::DevStyles::start(design.clone(), theme.clone(), Arc::clone(&wake))?),
             },
             dev_theme: None,
+            dev_theme_rev: 0,
+            restyle_key: None,
+            arrangement_version: 0,
+            arrangement_cache: None,
+            rects_cache: None,
+            presets_loaded: None,
+            protected_key: None,
+            readers_rev: 0,
+            menu_empty: true,
             dev_session: overrides.dev_session.clone().map(|path| crate::dev_session::DevSession::new(path, resumed.as_ref().map(|(_, held)| crate::dev_session::Restoring::new(held.clone())))),
             watching: None,
             refreshes: 0,
@@ -1280,6 +1313,22 @@ impl Shell {
         &self.gpu
     }
 
+    pub fn gpu_info(&self) -> wgpu::AdapterInfo {
+        self.gpu.map.adapter.get_info()
+    }
+
+    pub fn take_gpu_frame_ms(&mut self) -> Option<f64> {
+        let device = &self.gpu.map.device;
+        let draw_ms = self.gpu_timer.as_mut().and_then(|timer| timer.take(device));
+        let map_ms = self.map.take_gpu_ms();
+        match (draw_ms, map_ms) {
+            (Some(d), Some(m)) => Some(d + m),
+            (Some(d), None) => Some(d),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        }
+    }
+
     pub fn mark_device_lost(&self, why: &str) {
         self.gpu.mark_lost(why);
     }
@@ -1321,6 +1370,7 @@ impl Shell {
         self.popout_chrome = None;
         self.tables.forget();
         self.army.forget();
+        self.gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -1367,6 +1417,7 @@ impl Shell {
                 }
                 News::Theme { result: Ok(theme), saved } => {
                     self.dev_theme = Some(theme);
+                    self.dev_theme_rev = self.dev_theme_rev.wrapping_add(1);
                     eprintln!("battleplan: {NOTICE}: restyled from the theme file {}", since(saved));
                     self.drain([AppEvent::Notice(NoticeEvent::End(about()))].into());
                 }
@@ -1428,6 +1479,11 @@ impl Shell {
     }
 
     fn restyle(&mut self, window_ppp: f32) {
+        let key = (self.app.changes(), self.system_dark, self.system_reduced, window_ppp.to_bits(), self.dev_theme_rev);
+        if self.restyle_key == Some(key) {
+            return;
+        }
+        self.restyle_key = Some(key);
         let settings = self.previewed();
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), window_ppp);
         if self.look == look {
@@ -1689,18 +1745,23 @@ impl Shell {
         let map = (!self.app.map().closed()).then(|| self.app.map().state().clone());
         self.sweep_chrome_art();
         let header = self.header_shown();
-        let recording_presets = self
-            .app
-            .campaigns()
-            .shown_role()
-            .and_then(|role| self.readers.get(&role))
-            .and_then(|reader| reader.cached_idea_presets())
-            .unwrap_or_default();
-        self.app.set_recording_presets(recording_presets);
+        if let Some((role, reader)) = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role).map(|reader| (role, reader))) {
+            let key = (role, Arc::as_ptr(reader) as usize);
+            if self.presets_loaded != Some(key) {
+                if let Some(presets) = reader.cached_idea_presets() {
+                    self.presets_loaded = Some(key);
+                    self.app.set_recording_presets(presets);
+                } else {
+                    self.app.set_recording_presets(Vec::new());
+                }
+            }
+        } else if self.presets_loaded.take().is_some() {
+            self.app.set_recording_presets(Vec::new());
+        }
         let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::About);
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
-        let arrangement = self.shown_arrangement();
+        let (_, arrangement) = self.shown_arrangement();
         let inset = crate::arrange::inset(self.grid);
         let grid_height = arrangement.height + inset + inset;
         self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.styles.frame.header_height);
@@ -2041,7 +2102,7 @@ impl Shell {
         let (_, branch) = self.app.campaigns().shown()?;
         let hour = self.app.sample()?.hour();
         let reader = self.readers.get(&role).map(Arc::clone)?;
-        Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
+        Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour, first: hour, last: hour }, reader))
     }
 
     fn groups_source(&self, role: Role) -> Option<(&Arc<io::Reader>, u64)> {
@@ -2084,14 +2145,20 @@ impl Shell {
         self.art_pass(&reader);
         let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
         let failed_here = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
-        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || failed_here.is_some();
+        let covered = if let Some((at, _)) = self.countries.get_mut(&role).filter(|(at, _)| at.covers(&scope)) {
+            at.hour = hour;
+            true
+        } else {
+            false
+        };
+        let fresh = covered || failed_here.is_some();
         if !fresh && self.countries_asked.is_none() {
             self.countries_asked = Some(scope.clone());
             self.countries_requests += 1;
             let failed = scope.clone();
             let asked = scope;
             self.pool.run(
-                move || Done::Countries { result: reader.countries(branch).map(|countries| countries.at(hour).into()), scope: asked },
+                move || Done::Countries { result: reader.countries(branch).map(|countries| (countries.at(hour).into(), countries.valid_range(hour))), scope: asked },
                 move |why| Done::Countries { scope: failed, result: Err(why) },
             );
         }
@@ -2252,10 +2319,21 @@ impl Shell {
             .collect()
     }
 
-    fn shown_arrangement(&self) -> app_state::layout::Arrangement {
+    fn shown_arrangement(&mut self) -> (u64, Arc<app_state::layout::Arrangement>) {
         let width = crate::arrange::grid_width(self.central.width(), self.grid) as u32;
+        let lift = self.lift.as_ref().map(|lift| (lift.placement, lift.cell));
+        let key = (self.app.changes(), width, lift);
+        if let Some((changes, w, held_lift, version, cached)) = &self.arrangement_cache
+            && (*changes, *w, *held_lift) == key
+        {
+            return (*version, Arc::clone(cached));
+        }
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
-        previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid))
+        let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid)));
+        self.arrangement_version = self.arrangement_version.wrapping_add(1);
+        let version = self.arrangement_version;
+        self.arrangement_cache = Some((key.0, key.1, key.2, version, Arc::clone(&built)));
+        (version, built)
     }
 
     fn map_folders(&self) -> crate::map::Folders {
@@ -2550,18 +2628,22 @@ impl Shell {
 
     fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
         let mut waits = Vec::new();
+        let speed = if clock.playing { clock.speed } else { 0.0 };
         for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
             let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
-            waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks, clock.position.floor() as i32));
+            waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks, clock.position.floor() as i32, speed));
         }
         waits
     }
 
-    fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>, clock_hour: i32) -> Vec<u64> {
+    fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>, clock_hour: i32, clock_speed: f64) -> Vec<u64> {
         let mut waits = Vec::new();
         let (live_win, live_tbl): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_some());
         for (lane_name, lane, items) in [("live tables", Arc::clone(&self.live_tables), live_tbl), ("live windows", Arc::clone(&self.live_windows), live_win)] {
             if items.is_empty() {
+                let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.clock_hour = clock_hour;
+                state.clock_speed = clock_speed;
                 continue;
             }
             let mut by_hour: Vec<((u64, i32), Vec<(Instance, dashboard_engine::Request)>)> = Vec::new();
@@ -2576,13 +2658,14 @@ impl Shell {
             let spawn = {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state.clock_hour = clock_hour;
+                state.clock_speed = clock_speed;
+                let fast_enough = state.ema_sec < 0.008;
                 state.queue.retain(|entry| entry.items.iter().any(|(_, r)| entry.wanted.wants(r)));
                 for ((req_gen, hour), group) in by_hour {
-                    let urgent = req_gen == 0 || hour <= clock_hour;
+                    let urgent = req_gen == 0 || (hour <= clock_hour && (clock_speed <= 0.0 || fast_enough));
                     if let Some(existing) = state.queue.iter_mut().find(|e| Arc::ptr_eq(&e.reader, reader) && e.branch == branch && e.page_gen == generation && e.req_gen == req_gen && e.hour == hour) {
                         existing.items.extend(group);
                         existing.wanted = wanted.clone();
-                        existing.urgent |= urgent;
                         if urgent {
                             if existing.ask == 0 {
                                 self.asked_live += 1;
@@ -2604,7 +2687,6 @@ impl Shell {
                             page_gen: generation,
                             req_gen,
                             hour,
-                            urgent,
                             ask,
                             items: group,
                             wanted: wanted.clone(),
@@ -2641,16 +2723,27 @@ impl Shell {
                                 entry.items.retain(|(_, r)| entry.wanted.wants(r));
                             }
                             state.queue.retain(|entry| !entry.items.is_empty());
+                            let lead = if state.clock_speed > 0.0 && state.ema_sec >= 0.005 {
+                                (state.clock_speed * state.ema_sec).ceil() as i32
+                            } else {
+                                0
+                            };
+                            let reachable_hour = state.clock_hour.saturating_add(lead);
                             let best = state
                                 .queue
                                 .iter()
                                 .enumerate()
                                 .max_by(|(_, a), (_, b)| {
-                                    a.urgent
-                                        .cmp(&b.urgent)
+                                    let a_paused = a.req_gen == 0;
+                                    let b_paused = b.req_gen == 0;
+                                    let a_reach = a_paused || a.hour >= reachable_hour;
+                                    let b_reach = b_paused || b.hour >= reachable_hour;
+                                    a_paused
+                                        .cmp(&b_paused)
                                         .then_with(|| a.page_gen.cmp(&b.page_gen))
                                         .then_with(|| a.req_gen.cmp(&b.req_gen))
-                                        .then_with(|| if a.urgent { a.hour.cmp(&b.hour) } else { b.hour.cmp(&a.hour) })
+                                        .then_with(|| a_reach.cmp(&b_reach))
+                                        .then_with(|| if a_reach { b.hour.cmp(&a.hour) } else { a.hour.cmp(&b.hour) })
                                 })
                                 .map(|(i, _)| i);
                             match best {
@@ -2662,10 +2755,16 @@ impl Shell {
                                 }
                             }
                         };
+                        let started = std::time::Instant::now();
                         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch) {
                             Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &next.items, &next.wanted)),
                             Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                         }));
+                        let dur = started.elapsed().as_secs_f64();
+                        {
+                            let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            state.ema_sec = if state.ema_sec == 0.0 { dur } else { state.ema_sec * 0.7 + dur * 0.3 };
+                        }
                         let deliveries = match ran {
                             Ok(deliveries) => io::answered(&next.reader, deliveries),
                             Err(payload) => {
@@ -2692,21 +2791,34 @@ impl Shell {
         };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let area = pixels(self.central, self.pixels_per_point);
-        let arrangement = self.shown_arrangement();
+        let (arrangement_version, arrangement) = self.shown_arrangement();
         let ppp = self.pixels_per_point;
         let inset = crate::arrange::inset(self.grid);
-        let (gx, gy) = (area.x0 + inset * ppp, area.y0 + inset * ppp);
-        let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round());
-        let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
-        if let Some(lift) = &self.lift {
-            let r = lift.rect;
-            let (x0, y0) = ((gx + r.x * ppp).round(), (gy + r.y * ppp).round());
-            let held = self.app.arrangement().widgets.into_iter().find(|arranged| arranged.id == lift.placement && arranged.rect.w == r.w && arranged.rect.h == r.h).map(|arranged| placed(arranged.rect));
-            let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
-            rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
-        }
-        let expansion = self.chrome.expansion().filter(|expansion| rects.contains_key(&expansion.placement));
+        let lift_key = self.lift.as_ref().map(|lift| (lift.placement, lift.rect));
+        let rects_key = (arrangement_version, area, ppp.to_bits(), lift_key);
+        let base_rects = if let Some((ptr, a, p, l, cached)) = &self.rects_cache
+            && (*ptr, *a, *p, *l) == rects_key
+        {
+            cached
+        } else {
+            let (gx, gy) = (area.x0 + inset * ppp, area.y0 + inset * ppp);
+            let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round());
+            let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
+            if let Some(lift) = &self.lift {
+                let r = lift.rect;
+                let (x0, y0) = ((gx + r.x * ppp).round(), (gy + r.y * ppp).round());
+                let held = self.app.arrangement().widgets.into_iter().find(|arranged| arranged.id == lift.placement && arranged.rect.w == r.w && arranged.rect.h == r.h).map(|arranged| placed(arranged.rect));
+                let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
+                rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
+            }
+            self.rects_cache = Some((rects_key.0, rects_key.1, rects_key.2, rects_key.3, rects));
+            &self.rects_cache.as_ref().expect("just cached").4
+        };
+        let expansion = self.chrome.expansion().filter(|expansion| base_rects.contains_key(&expansion.placement));
+        let picking = matches!(crate::arrange::editing(&self.app), Some((_, app_state::pages::Panel::Picker { .. })));
+        let mut owned_rects = (expansion.is_some() || picking).then(|| base_rects.clone());
         if let Some(expansion) = expansion
+            && let Some(rects) = owned_rects.as_mut()
             && let Some(tile) = rects.get(&expansion.placement).copied()
         {
             let (edge, offset) = (inset * ppp, self.dashboard.offset());
@@ -2721,24 +2833,54 @@ impl Shell {
         self.dashboard.set_solo(expansion.map(|expansion| (expansion.placement, expansion.others)), &mut self.renderer);
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
-        let mut placements = self.app.pages().placements().to_vec();
-        let picking = matches!(crate::arrange::editing(&self.app), Some((_, app_state::pages::Panel::Picker { .. })));
-        for shown in self.chrome.catalogue_previews().iter().filter(|_| picking) {
-            if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
-                placements.push(preview);
-                rects.insert(shown.placement, pixels(shown.rect, ppp));
-            }
-        }
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,
         };
-        let grouped: std::collections::BTreeSet<Role> = placements.iter().filter(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)).map(|placement| placement.reads).chain(picked).map(|reads| self.app.role_for(reads)).collect();
+        let grouped: std::collections::BTreeSet<Role> = {
+            let catalogue = self.app.pages().catalogue();
+            let base = self.app.pages().placements();
+            let extra = if picking {
+                self.chrome
+                    .catalogue_previews()
+                    .iter()
+                    .filter_map(|shown| catalogue.placement(&shown.view, shown.placement, None))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            base.iter()
+                .chain(&extra)
+                .filter(|placement| crate::groups::wants(catalogue, placement))
+                .map(|placement| placement.reads)
+                .chain(picked)
+                .map(|reads| self.app.role_for(reads))
+                .collect()
+        };
         for wanted in &grouped {
             self.ask_groups(*wanted);
         }
+        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if picking {
+            let mut list = self.app.pages().placements().to_vec();
+            for shown in self.chrome.catalogue_previews() {
+                if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
+                    list.push(preview);
+                    if let Some(rects) = owned_rects.as_mut() {
+                        rects.insert(shown.placement, pixels(shown.rect, ppp));
+                    }
+                }
+            }
+            std::borrow::Cow::Owned(list)
+        } else {
+            std::borrow::Cow::Borrowed(self.app.pages().placements())
+        };
         let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
-        let group_hours: Vec<Option<i32>> = placements.iter().map(|placement| self.group_hour(placement.reads, placement.time)).collect();
+        let catalogue = self.app.pages().catalogue();
+        let group_hours: Vec<Option<i32>> = if grouped.is_empty() {
+            Vec::new()
+        } else {
+            placements.iter().map(|placement| crate::groups::wants(catalogue, placement).then(|| self.group_hour(placement.reads, placement.time)).flatten()).collect()
+        };
         let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
@@ -2759,8 +2901,9 @@ impl Shell {
             compared: compared.clone(),
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
+        let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
         if self.dashboard.holds(&shown, followed) {
-            self.dashboard.show_held(&rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
+            self.dashboard.show_held(rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
         } else {
             let lookup = |tag: &str| {
                 let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
@@ -2775,7 +2918,7 @@ impl Shell {
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
                 presentation.expand = Some(if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand });
             }
-            for placement in &placements {
+            for placement in placements.iter() {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
                 let Some(choices) = spec.kind.choices() else { continue };
                 let read = match self.dashboard.side(placement.id, choices.dataset) {
@@ -2804,7 +2947,7 @@ impl Shell {
             }
             let content = Content {
                 page: self.app.pages().shown().clone(),
-                placements: placements.clone(),
+                placements: placements.to_vec(),
                 effective_options,
                 presentations,
                 unavailable,
@@ -2823,16 +2966,29 @@ impl Shell {
             self.dashboard.remember(&shown, followed);
         }
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
+        let clock_hour = clock.position.floor() as i32;
+        let clock_speed = if clock.playing { clock.speed } else { 0.0 };
         let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, generation, wanted) = (branch.id, asks.generation, asks.wanted);
-            let clock_hour = clock.position.floor() as i32;
-            waits.extend(self.ask_live(&reader, branch, generation, &wanted, asks.asks, clock_hour));
+            waits.extend(self.ask_live(&reader, branch, generation, &wanted, asks.asks, clock_hour, clock_speed));
+        } else {
+            for lane in [&self.live_tables, &self.live_windows] {
+                let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.clock_hour = clock_hour;
+                state.clock_speed = clock_speed;
+            }
         }
         waits.extend(self.compared_asks(&clock));
         if !waits.is_empty() {
-            let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
+            let budget = self.answer_wait.unwrap_or_else(|| {
+                if clock.playing {
+                    std::time::Duration::from_millis(5)
+                } else {
+                    std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate))
+                }
+            });
             self.answered_in_frame(&waits, budget);
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
@@ -2928,7 +3084,15 @@ impl Shell {
             crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome))
         };
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: if apart { Vec::new() } else { vec![&mut self.renderer] }, layers };
-        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
+        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| {
+            crate::headless::draw::draw_frame_timed(
+                &device,
+                &queue,
+                &DrawTarget { texture: target, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) },
+                passes,
+                self.gpu_timer.as_mut(),
+            )
+        });
         if let Err(why) = drawn {
             self.post(About::Fact(FRAME.into()), undrawn("The frame", &why), Dismissal::ByUser);
         }
@@ -2952,7 +3116,10 @@ impl Shell {
 
     fn tile_area(&self, id: app_state::layout::PlacementId) -> Option<embed::Area> {
         let body = self.dashboard.map_body(id)?;
-        (body.width() >= 1.0 && body.height() >= 1.0).then(|| embed::Area { x: body.x0.max(0.0) as u32, y: body.y0.max(0.0) as u32, width: body.width() as u32, height: body.height() as u32 })
+        let view = pixels(self.central, self.pixels_per_point);
+        let (x0, y0, x1, y1) = (body.x0.max(view.x0).max(0.0), body.y0.max(view.y0).max(0.0), body.x1.min(view.x1), body.y1.min(view.y1));
+        (x1 - x0 >= 1.0 && y1 - y0 >= 1.0 && body.width() >= 1.0 && body.height() >= 1.0)
+            .then(|| embed::Area { x: body.x0.max(0.0) as u32, y: body.y0.max(0.0) as u32, width: body.width() as u32, height: body.height() as u32 })
     }
 
     fn tile_sample(&self, id: app_state::layout::PlacementId, sample: playback_clock::Sample) -> playback_clock::Sample {
@@ -3237,7 +3404,8 @@ impl Shell {
     }
 
     fn paint_menus(&mut self) {
-        if !self.chrome.has_menus() && self.menu_scene.is_none() {
+        let has = self.chrome.has_menus();
+        if !has && (self.menu_scene.is_none() || self.menu_empty) {
             return;
         }
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
@@ -3250,8 +3418,10 @@ impl Shell {
             self.menu_scene = Some((id, scene_marks::Scene::new()));
         }
         let Some((id, scene)) = self.menu_scene.as_mut() else { return };
-        let _ = self.renderer.set_placement(*id, placement);
-        let _ = self.renderer.raise(*id);
+        if has {
+            let _ = self.renderer.set_placement(*id, placement);
+            let _ = self.renderer.raise(*id);
+        }
         scene.reconcile(build, scene_marks::Fades::NONE);
         let patch = scene.patch();
         if !patch.is_empty()
@@ -3259,6 +3429,7 @@ impl Shell {
         {
             self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
         }
+        self.menu_empty = !has;
         self.frame_wants.extend(wants);
     }
 
@@ -5368,10 +5539,14 @@ impl Shell {
     }
 
     fn protect(&mut self) {
-        self.published.set(self.protection());
+        let key = (self.app.changes(), self.readers_rev);
+        if self.protected_key != Some(key) {
+            self.protected_key = Some(key);
+            self.published.set(self.protection());
+        }
         if *self.app.leaving() != app_state::leaving::Leaving::Staying {
             self.cancel_opening();
-        } else {
+        } else if !self.opening.is_empty() {
             self.opening.retain(|role, entry| {
                 let active = self.app.campaigns().slot(*role).is_some_and(|slot| match slot.state() {
                     Campaign::Opening { token, .. } => *token == entry.token,
@@ -5384,14 +5559,16 @@ impl Shell {
                 active
             });
         }
-        let awaiting = self.app.snapshot().awaiting;
-        self.dispatched.retain(|(request, token, stopped)| {
-            let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
-            if !awaited {
-                stopped.store(true, std::sync::atomic::Ordering::Release);
-            }
-            awaited
-        });
+        if !self.dispatched.is_empty() {
+            let awaiting = self.app.awaiting();
+            self.dispatched.retain(|(request, token, stopped)| {
+                let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
+                if !awaited {
+                    stopped.store(true, std::sync::atomic::Ordering::Release);
+                }
+                awaited
+            });
+        }
     }
 
     pub fn frames_drawn(&self) -> u64 {
@@ -5649,6 +5826,7 @@ impl Shell {
                     entry.cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
                 if self.readers.remove(&role).is_some() {
+                    self.readers_rev = self.readers_rev.wrapping_add(1);
                     self.counts.readers_released += 1;
                 }
                 if self.dashboard.shown().is_some_and(|key| key.role == role && key.recording == recording) {
@@ -5828,6 +6006,7 @@ impl Shell {
                 let reader = Arc::new(reader);
                 let followed = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { following: Some(following), .. } if following.token == token));
                 let previous = self.readers.insert(role, Arc::clone(&reader));
+                self.readers_rev = self.readers_rev.wrapping_add(1);
                 let stale = self.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }), &mut queue);
                 let open = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { .. }));
                 let held = self.readers.get(&role).is_some_and(|held| Arc::ptr_eq(held, &reader));
@@ -5843,6 +6022,7 @@ impl Shell {
                             Some(previous) => self.readers.insert(role, previous),
                             None => self.readers.remove(&role),
                         };
+                        self.readers_rev = self.readers_rev.wrapping_add(1);
                     }
                 }
             }
@@ -5999,8 +6179,9 @@ impl Shell {
                 let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)) && !reader.superseded());
                 match result {
                     _ if !current => {}
-                    Ok(list) => {
+                    Ok((list, (first, last))) => {
                         self.countries_failed.remove(&scope.role);
+                        let scope = CountryScope { first, last, ..scope };
                         answered(&mut self.countries, scope, Some(list));
                     }
                     Err(why) => {
@@ -6640,7 +6821,7 @@ mod tests {
     }
 
     fn scope(hour: i32, branch: u64) -> super::CountryScope {
-        super::CountryScope { role: app_state::session::Role(0), reader: std::sync::Weak::new(), branch, hour }
+        super::CountryScope { role: app_state::session::Role(0), reader: std::sync::Weak::new(), branch, hour, first: hour, last: hour }
     }
 
     fn list(tag: &str) -> Arc<[crate::header::Country]> {

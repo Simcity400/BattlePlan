@@ -154,6 +154,16 @@ impl Identities {
         after < through && self.held().edges.range(after + 1..=through).next().is_some()
     }
 
+    pub fn valid_range(&self, hour: i32) -> (i32, i32) {
+        let edges = &self.held().edges;
+        let first = edges.range(..=hour).next_back().copied().unwrap_or(i32::MIN);
+        let last = hour
+            .checked_add(1)
+            .and_then(|after| edges.range(after..).next().copied())
+            .map_or(i32::MAX, |edge| edge.saturating_sub(1));
+        (first, last)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         let this = self.held();
         let text = |hash: &mut blake3::Hasher, text: &str| {

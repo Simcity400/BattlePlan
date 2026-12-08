@@ -37,6 +37,26 @@ pub enum ViewEvent {
     Observe(dashboard_core::protocol::ObservedCountry),
 }
 
+#[derive(Clone, PartialEq)]
+struct PickerCacheKey {
+    content: usize,
+    mode: String,
+    toggles: Toggles,
+    extent: [u32; 2],
+    hovers: bool,
+    four: bool,
+    open: Open,
+    slots: Vec<String>,
+    camera: Option<[u32; 3]>,
+    slide: i32,
+    ping: Option<bool>,
+}
+
+struct PickerCache {
+    key: PickerCacheKey,
+    drawn: picker::PickerDrawn,
+}
+
 pub struct PickerState {
     pub radar: bool,
     pub picker: picker::Picker,
@@ -48,6 +68,7 @@ pub struct PickerState {
     pub country_pinned: bool,
     labels: Option<PickerLabels>,
     modes_for: Option<Weak<Content>>,
+    cached: Option<PickerCache>,
     pub minimap: super::minimap::MinimapState,
     pub find: super::find_view::FindState,
 }
@@ -65,6 +86,7 @@ impl Default for PickerState {
             country_pinned: false,
             labels: None,
             modes_for: None,
+            cached: None,
             minimap: Default::default(),
             find: Default::default(),
         }
@@ -629,6 +651,40 @@ impl Viewer {
         };
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         self.refresh_find_view(document);
+        let idle_input = input.as_ref().is_none_or(|input| {
+            input.place.is_none() && input.buttons.is_empty() && !input.held
+        });
+        let cacheable = idle_input
+            && !self.picker.find.open
+            && !self.picker.holding()
+            && !self.picker.pointing()
+            && !self.options.window_dump;
+        let cache_key = cacheable.then(|| {
+            let slide = document
+                .minimap_defines
+                .as_ref()
+                .map_or(0, |defines| self.picker.minimap.slide.offset(time, *defines));
+            PickerCacheKey {
+                content: Arc::as_ptr(&document.content) as usize,
+                mode: self.map_mode.token(),
+                toggles,
+                extent: [extent[0].to_bits(), extent[1].to_bits()],
+                hovers,
+                four,
+                open: self.picker.open,
+                slots: self.picker.slots.clone(),
+                camera: self.camera.map(|c| [c.center[0].to_bits(), c.center[1].to_bits(), c.height.to_bits()]),
+                slide,
+                ping: self.picker.minimap.ping,
+            }
+        });
+        if let Some(key) = &cache_key
+            && let Some(cached) = &self.picker.cached
+            && cached.key == *key
+        {
+            self.picker.minimap.now = time;
+            return Some(Ok(cached.drawn.clone()));
+        }
         let drawn = self.picker.draw(
             document,
             &self.map_mode,
@@ -642,6 +698,11 @@ impl Viewer {
         );
         Some(drawn.map(|mut drawn| {
             self.draw_map_windows(document, extent, hovers, time, advance, input, &mut drawn);
+            if let Some(key) = cache_key {
+                self.picker.cached = Some(PickerCache { key, drawn: drawn.clone() });
+            } else {
+                self.picker.cached = None;
+            }
             drawn
         }))
     }

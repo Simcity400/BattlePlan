@@ -1245,6 +1245,8 @@ impl Scene {
             unit_models,
             aircraft,
             trains,
+            name_pass,
+            near_name_pass,
             ..
         } = self;
         let models = [
@@ -1279,6 +1281,10 @@ impl Scene {
             for pass in models.into_iter().flatten() {
                 spawn(scope, move || pass.warm_pipelines(device, map, samples));
             }
+            spawn(scope, move || {
+                name_pass.warm_pages();
+                near_name_pass.warm_pages();
+            });
             (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
         });
         if let Some(built) = built_sky {
@@ -2385,6 +2391,28 @@ impl Scene {
         }
     }
 
+    pub fn release_political(&mut self) {
+        self.political = None;
+    }
+
+    pub fn warm_map_frame_residency(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> io::Result<()> {
+        if let Some(pass) = self.native_map_frame.as_mut() {
+            pass.make_all_resident(device, queue)?;
+            pass.warm_geometry(&self.arena, self.map_size)?;
+            let mut uploads =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("map frame geometry warmup"),
+                });
+            self.arena.flush_into(&mut uploads);
+            queue.submit(std::iter::once(uploads.finish()));
+        }
+        Ok(())
+    }
+
     pub fn set_political(
         &mut self,
         device: &wgpu::Device,
@@ -2795,9 +2823,15 @@ impl Scene {
         sprawl: &mut Option<ModelPass>,
         city_presentation: &mut Option<viewer_buildings::sprawl::Presentation>,
     ) {
-        *aircraft = beside.aircraft;
-        *sprawl = beside.sprawl;
-        *city_presentation = beside.city_presentation;
+        if let Some(held) = beside.aircraft {
+            *aircraft = Some(held);
+        }
+        if let Some(held) = beside.sprawl {
+            *sprawl = Some(held);
+        }
+        if let Some(held) = beside.city_presentation {
+            *city_presentation = Some(held);
+        }
         viewer_runtime::profiling::adopt_thread_records(beside.records);
     }
 
@@ -3010,20 +3044,31 @@ impl Scene {
         let pose_tick = posing != self.posed_tick;
         viewer_runtime::view_record::add("poses", "ticks", u64::from(pose_tick));
         let province_frame = self.province_frame.take();
-        let beside = step::Beside {
-            graphics: self.graphics,
-            aircraft: self.aircraft.take(),
-            sprawl: self.sprawl.take(),
-            city_presentation: self.city_presentation.take(),
-            camera,
-            size,
-            animation_time,
-            pose_tick,
-            records: None,
-        };
-        self.beside_lane.start(move || beside.step());
+        let aircraft_active = self.aircraft.is_some()
+            && self.graphics.aircraft()
+            && viewer_aircraft::aircraft::draws(&camera);
+        let sprawl_active = self.sprawl.as_ref().is_some_and(|pass| {
+            (self.graphics.city_sprawl && draws_city_sprawl(&camera)) || pass.has_instances()
+        });
+        let run_beside = aircraft_active || sprawl_active;
+        if run_beside {
+            let beside = step::Beside {
+                graphics: self.graphics,
+                aircraft: aircraft_active.then(|| self.aircraft.take()).flatten(),
+                sprawl: sprawl_active.then(|| self.sprawl.take()).flatten(),
+                city_presentation: sprawl_active.then(|| self.city_presentation.take()).flatten(),
+                camera,
+                size,
+                animation_time,
+                pose_tick,
+                records: None,
+            };
+            self.beside_lane.start(move || beside.step());
+        }
         let (beside_lane, aircraft, sprawl, city_presentation) =
             (&mut self.beside_lane, &mut self.aircraft, &mut self.sprawl, &mut self.city_presentation);
+        let missiles_active = self.graphics.missile_explosions
+            && camera.height - viewer_models::WATER_HEIGHT < camera.defines.map_objects_cutoff;
         let mut withheld_buildings;
         let building_history = if self.buildings_suspended {
             withheld_buildings = BuildingHistory::default();
@@ -3056,12 +3101,18 @@ impl Scene {
             pose_tick,
         }
         .step(camera, size, animation_time, rails_shown, |from| {
-            let beside = beside_lane.take().expect("the beside step was started");
-            Self::take_back(beside, aircraft, sprawl, city_presentation);
-            aircraft.as_mut().map(|(_, _, plan)| {
-                let _missiles_span = viewer_runtime::profiling::span("step_missiles");
-                plan.missile_explosions(from, animation_time)
-            })
+            if run_beside {
+                let beside = beside_lane.take().expect("the beside step was started");
+                Self::take_back(beside, aircraft, sprawl, city_presentation);
+            }
+            missiles_active
+                .then(|| {
+                    aircraft.as_mut().map(|(_, _, plan)| {
+                        let _missiles_span = viewer_runtime::profiling::span("step_missiles");
+                        plan.missile_explosions(from, animation_time)
+                    })
+                })
+                .flatten()
         });
         if let Some(weather) = &mut self.weather_effects {
             let schedule = self.unit_history.schedule().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3338,9 +3389,10 @@ impl Scene {
         self.near_name_pass
             .set_strategic_names(overlay.strategic_names);
         self.name_pass
-            .upload(device, names, camera, size, overlay.layer_alpha, &offsets);
+            .upload(device, queue, names, camera, size, overlay.layer_alpha, &offsets);
         self.near_name_pass.upload(
             device,
+            queue,
             names.near.as_deref().unwrap_or(&self.empty_placements),
             camera,
             size,
@@ -3367,7 +3419,7 @@ impl Scene {
                 ArrowMode::Seethrough,
                 ArrowMode::Late,
             ]) {
-                pass.upload(device, &self.order_labels, camera, size, 1.0, &offsets);
+                pass.upload(device, queue, &self.order_labels, camera, size, 1.0, &offsets);
                 pass.select_arrows(&orders.labels(mode));
             }
         }

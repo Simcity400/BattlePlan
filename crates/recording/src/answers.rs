@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::batch::{Stored, keep_stored};
-use crate::{AliveAt, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, History, HourRows, Key, Lifetimes, LogAt, Moves, Refusal, SampledAt, SpansAt, Standings, Upcoming};
+use crate::{AliveAt, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, History, HourRows, Key, Lifetimes, LogAt, Moves, Refusal, SampledAt, SpansAt, Standings, TableMaskChanges, Upcoming};
 
 #[doc(hidden)]
 pub enum Answer {
@@ -9,6 +9,7 @@ pub enum Answer {
     Alive(AliveAt<'static>),
     Rows(Box<HourRows>),
     Changed(Changed),
+    TableChanges(Box<TableMaskChanges>),
     Moves(Moves),
     Next(Vec<(Key, Upcoming)>),
     History(History),
@@ -63,6 +64,17 @@ impl<'r> Answered<'r> for HourRows {
     fn from_answer(answer: Answer) -> Option<Self> {
         match answer {
             Answer::Rows(held) => Some(*held),
+            _ => None,
+        }
+    }
+}
+
+impl sealed::Sealed for TableMaskChanges {}
+
+impl<'r> Answered<'r> for TableMaskChanges {
+    fn from_answer(answer: Answer) -> Option<Self> {
+        match answer {
+            Answer::TableChanges(held) => Some(*held),
             _ => None,
         }
     }

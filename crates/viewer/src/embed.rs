@@ -596,6 +596,11 @@ impl Map {
     pub fn sound(&mut self, on: bool) {
         self.held().viewer.audio_focus = on;
     }
+
+    pub fn take_gpu_ms(&mut self) -> Option<f64> {
+        let held = self.0.as_mut()?;
+        held.viewer.take_gpu_frame_ms(&held.state.device)
+    }
 }
 
 pub const NO_MAP_IN_FRAME: &str = "The frame places no map";

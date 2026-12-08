@@ -121,6 +121,8 @@ pub(crate) struct Plan {
     added: Vec<u16>,
     note: Option<Reason>,
     groups: Vec<Group>,
+    prior_key: Option<(crate::LineId, FormId, usize)>,
+    cached_prior: Option<Arc<Table>>,
 }
 
 fn group_first(placed: &Placed, run: RunId) -> Hour {
@@ -138,11 +140,12 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
     let standing = info.standing_at(placed.hour);
     let log = if info.log { Some(log_walk(ctx, &placed, info)?) } else { None };
     let note = log.as_ref().and_then(|walk| walk.note.clone());
-    let mut plan = Plan { form, carry, standing, log, width: info.kinds.len(), added: info.added.clone(), note, groups: Vec::new(), placed };
+    let mut plan = Plan { form, carry, standing, log, width: info.kinds.len(), added: info.added.clone(), note, groups: Vec::new(), placed, prior_key: None, cached_prior: None };
     if plan.log.is_some() {
         return Ok(plan);
     }
     let stretches = Arc::clone(&plan.placed.line.line.stretches);
+    let line_id = plan.placed.line.line.id;
     let mut index = plan.placed.index;
     let mut hour = plan.placed.hour;
     let through_dark = carry_table(ctx.run(plan.placed.stretch.run)?, &info.title).is_some();
@@ -176,6 +179,9 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
                 group.gone = Some((gone.table, needs.need(run, gone, Field::Alive, hour)?));
             }
             plan.groups.push(group);
+            if plan.groups.len() == 1 && take_cached_prior(ctx, &mut plan, (line_id, form, parent_index)) {
+                break;
+            }
             index = parent_index;
             hour = stretches[parent_index].last;
             continue;
@@ -196,6 +202,9 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
                 break;
             }
             Carry::Union | Carry::Add | Carry::Continue | Carry::Concatenate => {}
+        }
+        if plan.groups.len() == 1 && take_cached_prior(ctx, &mut plan, (line_id, form, parent_index)) {
+            break;
         }
         index = parent_index;
         hour = stretches[parent_index].last;
@@ -230,7 +239,64 @@ fn gone(ctx: &Ctx<'_>, group: &Group, planes: &[Result<Arc<Plane>, Refusal>]) ->
     Ok((0..alive.len()).filter(|&ordinal| alive.state(ordinal) == VALUE).filter_map(|ordinal| keys.key(ordinal)).collect())
 }
 
-fn add(before: &Cell<'static>, now: &Cell<'static>) -> Cell<'static> {
+const CARRY_PRIORS_BYTES: usize = 32 << 20;
+
+fn take_cached_prior(ctx: &Ctx<'_>, plan: &mut Plan, key: (crate::LineId, FormId, usize)) -> bool {
+    plan.prior_key = Some(key);
+    let mut guard = ctx.inner.carry_priors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = &mut *guard;
+    if let Some(entry) = cache.entries.iter_mut().find(|entry| entry.key == key) {
+        cache.tick += 1;
+        entry.tick = cache.tick;
+        plan.cached_prior = Some(Arc::clone(&entry.rows));
+        if plan.note.is_none() {
+            plan.note = entry.note.clone();
+        }
+        return true;
+    }
+    false
+}
+
+fn table_bytes(table: &Table) -> usize {
+    let mut bytes = 64usize;
+    for row in table.values() {
+        bytes += 72 + row.len() * size_of::<Cell<'static>>();
+        for cell in row {
+            if let Cell::Value(Scalar::Bytes(data)) = cell {
+                bytes += data.len();
+            }
+        }
+    }
+    bytes
+}
+
+fn store_cached_prior(ctx: &Ctx<'_>, key: (crate::LineId, FormId, usize), rows: &Arc<Table>, note: &Option<Reason>) {
+    let bytes = table_bytes(rows);
+    if bytes > CARRY_PRIORS_BYTES {
+        return;
+    }
+    let mut guard = ctx.inner.carry_priors.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = &mut *guard;
+    cache.tick += 1;
+    let tick = cache.tick;
+    if let Some(entry) = cache.entries.iter_mut().find(|entry| entry.key == key) {
+        cache.bytes = cache.bytes.saturating_sub(entry.bytes).saturating_add(bytes);
+        entry.rows = Arc::clone(rows);
+        entry.note = note.clone();
+        entry.bytes = bytes;
+        entry.tick = tick;
+    } else {
+        cache.bytes = cache.bytes.saturating_add(bytes);
+        cache.entries.push(crate::reader::CarryPrior { key, rows: Arc::clone(rows), note: note.clone(), bytes, tick });
+    }
+    while cache.bytes > CARRY_PRIORS_BYTES {
+        let Some(oldest) = cache.entries.iter().enumerate().filter(|(_, entry)| entry.tick != tick).min_by_key(|(_, entry)| entry.tick).map(|(at, _)| at) else { break };
+        let removed = cache.entries.swap_remove(oldest);
+        cache.bytes = cache.bytes.saturating_sub(removed.bytes);
+    }
+}
+
+pub(crate) fn add(before: &Cell<'static>, now: &Cell<'static>) -> Cell<'static> {
     match (before, now) {
         (Cell::Value(Scalar::Int(a)), Cell::Value(Scalar::Int(b))) => Cell::Value(Scalar::Int(a.saturating_add(*b))),
         (Cell::Value(Scalar::Uint(a)), Cell::Value(Scalar::Uint(b))) => Cell::Value(Scalar::Uint(a.saturating_add(*b))),
@@ -299,7 +365,9 @@ pub(crate) fn answer_view(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<A
     if plan.log.is_some() {
         return Ok(crate::CarriedView { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: crate::CarriedViewBody::Log });
     }
-    if let [group] = plan.groups.as_slice() {
+    if plan.cached_prior.is_none()
+        && let [group] = plan.groups.as_slice()
+    {
         let alive = plane(planes, group.alive)?;
         let columns = if alive.is_some() {
             group.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?
@@ -316,12 +384,68 @@ pub(crate) fn answer_view(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<A
             body: crate::CarriedViewBody::Planes { keys, alive, columns, width: plan.width },
         });
     }
-    let carried = answer(ctx, at, plan, planes)?;
-    let body = match carried.body {
-        Carried::Table { columns, keys, cells } => crate::CarriedViewBody::Table { columns, keys, cells },
-        Carried::Log { .. } => crate::CarriedViewBody::Log,
+    let Some((last, prior_groups)) = plan.groups.split_last() else {
+        return Ok(crate::CarriedView {
+            at: *at,
+            form: plan.form,
+            carry: plan.carry,
+            standing: plan.standing,
+            note: plan.note,
+            body: crate::CarriedViewBody::Table { columns: plan.width, keys: Vec::new(), cells: Vec::new() },
+        });
     };
-    Ok(crate::CarriedView { at: carried.at, form: carried.form, carry: carried.carry, standing: carried.standing, note: carried.note, body })
+    let prior = match plan.cached_prior {
+        Some(cached) => cached,
+        None => {
+            let mut held: Option<Table> = None;
+            for group in prior_groups {
+                let local = read(ctx, plan.form, group, plan.width, planes)?;
+                held = Some(match held {
+                    None => local,
+                    Some(prior) if group.seeded => continued(prior, &gone(ctx, group, planes)?, local),
+                    Some(prior) => combine(plan.carry, &plan.added, prior, local, group.first),
+                });
+            }
+            let built = Arc::new(held.unwrap_or_default());
+            if let Some(pkey) = plan.prior_key {
+                store_cached_prior(ctx, pkey, &built, &plan.note);
+            }
+            built
+        }
+    };
+    let alive = plane(planes, last.alive)?;
+    let columns = if alive.is_some() {
+        last.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+    let keys = ctx.keys(last.run, TableId::Form(plan.form))?;
+    let gone_planes = match last.gone {
+        Some((table, idx)) => match plane(planes, Some(idx))? {
+            Some(gplane) => Some((ctx.keys(last.run, table)?, gplane)),
+            None => None,
+        },
+        None => None,
+    };
+    Ok(crate::CarriedView {
+        at: *at,
+        form: plan.form,
+        carry: plan.carry,
+        standing: plan.standing,
+        note: plan.note,
+        body: crate::CarriedViewBody::Merged {
+            prior,
+            seeded: last.seeded,
+            carry: plan.carry,
+            added: plan.added,
+            first: last.first,
+            keys,
+            alive,
+            columns,
+            gone: gone_planes,
+            width: plan.width,
+        },
+    })
 }
 
 pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<CarriedAt, Refusal> {
@@ -341,14 +465,18 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
         }
         return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });
     }
-    let mut held: Option<Table> = None;
-    for group in &plan.groups {
+    let mut held: Option<Table> = plan.cached_prior.as_ref().map(|prior| (**prior).clone());
+    let prior_count = if plan.cached_prior.is_none() && plan.groups.len() > 1 { plan.groups.len() - 1 } else { 0 };
+    for (idx, group) in plan.groups.iter().enumerate() {
         let local = read(ctx, plan.form, group, plan.width, planes)?;
         held = Some(match held {
             None => local,
             Some(prior) if group.seeded => continued(prior, &gone(ctx, group, planes)?, local),
             Some(prior) => combine(plan.carry, &plan.added, prior, local, group.first),
         });
+        if prior_count > 0 && idx + 1 == prior_count && let Some(pkey) = plan.prior_key && let Some(ref table) = held {
+            store_cached_prior(ctx, pkey, &Arc::new(table.clone()), &plan.note);
+        }
     }
     let table = held.unwrap_or_default();
     let mut keys = Vec::with_capacity(table.len());

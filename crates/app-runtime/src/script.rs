@@ -73,7 +73,7 @@ pub enum Step {
     UntilPictured { name: String, seconds: f64 },
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
-    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, #[serde(default)] hover: Vec<[f32; 2]> },
     Catalogue(PathBuf),
 }
 
@@ -131,7 +131,7 @@ pub enum Measure {
     UntilPictured { name: String, seconds: f64 },
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
-    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, hover: Vec<[f32; 2]> },
     Catalogue(PathBuf),
 }
 
@@ -265,7 +265,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::UntilPictured { name, seconds } => Action::Measure(Measure::UntilPictured { name, seconds }),
         Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
-        Step::Play { name, speeds, from, seconds } => Action::Measure(Measure::Play { name, speeds, from, seconds }),
+        Step::Play { name, speeds, from, seconds, hover } => Action::Measure(Measure::Play { name, speeds, from, seconds, hover }),
         Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {

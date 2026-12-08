@@ -788,8 +788,12 @@ struct Keyed {
     begun: u64,
     generation: u64,
     keys: std::collections::BTreeMap<u64, usize>,
-    buffers: Vec<Option<wgpu::Buffer>>,
+    slots: Vec<(Vec<NameVertex>, Vec<StaticName>)>,
     free: Vec<usize>,
+    merged: Vec<(wgpu::Buffer, usize)>,
+    merged_len: usize,
+    scratch: Vec<NameVertex>,
+    merged_dirty: bool,
 }
 
 fn keyed_source(key: u64) -> usize {
@@ -920,6 +924,8 @@ pub struct NamePass {
     keyed: Option<Keyed>,
     draws: Vec<NativeDraw>,
     names: Vec<StaticName>,
+    names_version: u64,
+    draws_for: Option<(u64, Camera, [u32; 2], u32, Vec<f32>, StrategicNames)>,
     generation: Option<u64>,
     built: Option<Vec<WorldName>>,
     count: u32,
@@ -961,6 +967,8 @@ impl NamePass {
             keyed: None,
             draws: Vec::new(),
             names: Vec::new(),
+            names_version: 0,
+            draws_for: None,
             generation: None,
             built: None,
             count: 0,
@@ -999,13 +1007,13 @@ impl NamePass {
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         placements: &Placements,
         camera: Camera,
         viewport: [u32; 2],
         layer_alpha: f32,
         wrap: &[f32],
     ) {
-        self.draws.clear();
         self.unprepared = None;
         let held = self.holds(placements);
         if viewer_runtime::view_record::on() {
@@ -1021,6 +1029,8 @@ impl NamePass {
             }
             self.prepare_static(device, placements);
         } else if placements.country.is_empty() {
+            self.draws.clear();
+            self.draws_for = None;
             self.update_count();
             return;
         } else {
@@ -1042,22 +1052,52 @@ impl NamePass {
             panic!("{reason}");
             #[cfg(not(any(test, feature = "test-support")))]
             {
+                self.draws.clear();
+                self.draws_for = None;
                 self.unprepared = Some(reason);
                 self.update_count();
                 return;
             }
         }
+        if self.keyed.as_ref().is_some_and(|keyed| keyed.merged_dirty) {
+            self.rebuild_keyed_buffers(device, queue);
+        }
         if self.country_layer {
-            self.draws = native_hover_copies(
-                &self.names,
+            let key = (
+                self.names_version,
                 camera,
                 viewport,
-                layer_alpha,
-                wrap,
+                layer_alpha.to_bits(),
                 self.strategic_names,
             );
+            let same = self.draws_for.as_ref().is_some_and(|cached| {
+                (cached.0, cached.1, cached.2, cached.3, cached.5) == key
+                    && cached.4.as_slice() == wrap
+            });
+            if !same {
+                self.draws = native_hover_copies(
+                    &self.names,
+                    camera,
+                    viewport,
+                    layer_alpha,
+                    wrap,
+                    self.strategic_names,
+                );
+                self.draws_for = Some((
+                    key.0,
+                    key.1,
+                    key.2,
+                    key.3,
+                    wrap.to_vec(),
+                    key.4,
+                ));
+                self.update_count();
+            }
+        } else {
+            self.draws.clear();
+            self.draws_for = None;
+            self.update_count();
         }
-        self.update_count();
     }
 
     pub fn prepare_static(&mut self, device: &wgpu::Device, placements: &Placements) {
@@ -1087,6 +1127,8 @@ impl NamePass {
                 })
                 .collect();
             self.names = names;
+            self.names_version = self.names_version.wrapping_add(1);
+            self.draws_for = None;
             self.built = Some(placements.country.clone());
         }
         self.generation = Some(placements.generation);
@@ -1103,7 +1145,9 @@ impl NamePass {
     pub fn begin_keyed(&mut self, generation: u64) {
         self.chunks.clear();
         self.names.clear();
+        self.names_version = self.names_version.wrapping_add(1);
         self.draws.clear();
+        self.draws_for = None;
         self.built = None;
         self.keyed = Some(Keyed { begun: generation, generation, ..Keyed::default() });
         self.generation = Some(generation);
@@ -1126,47 +1170,34 @@ impl NamePass {
             return Err(invalid(format!("country names of key {key} beyond what a key holds")));
         }
         let first = keyed_source(key);
-        let start = self.names.partition_point(|name| name.source < first);
-        let end = self.names.partition_point(|name| name.source < keyed_source(key + 1));
-        self.names.drain(start..end);
-        if let Some(buffer) = keyed.keys.remove(&key) {
-            keyed.free.push(buffer);
+        if let Some(slot) = keyed.keys.remove(&key) {
+            keyed.slots[slot].0.clear();
+            keyed.slots[slot].1.clear();
+            keyed.free.push(slot);
+            keyed.merged_dirty = true;
         }
         if !names.is_empty() {
-            let buffer = keyed.free.pop().unwrap_or_else(|| {
-                keyed.buffers.push(None);
-                keyed.buffers.len() - 1
+            let slot = keyed.free.pop().unwrap_or_else(|| {
+                keyed.slots.push((Vec::new(), Vec::new()));
+                keyed.slots.len() - 1
             });
             let (mut vertices, mut placed) = (Vec::new(), Vec::new());
             for (at, name) in names.iter().enumerate() {
-                name_glyphs(name, first + at, buffer, &mut vertices, &mut placed);
+                name_glyphs(name, first + at, slot, &mut vertices, &mut placed);
             }
             if !vertices.is_empty() {
                 let limit = device.limits().max_buffer_size;
                 if (vertices.len() * std::mem::size_of::<NameVertex>()) as u64 > limit {
-                    keyed.free.push(buffer);
+                    keyed.free.push(slot);
                     return Err(invalid(format!("country names of key {key} overflow one glyph buffer")));
                 }
                 let vertices = drawn_order(&vertices, self.country_layer);
-                let bytes: &[u8] = bytemuck::cast_slice(&vertices);
-                let held = &mut keyed.buffers[buffer];
-                if held.as_ref().is_none_or(|held| held.size() < bytes.len() as u64) {
-                    *held = Some(device.create_buffer(
-                        &wgpu::BufferDescriptor {
-                            label: Some("native mapname vertices of one key"),
-                            size: (bytes.len() as u64).next_power_of_two().min(limit).max(bytes.len() as u64),
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        },
-                    ));
-                }
-                if let Some(held) = held.as_ref() {
-                    shader_pipeline::gpu::stats::write_buffer(queue, held, 0, bytes);
-                }
-                keyed.keys.insert(key, buffer);
-                self.names.splice(start..start, placed);
+                let _ = queue;
+                keyed.slots[slot] = (vertices, placed);
+                keyed.keys.insert(key, slot);
+                keyed.merged_dirty = true;
             } else {
-                keyed.free.push(buffer);
+                keyed.free.push(slot);
             }
         }
         keyed.generation = generation;
@@ -1174,9 +1205,74 @@ impl NamePass {
         Ok(())
     }
 
+    fn rebuild_keyed_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(keyed) = self.keyed.as_mut() else {
+            return;
+        };
+        let limit = device.limits().max_buffer_size;
+        let max_vertices = (limit / std::mem::size_of::<NameVertex>() as u64).max(6) as usize;
+        keyed.merged_len = 0;
+        self.names.clear();
+        keyed.scratch.clear();
+        let flush = |chunk_index: usize, vertices: &[NameVertex], merged: &mut Vec<(wgpu::Buffer, usize)>| {
+            let bytes = bytemuck::cast_slice(vertices);
+            let need = bytes.len();
+            let reuse = merged.get(chunk_index).is_some_and(|(_, cap)| *cap >= need);
+            if reuse {
+                queue.write_buffer(&merged[chunk_index].0, 0, bytes);
+            } else {
+                let cap = need.next_power_of_two().max(64 * 1024).min(limit as usize).max(need);
+                let buffer = shader_pipeline::gpu::stats::create_buffer(
+                    device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("native mapname merged vertices"),
+                        size: cap as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    },
+                );
+                queue.write_buffer(&buffer, 0, bytes);
+                if chunk_index < merged.len() {
+                    merged[chunk_index] = (buffer, cap);
+                } else {
+                    merged.push((buffer, cap));
+                }
+            }
+        };
+        for &slot in keyed.keys.values() {
+            let (src, placed) = &keyed.slots[slot];
+            for name in placed {
+                let range = name.vertices.start as usize..name.vertices.end as usize;
+                let len = range.end.saturating_sub(range.start);
+                if len == 0 || range.end > src.len() {
+                    continue;
+                }
+                if !keyed.scratch.is_empty() && keyed.scratch.len() + len > max_vertices {
+                    flush(keyed.merged_len, &keyed.scratch, &mut keyed.merged);
+                    keyed.merged_len += 1;
+                    keyed.scratch.clear();
+                }
+                let base = keyed.scratch.len() as u32;
+                keyed.scratch.extend_from_slice(&src[range]);
+                let mut moved = name.clone();
+                moved.chunk = keyed.merged_len;
+                moved.vertices = base..base + len as u32;
+                self.names.push(moved);
+            }
+        }
+        if !keyed.scratch.is_empty() {
+            flush(keyed.merged_len, &keyed.scratch, &mut keyed.merged);
+            keyed.merged_len += 1;
+        }
+        keyed.merged_dirty = false;
+        self.names_version = self.names_version.wrapping_add(1);
+        self.draws_for = None;
+    }
+
     fn chunk(&self, chunk: usize) -> io::Result<&wgpu::Buffer> {
         match &self.keyed {
-            Some(keyed) => keyed.buffers.get(chunk).and_then(Option::as_ref),
+            Some(keyed) => (chunk < keyed.merged_len)
+                .then(|| &keyed.merged[chunk].0),
             None => self.chunks.get(chunk),
         }
         .ok_or_else(|| invalid(format!("map name glyph buffer {chunk} unavailable")))
@@ -1215,6 +1311,12 @@ impl NamePass {
         Ok(())
     }
 
+    pub fn warm_pages(&self) {
+        for page in 0..self.pages.page_count() {
+            let _ = self.pages.view(page);
+        }
+    }
+
     pub fn draw(
         &self,
         arena: &shader_pipeline::gpu::Arena,
@@ -1244,9 +1346,19 @@ impl NamePass {
         if draws.is_empty() {
             return Ok(());
         }
-        let bindings: Vec<_> = draws
-            .iter()
-            .map(|draw| {
+        let mut binding_keys: Vec<(usize, usize, u32, u32)> = Vec::new();
+        let mut unique_bindings = Vec::new();
+        let mut draw_binding: Vec<usize> = Vec::with_capacity(draws.len());
+        for draw in &draws {
+            let key = (
+                draw.view,
+                draw.page,
+                draw.alpha_offset[0].to_bits(),
+                draw.alpha_offset[1].to_bits(),
+            );
+            if let Some(idx) = binding_keys.iter().position(|held| *held == key) {
+                draw_binding.push(idx);
+            } else {
                 let page = self.pages.view(draw.page).ok_or_else(|| {
                     invalid(self.pages.failure().unwrap_or("map name font page unavailable"))
                 })?;
@@ -1254,9 +1366,13 @@ impl NamePass {
                 if let Some(retained) = retained {
                     compiled.retain(&mut retained.borrow_mut(), frame, draw.alpha_offset, &page);
                 }
-                compiled.bindings(arena, frame, draw.alpha_offset, &page)
-            })
-            .collect::<io::Result<_>>()?;
+                let built = compiled.bindings(arena, frame, draw.alpha_offset, &page)?;
+                let idx = unique_bindings.len();
+                binding_keys.push(key);
+                unique_bindings.push(built);
+                draw_binding.push(idx);
+            }
+        }
         let mut pass = viewer_scene_base::shader_scene::surface_pass(
             encoder,
             targets,
@@ -1269,14 +1385,35 @@ impl NamePass {
             .iter()
             .map(|draw| self.chunk(draw.chunk))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut previous = None;
-        for ((draw, binding), buffer) in draws.iter().zip(&bindings).zip(buffers) {
-            binding.bind_after(pass, previous);
-            previous = Some(binding);
-            shader_pipeline::gpu::stats::state();
-            pass.set_vertex_buffer(0, buffer.slice(..));
+        let mut previous_idx: Option<usize> = None;
+        let mut previous_buf: Option<*const wgpu::Buffer> = None;
+        let mut i = 0;
+        while i < draws.len() {
+            let bidx = draw_binding[i];
+            let buffer = buffers[i];
+            let ptr = std::ptr::from_ref(buffer);
+            let start = draws[i].vertices.start;
+            let mut end = draws[i].vertices.end;
+            while i + 1 < draws.len()
+                && draw_binding[i + 1] == bidx
+                && std::ptr::from_ref(buffers[i + 1]) == ptr
+                && draws[i + 1].vertices.start == end
+            {
+                i += 1;
+                end = draws[i].vertices.end;
+            }
+            if previous_idx != Some(bidx) {
+                unique_bindings[bidx].bind_after(pass, previous_idx.map(|idx| &unique_bindings[idx]));
+                previous_idx = Some(bidx);
+            }
+            if previous_buf != Some(ptr) {
+                shader_pipeline::gpu::stats::state();
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                previous_buf = Some(ptr);
+            }
             shader_pipeline::gpu::stats::draw();
-            pass.draw(draw.vertices.clone(), 0..1);
+            pass.draw(start..end, 0..1);
+            i += 1;
         }
         Ok(())
     }

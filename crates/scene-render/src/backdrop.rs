@@ -597,8 +597,11 @@ impl Live {
         true
     }
 
-    pub fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
-        for c in &self.captures {
+    pub fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, mask: u32) {
+        for (i, c) in self.captures.iter().enumerate() {
+            if mask & (1u32 << i) == 0 {
+                continue;
+            }
             let r = c.region;
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d { x: r[0], y: r[1], z: 0 }, aspect: wgpu::TextureAspect::All },

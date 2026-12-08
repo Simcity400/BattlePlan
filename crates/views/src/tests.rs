@@ -2090,8 +2090,15 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
     crate::history::step(&flat_look, &beside, &mut stepped, &gains, 6).unwrap();
     let r101_closed = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
     assert_eq!(pick(widget_models::timeline::SHAPES, &r101_closed.cells[R::Shape.at()]), Some(Shape::Event), "when it closes after one hour at step 6, it becomes an event");
-    let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window, through: 6 }, 6).unwrap();
+    let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 6 }, 6).unwrap();
     assert_eq!(*stepped, *projected6, "stepped timeline with labels and 1-hour event equals freshly projected timeline");
+
+    let mut nested = crate::history::timeline(&look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 3 }, 3).unwrap();
+    crate::history::step(&look, &beside, &mut nested, &gains, 6).unwrap();
+    let nested6 = crate::history::timeline(&look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 6 }, 6).unwrap();
+    assert_eq!(*nested, *nested6, "stepping a newly entering child lane under an existing parent matches fresh projection");
+    crate::history::step(&look, &beside, &mut nested, &gains, 10).unwrap();
+    assert_eq!(*nested, *model, "stepping an unparented lane alongside nested lanes matches fresh projection");
 }
 
 const BELOW: &str = "Some of these losses have no recorded country, so this is the least it lost";

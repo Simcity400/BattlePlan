@@ -59,6 +59,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "local")]
 
 import app_loop
+import frame_cost
 import machine
 import record
 import recordings
@@ -407,6 +408,7 @@ def parse(argv):
     tasks = parser.add_subparsers(dest="task", required=True, metavar="task")
     one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
     one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
+    frame_cost.add_parser(tasks)
     one = tasks.add_parser("app", help="run the desktop app with live styles, rebuilding and relaunching it on a source change")
     one.add_argument("--recording", help="open this recording on the first launch (later launches reopen where the app was)")
     one.add_argument("--data", help="the app's settings and pages folder (default the user's own, as an installed BattlePlan)")
@@ -450,7 +452,7 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-TASKS = {"app": app_task, "bench": bench_task, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
+TASKS = {"app": app_task, "bench": bench_task, "frame-cost": frame_cost.run, "recordings": recordings_task, "run": run_task, "runs": runs_task, "scratch": scratch_task, "shot": shot_task}
 
 
 def main(argv):

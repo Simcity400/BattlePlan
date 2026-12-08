@@ -102,6 +102,90 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
     Ok(Changed::Keys { born: born.into_iter().collect(), died: died.into_iter().collect(), revived: revived.into_iter().collect(), cells })
 }
 
+#[derive(Clone, Debug)]
+pub struct TableMaskChanges {
+    branch: replay_frame::BranchId,
+    changes: [Option<u64>; replay_frame::rows::TABLE_COUNT],
+}
+
+impl TableMaskChanges {
+    fn all(branch: replay_frame::BranchId) -> Self {
+        Self { branch, changes: [None; replay_frame::rows::TABLE_COUNT] }
+    }
+
+    pub fn branch(&self) -> replay_frame::BranchId {
+        self.branch
+    }
+
+    pub fn changed_fields(&self, table: replay_frame::rows::TableId) -> Option<u64> {
+        self.changes[table.index()]
+    }
+}
+
+pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64)]) -> Result<TableMaskChanges, Refusal> {
+    let placed = ctx.place(to)?;
+    let branch = placed.line.branch;
+    if from.revision != to.revision || from.line != to.line || from.hour > to.hour {
+        return Ok(TableMaskChanges::all(branch));
+    }
+    let Ok(before) = ctx.place(from) else {
+        return Ok(TableMaskChanges::all(branch));
+    };
+    if before.index != placed.index {
+        return Ok(TableMaskChanges::all(branch));
+    }
+    let (low, high) = (from.hour, to.hour);
+    let run = placed.stretch.run;
+    let mut out = TableMaskChanges::all(branch);
+    for &(table, mask) in watched {
+        let Some(recorded) = table.recorded() else { continue };
+        let info = match ctx.table_if_held(run, table) {
+            Ok(Some((held, info))) => (held, info),
+            Ok(None) => {
+                out.changes[recorded.index()] = Some(0);
+                continue;
+            }
+            Err(Refusal::Refused { .. }) => continue,
+            Err(other) => return Err(other),
+        };
+        let (held, info) = info;
+        if info.standing_changes(low, high) || info.log {
+            continue;
+        }
+        let standing = info.standing_at(high);
+        if !has_values(&standing) {
+            out.changes[recorded.index()] = Some(0);
+            continue;
+        }
+        let alive = slice(ctx, held, info, ColumnId { table, field: Field::Alive }, low, high)?;
+        if !matches!(alive, Some((_, ref range)) if range.is_empty()) {
+            continue;
+        }
+        if matches!(standing, Standing::Truncated { .. }) && info.truncatable {
+            let read = slice(ctx, held, info, ColumnId { table, field: Field::Read }, low, high)?;
+            if !matches!(read, Some((_, ref range)) if range.is_empty()) {
+                continue;
+            }
+        }
+        let mut changed = 0_u64;
+        let mut bits = mask;
+        while bits != 0 {
+            let col = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if col >= info.kinds.len() {
+                continue;
+            }
+            let column = ColumnId { table, field: Field::Value(col as u16) };
+            match slice(ctx, held, info, column, low, high)? {
+                Some((_, range)) if range.is_empty() => {}
+                _ => changed |= 1_u64 << col,
+            }
+        }
+        out.changes[recorded.index()] = Some(changed);
+    }
+    Ok(out)
+}
+
 pub fn cells(ctx: &Ctx<'_>, at: &At, column: ColumnId, ordinals: &[u32]) -> Result<CellsAt, Refusal> {
     let placed = ctx.place(at)?;
     let run = placed.stretch.run;

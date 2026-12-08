@@ -9,7 +9,7 @@ use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_data::model::series::flag;
-use widget_data::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_data::model::{Cell, LogDelta, Row, RowKey, TableDelta, Valid};
 use widget_data::{Bound, Drillable, Fixed, Format, Reason, Text, TextValue, Value};
 use widget_models::heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
@@ -471,6 +471,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     }
     let mut runs: LogDelta<Run> = LogDelta::default();
     let mut scores = views::lanes::ScoreSteps::of(model);
+    let mut new_lanes: BTreeMap<u32, (RowKey, i32)> = BTreeMap::new();
+    let mut pending_scores: Vec<(u32, RowKey, i32, Measure, Option<Value>)> = Vec::new();
     for (_, gain) in gains {
         let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
         if *at <= base || *at > hour {
@@ -486,17 +488,21 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             }
             let lane = RowKey::new(region.to_string());
             let Some(Measure::Main) = measure else {
-                if let Some(measure) = measure.filter(|_| model.lanes.position(&lane).is_some()) {
-                    scores.set(&lane, *at, measure, views::lanes::score_held(held));
+                if let Some(measure) = measure {
+                    if model.lanes.position(&lane).is_some() || new_lanes.contains_key(&region) {
+                        scores.set(&lane, *at, measure, views::lanes::score_held(held));
+                    } else if !drilled && picks.is_empty() && region != UNNAMED_REGION {
+                        pending_scores.push((region, lane, *at, measure, views::lanes::score_held(held)));
+                    }
                 }
                 continue;
             };
             let now = held_tile(held);
-            if model.lanes.position(&lane).is_none() {
+            if model.lanes.position(&lane).is_none() && !new_lanes.contains_key(&region) {
                 if drilled || now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
                     continue;
                 }
-                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
+                new_lanes.insert(region, (lane.clone(), *at));
             }
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
@@ -517,11 +523,45 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             }
             if let Some(tile) = now {
                 open.insert(lane.clone(), Open::Added(runs.appended.len()));
-                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane: lane.clone(), start: *at, end: None, tile }]));
+                if let Some((_, latest)) = new_lanes.get_mut(&region) {
+                    *latest = (*latest).max(*at);
+                }
             }
         }
     }
-    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, scores: scores.delta(), ..LanesDelta::default() };
+    let mut lanes_delta = TableDelta::default();
+    let mut spec = spec;
+    if !new_lanes.is_empty() {
+        for (region, lane, at, measure, value) in pending_scores {
+            if new_lanes.contains_key(&region) {
+                scores.set(&lane, at, measure, value);
+            }
+        }
+        let (names, missing_name_why) = region_names(beside, &SUPERIORITY);
+        let name_of = |region: u32| names.get(&region).cloned().or_else(|| strategic_name(beside, region));
+        let mut newcomers: Vec<(u32, RowKey, bool, i32)> = new_lanes
+            .into_iter()
+            .map(|(region, (key, latest))| {
+                let active = open.contains_key(&key);
+                (region, key, active, latest)
+            })
+            .collect();
+        newcomers.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)).then_with(|| a.1.cmp(&b.1)));
+        let next_spec = spec.get_or_insert_with(|| held.clone());
+        let drill = next_spec.drill.get_or_insert_with(Drillable::default);
+        for (idx, (region, key, _, _)) in newcomers.into_iter().enumerate() {
+            let label = name_of(region).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+            let head = LaneHead::new(label.clone());
+            let cells = vec![Cell::Text(head.name), head.art.map_or(Cell::Empty, Cell::Art), Cell::Empty];
+            lanes_delta.inserted.push(Row::new(key.clone(), cells));
+            if !manual {
+                lanes_delta.moves.push((key.clone(), u32::try_from(idx).unwrap_or(u32::MAX)));
+            }
+            drill.parts.push((Arc::from(key.as_str()), views::lanes::region_into(region, &label, TIMELINE.title)));
+        }
+    }
+    let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, lanes: lanes_delta, runs, scores: scores.delta() };
     model.apply(&delta).map_err(|e| e.to_string())
 }
 

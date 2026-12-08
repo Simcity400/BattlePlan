@@ -303,8 +303,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
             Action::Measure(step) => {
-                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
+                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>, more_events: Vec<egui::Event>| {
                     app.extend(more);
+                    events.extend(more_events);
                     let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
                     crate::measure::sample_memory(&peak, shell);
                     turned
@@ -314,7 +315,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
                     script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
-                    script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
                     script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }
@@ -328,7 +329,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     Ok(())
     };
-    let played = play().and_then(|()| measured.print());
+    let played = play().and_then(|()| measured.print(&shell));
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));

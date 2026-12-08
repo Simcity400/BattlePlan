@@ -210,5 +210,34 @@ class GameLockTest(unittest.TestCase):
             self.assertTrue(path.exists())
 
 
+class FrameCostTest(unittest.TestCase):
+    def test_budget_loads_from_adr_1432_and_evaluates_conditions(self):
+        import frame_cost
+        budget = frame_cost.load_budget(HERE.parents[1])
+        self.assertGreaterEqual(budget["min_fps"], 58.0)
+        self.assertEqual(budget["cpu_extrapolation_factor"], 4.0)
+        good = {
+            "gpu": {"name": "Test iGPU", "deviceType": "IntegratedGpu", "backend": "Vulkan"},
+            "steps": {"playback": {"runs": [{
+                "speed": 3, "hoursPerSecond": 24.0, "frames": 180, "seconds": 3.0,
+                "frameMs": {"p50": 11.0, "p95": 14.0, "p99": 15.0, "max": 18.0},
+                "frameThreadCpuMsPerFrame": {"p50": 3.0, "p99": 5.0},
+                "gpuMs": {"p50": 4.0, "p99": 4.5},
+                "framesWithWidgetsBehind": 0,
+            }]}},
+        }
+        ok, _ = frame_cost.evaluate(good, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertTrue(ok)
+        wrong_gpu = {**good, "gpu": {"name": "Discrete", "deviceType": "DiscreteGpu", "backend": "Vulkan"}}
+        ok, lines = frame_cost.evaluate(wrong_gpu, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertFalse(ok)
+        self.assertTrue(any("IntegratedGpu" in line for line in lines))
+        slow_cpu = json.loads(json.dumps(good))
+        slow_cpu["steps"]["playback"]["runs"][0]["frameThreadCpuMsPerFrame"] = {"p50": 5.0, "p99": 7.0}
+        ok, lines = frame_cost.evaluate(slow_cpu, budget, expect_igpu=True, check_extrapolated_cpu=True)
+        self.assertFalse(ok)
+        self.assertTrue(any("4x-cpu-p50" in line and "4x-cpu-p99" in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

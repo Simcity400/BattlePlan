@@ -218,6 +218,17 @@ impl<C> Table<C> {
         Ok(at)
     }
 
+    pub fn replace_cells(&mut self, row: usize, cells: impl Into<RowCells<C>>) -> Result<(), TableError> {
+        let cells = cells.into();
+        if cells.len() != self.columns.len() {
+            return Err(TableError::Width);
+        }
+        if let Some(slot) = self.rows.get_mut(row) {
+            slot.cells = cells;
+        }
+        Ok(())
+    }
+
     pub fn sort_by(&mut self, mut f: impl FnMut(&Row<C>, &Row<C>) -> std::cmp::Ordering) {
         self.rows.sort_by(|a, b| f(a, b));
         self.reindex();

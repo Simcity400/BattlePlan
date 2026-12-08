@@ -264,7 +264,7 @@ impl Recorded {
     }
 
     pub fn open_path_reporting(path: &Path, control: &OpenControl) -> io::Result<(Self, bool)> {
-        Self::open_with_control(path, Which::Saved, Threads::Global, control)
+        Self::open_with_control(path, Which::Saved, Threads::bounded(), control)
     }
 
     pub fn open_path_cli(path: &Path) -> io::Result<Self> {

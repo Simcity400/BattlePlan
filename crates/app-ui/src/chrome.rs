@@ -148,6 +148,10 @@ pub struct Chrome {
     textures: egui::TexturesDelta,
     frame: crate::frame::Frame,
     model: Option<crate::frame::Model>,
+    kit_rev: u64,
+    laid_gen: u64,
+    laid_key: Option<(u32, u32, bool, u32, u32, u64)>,
+    static_planes: Option<((u64, crate::frame::Look, u64, u32, scene_style::GlassTier, bool), Vec<(Arc<str>, scene_marks::ArtSize)>)>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
     spotlight: crate::spotlight::Overlay,
@@ -199,6 +203,10 @@ impl Chrome {
             textures: Default::default(),
             frame: crate::frame::Frame::default(),
             model: None,
+            kit_rev: 0,
+            laid_gen: 0,
+            laid_key: None,
+            static_planes: None,
             playhead: crate::frame::input::Playhead::default(),
             menus: Vec::new(),
             spotlight: crate::spotlight::Overlay::default(),
@@ -216,6 +224,7 @@ impl Chrome {
     pub fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         self.renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
         self.kept = None;
+        self.static_planes = None;
         self.textures.clear();
         if self.ctx.cumulative_pass_nr() > 0 {
             let atlas = self.ctx.fonts(|fonts| fonts.image());
@@ -225,6 +234,9 @@ impl Chrome {
 
     pub fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
         self.kept = None;
+        self.kit_rev = self.kit_rev.wrapping_add(1);
+        self.laid_key = None;
+        self.static_planes = None;
         let style = crate::style::egui_style(tokens, styles, reduced);
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             self.ctx.set_style_of(theme, style.clone());
@@ -235,6 +247,9 @@ impl Chrome {
 
     pub fn refont(&mut self, families: &scene_text::Families) {
         self.kept = None;
+        self.kit_rev = self.kit_rev.wrapping_add(1);
+        self.laid_key = None;
+        self.static_planes = None;
         let catalogue = families.iter().any(Option::is_some).then(scene_text::Catalogue::system);
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
     }
@@ -404,8 +419,17 @@ impl Chrome {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / scale);
         let model = shell_model(&self.ctx, &self.kit, shown, screen, (&mut self.frame, &self.search), dt);
         let rule = matches!(shown.app.page(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
-        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
         let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current));
+        let key = (screen.width().to_bits(), screen.height().to_bits(), rule, self.frame.scroll.pages.to_bits(), self.frame.scroll.library.to_bits(), self.kit_rev);
+        if self.laid_key == Some(key)
+            && current == self.frame.current_page
+            && self.frame.laid.is_some()
+            && self.model.as_ref().is_some_and(|prev| prev.same_layout(&model))
+        {
+            self.model = Some(model);
+            return;
+        }
+        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
         if current != self.frame.current_page {
             self.frame.current_page = current;
             if let Some(at) = current
@@ -415,6 +439,8 @@ impl Chrome {
             }
         }
         self.frame.laid = Some(Arc::new(laid));
+        self.laid_gen = self.laid_gen.wrapping_add(1);
+        self.laid_key = Some((screen.width().to_bits(), screen.height().to_bits(), rule, self.frame.scroll.pages.to_bits(), self.frame.scroll.library.to_bits(), self.kit_rev));
         self.model = Some(model);
     }
 
@@ -925,12 +951,31 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced };
         let peeking = laid.floating();
+        let static_key = (self.laid_gen, self.frame.look.clone(), cx.revision, s.to_bits(), tier, reduced);
+        let reuse_static = self.static_planes.as_ref().is_some_and(|(held, _)| *held == static_key);
         let mut wants = Vec::new();
+        let mut static_wants = Vec::new();
         let mut planes = Vec::with_capacity(Plane::ALL.len());
         for &plane in Plane::ALL {
+            let is_static = matches!(plane, Plane::Side | Plane::SideGlass | Plane::Top);
+            if is_static && reuse_static {
+                continue;
+            }
             let (build, art) = painter.build(plane);
-            wants.extend(art);
+            if is_static {
+                static_wants.extend(art);
+            } else {
+                wants.extend(art);
+            }
             planes.push((frame_plane(plane), plane.layer(peeking), build));
+        }
+        if reuse_static {
+            if let Some((_, cached)) = &self.static_planes {
+                wants.extend(cached.iter().cloned());
+            }
+        } else {
+            wants.extend(static_wants.iter().cloned());
+            self.static_planes = Some((static_key, static_wants));
         }
         Some(app_base::chrome_host::BuiltFrame { easing, peeking, planes, wants })
     }

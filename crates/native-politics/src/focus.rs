@@ -174,9 +174,37 @@ fn focus_key(token: &str, continuous: bool, tag: Option<&str>) -> NameKey {
     ])
 }
 
+const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
+const FOCUS_SCRIPTED_CACHE: &str = "politics.focus.scripted";
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
-    let (name, art) = match key?.list() {
+    let key = key?;
+    let (name, art) = match key.list() {
         [NameKey::Code(FOCUS_KEY), NameKey::Spelling(token), NameKey::Code(continuous), tag] => {
+            if let Some(cached) = facts.resolved.cells(FOCUS_STATIC_CACHE, key, || {
+                let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
+                if look.scripted {
+                    if let Ok(Some(details)) = facts.definitions.focus_details(token, *continuous != 0, tag.text()) {
+                        let art = look.art.map_or(Cell::Empty, Cell::Art);
+                        let name_key = widget_data::Text::new(details.name_key).map(TextValue::Known).unwrap_or_else(|_| TextValue::NotRecorded(reason(UNREAD)));
+                        let _ = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || Some(vec![Cell::Text(name_key), art]));
+                    }
+                    None
+                } else {
+                    Some(vec![Cell::Text(look.name), look.art.map_or(Cell::Empty, Cell::Art)])
+                }
+            }) {
+                return Some(Named::Cells(cached.to_vec()));
+            }
+            if let Some(cached) = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || None)
+                && let [Cell::Text(TextValue::Known(name_key)), art] = &*cached
+            {
+                let name = match tag.text() {
+                    Some(tag) => facts.names.text_in(name_key.as_str(), &facts.scripted, Scope::Tag(tag), asked),
+                    None => facts.names.text(name_key.as_str()),
+                };
+                return Some(Named::Cells(vec![Cell::Text(name), art.clone()]));
+            }
             let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
             (look.name, look.art.map_or(Cell::Empty, Cell::Art))
         }

@@ -255,6 +255,10 @@ impl MapView {
         }
     }
 
+    pub fn take_gpu_ms(&mut self) -> Option<f64> {
+        self.held.as_mut()?.map.take_gpu_ms()
+    }
+
     pub fn frame(&mut self, view: embed::View) -> Frame {
         let Some(held) = self.held.as_mut() else { return Frame::default() };
         let mut output = held.map.frame(view);

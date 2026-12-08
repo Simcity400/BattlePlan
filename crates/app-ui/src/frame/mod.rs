@@ -340,6 +340,19 @@ pub struct Model {
     pub brand: Option<scene_marks::ArtId>,
 }
 
+impl Model {
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.location == other.location
+            && self.side == other.side
+            && self.narrow == other.narrow
+            && self.bar == other.bar
+            && self.timeline.is_some() == other.timeline.is_some()
+            && self.maximised == other.maximised
+            && self.full_screen == other.full_screen
+            && self.brand == other.brand
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
     pub hovered: Option<Ctl>,

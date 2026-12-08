@@ -237,7 +237,12 @@ pub struct Schedule {
     candidates_for: Option<(Camera, [u32; 2], u64, super::camera::Slack)>,
     admitted: ProvinceSet,
     non_admitted: Vec<u32>,
+    non_admitted_buckets: Vec<Vec<u32>>,
     admitted_for: Option<(Camera, [u32; 2], u64)>,
+    present_admitted: ProvinceSet,
+    present_non_admitted: Vec<u32>,
+    present_buckets: Vec<Vec<u32>>,
+    present_for: Option<(Camera, [u32; 2], u64)>,
     selected: BTreeSet<u32>,
     forced: BTreeMap<u32, u8>,
 }
@@ -359,27 +364,70 @@ impl Schedule {
                 }
             }
             self.non_admitted.clear();
+            self.clear_non_admitted_buckets();
             for &(id, _) in provinces {
                 if !self.admitted.contains(id) {
                     self.non_admitted.push(id);
+                    self.non_admitted_buckets[(id % 100) as usize].push(id);
                 }
             }
             self.admitted_for = Some((camera, viewport, boxes));
         }
+        self.advance_cached(steady);
+    }
+
+    fn clear_non_admitted_buckets(&mut self) {
+        if self.non_admitted_buckets.is_empty() {
+            self.non_admitted_buckets.resize_with(100, Vec::new);
+        } else {
+            for bucket in &mut self.non_admitted_buckets {
+                bucket.clear();
+            }
+        }
+    }
+
+    fn advance_cached(&mut self, steady: bool) {
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
         self.in_view.clone_from(&self.admitted);
-        self.clean.remove_all(&self.admitted);
+        if self.non_admitted.is_empty() {
+            self.clean.clear();
+        } else {
+            self.clean.remove_all(&self.admitted);
+        }
         self.off_screen.clear();
         for &id in &self.selected {
             self.forced.insert(id, 2);
         }
-        for i in 0..self.non_admitted.len() {
-            let id = self.non_admitted[i];
-            if self.dirty(id) {
-                if self.forced.contains_key(&id) {
-                    self.in_view.insert(id);
-                } else if steady || id % 100 == self.phase {
+        if steady {
+            for i in 0..self.non_admitted.len() {
+                let id = self.non_admitted[i];
+                if self.dirty(id) {
+                    if self.forced.contains_key(&id) {
+                        self.in_view.insert(id);
+                    } else {
+                        self.off_screen.insert(id);
+                        self.clean.insert(id);
+                    }
+                }
+            }
+        } else if !self.non_admitted.is_empty() {
+            if !self.forced.is_empty() {
+                let forced_ids: Vec<u32> = self.forced.keys().copied().collect();
+                for id in forced_ids {
+                    if !self.admitted.contains(id)
+                        && self.dirty(id)
+                        && self.non_admitted_buckets[(id % 100) as usize].contains(&id)
+                    {
+                        self.in_view.insert(id);
+                    }
+                }
+            }
+            let bucket_index = self.phase as usize;
+            let len = self.non_admitted_buckets[bucket_index].len();
+            for i in 0..len {
+                let id = self.non_admitted_buckets[bucket_index][i];
+                if self.dirty(id) && !self.forced.contains_key(&id) {
                     self.off_screen.insert(id);
                     self.clean.insert(id);
                 }
@@ -438,13 +486,65 @@ impl Schedule {
         if self.pending || self.presented == Some(time) {
             return;
         }
-        let admission = Admission::new(camera, viewport);
-        self.advance_admitted(
-            bounds
-                .iter()
-                .map(|(&id, &bounds)| (id, admission.admits(bounds))),
-            false,
-        );
+        let key = (std::ptr::from_ref(bounds) as usize as u64)
+            ^ (bounds.len() as u64).rotate_left(32)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        if self.present_for != Some((camera, viewport, key)) {
+            let admission = Admission::new(camera, viewport);
+            self.present_admitted.clear();
+            self.present_non_admitted.clear();
+            if self.present_buckets.is_empty() {
+                self.present_buckets.resize_with(100, Vec::new);
+            } else {
+                for bucket in &mut self.present_buckets {
+                    bucket.clear();
+                }
+            }
+            for (&id, &bounds) in bounds {
+                if admission.admits(bounds) {
+                    self.present_admitted.insert(id);
+                } else {
+                    self.present_non_admitted.push(id);
+                    self.present_buckets[(id % 100) as usize].push(id);
+                }
+            }
+            self.present_for = Some((camera, viewport, key));
+        }
+        self.take_pending();
+        self.phase = (self.phase + 1) % 100;
+        self.in_view.clone_from(&self.present_admitted);
+        if self.present_non_admitted.is_empty() {
+            self.clean.clear();
+        } else {
+            self.clean.remove_all(&self.present_admitted);
+        }
+        self.off_screen.clear();
+        for &id in &self.selected {
+            self.forced.insert(id, 2);
+        }
+        if !self.present_non_admitted.is_empty() {
+            if !self.forced.is_empty() {
+                let forced_ids: Vec<u32> = self.forced.keys().copied().collect();
+                for id in forced_ids {
+                    if !self.present_admitted.contains(id)
+                        && self.dirty(id)
+                        && self.present_buckets[(id % 100) as usize].contains(&id)
+                    {
+                        self.in_view.insert(id);
+                    }
+                }
+            }
+            let bucket_index = self.phase as usize;
+            let len = self.present_buckets[bucket_index].len();
+            for i in 0..len {
+                let id = self.present_buckets[bucket_index][i];
+                if self.dirty(id) && !self.forced.contains_key(&id) {
+                    self.off_screen.insert(id);
+                    self.clean.insert(id);
+                }
+            }
+        }
+        self.pending = true;
         self.take_pending();
         self.presented = Some(time);
     }
@@ -1141,5 +1241,50 @@ mod tests {
             );
         }
         assert!(schedule.storage_slots() <= 18 * ids.len() + 36);
+    }
+
+    #[test]
+    fn interleaved_present_and_advance_frame_boxes_match_uncached_admission() {
+        let mut bounds = BTreeMap::new();
+        let mut boxes = Vec::new();
+        for id in 1..=250u32 {
+            let x = ((id % 25) as f32) * 200.0;
+            let z = ((id / 25) as f32) * 200.0;
+            let b = [x, x + 50.0, z, z + 50.0];
+            bounds.insert(id, b);
+            boxes.push((id, Some(b)));
+        }
+        let camera = Camera {
+            center: [500.0, 500.0],
+            height: 400.0,
+            map: super::super::camera::MapSize::TEST,
+            defines: super::super::camera::MapDefines::test(),
+            pose: super::super::camera::Pose::Map,
+        };
+        let viewport = [800, 600];
+        let mut cached = Schedule::default();
+        let mut oracle = Schedule::default();
+        for step in 0..120u32 {
+            if step % 15 == 0 {
+                let sel = BTreeSet::from([(step * 7) % 250 + 1, (step * 13) % 250 + 1]);
+                cached.set_selected(sel.clone());
+                oracle.set_selected(sel);
+            }
+            if step % 2 == 0 {
+                cached.advance_frame_boxes(&boxes, camera, viewport, false, 42);
+                oracle.advance_view(&bounds, bounds.keys().copied(), camera, viewport, false);
+                assert_eq!(cached.presentation_state(), oracle.presentation_state(), "advance step {step}");
+                cached.take_pending();
+                oracle.take_pending();
+            } else {
+                let time = step as f32;
+                cached.present(&bounds, camera, viewport, time);
+                let admission = Admission::new(camera, viewport);
+                oracle.advance_admitted(bounds.iter().map(|(&id, &b)| (id, admission.admits(b))), false);
+                oracle.take_pending();
+                oracle.presented = Some(time);
+                assert_eq!(cached.presentation_state(), oracle.presentation_state(), "present step {step}");
+            }
+        }
     }
 }

@@ -538,9 +538,16 @@ fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap
         .collect()
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ClassPlan {
     runs: Vec<Vec<PlannedRun>>,
+    warmed: Arc<Vec<Arc<wgpu::Buffer>>>,
+}
+
+impl PartialEq for ClassPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs == other.runs
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -584,7 +591,7 @@ impl ClassPlan {
                 _ => Self::runs(meshes, class, draws(class.bucket()).filter(kept)),
             })
             .collect();
-        Self { runs }
+        Self { runs, warmed: Arc::default() }
     }
 
     fn runs(
@@ -654,6 +661,25 @@ impl ClassPlan {
             }
         }
     }
+
+    pub fn warm_background(&mut self) {
+        let device = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(device) = device
+            && let Ok(buffers) = warm_plan(&device, self)
+        {
+            self.warmed = Arc::new(buffers);
+        }
+    }
+}
+
+static WARM_DEVICE: std::sync::LazyLock<std::sync::Mutex<Option<wgpu::Device>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn remember_device(device: &wgpu::Device) {
+    let mut slot = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+    if slot.as_ref() != Some(device) {
+        *slot = Some(device.clone());
+    }
 }
 
 #[derive(Default)]
@@ -692,19 +718,38 @@ fn index_buffer(device: &wgpu::Device, indices: &[u32]) -> io::Result<wgpu::Buff
     )
 }
 
+pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<wgpu::Buffer>>> {
+    let mut buffers = Vec::new();
+    for runs in &plan.runs {
+        for run in runs {
+            buffers.push(planned_buffer(device, &run.indices)?);
+        }
+    }
+    Ok(buffers)
+}
+
 fn planned_buffer(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> io::Result<Arc<wgpu::Buffer>> {
     let key = Arc::as_ptr(indices) as usize;
-    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(held) = planned.lists.get(&key).and_then(|entries| {
-        entries.iter().find_map(|entry| {
-            (entry.device == *device && std::ptr::eq(entry.list.as_ptr(), Arc::as_ptr(indices)))
-                .then(|| entry.buffer.upgrade())
-                .flatten()
+    let lookup = |planned: &PlannedBuffers| {
+        planned.lists.get(&key).and_then(|entries| {
+            entries.iter().find_map(|entry| {
+                (entry.device == *device && std::ptr::eq(entry.list.as_ptr(), Arc::as_ptr(indices)))
+                    .then(|| entry.buffer.upgrade())
+                    .flatten()
+            })
         })
-    }) {
-        return Ok(held);
+    };
+    {
+        let planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(held) = lookup(&planned) {
+            return Ok(held);
+        }
     }
     let made = Arc::new(index_buffer(device, indices)?);
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(held) = lookup(&planned) {
+        return Ok(held);
+    }
     let planned = &mut *planned;
     planned.since_sweep += 1;
     if planned.since_sweep >= planned.lists.len() {
@@ -779,6 +824,7 @@ impl BorderPass {
         format: wgpu::TextureFormat,
         assets: &BorderAssets,
     ) -> io::Result<Self> {
+        remember_device(device);
         let textures = BorderClass::ALL
             .iter()
             .zip(&assets.classes)

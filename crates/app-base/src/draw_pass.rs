@@ -381,10 +381,18 @@ pub fn encode_frame(
                 drawn.push(Drawn::Scene { renderer, widgets: Some(widgets), clip });
             }
             Layer::Map { pass, .. } => {
+                let dirty = [clip.x, clip.y, clip.x.saturating_add(clip.width), clip.y.saturating_add(clip.height)];
+                for renderer in &mut renderers {
+                    renderer.mark_external_dirty(dirty);
+                }
                 pass.render(device, queue, encoder, &view, size, Some(clip));
                 drawn.push(Drawn::Map(clip));
             }
             Layer::Sprite { pass, .. } => {
+                let dirty = [clip.x, clip.y, clip.x.saturating_add(clip.width), clip.y.saturating_add(clip.height)];
+                for renderer in &mut renderers {
+                    renderer.mark_external_dirty(dirty);
+                }
                 pass.render(device, queue, encoder, &view, size, Some(clip));
                 drawn.push(Drawn::Sprite(clip));
             }
@@ -398,15 +406,113 @@ pub fn encode_frame(
     Ok(EncodedDraw { frame: target.frame, size, layout: target.layout, extra_buffers, drawn, map_passes_drawn, map_passes_clipped_out })
 }
 
+pub struct GpuFrameTimer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period: f64,
+    pending: bool,
+}
+
+impl GpuFrameTimer {
+    pub fn requested() -> bool {
+        std::env::var_os("BATTLEPLAN_GPU_TIMESTAMPS").is_some_and(|value| !value.is_empty() && value != "0")
+    }
+
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        if !Self::requested() || !device.features().contains(wanted) {
+            return None;
+        }
+        Some(Self {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("battleplan gpu frame time"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("battleplan gpu frame time resolve"),
+                size: wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            read: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("battleplan gpu frame time readback"),
+                size: 16,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            period: f64::from(queue.get_timestamp_period()),
+            pending: false,
+        })
+    }
+
+    fn begin(&mut self, device: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
+        if self.pending {
+            return None;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan gpu time start") });
+        encoder.write_timestamp(&self.set, 0);
+        Some(encoder.finish())
+    }
+
+    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.write_timestamp(&self.set, 1);
+        encoder.resolve_query_set(&self.set, 0..2, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 16);
+        self.pending = true;
+    }
+
+    pub fn take(&mut self, device: &wgpu::Device) -> Option<f64> {
+        if !self.pending {
+            return None;
+        }
+        self.pending = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.read.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let ok = rx.recv().ok().and_then(Result::ok).is_some();
+        if ok {
+            let ms = self.read.slice(..).get_mapped_range().ok().and_then(|view| {
+                let start = u64::from_le_bytes(view[0..8].try_into().ok()?);
+                let end = u64::from_le_bytes(view[8..16].try_into().ok()?);
+                (end >= start).then(|| (end - start) as f64 * self.period / 1e6)
+            });
+            self.read.unmap();
+            ms
+        } else {
+            None
+        }
+    }
+}
+
 pub fn draw_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &DrawTarget<'_>,
     passes: DrawPasses<'_>,
 ) -> Result<DrawReceipt, CaptureError> {
+    draw_frame_timed(device, queue, target, passes, None)
+}
+
+pub fn draw_frame_timed(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &DrawTarget<'_>,
+    passes: DrawPasses<'_>,
+    mut timer: Option<&mut GpuFrameTimer>,
+) -> Result<DrawReceipt, CaptureError> {
+    let start_cmd = timer.as_mut().and_then(|t| t.begin(device));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan frame") });
     let encoded = encode_frame(device, queue, &mut encoder, target, passes)?;
-    let submission = queue.submit(encoded.extra_buffers.into_iter().chain([encoder.finish()]));
+    if start_cmd.is_some()
+        && let Some(t) = timer.as_mut()
+    {
+        t.end(&mut encoder);
+    }
+    let submission = queue.submit(start_cmd.into_iter().chain(encoded.extra_buffers).chain([encoder.finish()]));
     Ok(DrawReceipt {
         frame: encoded.frame,
         size: encoded.size,

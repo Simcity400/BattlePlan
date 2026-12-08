@@ -316,6 +316,18 @@ impl Keyed {
 #[derive(Debug, Default)]
 pub struct Resolved {
     held: RwLock<HashMap<&'static str, HashMap<NameKey, Option<Arc<[Cell]>>>>>,
+    raw: RwLock<HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
+}
+
+pub struct RawResolved<'a> {
+    guard: std::sync::RwLockReadGuard<'a, HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
+    dataset: &'static str,
+}
+
+impl RawResolved<'_> {
+    pub fn get(&self, bytes: &[u8]) -> Option<Option<&Arc<[Cell]>>> {
+        self.guard.get(self.dataset)?.get(bytes).map(Option::as_ref)
+    }
 }
 
 impl Resolved {
@@ -326,5 +338,13 @@ impl Resolved {
         let made: Option<Arc<[Cell]>> = resolve().map(Arc::from);
         self.held.write().unwrap_or_else(PoisonError::into_inner).entry(dataset).or_default().insert(key.clone(), made.clone());
         made
+    }
+
+    pub fn raw_reader(&self, dataset: &'static str) -> RawResolved<'_> {
+        RawResolved { guard: self.raw.read().unwrap_or_else(PoisonError::into_inner), dataset }
+    }
+
+    pub fn insert_raw(&self, dataset: &'static str, bytes: &[u8], value: Option<Arc<[Cell]>>) {
+        self.raw.write().unwrap_or_else(PoisonError::into_inner).entry(dataset).or_default().insert(bytes.into(), value);
     }
 }
