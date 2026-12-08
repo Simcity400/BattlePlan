@@ -556,7 +556,10 @@ impl Chrome {
             }
             if let Some(pin) = shown.pin_calendar {
                 let bounds = crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: pin.first, last: pin.last }, &pin.gaps);
-                if let Some(hour) = crate::components::calendar::pin_picker(&ctx, &kit, pin.id.0, pin.anchor, pin.hour, &bounds) {
+                let (width, gap) = (kit.c.calendar_width, kit.c.popover_gap);
+                let x0 = if pin.window.left() - gap - width >= central.left() { pin.window.left() - gap - width } else { (pin.window.right() + gap).min(central.right() - width) };
+                let anchor = egui::Rect::from_min_max(egui::pos2(x0, pin.chip.top()), egui::pos2(x0 + width, pin.chip.bottom()));
+                if let Some(hour) = crate::components::calendar::pin_picker(&ctx, &kit, pin.id.0, anchor, pin.hour, &bounds) {
                     acts.push(Act::PinDossier { id: pin.id, hour });
                 }
             }

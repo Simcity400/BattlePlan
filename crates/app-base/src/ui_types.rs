@@ -313,7 +313,8 @@ pub enum WindowAsk {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PinCalendar {
     pub id: app_state::details::DetailId,
-    pub anchor: egui::Rect,
+    pub chip: egui::Rect,
+    pub window: egui::Rect,
     pub hour: i32,
     pub first: i32,
     pub last: i32,
