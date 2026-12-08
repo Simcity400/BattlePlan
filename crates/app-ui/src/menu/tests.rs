@@ -392,3 +392,24 @@ fn a_track_drawn_in_a_row_lies_inside_that_row() {
         assert!(span.y0 >= rect.y0 - 0.5 && span.y1 <= rect.y1 + 0.5, "the track lies in its row: {span:?} {rect:?}");
     }
 }
+
+#[test]
+fn a_tooltip_shows_when_the_first_pointer_move_of_a_session_lands_on_its_control() {
+    let (ctx, kit) = (ctx(), kit());
+    let button = egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(40.0, 24.0));
+    let id = Id::new("first hover button");
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        ctx.run_ui(input(time, events), |ui| {
+            let response = ui.interact(button, id, egui::Sense::click());
+            let _ = crate::components::on_hover_tooltip(response, &kit, "Map Speed 2 · 2 h/s", true);
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(0.0, Vec::new());
+    frame(0.1, vec![egui::Event::PointerMoved(button.center())]);
+    for time in [0.2, 0.4, 0.8, 1.2] {
+        frame(time, Vec::new());
+    }
+    assert!(ctx.memory(|memory| memory.area_rect(id.with("hover tip"))).is_some(), "the very first move onto a control arms its tooltip");
+}
