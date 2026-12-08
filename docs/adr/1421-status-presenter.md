@@ -1,4 +1,4 @@
-# 1420. One status presenter: a name, a recovery, a reason on hover and details behind Details
+# 1421. One status presenter: a name, a recovery, a reason on hover and details behind Details
 
 Every error, empty, loading and failure state outside the widgets is one model, `chrome_controls::status::Status`: a Title Case title that names the failed operation or the state ("Map Couldn’t Open", "Settings Not Saved", "No Matching Countries"), an optional quantity ("2 Chosen", "31%"), one recovery action ("Try Again", "Open Folder Settings"), a short reason shown only on hover or keyboard focus, and technical details behind a Details control. A path, an OS message, a URL, a raw key or a Debug-formatted value never reaches the title or the reason. The audit found the same failure drawn three ways (the desktop page, the pop-out and the standalone viewer each printed the raw cause under a different heading), so the model lives in `chrome-controls`, which the viewer and the recorder can depend on without the dashboard.
 
