@@ -379,9 +379,9 @@ impl Map {
         held.ctx.request_repaint();
     }
 
-    pub fn focus_battle(&mut self, province: u32, naval: bool) {
+    pub fn focus_battle(&mut self, province: u32, combat: u64, naval: bool) {
         let held = self.held();
-        held.viewer.focus_battle(Some((province, naval)));
+        held.viewer.focus_battle(Some(crate::app::find_view::Battle { province, combat, naval }));
         held.ctx.request_repaint();
     }
 
