@@ -595,3 +595,21 @@ fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves(
     reads.hover(None);
     assert_eq!(reads.held(), 0, "leaving hover frees held naval detail reads");
 }
+
+#[test]
+fn a_closed_battle_window_keeps_drawing_while_it_fades_and_then_leaves_the_renderer() {
+    app_shell::install();
+    let mut bench = Bench::new();
+    bench.battles.set_reduced(false);
+    let id = bench.open_land(200);
+    bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
+    bench.sync();
+    bench.sync();
+    let size = [1600, 1000];
+    assert!(bench.battles.panes(&bench.details, size, None).iter().any(|pane| pane.id == id), "an open window is drawn");
+    bench.details.step(DetailsEvent::Close(id));
+    bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
+    bench.sync();
+    assert!(bench.battles.animating(), "a closing window keeps the frames coming");
+    assert!(bench.battles.panes(&bench.details, size, None).iter().any(|pane| pane.id == id), "the closed window is still drawn on the next frame, fading out");
+}
