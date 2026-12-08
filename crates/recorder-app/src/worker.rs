@@ -2146,11 +2146,11 @@ mod tests {
         assert_eq!((inner.hours, inner.snapshot.spool_bytes), (12, Some(4096)));
         assert_eq!(inner.snapshot.size_bytes, Some(4096), "with no recording file yet the spool is all there is on disk");
         let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
-        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 13, "last_hour": 10, "spool_bytes": 4096}));
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 10, "spool_bytes": 4096}));
         fold_live(&mut inner, read, session, &names, None, recording, Some(1 << 20));
         assert_eq!(inner.snapshot.size_bytes, Some((1 << 20) + 4096), "the recording file and the spool together");
         let recording = LiveFile { continued: true, current: Some(PathBuf::from("Recording.battleplan")) };
-        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 13, "last_hour": 10, "spool_bytes": 4096}));
+        let read = snapshot::read_live(&serde_json::json!({"campaign": CAMPAIGN, "hours": 12, "last_hour": 10, "spool_bytes": 4096}));
         fold_live(&mut inner, read, session, &names, None, recording, None);
         assert_eq!(inner.snapshot.size_bytes, None, "a recording whose size couldn’t be read has no size, not the spool’s");
         let unread = snapshot::Live {

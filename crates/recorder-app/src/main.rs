@@ -182,8 +182,7 @@ impl App {
         self.panel = Some(Shown { model, drawn_revision: 0 });
         self.effects(first);
         self.reveal(event_loop, activate);
-        let host = self.host.clone();
-        self.off_thread("recorder-panel-opened", move || host.recorder().panel_opened(&host));
+        self.host.recorder().panel_opened(&self.host);
         self.list();
     }
 
@@ -244,8 +243,7 @@ impl App {
         if keep {
             self.kept = Some(shown.model);
         }
-        let host = self.host.clone();
-        self.off_thread("recorder-panel-closed", move || host.recorder().panel_closed(&host, instance, dismissed));
+        self.host.recorder().panel_closed(&self.host, instance, dismissed);
     }
 
     fn close_self(&mut self) {
