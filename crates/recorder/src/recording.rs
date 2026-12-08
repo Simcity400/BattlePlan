@@ -874,7 +874,6 @@ struct Options {
     game_score: bool,
     operation_outcomes: bool,
     politics_capture: bool,
-    capture_mode: CaptureMode,
     #[cfg(feature = "alloc-fault-injection")]
     alloc_fault: Option<AllocationFault>,
 }
@@ -945,7 +944,7 @@ fn usage() -> String {
     format!(
         "BattlePlan command-line recorder
 
-recorder [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
+recorder [record] [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture]{fault_option}
 recorder detach [--out <directory>]
 recorder refresh [--out <directory>]
 recorder finalize <session-directory> [--out <directory>]
@@ -993,7 +992,6 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         game_score: true,
         operation_outcomes: true,
         politics_capture: true,
-        capture_mode: CaptureMode::Full,
         #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: None,
     };
@@ -1008,13 +1006,11 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
                 options.user = Some(PathBuf::from(args.next().ok_or_else(usage)?))
             }
             Some("--once") if command == "record" => options.once = true,
-            Some("--capture-mode") if command == "record" => {
-                let name = args.next().ok_or_else(usage)?;
-                options.capture_mode = name
-                    .to_str()
-                    .and_then(CaptureMode::from_name)
-                    .ok_or_else(|| format!("--capture-mode must be full or map, not {name:?}"))?;
-            }
+const CAPTURE_MODE_REMOVED: &str = "--capture-mode was removed: every recording is a full recording now.";
+const COMPRESSION_REMOVED: &str = "--compression was removed: recordings always use the recorder's one compression setting now.";
+
+            Some("--capture-mode") if command == "record" => return Err(CAPTURE_MODE_REMOVED.into()),
+            Some("--compression") if command == "record" => return Err(COMPRESSION_REMOVED.into()),
             Some("--no-game-score") if command == "record" => options.game_score = false,
             Some("--disable-operation-outcomes") if command == "record" => {
                 options.operation_outcomes = false
@@ -1826,7 +1822,7 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         game_score: options.game_score,
         operation_outcomes: options.operation_outcomes,
         politics_capture: options.politics_capture,
-        capture_mode: options.capture_mode,
+        capture_mode: CaptureMode::Full,
         nothing_recorded_is_ok: false,
         live_status: false,
         admit: None,
@@ -6516,23 +6512,14 @@ mod tests {
     }
 
     #[test]
-    fn capture_mode_cli_defaults_full_and_names_only_known_modes() {
-        assert_eq!(
-            parse_options("record", Vec::new()).unwrap().capture_mode,
-            CaptureMode::Full
-        );
-        let options = parse_options("record", vec!["--capture-mode".into(), "map".into()]).unwrap();
-        assert_eq!(options.capture_mode, CaptureMode::Map);
-        for refused in [
-            vec!["--capture-mode".into(), "light".into()],
-            vec!["--capture-mode".into()],
-        ] {
-            assert!(parse_options("record", refused).is_err());
+    fn the_removed_capture_mode_and_compression_flags_are_refused_by_name() {
+        for (flag, refusal) in [("--capture-mode", CAPTURE_MODE_REMOVED), ("--compression", COMPRESSION_REMOVED)] {
+            for value in ["map", "full", "high", "low"] {
+                assert_eq!(parse_options("record", vec![flag.into(), value.into()]).err().as_deref(), Some(refusal));
+            }
+            assert_eq!(parse_options("record", vec![flag.into()]).err().as_deref(), Some(refusal));
+            assert!(!usage().contains(flag));
         }
-        for command in ["detach", "refresh", "finalize"] {
-            assert!(parse_options(command, vec!["--capture-mode".into(), "map".into()]).is_err());
-        }
-        assert!(usage().contains("[--capture-mode full|map]"));
     }
 
     #[cfg(feature = "alloc-fault-injection")]

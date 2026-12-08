@@ -10,8 +10,8 @@ use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, short_month};
 
 pub const UPDATE_READ_FAILED: &str = "Couldn’t check for updates.";
-pub const MODE_FIXED: &str = "Fixed while connected to the game, including at its menu. A different mode starts a new recording file.";
-pub const MODE_FREE: &str = "A campaign recorded in the other mode continues in a new recording file.";
+pub const CLOSE: &str = "Close";
+pub const MINIMISE: &str = "Minimise";
 
 pub fn megabytes(bytes: u64) -> String {
     let megabytes = bytes.div_ceil(1 << 20);
@@ -324,14 +324,6 @@ pub fn records_automatically(settings: &RecorderSettings, campaign: &str) -> boo
 
 pub fn next_load(settings: &RecorderSettings, campaign: &str) -> NextLoad {
     settings.campaigns.get(campaign).map(|choice| choice.next).unwrap_or_default()
-}
-
-pub fn what_to_record(settings: &RecorderSettings) -> &'static str {
-    if settings.capture_mode == replay_data::scope::CaptureMode::Map { "Map" } else { "Full" }
-}
-
-pub fn capture_mode_fixed(snapshot: &Snapshot) -> bool {
-    snapshot.capture_mode.is_some()
 }
 
 pub fn folder_name(path: &str) -> String {
@@ -890,9 +882,6 @@ mod tests {
         settings.record_every_campaign = false;
         assert!(!records_automatically(&settings, "other"));
         assert_eq!(next_load(&settings, "other"), NextLoad::Continue);
-        assert_eq!(what_to_record(&settings), "Full");
-        settings.capture_mode = replay_data::scope::CaptureMode::Map;
-        assert_eq!(what_to_record(&settings), "Map");
     }
 
     #[test]

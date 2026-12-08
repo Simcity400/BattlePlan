@@ -9,7 +9,6 @@ use crate::{
 };
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
-use replay_data::scope::CaptureMode;
 use replay_settings::recorder_settings::NextLoad;
 use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
@@ -441,32 +440,6 @@ impl Draw<'_> {
         });
     }
 
-    fn record(&mut self, ui: &mut Ui) {
-        let model = self.model;
-        let Some(view) = &model.settings else { return };
-        self.top(ui, View::Settings, "What to Record");
-        self.error_notice(ui);
-        kit::group(ui, self.kit, "Capture Mode");
-        let fixed = words::capture_mode_fixed(&model.snapshot);
-        let mode = model.snapshot.capture_mode.and_then(CaptureMode::from_name).unwrap_or(view.settings.capture_mode);
-        for (value, title, text, tag) in [
-            (CaptureMode::Full, "Full", "Everything: the map, battle windows, division details and every dashboard.", None),
-            (CaptureMode::Map, "Map", "Campaign map, counters and battle windows; no dashboards or division details.", Some("Smaller files")),
-        ] {
-            let label = match tag {
-                Some(tag) => format!("{title} · {tag}"),
-                None => title.to_owned(),
-            };
-            let response = ui.add_enabled(!fixed, egui::RadioButton::new(mode == value, self.kit.strong(label, TypeRole::Body, self.kit.c.overlay_ink)));
-            if response.clicked() && mode != value {
-                self.act(Act::Settings(SettingsPatch { capture_mode: Some(value), ..SettingsPatch::default() }));
-            }
-            ui.indent(title, |ui| kit::quiet(ui, self.kit, text));
-        }
-        kit::quiet(ui, self.kit, if fixed { words::MODE_FIXED } else { words::MODE_FREE });
-        self.footer(ui, |_, _| {});
-    }
-
     fn settings(&mut self, ui: &mut Ui) {
         let model = self.model;
         let Some(view) = &model.settings else { return };
@@ -480,13 +453,6 @@ impl Draw<'_> {
         if let Some(on) = self.switch(ui, "Auto Save", Some("Saves when you load another campaign or close the game."), settings.auto_save) {
             self.act(Act::Settings(SettingsPatch { auto_save: Some(on), ..SettingsPatch::default() }));
         }
-        self.row(ui, "What to Record", |draw, ui| {
-            let opens = kit::button(ui, draw.kit, Kind::Secondary, &format!("{} ›", words::what_to_record(settings)), true);
-            draw.focus(&opens, Focus::Opens(View::Record));
-            if opens.clicked() {
-                draw.act(Act::View(View::Record));
-            }
-        });
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Folders");
         self.row(ui, "Recordings Folder", |draw, ui| {
@@ -823,7 +789,6 @@ pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pict
     } else {
         match model.view {
             View::Recordings => draw.recordings(ui),
-            View::Record if model.settings.is_some() => draw.record(ui),
             View::Settings if model.settings.is_some() => draw.settings(ui),
             _ => draw.main(ui),
         }

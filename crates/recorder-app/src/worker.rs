@@ -15,7 +15,6 @@ use replay_settings::{
     exit::{Exit, Receipt, What},
     recorder_settings::RecorderSettings,
 };
-use replay_data::scope::CaptureMode;
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -491,7 +490,6 @@ struct SessionAdmission<'a> {
     settings: &'a Path,
     root: &'a Path,
     target: &'a Path,
-    mode: CaptureMode,
     manual: bool,
     manual_campaign: RefCell<Option<String>>,
     first_loaded: Box<dyn Fn() -> Option<String> + 'a>,
@@ -515,7 +513,7 @@ impl SessionAdmission<'_> {
             return Err(Refusal::Off);
         }
         let target =
-            targets::session_target_at(self.settings, self.root, campaign, recorded, self.mode);
+            targets::session_target_at(self.settings, self.root, campaign, recorded);
         if let Ok((_, true)) = target {
             (self.used_up)();
         }
@@ -1087,7 +1085,7 @@ impl Recorder {
             let target = match &loaded {
                 Some(loaded) => {
                     let (target, used_up) =
-                        targets::session_target(&root, &loaded.campaign, settings.capture_mode)?;
+                        targets::session_target(&root, &loaded.campaign)?;
                     if used_up {
                         settings_used(app);
                     }
@@ -1138,7 +1136,6 @@ impl Recorder {
             inner.snapshot = Snapshot {
                 phase: Phase::Waiting,
                 automatic,
-                capture_mode: Some(settings.capture_mode.name()),
                 ..Snapshot::default()
             };
             if let Some((loaded, recording, bytes)) = opening {
@@ -1161,7 +1158,6 @@ impl Recorder {
             settings: &settings_path,
             root: &root,
             target: &target,
-            mode: settings.capture_mode,
             manual,
             manual_campaign: RefCell::new(
                 manual
@@ -1249,7 +1245,6 @@ impl Recorder {
             output: &root,
             target: &target,
             user: &user,
-            capture_mode: settings.capture_mode,
             admit: &admit,
             loaded: &current,
             opening: loaded
@@ -1368,7 +1363,6 @@ impl Recorder {
             self.update(app, |inner| {
                 inner.capturing = false;
                 inner.session = None;
-                inner.snapshot.capture_mode = None;
                 inner.result = true;
                 inner.set_aside.clear();
                 let snapshot = &mut inner.snapshot;
@@ -1424,7 +1418,6 @@ impl Recorder {
                 self.update(app, |inner| {
                     inner.capturing = false;
                     inner.session = None;
-                    inner.snapshot.capture_mode = None;
                     inner.result = true;
                     inner.set_aside.clear();
                     let snapshot = &mut inner.snapshot;
@@ -1446,7 +1439,6 @@ impl Recorder {
                 inner.capturing = false;
                 inner.session = None;
                 inner.set_aside.clear();
-                inner.snapshot.capture_mode = None;
                 inner.snapshot.stopping = false;
                 if unsaved {
                     inner.result = true;
@@ -1495,7 +1487,6 @@ impl Recorder {
             inner.capturing = false;
             inner.session = None;
             inner.set_aside.clear();
-            inner.snapshot.capture_mode = None;
             inner.sticky = Some(problem.clone());
             let snapshot = &mut inner.snapshot;
             snapshot.phase = Phase::NotRecording;
@@ -2245,7 +2236,6 @@ mod tests {
             settings,
             root,
             target,
-            mode: CaptureMode::Full,
             manual,
             manual_campaign: RefCell::new(None),
             first_loaded: Box::new(|| None),
