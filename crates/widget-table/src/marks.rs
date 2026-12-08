@@ -276,18 +276,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
         }
     }
 
-    if let Some(foot) = &l.foot {
-        let key = Key::of(("table", "end-note"));
-        let r = foot.rect;
-        let ink = cx.ink(st.tertiary_ink);
-        let x0 = r.x0 + st.row_margin_x + st.cell_pad_x;
-        out.b.text(key, Point::new(x0.round(), baseline(r.y0, r.height(), &foot.left)), &foot.left, ink);
-        if let Some(t) = &foot.right {
-            let x = r.x1 - st.row_margin_x - st.cell_pad_x - t.width;
-            out.b.text(key.child("unit"), Point::new(x.round(), baseline(r.y0, r.height(), t)), t, ink);
-        }
-        out.b.node_in(Node::new(key, Role::Label, r).name(foot.said.clone()), table_key());
-    }
 }
 
 fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {

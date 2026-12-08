@@ -97,8 +97,8 @@ impl Family for TimeChart {
         })
     }
 
-    fn total(model: &TimeChartModel, state: &ChartState) -> Option<widget_core::frame::Total> {
-        months::total(model, state.drill, crate::layout::window_of(model, state.zoom))
+    fn foot(model: &TimeChartModel, state: &ChartState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        layout::foot(model, state)
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {

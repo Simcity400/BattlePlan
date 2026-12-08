@@ -16,8 +16,6 @@ pub trait Family {
 
     const FADES_IN_PLAY: bool = true;
 
-    const OWN_CRUMBS: bool = false;
-
     fn played(state: &mut Self::State, hour: Option<i32>) -> bool {
         let _ = (state, hour);
         false
@@ -83,9 +81,9 @@ pub trait Family {
         None
     }
 
-    fn total(model: &Self::Model, state: &Self::State) -> Option<crate::frame::Total> {
-        let _ = (model, state);
-        None
+    fn foot(model: &Self::Model, state: &Self::State, cx: &Ctx<'_>) -> crate::frame::Foot {
+        let _ = (model, state, cx);
+        crate::frame::Foot::default()
     }
 
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {

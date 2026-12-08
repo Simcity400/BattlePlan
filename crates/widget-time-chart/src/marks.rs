@@ -292,7 +292,7 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
         out.b.text(Key::of(("tc", "month-so-far")), at, &so_far.shaped, cx.ink(st.month_so_far_ink));
     }
     if let Some((rect, entries, placed)) = &l.legend {
-        out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, model.spec().unit.as_deref(), cx));
+        out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, cx));
     }
     month_semantics(model, l, m, out);
 }
@@ -503,15 +503,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         }
     }
     if let Some((rect, entries, placed)) = &l.legend {
-        let note = if l.form == Form::Lines || l.unit.is_some() { None } else { model.spec().unit.as_deref() };
-        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, note, cx));
-    }
-    if let Some((_, text)) = &l.unit {
-        out.group(Key::of(("tc", "g", "unit")), stamps.unit, |out| {
-            out.still();
-            let y0 = l.legend.as_ref().filter(|_| l.placed == widget_core::legend_at::LegendAt::Top).map_or(l.body.y0, |(r, ..)| r.y1);
-            out.b.text(Key::of(("tc", "unit")), Point::new(l.body.x0.round(), (y0 + text.ascent).round()), text, cx.ink(cx.styles.time_chart.unit_ink));
-        });
+        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, cx));
     }
     if let Some(h) = &l.hover {
         out.b.set_clip(slots.clip);
@@ -720,23 +712,14 @@ fn label_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
 }
 
-fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], note: Option<&str>, cx: &Ctx<'_>) {
+fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], cx: &Ctx<'_>) {
     let key = Key::of(("tc", "legend"));
     let reach = Reach::EXACT.at_least(cx.styles.legend.row_height);
-    let first_row = |r: &Rect| Rect::new(rect.x0, rect.y0, rect.x1, r.y1);
-    let mut noted = note.is_none();
     for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
-        if !noted && r.y0 > rect.y0 {
-            legend(out, key.child("note"), first_row(&placed[0].1), &[], note, cx);
-            noted = true;
-        }
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
         if let Some(id) = &entry.id {
             out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &entry.label, entry.hidden));
         }
-    }
-    if !noted && let Some((_, r)) = placed.first() {
-        legend(out, key.child("note"), first_row(r), &[], note, cx);
     }
 }
 

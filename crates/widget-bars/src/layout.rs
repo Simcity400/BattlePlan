@@ -430,11 +430,25 @@ pub struct HeadPlace {
     pub whole: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Foot {
-    pub rect: Rect,
-    pub left: Option<String>,
-    pub right: Option<String>,
+pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
+    let spec = &model.spec.0;
+    if model.rows.is_empty() {
+        return widget_core::frame::Foot::total(spec.total.clone());
+    }
+    let headed = match spec.form {
+        Form::Paired => spec.left_header.is_some() || spec.right_header.is_some() || spec.name_header.is_some(),
+        Form::Net => spec.name_header.is_some() || spec.bar_header.is_some(),
+        _ => false,
+    };
+    let unit = spec.unit.as_deref().filter(|_| spec.total.is_none());
+    let scope = match spec.form {
+        _ if headed => spec.foot.as_deref().map(str::to_owned),
+        Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
+        Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
+        _ if spec.tracks => unit.map(str::to_owned),
+        _ => None,
+    };
+    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -474,7 +488,6 @@ pub struct BarsLayout {
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
     pub legend_at: LegendAt,
     pub legend_note: Option<Rect>,
-    pub foot: Option<Foot>,
     pub info: Option<(Rect, ShapedText)>,
     pub heads: Vec<HeadPlace>,
     pub head_rect: Option<Rect>,
@@ -659,7 +672,6 @@ struct Prior<'a> {
     ticks: Option<AxisTicks>,
     caption: Option<Rect>,
     legend: Option<(Rect, Vec<LegendEntry>)>,
-    foot: Option<Foot>,
     info: Option<(Rect, ShapedText)>,
     heads: Vec<HeadPlace>,
     chrome: Stamp,
@@ -841,7 +853,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, extent, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, extent, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -854,7 +866,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 ticks,
                 caption,
                 legend,
-                foot,
                 info,
                 heads,
                 chrome,
@@ -903,7 +914,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         None => t.len(),
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
-    let mixed = form == Form::Shares;
     let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
     let keyed = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;
     let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
@@ -937,9 +947,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } else {
         Vec::new()
     };
-    let unit_said = spec.unit.as_deref().map(|unit| if mixed && !spec.counts { format!("{SHARE_OF} {unit}") } else { unit.to_owned() });
-    let keyed_readout = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
-    let note = if keyed_race { keyed_readout } else { unit_said.as_deref().filter(|_| !mixed) };
+    let note = spec.readout_header.as_deref().filter(|_| keyed_race && w >= st.readout_narrow_below);
     let fold_lines = if side {
         ((h - st.pad_top - st.pad_bottom) / cx.styles.legend.row_height).floor() as usize
     } else if h >= cx.styles.legend.wrap_min_height {
@@ -947,19 +955,13 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } else {
         1
     };
-    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { plot_body.width() }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
+    let band_w = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
+    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, (fold_lines, state.legend_open), if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
     let legend_h = if band.is_empty() && note.is_none() || !keyed {
         0.0
     } else {
-        legend_height(band, plot_body.width(), h, note, cx)
-    };
-    let foot_h = if (mixed || spec.tracks) && unit_said.is_some() {
-        st.share_unit_height
-    } else if headed && (spec.foot.is_some() || spec.unit.is_some()) {
-        st.foot_height
-    } else {
-        0.0
+        legend_height(band, band_w, h, note, cx)
     };
     let want_axis = match spec.axis {
         AxisChoice::On => true,
@@ -973,7 +975,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let caption_top = body.y0 + st.pad_top;
     let legend_top = caption_top + caption_h;
     let rows_top = legend_top + if on_top { legend_h } else { 0.0 };
-    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top || headed { foot_h } else { legend_h } - info_h).max(rows_top + 1.0);
+    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h } - info_h).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
     let density = |count: usize| {
@@ -1131,14 +1133,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         LegendAt::Top => (legend_h > 0.0).then_some((band_rect, legend_entries)),
         LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries)),
     };
-    let below = if on_top || headed { foot_h } else { legend_h };
-    let foot = if headed {
-        let top = rows_top + extent.min(viewport);
-        let right = spec.unit.as_deref().filter(|_| w >= st.columns_below).map(str::to_owned);
-        (foot_h > 0.0).then(|| Foot { rect: Rect::new(geo.left, top, geo.right, top + foot_h), left: spec.foot.as_deref().map(str::to_owned), right })
-    } else {
-        unit_said.filter(|_| foot_h > 0.0).map(|unit| Foot { rect: Rect::new(geo.left, rows_bottom, geo.right, rows_bottom + foot_h), left: None, right: Some(unit) })
-    };
+    let below = if on_top { 0.0 } else { legend_h };
     let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
     let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_bottom + axis_h + below, geo.right, rows_bottom + axis_h + below + info_h));
@@ -1155,7 +1150,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             same_info
                 && p.caption == caption
                 && p.legend == legend
-                && p.foot == foot
                 && p.heads == heads
                 && p.geo == geo
                 && p.rows_top == rows_top
@@ -1221,7 +1215,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         legend,
         legend_at,
         legend_note,
-        foot,
         info,
         heads,
         head_rect,
@@ -1488,13 +1481,17 @@ fn fit_name_plot(avail: f32, name_min: f32, name_desired: f32, name_max: f32, mi
     allocate(avail, &slots).into_iter().next().unwrap_or(0.0).round()
 }
 
+fn inset(body: Rect, cx: &Ctx<'_>) -> f32 {
+    if body.width() >= cx.styles.bars.min_plot + cx.space(SpaceRole::Md) { cx.space(SpaceRole::Xs) } else { 0.0 }
+}
+
 #[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
 fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, media: bool, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
     let sample = st.name_sample_count as usize;
-    let inset = if body.width() >= st.min_plot + cx.space(SpaceRole::Md) { cx.space(SpaceRole::Xs) } else { 0.0 };
+    let inset = inset(body, cx);
     let left = body.x0 + inset;
     let right = body.x1 - inset;
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| (0..shown).any(|i| t.cell(i, c).int().is_some()));

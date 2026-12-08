@@ -354,6 +354,9 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });
+                    if e.hidden {
+                        strike(out, k.child("strike"), (tx, tx + t.width), (top, row_h), hidden_ink, cx);
+                    }
                     tx + t.width + l.entry_gap
                 }
                 None => sw.x1 + l.entry_gap,
@@ -369,6 +372,11 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
             }
         }
     }
+}
+
+pub fn strike<T: Hash + Clone>(out: &mut Out<T>, key: Key, (x0, x1): (f32, f32), (top, height): (f32, f32), ink: Color, cx: &Ctx<'_>) {
+    let y = (top + f32::midpoint(height, 0.0)).round();
+    out.b.line(key, (Point::new(x0.round(), y), Point::new(x1.round(), y)), cx.hairline(), ink);
 }
 
 pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {

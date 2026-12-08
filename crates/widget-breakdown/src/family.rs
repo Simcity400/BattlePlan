@@ -66,7 +66,7 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
             }
             path.push(Step::Other { parent: parent.clone(), from: *from });
         }
-        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_) => return None,
+        Piece::Unaccounted(_) | Piece::Whole | Piece::Legend(_) => return None,
     }
     Some(path)
 }
@@ -89,8 +89,6 @@ impl Family for Breakdown {
     type Layout = BreakdownLayout;
     type Target = Piece;
     type Hover = Option<Piece>;
-
-    const OWN_CRUMBS: bool = true;
 
     fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<BreakdownDelta> {
         Some(BreakdownDelta { hour: Some(hour), ..BreakdownDelta::default() })
@@ -120,10 +118,6 @@ impl Family for Breakdown {
         let mut intents = Vec::new();
         for e in events {
             match e {
-                ListEvent::Activate(Piece::Crumb(depth)) => {
-                    next.path.truncate(usize::from(depth).max(state.root));
-                    next.list = widget_core::ListState::default();
-                }
                 ListEvent::Activate(Piece::Legend(k)) if widget_core::legend_toggle::is_more(k.as_str()) => next.legend_open = !next.legend_open,
                 ListEvent::Activate(Piece::Legend(k)) => {
                     let ids = crate::mosaic::toggled_ids(&layout.level);
@@ -162,7 +156,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_) | Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
+        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole));
         held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
@@ -188,7 +182,7 @@ impl Family for Breakdown {
         if let Some(h) = s.list.hover.clone()
             && !layout.index.contains_key(&h)
             && !layout.anchors.contains_key(&h)
-            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_) | Piece::Legend(_))
+            && !matches!(h, Piece::Whole | Piece::Legend(_))
         {
             s.list.hover = None;
         }
@@ -198,7 +192,7 @@ impl Family for Breakdown {
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
         let anchor = match (model.spec.0.form, layout.dial) {
-            (crate::Form::Ring, Some(d)) if !matches!(target, Piece::Whole | Piece::Foot) => d,
+            (crate::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };
         Some(Tooltip { anchor, ..tip })
@@ -206,6 +200,10 @@ impl Family for Breakdown {
 
     fn pinned(state: &BreakdownState, target: &Piece) -> bool {
         state.list.pinned.as_ref() == Some(target)
+    }
+
+    fn foot(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
+        layout::foot_of(model, state, cx)
     }
 
     fn back(model: Option<&BreakdownModel>, state: &BreakdownState) -> Option<widget_core::frame::Drill> {
@@ -329,15 +327,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
-        Piece::Crumb(_) | Piece::Legend(_) => None,
-        Piece::Foot => {
-            let plan_left = layout.level.skipped.first().map(|&i| (level::plain_name(&model.rows, i), level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)));
-            let (title, why) = match plan_left {
-                Some(x) => x,
-                None => spec.since.as_ref().map(|(d, w)| (format!("Since {d}"), Some(w.to_string())))?,
-            };
-            Some(Tooltip::new(title, hour, Vec::new(), anchor).note(why))
-        }
+        Piece::Legend(_) => None,
         _ => {
             let s = layout.shown(target)?;
             let mut rows = vec![figure_row(model, &s.value)];
