@@ -113,13 +113,14 @@ fn map_choices_persist_through_the_settings_and_notes_files() {
 }
 
 #[test]
-fn settings_version_3_with_a_counter_filter_reads_as_version_4_without_it_and_saves_at_4() {
+fn settings_version_3_with_a_counter_filter_reads_without_it_and_saves_at_the_current_version() {
     use crate::document::{Document, Stored};
     let mut value = Settings::default();
     value.map.choices.switches.insert(Switch::Rivers, false);
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
-    assert!(text.starts_with("{\"version\":4,"), "{text}");
-    let older = text.replacen("\"version\":4", "\"version\":3", 1).replacen("\"switches\":", "\"counters\":{\"Countries\":[\"GER\",\"ITA\"]},\"switches\":", 1);
+    let current = format!("\"version\":{}", Settings::VERSION);
+    assert!(text.starts_with(&format!("{{{current},")), "{text}");
+    let older = text.replacen(&current, "\"version\":3", 1).replacen("\"switches\":", "\"counters\":{\"Countries\":[\"GER\",\"ITA\"]},\"switches\":", 1);
     assert!(older.contains("counters"), "{older}");
     let read = serde_json::from_str::<Stored<Settings>>(&older).unwrap().0;
     assert_eq!(read, value, "the counter filter is dropped, the other choices kept");

@@ -515,6 +515,7 @@ pub struct Shell {
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     run_diagnostics: bool,
+    keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -875,6 +876,7 @@ impl Shell {
             diagnostics_shown: false,
             diagnostics_visit: 0,
             run_diagnostics: overrides.diagnostics,
+            keybinds: None,
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -1536,6 +1538,7 @@ impl Shell {
         self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.passes.end(Pass::Panes);
+        self.keys_pass();
         self.follow_map_tiles();
         let place = self.app.map_place();
         let tile = match place {
@@ -2438,6 +2441,23 @@ impl Shell {
             Some(app_state::country::Followed::Player) | None => (None, player),
         };
         dashboard_core::protocol::MapOptions { country, country_slot, fog: false, picker_hidden: true, ..Default::default() }
+    }
+
+    fn keys_pass(&mut self) {
+        let folders = self.app.folders();
+        let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
+        if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
+            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+            self.keybinds = Some((wanted, read));
+        }
+        let Some((_, keybinds)) = &self.keybinds else { return };
+        let buttons = self.map.game_buttons();
+        let game = crate::input::game_defaults(buttons.as_deref(), keybinds);
+        if game != *self.app.game_keys() {
+            self.drain([AppEvent::GameKeys(game)].into());
+        }
+        let keys = crate::input::viewer_keys(self.app.keymap(), &self.app.settings().value().keys);
+        self.map.keys(&keys);
     }
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, at: MapAt<'_>) {

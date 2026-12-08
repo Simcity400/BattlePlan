@@ -476,60 +476,18 @@ pub(crate) fn map_overlay(
         });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CameraKeyFilter {
-    None,
-    Walk,
-    FlyFree,
-    FlyAircraft,
-}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CameraKeyFilter(std::collections::BTreeSet<egui::Key>);
 
 impl CameraKeyFilter {
-    pub(super) fn blocks(self, key: egui::Key) -> bool {
-        match self {
-            Self::None => false,
-            Self::Walk => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::Space
-                    | egui::Key::Equals
-                    | egui::Key::Plus
-                    | egui::Key::Minus
-                    | egui::Key::Num0
-                    | egui::Key::V
-                    | egui::Key::Escape
-            ),
-            Self::FlyFree => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::Space
-                    | egui::Key::Equals
-                    | egui::Key::Plus
-                    | egui::Key::Minus
-                    | egui::Key::Num0
-                    | egui::Key::Escape
-            ),
-            Self::FlyAircraft => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::V
-                    | egui::Key::C
-                    | egui::Key::ArrowLeft
-                    | egui::Key::ArrowRight
-                    | egui::Key::ArrowUp
-                    | egui::Key::ArrowDown
-                    | egui::Key::Escape
-            ),
-        }
+    pub(super) fn of(keys: &crate::keys::Keys, ids: &[&str]) -> Self {
+        let mut held = keys.camera_keys(ids);
+        held.insert(egui::Key::Escape);
+        Self(held)
+    }
+
+    pub(super) fn blocks(&self, key: egui::Key) -> bool {
+        self.0.contains(&key)
     }
 }
 
@@ -583,8 +541,6 @@ struct LayeredOrders {
     raids: Option<Arc<viewer_gpu::ribbon_content::OrderField>>,
     routes: Option<u64>,
 }
-
-const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
 
 struct Capture {
     path: PathBuf,
@@ -711,6 +667,8 @@ pub struct Viewer {
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
     host_diagnostics: bool,
+    pub(crate) keys: crate::keys::Keys,
+    pub(crate) game_buttons: Vec<(String, String)>,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -1314,6 +1272,8 @@ impl Viewer {
             diagnostics: options.diagnostics,
             diagnostics_open: false,
             host_diagnostics: false,
+            keys: crate::keys::Keys::default(),
+            game_buttons: Vec::new(),
             audio: None,
             audio_focus: true,
             campaign_tab: false,
@@ -4670,7 +4630,7 @@ impl Viewer {
                 || self.start_pick.choosing()
                 || self.free_overlays);
         let find_typing = interface_visible && !self.picker.hidden && self.picker.find.typing();
-        let controls = if pinned.is_some() {
+        let mut controls = if pinned.is_some() {
             let time = self.capture.as_ref().and_then(|capture| capture.time);
             self.walk
                 .placed_frame(time.unwrap_or(0.0))
@@ -4685,9 +4645,10 @@ impl Viewer {
                 now: Instant::now(),
             })
         };
+        controls.keys = self.keys.clone();
         if pinned.is_none()
             && !self.dashboard_map
-            && (controls.pressed.contains(&CAMERA_MODE_KEY)
+            && (controls.pressed_any(&self.keys.chords(crate::keys::CAMERA_NEXT))
                 || controls
                     .pad
                     .pressed(dashboard_core::protocol::GamepadButton::Select))
@@ -4807,18 +4768,19 @@ impl Viewer {
                 held,
             }
         }).unwrap_or_default());
+        self.game_buttons = self.authored_buttons(document, extent);
         if takes_keys && reaches {
             let filter = if !free_mode {
-                CameraKeyFilter::None
+                CameraKeyFilter::default()
             } else if self.camera_mode == CameraMode::Walk {
-                CameraKeyFilter::Walk
+                CameraKeyFilter::of(&self.keys, &crate::keys::WALK_IDS)
             } else if self.fly_aircraft(document).is_some() {
-                CameraKeyFilter::FlyAircraft
+                CameraKeyFilter::of(&self.keys, &crate::keys::FLY_IDS)
             } else {
-                CameraKeyFilter::FlyFree
+                CameraKeyFilter::of(&self.keys, &crate::keys::FLY_FREE_IDS)
             };
-            self.confirmation_keys(ui, document, extent, filter);
-            self.picker_keys(ui, document, extent, filter);
+            self.confirmation_keys(ui, document, extent, &filter);
+            self.picker_keys(ui, document, extent, &filter);
         }
         let picker_controls = match &self.picker_controls {
             Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
@@ -5119,19 +5081,18 @@ impl Viewer {
                         delta,
                         ..
                     } => lines.push(delta.y),
-                    egui::Event::Key {
-                        key: key @ (egui::Key::PageUp | egui::Key::PageDown),
-                        pressed: true,
-                        ..
-                    } => zoom_keys.push(*key == egui::Key::PageUp),
+                    event if self.keys.pressed(crate::keys::ZOOM_IN, std::slice::from_ref(event)) => zoom_keys.push(true),
+                    event if self.keys.pressed(crate::keys::ZOOM_OUT, std::slice::from_ref(event)) => zoom_keys.push(false),
                     _ => {}
                 }
             }
+            let down: std::collections::BTreeSet<egui::Key> = input.keys_down.iter().map(|key| crate::keys::logical(*key, None)).collect();
+            let held = |id: &str| self.keys.held(id, &down, input.modifiers);
             let keys = Pan {
-                up: input.key_down(egui::Key::ArrowUp),
-                down: input.key_down(egui::Key::ArrowDown),
-                left: input.key_down(egui::Key::ArrowLeft),
-                right: input.key_down(egui::Key::ArrowRight),
+                up: held(crate::keys::PAN_UP),
+                down: held(crate::keys::PAN_DOWN),
+                left: held(crate::keys::PAN_LEFT),
+                right: held(crate::keys::PAN_RIGHT),
             };
             (lines, zoom_keys, keys)
         });
