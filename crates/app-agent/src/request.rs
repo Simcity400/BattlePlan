@@ -107,6 +107,7 @@ pub fn nearest<'a>(name: &str, among: impl Iterator<Item = &'a str>) -> Vec<Stri
     let lowered = name.to_lowercase();
     let mut all: Vec<(usize, &str)> = among.map(|candidate| (if candidate.to_lowercase().contains(&lowered) { 0 } else { distance(&lowered, &candidate.to_lowercase()) }, candidate)).collect();
     all.sort();
+    all.dedup_by(|a, b| a.1 == b.1);
     all.into_iter().take(3).map(|(_, name)| name.to_owned()).collect()
 }
 
@@ -183,6 +184,9 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
     if words.is_empty() || (globals_help && words.first().is_some_and(|word| word.starts_with('-'))) || words.first().is_some_and(|word| word == "help") {
         let command = if words.first().is_some_and(|word| word == "help") { match_command(&words[1..]).map(|(command, _)| command) } else { None };
         return Ok(Asked::Help { command, json });
+    }
+    if let Some(option) = words.first().filter(|word| word.starts_with('-')) {
+        return Err((None, Failure::usage("command.unknown", format!("battleplan-cli takes the command first, and {option} isn't one.")).hint("Run `battleplan-cli --help` for the commands; `battleplan-cli schema` names this build.")));
     }
     let (command, taken) = match_command(&words).ok_or_else(|| (None, unknown_command(&words.iter().take_while(|word| !word.starts_with('-')).take(2).cloned().collect::<Vec<_>>().join(" "))))?;
     if globals_help {
@@ -491,6 +495,8 @@ mod tests {
         assert_eq!(mistyped.code, "args.invalid");
         let command = run(&["dta", "read"]).unwrap_err();
         assert_eq!(command.code, "command.unknown");
+        let leading = run(&["--version"]).unwrap_err();
+        assert!(leading.code == "command.unknown" && leading.message.contains("--version"), "an option before any command is named: {}", leading.message);
         let older = run(&["schema", "--schema-version", "0"]).unwrap_err();
         assert_eq!((older.code.as_str(), older.class), ("schema.older", Class::Failed));
     }

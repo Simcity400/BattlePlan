@@ -818,7 +818,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("step", Kind::Int, "step this many game hours forward (negative: back)"),
                 Arg::switch("play", "start playing"),
                 Arg::switch("pause", "pause"),
-                Arg::flag("speed", Kind::Int, "a speed level, as the app's speed buttons number them"),
+                Arg::flag("speed", Kind::Int, "a speed level from 1 to 5, as the app's speed buttons number them"),
                 Arg::flag("hours-per-second", Kind::Number, "a custom speed in game hours a second"),
             ]),
             actions: &["seek", "step", "play", "pause", "speed", "hours-per-second"],
@@ -878,7 +878,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             actions: &["move", "frame"],
             result: || settled(vec![("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())]))), ("framed?", s())]),
             errors: errors!(SESSION_ERRORS, [("map.notOpen", Class::Usage, "the map isn't showing; `app show map`"), ("map.frameUnsupported", Class::Usage, "only province:ID can be framed; fronts, territory and units come with the export Follow camera")]),
-            notes: "",
+            notes: "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is.",
             example: "app map --frame province:3035",
         },
         Command {
@@ -892,7 +892,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             actions: &[],
             result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", any())])))])))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
-            notes: "",
+            notes: "A widget's hover card comes back in full with typed values; a control has no card, and its accessible name and value (from `app ui`) say what it is.",
             example: "app hover \"Manpower\" --role chart",
         },
         Command {
