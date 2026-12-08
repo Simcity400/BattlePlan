@@ -13,13 +13,20 @@ doctest = false
 app-base.workspace = true
 app-details.workspace = true
 app-state.workspace = true
+chrome-controls.workspace = true
+dataset.workspace = true
 egui.workspace = true
 game-model.workspace = true
+native-land.workspace = true
+native-naval.workspace = true
+native-world.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 viewer = { path = "../viewer" }
+views.workspace = true
 widget-core.workspace = true
 widget-data.workspace = true
+widget-models.workspace = true
 
 [lints]
 workspace = true

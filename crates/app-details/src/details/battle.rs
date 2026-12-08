@@ -7,7 +7,8 @@ use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::{MotionRole, Tokens};
+use scene_style::{MotionRole, Motions, Tokens};
+use std::time::Instant;
 use viewer::battle as surface;
 use widget_data::art::ArtAtlas;
 
@@ -677,7 +678,7 @@ pub struct Held {
     fade: Option<MotionRole>,
     fading: bool,
     share: Spring,
-    opened: Option<std::time::Instant>,
+    opened: Option<Instant>,
     folds: BTreeMap<Section, Spring>,
     pub fold_shares: BTreeMap<Section, f32>,
     pub fold_heights: BTreeMap<Section, f32>,
@@ -1057,20 +1058,19 @@ impl Held {
         self.focus.is_some()
     }
 
-    fn fold_springs(&mut self, tokens: &Tokens, reduced: bool) {
-        let motion = (!reduced).then(|| tokens.motion.get(MotionRole::Fold));
+    fn fold_springs(&mut self, motion: &Motions, reduced: bool, now: f64) {
+        let fold = (!reduced).then(|| motion.get(MotionRole::Fold));
         for &section in Section::of(self.kind) {
             let target = if self.is_open(section) { 1.0 } else { 0.0 };
             let spring = self.folds.entry(section).or_insert_with(|| Spring::at(target));
-            let share = spring.toward(target, motion);
+            let share = spring.toward(target, fold, now);
             self.fold_shares.insert(section, share);
         }
     }
 
-    fn pane_share(&mut self, tokens: &Tokens, reduced: bool) -> f32 {
+    fn pane_share(&mut self, motion: &Motions, reduced: bool, now: f64) -> f32 {
         let target = if self.collapsed { 0.0 } else { 1.0 };
-        let motion = tokens.motion.get(MotionRole::Layout);
-        self.share.toward(target, if reduced { None } else { Some(motion) })
+        self.share.toward(target, (!reduced).then(|| motion.get(MotionRole::Layout)), now)
     }
 
     pub fn animating(&self) -> bool {
@@ -1094,7 +1094,7 @@ struct Closing {
     widget: WidgetId,
     scene: Scene,
     rect: Rect,
-    since: std::time::Instant,
+    since: Instant,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1102,7 +1102,7 @@ struct Spring {
     value: f32,
     from: f32,
     target: f32,
-    since: Option<std::time::Instant>,
+    since: Option<f64>,
 }
 
 impl Spring {
@@ -1110,15 +1110,15 @@ impl Spring {
         Self { value, from: value, target: value, since: None }
     }
 
-    fn toward(&mut self, target: f32, motion: Option<scene_style::Motion>) -> f32 {
+    fn toward(&mut self, target: f32, motion: Option<scene_style::Motion>, now: f64) -> f32 {
         if (target - self.target).abs() > f32::EPSILON {
             self.from = self.value;
             self.target = target;
-            self.since = Some(std::time::Instant::now());
+            self.since = Some(now);
         }
         match (motion, self.since) {
             (Some(motion), Some(since)) => {
-                let t = motion.progress(since.elapsed().as_secs_f32());
+                let t = motion.progress((now - since).max(0.0) as f32);
                 self.value = self.from + (self.target - self.from) * t;
                 if (self.value - self.target).abs() < 0.002 {
                     self.value = self.target;
@@ -1156,6 +1156,7 @@ pub struct Battles {
     viewport: Option<Rect>,
     reduced: bool,
     closing: Vec<Closing>,
+    origin: Option<Instant>,
     resizes: Vec<(DetailId, Area)>,
     freed_art: Vec<scene_marks::ArtId>,
 }
@@ -1189,27 +1190,35 @@ pub struct Pane<'a> {
     pub map: Option<PixelClip>,
 }
 
-pub fn metrics(tokens: &Tokens) -> Metrics {
-    let styles = tokens.styles();
-    let c = &styles.chrome;
-    Metrics {
-        header: styles.frame.header_height,
-        transport: c.battle_transport_height,
-        land_pane: c.battle_pane_land_width,
-        naval_pane: c.battle_pane_naval_width,
-        narrow_at: c.battle_narrow_width,
-        narrow_scale: c.battle_narrow_ratio,
-        margin: c.battle_window_margin,
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    pub metrics: Metrics,
+    pub land: (f32, f32),
+    pub naval: (f32, f32),
+    pub motion: Motions,
+    pub rise: f32,
+}
+
+impl Style {
+    fn provisional(&self, kind: BattleKind) -> (f32, f32) {
+        match kind {
+            BattleKind::Land => self.land,
+            BattleKind::Naval => self.naval,
+        }
     }
 }
 
-fn provisional(kind: BattleKind, tokens: &Tokens) -> (f32, f32) {
-    let styles = tokens.styles();
-    let c = &styles.chrome;
-    match kind {
-        BattleKind::Land => (c.battle_land_width, c.battle_land_height),
-        BattleKind::Naval => (c.battle_naval_width, c.battle_naval_height),
-    }
+pub type StyleFn = fn(&Tokens) -> Style;
+
+static STYLE_HOOK: std::sync::OnceLock<StyleFn> = std::sync::OnceLock::new();
+
+pub fn register_style(f: StyleFn) {
+    let _ = STYLE_HOOK.set(f);
+}
+
+pub fn style(tokens: &Tokens) -> Style {
+    let f = STYLE_HOOK.get().expect("battle window style was not registered; call app_details_ui::install()");
+    f(tokens)
 }
 
 impl Battles {
@@ -1244,7 +1253,7 @@ impl Battles {
             if let Some(held) = self.held.remove(&id) {
                 self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
                 match held.widget {
-                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, scene: held.scene, rect: held.rect, since: std::time::Instant::now() }),
+                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, scene: held.scene, rect: held.rect, since: Instant::now() }),
                     Some(widget) => {
                         let _ = renderer.remove_widget(widget);
                     }
@@ -1434,13 +1443,16 @@ impl Battles {
         country_revision: u64,
     ) -> Result<(), String> {
         self.viewport = Some(viewport);
-        let metrics = metrics(tokens);
+        let style = style(tokens);
+        let metrics = style.metrics;
+        let now = Instant::now();
+        let clock = self.origin.get_or_insert(now).elapsed().as_secs_f64();
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
-            let game = held.native.map_or_else(|| provisional(held.kind, tokens), |[w, h]| (w * ppp, h * ppp));
-            let share = held.pane_share(tokens, self.reduced);
-            held.fold_springs(tokens, self.reduced);
+            let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
+            let share = held.pane_share(&style.motion, self.reduced, clock);
+            held.fold_springs(&style.motion, self.reduced, clock);
             let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
                 let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
@@ -1455,7 +1467,7 @@ impl Battles {
                 None => {
                     let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
-                    held.opened = (!self.reduced).then(std::time::Instant::now);
+                    held.opened = (!self.reduced).then_some(now);
                     widget
                 }
             };
@@ -1465,8 +1477,8 @@ impl Battles {
             }
             let opening = held.opened.is_some();
             if let Some(at) = held.opened {
-                let t = tokens.motion.get(MotionRole::OverlayIn).progress(at.elapsed().as_secs_f32());
-                let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, tokens.styles().chrome.modal_in_offset * (1.0 - t)) };
+                let t = style.motion.get(MotionRole::OverlayIn).progress(now.saturating_duration_since(at).as_secs_f32());
+                let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
                 if t >= 1.0 {
                     held.opened = None;
                 }
@@ -1489,7 +1501,7 @@ impl Battles {
             if let Some((build, laid)) = made {
                 let fades = match held.fade.take() {
                     Some(role) if !self.reduced => {
-                        let seconds = tokens.motion.get(role).seconds();
+                        let seconds = style.motion.get(role).seconds();
                         Fades { enter: seconds, exit: seconds }
                     }
                     _ => Fades::NONE,
@@ -1507,10 +1519,10 @@ impl Battles {
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
         }
-        let out = tokens.motion.get(MotionRole::OverlayOut);
+        let out = style.motion.get(MotionRole::OverlayOut);
         let mut kept = Vec::new();
         for mut closing in std::mem::take(&mut self.closing) {
-            let t = out.progress(closing.since.elapsed().as_secs_f32());
+            let t = out.progress(now.saturating_duration_since(closing.since).as_secs_f32());
             if t >= 1.0 {
                 let _ = renderer.remove_widget(closing.widget);
                 continue;
@@ -1603,6 +1615,7 @@ impl Battles {
     }
 
     pub fn forget(&mut self) {
+        self.closing.clear();
         for held in self.held.values_mut() {
             held.widget = None;
             held.laid = None;
@@ -1966,28 +1979,25 @@ mod tests {
 
     #[test]
     fn a_fold_springs_open_and_shut_over_its_motion_and_snaps_under_reduced_motion() {
-        let tokens = Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Light), scene_style::Scale::ONE);
+        let motion = Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Light), scene_style::Scale::ONE).motion;
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
-        held.fold_springs(&tokens, false);
+        held.fold_springs(&motion, false, 0.0);
         assert_eq!(held.fold_shares.get(&Section::Equipment), Some(&0.0), "a shut section starts with no height");
         held.press(Hit::Fold(Section::Equipment));
-        held.fold_springs(&tokens, false);
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        held.fold_springs(&tokens, false);
+        held.fold_springs(&motion, false, 1.0);
+        held.fold_springs(&motion, false, 1.12);
         let opening = held.fold_shares[&Section::Equipment];
         assert!(opening > 0.05 && opening < 1.0, "part-way open while the fold moves: {opening}");
         assert!(held.animating());
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        held.fold_springs(&tokens, false);
+        held.fold_springs(&motion, false, 2.0);
         assert_eq!(held.fold_shares[&Section::Equipment], 1.0);
         held.press(Hit::Fold(Section::Equipment));
-        held.fold_springs(&tokens, false);
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        held.fold_springs(&tokens, false);
+        held.fold_springs(&motion, false, 3.0);
+        held.fold_springs(&motion, false, 3.12);
         let shutting = held.fold_shares[&Section::Equipment];
         assert!(shutting > 0.0 && shutting < 0.95, "part-way shut while the fold moves: {shutting}");
         held.press(Hit::Fold(Section::Equipment));
-        held.fold_springs(&tokens, true);
+        held.fold_springs(&motion, true, 3.2);
         assert_eq!(held.fold_shares[&Section::Equipment], 1.0, "Reduced Motion opens at once");
     }
 }
