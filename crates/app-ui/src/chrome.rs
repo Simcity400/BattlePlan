@@ -2285,6 +2285,7 @@ mod tests {
             brand: None,
             maximised: false,
         full_screen: false,
+            agent: None,
         }
     }
 

@@ -223,7 +223,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut pointer = egui::Pos2::ZERO;
     let mut measured = crate::measure::Session::default();
     let peak = measured.peak();
-    let mut play = || -> Result<(), String> {
+    let play = || -> Result<(), String> {
     for step in steps {
         let action = script::action(step)?;
         script::allow(&action, shell.explicit_data())?;
