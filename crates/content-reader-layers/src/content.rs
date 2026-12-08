@@ -1330,7 +1330,10 @@ fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Optio
         if !absolute_allowed {
             return Err(invalid("DLC source must be relative to the game folder"));
         }
-        return fs::canonicalize(path);
+        return fs::canonicalize(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::NotFound, format!("its descriptor names {value}, which is not on this system")),
+            _ => io::Error::new(error.kind(), format!("its descriptor names {value}, which can't be opened: {error}")),
+        });
     }
     located(base, &normalize_relative(value)?, location)
 }

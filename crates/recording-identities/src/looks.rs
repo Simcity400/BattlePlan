@@ -104,6 +104,6 @@ pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withh
     let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
     let scripted = dataset::Scripted::with_source(Arc::new(crate::scripted::OnLine::new(reader.clone(), line.clone(), localised.clone())));
     let (reader, line) = (reader.clone(), line.clone());
-    let identities = Identities::later(move || localised.scoped(|| identities(&reader, &line, &localised)));
+    let identities = Identities::later(move || recording::run_inline(|| localised.scoped(|| identities(&reader, &line, &localised))));
     Facts { identities: Arc::new(identities), scripted: Arc::new(scripted), ..facts }
 }

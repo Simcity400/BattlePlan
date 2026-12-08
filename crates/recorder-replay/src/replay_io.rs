@@ -1457,7 +1457,7 @@ fn failure_records_inner(
         })
         .chain(
             held.iter()
-                .flat_map(|held| &held.recording.controls)
+                .flat_map(|held| held.recording.controls.iter())
                 .filter(|control| {
                     matches!(control, ControlRecord::Partial { session, .. } if *session == witness.session)
                 }),
@@ -1800,7 +1800,7 @@ pub fn inspect(path: &Path) -> Result<()> {
     println!(
         "replay={} format={} bytes={} campaign={:?} revision={}",
         path.display(),
-        replay.format.version(),
+        replay.declared_format().map_or_else(|| "not-recorded".to_owned(), |format| format.to_string()),
         replay.saved_length(),
         String::from_utf8_lossy(&replay.campaign_id),
         replay.revision().number
@@ -1923,7 +1923,7 @@ pub fn inspect(path: &Path) -> Result<()> {
             note.session, note.segment, note.valid_bytes, note.reason
         );
     }
-    for control in &replay.controls {
+    for control in replay.controls.iter() {
         match control {
             ControlRecord::Detach { session, last_hour } => {
                 println!("detach session={session} last_hour={last_hour:?}")

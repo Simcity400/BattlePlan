@@ -18,7 +18,7 @@ pub fn problem_status(problem: &str) -> crate::components::Status<'_> {
     if problem == GONE { crate::components::Status::new(crate::components::StatusTone::Warning, GONE) } else { crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(problem) }
 }
 pub const SHOW_NONE: &str = "Show No Visual Mods";
-pub const SHOW_NONE_TITLE: &str = "Show no visual mods?";
+pub const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
 pub const SHOW_NONE_ACTION: &str = "Show None";
 
 pub use app_base::ui_types::{ModFolders as Folders, Mods};

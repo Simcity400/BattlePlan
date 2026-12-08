@@ -1,8 +1,7 @@
 {
-  "crates/app-details-ui/src/battle_paint.rs": 2,
   "crates/app-details-ui/src/game_paint.rs": 10,
   "crates/app-ui/src/add_widgets.rs": 9,
-  "crates/app-ui/src/export_dialog.rs": 16,
+  "crates/app-ui/src/export_dialog.rs": 12,
   "crates/app-ui/src/frame/line.rs": 4,
   "crates/app-ui/src/frame/motion.rs": 1,
   "crates/app-ui/src/kept.rs": 6,

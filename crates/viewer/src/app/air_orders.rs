@@ -96,7 +96,7 @@ impl Viewer {
         ui: &egui::Ui,
         document: &Document,
         extent: [f32; 2],
-        filter: super::CameraKeyFilter,
+        filter: &super::CameraKeyFilter,
     ) {
         if !self.air_orders.open {
             return;

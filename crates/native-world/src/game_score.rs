@@ -337,6 +337,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     if let Some(follow) = options.country(FOLLOW.name) {
         b.follow(follow);
     }
+    b.emphasis(options.emphasis());
     let found = contenders(options, t);
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
     for &i in &found.rows {

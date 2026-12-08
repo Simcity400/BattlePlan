@@ -1,6 +1,7 @@
 use crate::check::{token, Explore};
 use crate::document::{Persisted, Save, SaveEffect, SaveEvent, Stored, WriteStatus};
 use crate::machine::{Ignored, Machine, Outcome};
+use crate::notice::{restored, Restored, Unreadable, Version};
 use crate::session::{CampaignNotes, Faction, NoteEdit, RecordingId, Rgb};
 
 fn notes(n: u32) -> CampaignNotes {
@@ -11,9 +12,12 @@ pub fn unknown_version_is_refused_by_name<T: crate::document::Document>(value: T
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert!(text.starts_with(&format!("{{\"version\":{},\"document\":", T::VERSION)), "{text}");
     assert_eq!(serde_json::from_str::<Stored<T>>(&text).unwrap(), Stored(value));
-    let newer = text.replacen(&format!("\"version\":{}", T::VERSION), "\"version\":99", 1);
-    let refused = serde_json::from_str::<Stored<T>>(&newer).unwrap_err().to_string();
-    assert!(refused.starts_with(&format!("The {} file is version 99, which this BattlePlan cannot read", T::NAME)), "{refused}");
+    for version in [T::VERSION - 1, 1, 99] {
+        let other = text.replacen(&format!("\"version\":{}", T::VERSION), &format!("\"version\":{version}"), 1);
+        let refused = serde_json::from_str::<Stored<T>>(&other).unwrap_err().to_string();
+        assert!(refused.starts_with(&format!("The {} file is version {version}, which this BattlePlan cannot read", T::NAME)), "an older or newer version is refused by name, never migrated: {refused}");
+        assert_eq!(restored::<T>(Ok(Version { version }), || unreachable!("an unknown version is never parsed")), Restored::Unreadable(Unreadable::UnknownVersion(version)));
+    }
     let unversioned = serde_json::from_str::<Stored<T>>("{\"document\":{}}").unwrap_err().to_string();
     assert!(unversioned.contains("does not hold its version"), "{unversioned}");
 }

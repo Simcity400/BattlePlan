@@ -432,6 +432,10 @@ impl Recorded {
         })
     }
 
+    pub fn declared_format(&self) -> Option<u32> {
+        self.reader.file().map(recording::RecordingFile::format)
+    }
+
     pub fn reader(&self) -> &Reader {
         &self.reader
     }
@@ -746,13 +750,6 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
 pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
     let src = file::open_reading(src_path)?;
     rebuild_opened(&src, dst_path, options)
-}
-
-#[cfg(feature = "recording")]
-pub fn convert_v18_to_v19(src_path: &Path, dst_path: &Path) -> io::Result<recorder_forms::rebuild::RebuildReport> {
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(file::reading(src_path)?);
-    let src = recording_format::RecordingFile::open_legacy_v18(read).map_err(io::Error::from)?;
-    rebuild_opened(&src, dst_path, &recorder_forms::rebuild::RebuildOptions::default())
 }
 
 #[cfg(test)]

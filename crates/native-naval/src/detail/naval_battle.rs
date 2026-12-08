@@ -214,7 +214,7 @@ impl Fields {
     }
 }
 
-fn clean_text(bytes: &[u8]) -> Option<String> {
+pub(crate) fn clean_text(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }

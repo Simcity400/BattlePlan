@@ -1,4 +1,4 @@
-# 1425. Desktop memory architecture and bounds
+# 1431. Desktop memory architecture and bounds
 
 Release runs of `battleplan.exe` previously held `499 MB` Private Working Set (`690 MB` Commit) on an idle Analytics page, grew to `5,160 MB` Private Working Set (`5,398 MB` Commit) during fast playback, and retained `5,400 MB` Private Working Set (`5,986 MB` Commit) after opening and closing the Campaign Map. This ADR records the data-structure, cache, allocator, thread-pool, and GPU residency architecture that brings non-map memory under `300 MB` (and cuts map-open memory by ~84%) without slowing playback, scrubbing, or hover, while preserving exact recorded facts, honest `"not recorded"` states, first-class mod support, and 1,500-country scaling with no made-up caps.
 
@@ -44,7 +44,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `engine-heap` keeps mimalloc v3 tuned for immediate OS decommit (`purge_delay = 0`, `arena_purge_mult = 1`, `purge_decommits = 1`, `page_commit_on_demand = 1`, `page_full_retain = 0`, `page_reclaim_on_free = 1`, `arena_eager_commit = 0`, `arena_reserve = 16 MiB`, `generic_collect = 1000`, `page_cross_thread_max_reclaim = 4`, `allow_thp = 0`, `minimal_purge_size = 64 KiB`).
 - `pages::LARGE` is `8 KiB` (below mimalloc v3's `10 KiB` small-object threshold), so no allocation enters 512 KiB medium pages; `pages::MAX_KEPT_BYTES` is `4 MiB`.
 - All zstd compression and decompression in `dataset::closed`, `content-reader-layers::kept`, and `content-reader-layers::content::facts` routes through `engine_allocation::zstd` so zstd contexts allocate from `pages` and decommit on drop rather than leaking into Windows `GetProcessHeap()`.
-- `viewer_runtime::parallel::name_shared_pool()` bounds the global rayon pool to `2..=4` threads; `dashboard-engine` removes its redundant `page-update` pool and registers `projector` pools in `dashboard_engine::broadcast_workers`.
+- `viewer_runtime::parallel::name_shared_pool()` bounds the global rayon pool to `2..=4` threads; `dashboard-engine` keeps `page-update` isolated to `2` threads (preventing Frame 1 and playback work-stealing from the global rayon pool) and registers both `page-update` and `projector` pools in `dashboard_engine::broadcast_workers`.
 - `engine_allocation::collect()` uses non-forced `engine_heap::collect_gentle()` (`mi_collect(false)`) throttled to `250 ms` on worker threads, while `app-base::Pool` trims idle workers via `recv_timeout` and `Shell::frame()` broadcasts `engine_heap::return_freed` at most once per second.
 
 ### 5. GPU backend, residency, and clean Map teardown
@@ -53,7 +53,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `shader_pipeline::artwork::share_device` shares the main `wgpu::Device` and `wgpu::Queue` instead of creating a second device.
 - `viewer-gpu` configures `wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 MiB..8 MiB }` and bounds texture/terrain/coastline upload batches to `4 MiB`.
 - `viewer_runtime::device_shared::drop_device()` clears cached per-device map handles when the Map closes (fixing a `120 MB` VRAM leak where the old `wgpu::Device` stayed alive).
-- On `MapEffect::Destroy`, `Shell` drops the Map, releases map and inactive caches, drops `Art` atlases, and recycles `Gpu` + `wgpu::Instance` cleanly so `GPU_Ded` returns to `~60 MB` and returning to Analytics renders pixel-identically.
+- On `MapEffect::Destroy`, `Shell` drops the Map and releases map and inactive caches immediately, then opens a fresh replacement `Gpu` (reusing the Vulkan ICD startup cache and `scene-pipeline-cache.bin`) on a background thread while Analytics continues rendering without stalling. Once ready, the UI thread performs a single-frame `replace_gpu` swap (skipped if the user already reopened the Map) and retires the old `wgpu::Device`, `wgpu::Instance`, and heap purges on a background teardown thread so `GPU_Ded` returns to `~60 MB` without stalling leave-map transitions.
 
 ### 6. NVIDIA Windows WDDM `0x404` Commit floor after Map close
 
@@ -63,9 +63,9 @@ Because of this OS/driver behavior, in-process Commit after opening and closing 
 
 ## Shared pieces and trade-offs with sibling Neon lanes
 
-- **`Neon: map startup under 500 ms`:** Recycling `Gpu` + `wgpu::Instance` and releasing map/recording caches on `MapEffect::Destroy` trades warm Map re-open speed for complete VRAM release (`780 MB → 60 MB` `GPU_Ded`) and `~1.3 GB` lower post-map Commit. Warm re-opening the Map rebuilds GPU resources from disk/content caches (measured separately in the report). Shared files: `crates/viewer/src/embed.rs`, `crates/viewer-runtime/src/device_shared.rs`, `crates/viewer-gpu/src/gpu_contract.rs`, `crates/app-runtime/src/shell.rs`.
-- **`Neon: cold start under 400 ms`:** Vulkan-first selection, shared artwork device, `4–8 MiB` wgpu suballocation blocks, and skipping duplicate `Localisation` in `installed_art` also reduce cold-start work and memory (`Library`: `161 → 57 MB` PrivWS, `310 → 130 MB` Commit). Shared files: `crates/shader-pipeline/src/gpu.rs`, `crates/app-runtime/src/entry.rs`, `crates/viewer-runtime/src/parallel.rs`, `crates/dashboard-base/src/catalogue.rs`.
-- **`Neon: weak hardware`:** Unifying `Page::update_on` onto the `2..=4`-thread global rayon pool and keeping `WINDOWS_BYTES_CAP = 12 MiB` / `pages::LARGE = 8 KiB` preserves playback and scrub performance while cutting playback memory by `>93%`. Shared files: `crates/dashboard-engine/src/page.rs`, `crates/dashboard-live/src/live.rs`, `crates/views/src/series.rs`, `crates/engine-heap/src/lib.rs`.
+- **`Neon: map startup under 500 ms`:** Recycling `Gpu` + `wgpu::Instance` off the UI thread on `MapEffect::Destroy` releases `~720 MB` VRAM and `~1.2 GB` Commit without stalling the leave-map transition, and cancels cleanly if the user reopens the Map before the background open completes. Warm re-opening the Map after a completed recycle rebuilds GPU resources on the fresh device (reusing disk/content caches and `scene-pipeline-cache.bin`). Shared files: `crates/viewer/src/embed.rs`, `crates/viewer-runtime/src/device_shared.rs`, `crates/viewer-gpu/src/gpu_contract.rs`, `crates/app-runtime/src/shell.rs`.
+- **`Neon: cold start under 400 ms`:** Preserves ADR 1430's `PreparedGpu` ICD startup cache, concurrent `Shell::prepare`/`assemble`, `instance_for`/`share_instance`, and `scene-pipeline-cache.bin`; adding shared artwork device, `4–8 MiB` wgpu suballocation blocks, and skipping duplicate `Localisation` keeps Library memory at `~59 MiB` PrivWS / `~131 MiB` Commit while staying under the 400 ms cold-start budget. Shared files: `crates/shader-pipeline/src/gpu.rs`, `crates/app-runtime/src/entry.rs`, `crates/viewer-runtime/src/parallel.rs`, `crates/dashboard-base/src/catalogue.rs`.
+- **`Neon: weak hardware`:** Keeping `page-update` isolated to `2` threads (trimmed via `broadcast_workers`), capping the global rayon pool to `2..=4` threads, and keeping `WINDOWS_BYTES_CAP = 12 MiB` / `pages::LARGE = 8 KiB` preserves cold-start, playback, and scrub performance while cutting playback memory by `>93%`. Shared files: `crates/dashboard-engine/src/page.rs`, `crates/dashboard-live/src/live.rs`, `crates/views/src/series.rs`, `crates/engine-heap/src/lib.rs`.
 
 ## Memory benchmark
 

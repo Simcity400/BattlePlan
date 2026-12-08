@@ -185,7 +185,7 @@ impl TableSpec {
         write_extensions(out, &[]);
     }
 
-    fn read(bytes: &mut Bytes<'_>, legacy_v18: bool) -> Result<TableSpec, Refused> {
+    fn read(bytes: &mut Bytes<'_>) -> Result<TableSpec, Refused> {
         let bad = |detail: &'static str| Refused::damaged("a table's declaration", detail);
         let tag = bytes.u8()?;
         let id = u16::try_from(bytes.varint()?).map_err(|_| bad("names a table out of range"))?;
@@ -231,9 +231,7 @@ impl TableSpec {
             let class = Class::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column class"))?;
             columns.push(ColumnSpec { field, kind, class });
         }
-        if !legacy_v18 {
-            skip_extensions(bytes)?;
-        }
+        skip_extensions(bytes)?;
         Ok(TableSpec { table, shape, order, refresh, truncatable, capture, owner, columns })
     }
 }
@@ -720,14 +718,6 @@ impl RunDir {
     }
 
     pub fn decode(raw: &[u8]) -> Result<RunDir, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<RunDir, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<RunDir, Refused> {
         let mut bytes = open_section(SectionKind::RunDirectory, raw)?;
         let run = RunId(bytes.varint_u32()?);
         let start = RunStart::read(&mut bytes)?;
@@ -741,7 +731,7 @@ impl RunDir {
         let count = bytes.count()?;
         let mut tables = Vec::with_capacity(count.min(bytes.remaining()));
         for _ in 0..count {
-            let spec = TableSpec::read(&mut bytes, legacy_v18)?;
+            let spec = TableSpec::read(&mut bytes)?;
             let mut table = TableDir::new(spec);
             table.keys = bytes.varint_u32()?;
             let blocks = bytes.count()?;
@@ -773,9 +763,7 @@ impl RunDir {
             }
             tables.push(table);
         }
-        if !legacy_v18 {
-            skip_extensions(&mut bytes)?;
-        }
+        skip_extensions(&mut bytes)?;
         bytes.finish("a run directory")?;
         Ok(RunDir { run, start, through, finished, lexicon, tables })
     }
@@ -923,14 +911,6 @@ impl DirectoryPage {
     }
 
     pub fn decode(raw: &[u8]) -> Result<DirectoryPage, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<DirectoryPage, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<DirectoryPage, Refused> {
         let mut bytes = open_section(SectionKind::DirectoryPage, raw)?;
         let previous = read_optional(&mut bytes)?;
         let through = bytes.hour()?;
@@ -942,7 +922,7 @@ impl DirectoryPage {
             let table = bytes.varint_u32()?;
             let spec = match bytes.u8()? {
                 0 => None,
-                _ => Some(TableSpec::read(&mut bytes, legacy_v18)?),
+                _ => Some(TableSpec::read(&mut bytes)?),
             };
             let keys = bytes.varint_u32()?;
             let blocks = bytes.count()?;
@@ -1114,14 +1094,6 @@ impl Root {
     }
 
     pub fn decode(raw: &[u8]) -> Result<Root, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<Root, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<Root, Refused> {
         let mut bytes = open_section(SectionKind::Root, raw)?;
         let revision = bytes.varint()?;
         let count = bytes.count()?;
@@ -1133,7 +1105,7 @@ impl Root {
         let count = bytes.count()?;
         let mut forms = Vec::with_capacity(count.min(bytes.remaining()));
         for _ in 0..count {
-            forms.push(if legacy_v18 { FormDecl::read_v18(&mut bytes)? } else { FormDecl::read(&mut bytes)? });
+            forms.push(FormDecl::read(&mut bytes)?);
         }
         let finished = read_optional(&mut bytes)?;
         let count = bytes.count()?;
@@ -1147,9 +1119,7 @@ impl Root {
             let name = String::from_utf8(bytes.blob()?.to_vec()).map_err(|_| Refused::damaged("the root", "names a section in text that is not UTF-8"))?;
             named.push((name, Extent::read(&mut bytes)?));
         }
-        if !legacy_v18 {
-            skip_extensions(&mut bytes)?;
-        }
+        skip_extensions(&mut bytes)?;
         bytes.finish("the root")?;
         Ok(Root { revision, facts, forms, finished, open, named })
     }

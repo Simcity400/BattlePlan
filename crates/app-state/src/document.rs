@@ -10,14 +10,9 @@ use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusa
 pub trait Document: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug {
     const NAME: &'static str;
     const VERSION: u32;
-    const OLDEST: u32 = Self::VERSION;
 
     fn check(&self) -> Result<(), Refusal> {
         Ok(())
-    }
-
-    fn upgraded(self, _from: u32) -> Self {
-        self
     }
 }
 
@@ -34,7 +29,7 @@ impl fmt::Display for UnknownVersion {
 }
 
 pub fn known<T: Document>(version: u32) -> Result<(), UnknownVersion> {
-    if (T::OLDEST..=T::VERSION).contains(&version) { Ok(()) } else { Err(UnknownVersion { document: T::NAME, version }) }
+    if version == T::VERSION { Ok(()) } else { Err(UnknownVersion { document: T::NAME, version }) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +72,7 @@ impl<'de, T: Document> Visitor<'de> for Read<T> {
         if map.next_key::<de::IgnoredAny>()?.is_some() {
             return Err(de::Error::custom(format!("The {} file holds more than its document", T::NAME)));
         }
-        Ok(Stored(if version < T::VERSION { document.upgraded(version) } else { document }))
+        Ok(Stored(document))
     }
 }
 

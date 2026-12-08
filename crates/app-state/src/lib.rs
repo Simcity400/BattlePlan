@@ -7,6 +7,7 @@ pub mod export;
 pub mod files;
 pub mod frame;
 pub mod input;
+pub mod keys;
 pub mod layout;
 pub mod leaving;
 pub mod library;
@@ -23,6 +24,7 @@ pub mod snapshot;
 pub mod speeds;
 pub mod table;
 pub mod update;
+pub mod widget_defaults;
 
 #[cfg(test)]
 mod check;

@@ -476,60 +476,18 @@ pub(crate) fn map_overlay(
         });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CameraKeyFilter {
-    None,
-    Walk,
-    FlyFree,
-    FlyAircraft,
-}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CameraKeyFilter(std::collections::BTreeSet<egui::Key>);
 
 impl CameraKeyFilter {
-    pub(super) fn blocks(self, key: egui::Key) -> bool {
-        match self {
-            Self::None => false,
-            Self::Walk => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::Space
-                    | egui::Key::Equals
-                    | egui::Key::Plus
-                    | egui::Key::Minus
-                    | egui::Key::Num0
-                    | egui::Key::V
-                    | egui::Key::Escape
-            ),
-            Self::FlyFree => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::Space
-                    | egui::Key::Equals
-                    | egui::Key::Plus
-                    | egui::Key::Minus
-                    | egui::Key::Num0
-                    | egui::Key::Escape
-            ),
-            Self::FlyAircraft => matches!(
-                key,
-                egui::Key::W
-                    | egui::Key::A
-                    | egui::Key::S
-                    | egui::Key::D
-                    | egui::Key::V
-                    | egui::Key::C
-                    | egui::Key::ArrowLeft
-                    | egui::Key::ArrowRight
-                    | egui::Key::ArrowUp
-                    | egui::Key::ArrowDown
-                    | egui::Key::Escape
-            ),
-        }
+    pub(super) fn of(keys: &crate::keys::Keys, ids: &[&str]) -> Self {
+        let mut held = keys.camera_keys(ids);
+        held.insert(egui::Key::Escape);
+        Self(held)
+    }
+
+    pub(super) fn blocks(&self, key: egui::Key) -> bool {
+        self.0.contains(&key)
     }
 }
 
@@ -582,23 +540,6 @@ struct LayeredOrders {
     plan: Option<Arc<viewer_gpu::ribbon_content::OrderField>>,
     raids: Option<Arc<viewer_gpu::ribbon_content::OrderField>>,
     routes: Option<u64>,
-}
-
-const DIAGNOSTICS_KEY: egui::Key = egui::Key::F3;
-
-const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
-
-pub(crate) fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Key {
-            key,
-            pressed: true,
-            repeat: false,
-            modifiers,
-            ..
-        } if *key == DIAGNOSTICS_KEY && modifiers.matches_exact(egui::Modifiers::CTRL)
-    )
 }
 
 struct Capture {
@@ -726,6 +667,8 @@ pub struct Viewer {
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
     host_diagnostics: bool,
+    pub(crate) keys: crate::keys::Keys,
+    pub(crate) game_buttons: Option<Result<Vec<(String, String)>, String>>,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -744,7 +687,7 @@ pub struct Viewer {
     combat: combat::Window,
     config: Config,
     options: Options,
-    document: Option<Document>,
+    pub(crate) document: Option<Document>,
     loading: Option<content_load::Load<LoadedReplay>>,
     early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
@@ -1329,6 +1272,8 @@ impl Viewer {
             diagnostics: options.diagnostics,
             diagnostics_open: false,
             host_diagnostics: false,
+            keys: crate::keys::Keys::default(),
+            game_buttons: None,
             audio: None,
             audio_focus: true,
             campaign_tab: false,
@@ -2021,6 +1966,10 @@ impl Viewer {
         self.picker.find.focus(province);
     }
 
+    pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
+        self.picker.find.focus_battle(battle);
+    }
+
     pub(crate) fn host_diagnostics(&mut self, shown: bool) {
         self.host_diagnostics = shown;
     }
@@ -2699,6 +2648,115 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
+        use content_reader_map::adjacencies::{IMPASSABLE, SEA_CROSSING};
+        use video_export::follow::{Bounds, Link, Provinces};
+        let document = self.document.as_ref()?;
+        let (graph, geometry) = match document.icons.raids.mission_topology() {
+            Ok(topology) => topology,
+            Err(why) => return Some(Err(format!("The map's province links are unavailable: {why}"))),
+        };
+        let height = geometry.height as f32;
+        let flipped = geometry.centroids.iter().find_map(|(&id, &[_, y])| {
+            let world = document.province_geometry.centroid(id)?;
+            Some((world[1] - y as f32).abs() > (world[1] - (height - y as f32)).abs())
+        });
+        let Some(flipped) = flipped else { return Some(Err("The map's province positions are unavailable".to_owned())) };
+        let z = |y: i32| if flipped { height - y as f32 } else { y as f32 };
+        let bounds = geometry
+            .bounds
+            .iter()
+            .filter(|(id, _)| geometry.land.contains(id))
+            .map(|(&id, &[x, y, width, rows])| (id, Bounds { min: [x as f32, z(y).min(z(y + rows))], max: [(x + width) as f32, z(y).max(z(y + rows))] }))
+            .collect();
+        let links = graph
+            .edges
+            .iter()
+            .filter(|(id, _)| geometry.land.contains(id))
+            .map(|(&from, edges)| {
+                let linked = edges
+                    .iter()
+                    .filter(|(to, _)| geometry.land.contains(to))
+                    .filter_map(|&(to, _)| match graph.crossing(from, to).map(|crossing| crossing.kind) {
+                        Some(IMPASSABLE) => None,
+                        Some(SEA_CROSSING) => Some((to, Link::Strait)),
+                        _ => Some((to, Link::Land)),
+                    })
+                    .collect();
+                (from, linked)
+            })
+            .collect();
+        Some(Ok(Provinces { links, bounds }))
+    }
+
+    pub(crate) fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let map = viewer_gpu::camera::MapSize::of(&document.map);
+        let defines = document.map_defines;
+        let pad = |low: f32, high: f32| ((high - low) * margin).max(8.0);
+        let (pad_x, pad_z) = (pad(bounds[0], bounds[2]), pad(bounds[1], bounds[3]));
+        let wanted = [bounds[0] - pad_x, bounds[1] - pad_z, bounds[2] + pad_x, bounds[3] + pad_z];
+        let center = [(wanted[0] + wanted[2]) * 0.5, (wanted[1] + wanted[3]) * 0.5];
+        let covers = |height: f32| {
+            Placement::map(center, height).on(map, defines).visible_ground(viewport, 0.0).is_some_and(|seen| seen[0] <= wanted[0] && seen[1] <= wanted[1] && seen[2] >= wanted[2] && seen[3] >= wanted[3])
+        };
+        let [mut low, mut high] = defines.heights;
+        if !covers(high) {
+            return Some(Placement::map(center, high));
+        }
+        for _ in 0..40 {
+            let middle = 0.5 * (low + high);
+            if covers(middle) { high = middle } else { low = middle }
+        }
+        Some(Placement::map(center, high))
+    }
+
+    pub(crate) fn reframed(&self, from: Placement, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let map = viewer_gpu::camera::MapSize::of(&document.map);
+        let mut camera = Placement::map(from.center, from.height).on(map, document.map_defines);
+        if let Some((start, end)) = drag {
+            camera.pan(start, end, frame);
+        }
+        if notches != 0 {
+            let texels = document.assets.heightmap_texels();
+            let fits = texels.len() as u64 == u64::from(document.map.width) * u64::from(document.map.height);
+            let floor = |x: f32, z: f32| if fits { terrain_height(&document.map, texels, [x, z]) } else { 0.0 };
+            let ground = motion_ground_point(&camera, at, frame, &document.map, texels).ok().flatten();
+            let steps: Vec<i32> = std::iter::repeat_n(notches.signum(), notches.unsigned_abs() as usize).collect();
+            let mut motion = Motion::default();
+            motion.wheel(&camera, &document.camera_law, 1.0 / 60.0, &steps, ground, &floor);
+            if let Some(target) = motion.target() {
+                (camera.center, camera.height) = (target.center, target.height);
+            }
+        }
+        let [low, high] = document.map_defines.heights;
+        camera.height = camera.height.clamp(low, high);
+        camera.clamp_center(frame);
+        Some(camera.placement())
+    }
+
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect) -> Option<Placement> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        Some(crate::video_export::cropped_placement(&camera, view, crop))
+    }
+
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2]) -> Option<crate::video_export::CropRect> {
+        let document = self.document.as_ref()?;
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
+        let height = framing.height / reference.height.max(f32::MIN_POSITIVE);
+        let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
+        let width = height * aspect;
+        let (cx, cy) = (sx / view[0].max(1) as f32, sy / view[1].max(1) as f32);
+        Some(crate::video_export::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
+    }
+
+    pub(crate) fn camera_limits(&self) -> Option<[f32; 2]> {
+        self.document.as_ref().map(|document| document.map_defines.heights)
+    }
+
     pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
         self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
     }
@@ -2716,10 +2774,12 @@ impl Viewer {
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
         let target = Playhead { branch, hour, fraction };
         let overlay_coming = self.live_map().is_some_and(|side| side.products().overlay_coming());
-        self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+        !self.map_loading()
+            && self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
             && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
             && self.export_shows(branch, hour, fraction, overlay_coming)
             && !self.playing
+            && !self.map_loading()
             && self.picture_whole(target, false)
     }
 
@@ -4685,7 +4745,7 @@ impl Viewer {
                 || self.start_pick.choosing()
                 || self.free_overlays);
         let find_typing = interface_visible && !self.picker.hidden && self.picker.find.typing();
-        let controls = if pinned.is_some() {
+        let mut controls = if pinned.is_some() {
             let time = self.capture.as_ref().and_then(|capture| capture.time);
             self.walk
                 .placed_frame(time.unwrap_or(0.0))
@@ -4700,9 +4760,10 @@ impl Viewer {
                 now: Instant::now(),
             })
         };
+        controls.keys = self.keys.clone();
         if pinned.is_none()
             && !self.dashboard_map
-            && (controls.pressed.contains(&CAMERA_MODE_KEY)
+            && (controls.pressed_any(&self.keys.chords(crate::keys::CAMERA_NEXT))
                 || controls
                     .pad
                     .pressed(dashboard_core::protocol::GamepadButton::Select))
@@ -4824,16 +4885,16 @@ impl Viewer {
         }).unwrap_or_default());
         if takes_keys && reaches {
             let filter = if !free_mode {
-                CameraKeyFilter::None
+                CameraKeyFilter::default()
             } else if self.camera_mode == CameraMode::Walk {
-                CameraKeyFilter::Walk
+                CameraKeyFilter::of(&self.keys, &crate::keys::WALK_IDS)
             } else if self.fly_aircraft(document).is_some() {
-                CameraKeyFilter::FlyAircraft
+                CameraKeyFilter::of(&self.keys, &crate::keys::FLY_IDS)
             } else {
-                CameraKeyFilter::FlyFree
+                CameraKeyFilter::of(&self.keys, &crate::keys::FLY_FREE_IDS)
             };
-            self.confirmation_keys(ui, document, extent, filter);
-            self.picker_keys(ui, document, extent, filter);
+            self.confirmation_keys(ui, document, extent, &filter);
+            self.picker_keys(ui, document, extent, &filter);
         }
         let picker_controls = match &self.picker_controls {
             Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
@@ -5134,19 +5195,18 @@ impl Viewer {
                         delta,
                         ..
                     } => lines.push(delta.y),
-                    egui::Event::Key {
-                        key: key @ (egui::Key::PageUp | egui::Key::PageDown),
-                        pressed: true,
-                        ..
-                    } => zoom_keys.push(*key == egui::Key::PageUp),
+                    event if self.keys.pressed(crate::keys::ZOOM_IN, std::slice::from_ref(event)) => zoom_keys.push(true),
+                    event if self.keys.pressed(crate::keys::ZOOM_OUT, std::slice::from_ref(event)) => zoom_keys.push(false),
                     _ => {}
                 }
             }
+            let down: std::collections::BTreeSet<egui::Key> = input.keys_down.iter().map(|key| crate::keys::logical(*key, None)).collect();
+            let held = |id: &str| self.keys.held(id, &down, input.modifiers);
             let keys = Pan {
-                up: input.key_down(egui::Key::ArrowUp),
-                down: input.key_down(egui::Key::ArrowDown),
-                left: input.key_down(egui::Key::ArrowLeft),
-                right: input.key_down(egui::Key::ArrowRight),
+                up: held(crate::keys::PAN_UP),
+                down: held(crate::keys::PAN_DOWN),
+                left: held(crate::keys::PAN_LEFT),
+                right: held(crate::keys::PAN_RIGHT),
             };
             (lines, zoom_keys, keys)
         });
@@ -7600,7 +7660,7 @@ fn present_audio(
 }
 
 impl Viewer {
-    pub(crate) fn shutdown(&mut self) {
+    pub(crate) fn take_teardown(&mut self) -> Box<dyn FnOnce() + Send> {
         if let Some(loading) = &self.loading {
             loading.request_stop();
         }
@@ -7612,36 +7672,56 @@ impl Viewer {
             parts.request_stop();
         }
         let scene_parts = self.scene_parts.take();
-        self.scene_build = None;
+        let scene_build = self.scene_build.take();
         self.close_playhead();
         self.forget_overlay_builds();
-        self.early.shutdown();
-        if let Some(document) = &self.document {
-            document.content.release_loading();
-        }
-        self.scene = None;
-        self.document = None;
-        self.startup_content = None;
+        let mut early = std::mem::take(&mut self.early);
+        let scene = self.scene.take();
+        let document = self.document.take();
+        let startup_content = self.startup_content.take();
         self.faction_highlight = Default::default();
-        self.looks = None;
-        self.window_layout = None;
-        self.placements = None;
-        self.visual_check = None;
-        self.overlay_frame = None;
-        self.overlay_tables = None;
-        self.overlay_lay_ins = None;
-        self.overlay_shown = None;
-        if let Some(parts) = scene_parts {
-            parts.shutdown();
-        }
-        if let Some(loading) = self.loading.take() {
-            loading.shutdown();
-        }
-        if let Some(dropper) = self.dropper.take() {
-            dropper.flush();
-        }
-        self.worker_pool = None;
-        self.shared_pool = None;
+        let looks = self.looks.take();
+        let window_layout = self.window_layout.take();
+        let placements = self.placements.take();
+        let visual_check = self.visual_check.take();
+        let overlay_frame = self.overlay_frame.take();
+        let overlay_tables = self.overlay_tables.take();
+        let overlay_lay_ins = self.overlay_lay_ins.take();
+        let overlay_shown = self.overlay_shown.take();
+        let loading = self.loading.take();
+        let dropper = self.dropper.take();
+        let worker_pool = self.worker_pool.take();
+        let shared_pool = self.shared_pool.take();
+        Box::new(move || {
+            drop(scene_build);
+            early.shutdown();
+            if let Some(document) = &document {
+                document.content.release_loading();
+            }
+            drop((
+                scene,
+                document,
+                startup_content,
+                looks,
+                window_layout,
+                placements,
+                visual_check,
+                overlay_frame,
+                overlay_tables,
+                overlay_lay_ins,
+                overlay_shown,
+            ));
+            if let Some(parts) = scene_parts {
+                parts.shutdown();
+            }
+            if let Some(loading) = loading {
+                loading.shutdown();
+            }
+            if let Some(dropper) = dropper {
+                dropper.flush();
+            }
+            drop((worker_pool, shared_pool));
+        })
     }
 }
 
@@ -7717,9 +7797,6 @@ impl Viewer {
 
 impl Viewer {
     fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
-        if ui.input(|input| input.events.iter().any(is_diagnostics_shortcut)) {
-            self.diagnostics = !self.diagnostics;
-        }
         let changes = self.take_view_events();
         self.changes.extend(changes);
         let waited = if profiling() && self.capture.is_some() {
@@ -7734,6 +7811,7 @@ impl Viewer {
         }
         self.follow_shown_maps(ui.ctx(), Some(frame));
         self.lap("poll");
+        self.read_game_buttons();
         let central_panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
         if !profiling() || self.capture.is_none() {
             self.profile_playback.configure(None, false);
@@ -9492,42 +9570,6 @@ pub(crate) mod tests {
         assert_eq!(viewer.overlay_fraction, Some(0.0), "nothing painted again");
         assert!(!viewer.overlay_art_moved, "nor laid out again");
         assert_eq!(viewer.overlay_art_retries, 0);
-    }
-
-    #[test]
-    fn only_a_first_ctrl_f3_press_toggles_diagnostics() {
-        let press = |pressed, repeat, modifiers| egui::Event::Key {
-            key: egui::Key::F3,
-            physical_key: None,
-            pressed,
-            repeat,
-            modifiers,
-        };
-        assert!(super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::NONE
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            false,
-            false,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            true,
-            egui::Modifiers::CTRL
-        )));
-        assert!(!super::is_diagnostics_shortcut(&press(
-            true,
-            false,
-            egui::Modifiers::CTRL | egui::Modifiers::SHIFT
-        )));
     }
 
     #[test]

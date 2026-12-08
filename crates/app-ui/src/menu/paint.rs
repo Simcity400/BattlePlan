@@ -89,6 +89,10 @@ impl Sheeted<'_> {
             Look::Button(kind) => scene::button(b, &kit, key, rect, kind, shown),
             Look::Segment { selected } => scene::segment(b, &kit, key, rect, selected, shown),
             Look::Ghost { danger } => scene::icon_button(b, &kit, key, rect, danger, shown),
+            Look::Pill { open } => {
+                let face = scene::Live { hovered: true, pressed: shown.pressed || shown.hovered || open, ring: shown.ring || open, held: shown.held };
+                scene::icon_face(b, &kit, key, rect, f32::midpoint(rect.height(), 0.0), false, face);
+            }
             Look::Field => scene::field(b, &kit, key, rect, false, live.focused || live.lit),
             Look::Refused => scene::field(b, &kit, key, rect, true, live.focused),
             Look::Slider => {
@@ -153,6 +157,8 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, radius, false);
                 }
             }
+            Look::KeyGroup => chrome_controls::scene::keycap_group(b, &kit, key, rect, shown),
+            Look::KeyField { refused } => chrome_controls::scene::keycap_field(b, &kit, key, rect, refused),
             Look::Bare => {}
         }
     }
@@ -374,6 +380,19 @@ impl Painter<'_> {
                     let y = f32::midpoint(rect.y0, rect.y1);
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
+                }
+                Kind::Ring { left, role } => {
+                    let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
+                    let width = c.focus_stroke * self.s;
+                    let outer = f32::midpoint(rect.width().min(rect.height()), 0.0);
+                    let radii = ((outer - width).max(0.0), outer);
+                    out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.tab_track_band));
+                    let start = -std::f32::consts::FRAC_PI_2;
+                    out.b.sector(key, centre, radii, (start, start + std::f32::consts::TAU * left.clamp(0.0, 1.0)), 0.0, at.ink(*role));
+                }
+                Kind::Keycap { lit, opacity } => {
+                    let kit = at.kit();
+                    chrome_controls::scene::keycap_face(&mut out.b, &chrome_controls::scene::Paint { opacity: kit.opacity * opacity, ..kit }, key, rect, *lit);
                 }
                 Kind::Thumb { at: position, held } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, chrome_controls::scene::Live { held: *held, ..Default::default() }),
             }

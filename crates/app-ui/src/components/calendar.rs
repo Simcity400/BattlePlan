@@ -510,6 +510,30 @@ pub fn open_range(ctx: &egui::Context, id: Id, anchor: Id, from: i32, to: i32, e
     ctx.data_mut(|data| data.insert_temp(memory_key(id), memory));
 }
 
+pub const PIN_CALENDAR: &str = "dossier pin calendar";
+pub const PIN_TO_DATE: &str = "Pin To Date";
+
+pub fn pin_picker(ctx: &egui::Context, kit: &Kit, key: u64, anchor: egui::Rect, value: i32, bounds: &CalendarBounds) -> Option<Option<i32>> {
+    let id = Id::new((PIN_CALENDAR, key));
+    let asked = id.with("asked");
+    if !ctx.data(|data| data.get_temp::<bool>(asked)).unwrap_or(false) {
+        open_one(ctx, id, id.with("anchor"), Some(value), bounds);
+        ctx.data_mut(|data| data.insert_temp(asked, true));
+    }
+    let shown = show(ctx, kit, id, AnchorRect::of(anchor), bounds, Some(value), PIN_TO_DATE);
+    let answer = match shown {
+        None => Some(None),
+        Some((Some(Picked::One(hour)), ..)) => Some(Some(hour)),
+        Some(_) if !is_open(ctx, id) => Some(None),
+        Some(_) => None,
+    };
+    if answer.is_some() {
+        close(ctx, id);
+        ctx.data_mut(|data| data.remove::<bool>(asked));
+    }
+    answer
+}
+
 pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32>, bounds: Option<&CalendarBounds>) -> Option<i32> {
     let ctx = ui.ctx().clone();
     let id = Id::new(HEADER_DATE);

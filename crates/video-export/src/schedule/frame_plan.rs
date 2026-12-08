@@ -116,10 +116,6 @@ pub enum PinSpec {
 pub enum RangeSpec {
     SourceWindow(HourWindow),
     AxisWindow(HourWindow),
-    LegacyRelativeOffsets {
-        reference_track: TrackId,
-        offsets: OffsetWindow,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,7 +285,7 @@ impl fmt::Display for PlanError {
                     write!(f, "Unsupported CLI export frame rate: {fps} fps (supported 1..=240)")
                 }
                 ValidationProfile::Gui => {
-                    write!(f, "Unsupported GUI export frame rate: {fps} fps (supported 24, 30, 60 or 120)")
+                    write!(f, "Unsupported GUI export frame rate: {fps} fps (supported 24, 30, 60 or 120, or 10, 15, 20 or 25 for a loop)")
                 }
             },
             Self::InvalidSpeed { hours_per_second } => {
@@ -587,7 +583,7 @@ pub fn validate_schedule_request(
     }
     let fps_ok = match profile {
         ValidationProfile::Cli => (1..=240).contains(&request.fps),
-        ValidationProfile::Gui => matches!(request.fps, 24 | 30 | 60 | 120),
+        ValidationProfile::Gui => matches!(request.fps, 24 | 30 | 60 | 120 | 10 | 15 | 20 | 25),
     };
     if !fps_ok {
         return Err(PlanError::InvalidFps {
@@ -1508,13 +1504,7 @@ fn resolve_slots(
                     }
                 }
                 ParticipantTime::Range(spec) => {
-                    let window = resolve_range_window(
-                        participant.placement,
-                        track,
-                        *spec,
-                        tracks,
-                        track_map,
-                    )?;
+                    let window = resolve_range_window(participant.placement, track, *spec)?;
                     ResolvedSlotTime::Static {
                         mode: EffectiveTimeMode::Range,
                         window,
@@ -1649,8 +1639,6 @@ fn resolve_range_window(
     placement: PlacementKey,
     track: &ResolvedTrack,
     spec: RangeSpec,
-    tracks: &[ResolvedTrack],
-    track_map: &HashMap<TrackId, usize>,
 ) -> Result<HourWindow, PlanError> {
     match spec {
         RangeSpec::SourceWindow(window) => {
@@ -1673,42 +1661,6 @@ fn resolve_range_window(
                     offset: track.offset,
                 }
             })?;
-            Ok(HourWindow { first, last })
-        }
-        RangeSpec::LegacyRelativeOffsets {
-            reference_track,
-            offsets,
-        } => {
-            if offsets.first_offset > offsets.last_offset {
-                return Err(PlanError::InvalidWindow {
-                    placement,
-                    track: track.id,
-                    first: offsets.first_offset,
-                    last: offsets.last_offset,
-                });
-            }
-            let &ref_idx = track_map
-                .get(&reference_track)
-                .ok_or(PlanError::UnknownTrack {
-                    track: reference_track,
-                })?;
-            let reference = &tracks[ref_idx];
-            let axis_origin = i64::from(reference.extent.first) - i64::from(reference.offset);
-            let track_origin = axis_origin + i64::from(track.offset);
-            let first = i32::try_from(track_origin + i64::from(offsets.first_offset)).map_err(
-                |_| PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: reference.extent.first,
-                    offset: offsets.first_offset,
-                },
-            )?;
-            let last = i32::try_from(track_origin + i64::from(offsets.last_offset)).map_err(
-                |_| PlanError::OffsetOverflow {
-                    label: track.label.clone(),
-                    base: reference.extent.first,
-                    offset: offsets.last_offset,
-                },
-            )?;
             Ok(HourWindow { first, last })
         }
     }
@@ -2321,13 +2273,10 @@ mod tests {
                     tracks: vec![TrackId(2)],
                     visible: true,
                     policy: ViewWindowPolicy::History { trailing_hours: None },
-                    time: ParticipantTime::Range(RangeSpec::LegacyRelativeOffsets {
-                        reference_track: TrackId(1),
-                        offsets: OffsetWindow {
-                            first_offset: 1,
-                            last_offset: 3,
-                        },
-                    }),
+                    time: ParticipantTime::Range(RangeSpec::SourceWindow(HourWindow {
+                        first: 21,
+                        last: 23,
+                    })),
                 },
             ],
             follow_pinned: true,
@@ -2651,8 +2600,10 @@ mod tests {
 
         let mut gui_fps = base_req();
         gui_fps.profile = ValidationProfile::Gui;
-        gui_fps.schedule.fps = 25;
-        assert!(matches!(FramePlan::build_video(gui_fps), Err(PlanError::InvalidFps { .. })));
+        gui_fps.schedule.fps = 50;
+        assert!(matches!(FramePlan::build_video(gui_fps.clone()), Err(PlanError::InvalidFps { .. })));
+        gui_fps.schedule.fps = 15;
+        assert!(FramePlan::build_video(gui_fps).is_ok(), "the dialog's loop rates plan too");
 
         let mut gui_cut_low = base_req();
         gui_cut_low.profile = ValidationProfile::Gui;

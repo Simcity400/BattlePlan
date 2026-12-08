@@ -17,14 +17,15 @@ class CaptureGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             inside = str(Path(work) / "captures")
             dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
-            dev.capture_guard(["battleplan-recorder-cli.exe", "record", "--out", inside], Path(work))
+            dev.capture_guard(["battleplan-cli.exe", "dev", "record", "--out", inside, "--confirm"], Path(work))
+            dev.capture_guard(["battleplan-cli.exe", "data", "datasets"], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-GameExe", sys.executable, "-CaptureRoot", inside], Path(work))
-            for command in (["battleplan-recorder-cli.exe", "record"], ["battleplan-recorder-cli.exe", "record", "--out", str(Path(work).parent / "elsewhere")],
-                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/battleplan-recorder-cli", "record"],
-                            ["battleplan-recorder-cli", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
-                            ["powershell", "-Command", "target/release/battleplan-recorder-cli.exe record"],
-                            ["battleplan-recorder-cli.exe", "finalize", str(Path(work).parent), "--out", inside],
+            for command in (["battleplan-cli.exe", "dev", "record"], ["battleplan-cli.exe", "dev", "record", "--out", str(Path(work).parent / "elsewhere")],
+                            ["powershell", "-File", "tools/smoke.ps1", "-Action", "Launch"], ["target/release/battleplan-cli", "dev", "record"], ["battleplan-recorder-cli.exe", "inspect", inside],
+                            ["battleplan-cli", "dev", "record", "--out", "captures"], ["battleplan-recorder.exe", "--out", inside],
+                            ["powershell", "-Command", "target/release/battleplan-recorder-cli.exe record"], ["powershell", "-Command", "target/release/battleplan-cli.exe dev record"],
+                            ["battleplan-cli.exe", "dev", "finalize", str(Path(work).parent), "--out", inside],
                             ["recorder.exe", "record"], ["target/release/recorder", "record"]):
                 with self.assertRaises((RuntimeError, ValueError)):
                     dev.capture_guard(command, Path(work))
@@ -192,6 +193,29 @@ class Arguments(unittest.TestCase):
         self.assertEqual(args.command, ["--", "python", "tools/map_golden.py", "--help"])
         nested = dev.parse(["run", "--", "cargo", "run", "-p", "x", "--", "--flag"]).command
         self.assertEqual(nested[1:] if nested[:1] == ["--"] else nested, ["cargo", "run", "-p", "x", "--", "--flag"])
+
+    def test_startup_bench_parses_options_and_clears_only_startup_caches(self):
+        import tempfile
+        args = dev.parse(["startup-bench", "--bin", "battleplan.exe", "--recording", "Spain", "--runs", "7", "--cold-runs", "2"])
+        self.assertEqual((args.task, args.bin, args.recording, args.runs, args.cold_runs),
+                         ("startup-bench", "battleplan.exe", "Spain", 7, 2))
+        with tempfile.TemporaryDirectory() as work:
+            data = Path(work)
+            (data / "cache").mkdir()
+            (data / "config").mkdir()
+            for name in dev.startup_bench.CACHE_FILES:
+                (data / "cache" / name).write_bytes(b"cached")
+            keep = data / "config" / "settings.json"
+            keep.write_text("{}", encoding="utf-8")
+            removed = dev.startup_bench.clear_startup_caches(data)
+            self.assertEqual(len(removed), len(dev.startup_bench.CACHE_FILES))
+            self.assertTrue(keep.is_file(), "clearing startup caches must keep user config files")
+            summary = dev.startup_bench.summarize_runs([
+                (340.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 12.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 300.0, "tookMs": None}]}}),
+                (380.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 16.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 350.0, "tookMs": None}]}}),
+                (360.0, {"steps": {"a": {"adapter": {"name": "GPU"}}}, "timeline": {"mainMsFromProcessStart": 14.0, "stamps": [{"name": "first frame drawn", "msFromProcessStart": 320.0, "tookMs": None}]}}),
+            ])
+            self.assertEqual((summary["firstFrameMedianMs"], summary["firstFrameWorstMs"]), (320.0, 350.0))
 
 
 if __name__ == "__main__":

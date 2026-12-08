@@ -2777,26 +2777,29 @@ fn instance_defaults() -> wgpu::InstanceDescriptor {
     }
 }
 
-pub fn fresh_instance() -> wgpu::Instance {
-    wgpu::Instance::new(instance_defaults().with_env())
-}
-
-pub fn instance() -> wgpu::Instance {
-    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
-    INSTANCE
-        .get_or_init(fresh_instance)
-        .clone()
-}
-
-pub fn dx12_fallback_instance() -> Option<wgpu::Instance> {
-    if !cfg!(windows) || std::env::var_os("WGPU_BACKEND").is_some() {
-        return None;
-    }
-    let desc = wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
+    let descriptor = wgpu::InstanceDescriptor {
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     };
-    Some(wgpu::Instance::new(desc))
+    wgpu::Instance::new(descriptor.with_env())
+}
+
+pub fn share_instance(instance: wgpu::Instance) -> Option<wgpu::Instance> {
+    INSTANCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(instance)
+}
+
+static INSTANCE: Mutex<Option<wgpu::Instance>> = Mutex::new(None);
+
+pub fn instance() -> wgpu::Instance {
+    INSTANCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(|| wgpu::Instance::new(instance_defaults().with_env()))
+        .clone()
 }
 
 #[cfg(all(test, windows))]

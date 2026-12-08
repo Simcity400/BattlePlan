@@ -117,14 +117,15 @@ class Signatures(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "does not verify"):
             release.verify_signature(self.installer, signature, "1.4.3", self.public)
 
-    def test_a_legacy_signature_of_the_whole_file_verifies_as_the_apps_accept_it(self):
+    def test_a_genuine_signature_of_the_whole_file_is_refused_as_the_apps_refuse_it(self):
         trusted = "timestamp:1\tversion:1.4.3"
         signed = self.private.sign(b"installer bytes")
-        lines = ["untrusted comment: legacy", base64.b64encode(b"Ed" + self.key_id + signed).decode(), f"trusted comment: {trusted}",
+        lines = ["untrusted comment: whole file", base64.b64encode(b"Ed" + self.key_id + signed).decode(), f"trusted comment: {trusted}",
                  base64.b64encode(self.private.sign(signed + trusted.encode())).decode()]
-        signature = self.root / "legacy.sig"
+        signature = self.root / "whole.sig"
         signature.write_text(base64.b64encode(("\n".join(lines) + "\n").encode()).decode())
-        self.assertEqual(release.verify_signature(self.installer, signature, "1.4.3", self.public), "0706050403020100")
+        with self.assertRaisesRegex(release.Refused, "signs the whole file rather than its BLAKE2b-512 hash"):
+            release.verify_signature(self.installer, signature, "1.4.3", self.public)
         self.assertEqual(release.key_id(self.public), "0706050403020100")
 
 
@@ -521,11 +522,10 @@ if hashlib.blake2b(box[:2] + key_id + secret, digest_size=32).digest() != checks
     sys.exit("the updater key's password is wrong")
 private = Ed25519PrivateKey.from_private_bytes(secret[:32])
 data = Path(args.file).read_bytes()
-legacy = os.environ.get("FIXTURE_SIGNER_LEGACY") == "1"
-signature = private.sign(data if legacy else hashlib.blake2b(data, digest_size=64).digest())
+signature = private.sign(hashlib.blake2b(data, digest_size=64).digest())
 trusted = f"timestamp:{int(time.time())}\tfile:{Path(args.file).name}\tversion:{args.version}"
 text = "\n".join(["untrusted comment: signature from the fixture signer",
-                  base64.b64encode((b"Ed" if legacy else b"ED") + key_id + signature).decode(),
+                  base64.b64encode(b"ED" + key_id + signature).decode(),
                   f"trusted comment: {trusted}", base64.b64encode(private.sign(signature + trusted.encode())).decode()]) + "\n"
 Path(args.output).write_text(base64.b64encode(text.encode()).decode(), encoding="utf-8")
 '''
@@ -696,6 +696,21 @@ class Publishing(package_release_test.Fixture):
         self.assertIn(f"minisign -Vm {names[2]} -x {names[2]}.minisig -p battleplan.pub", body)
         self.assertIn(f"`dpkg-deb -f {names[1]} Version Architecture` must print `0.2.0~nightly.20261202.5` and `amd64`", body)
         self.assertIn(self.key_id[::-1].hex().upper(), body)
+
+    def test_a_dry_run_drafts_every_asset_and_both_feeds_and_leaves_the_channels_feed_alone(self):
+        dry = argparse.Namespace(channel="nightly", candidate=self.root / "candidate", commit=package_release_test.COMMIT,
+                                 version="", draft=True, public_key=None, signer=[sys.executable, str(self.signer)])
+        self.assertEqual(release.publish(dry), 0)
+        self.assertNotIn("nightly", self.store.releases, "a dry run never moves the channel's feed")
+        [(tag, draft)] = self.store.releases.items()
+        self.assertTrue(draft["draft"] and tag.startswith(f"dry-run-{package_release_test.VERSION}-"), tag)
+        names = [record["asset"]["name"] for record in json.loads((self.root / "candidate" / "candidate.json").read_text())["packages"].values()]
+        self.assertEqual(sorted(draft["assets"]), sorted([*names, *(f"{name}.sig" for name in names), "SHA256SUMS", "notes.json", "latest.json", "latest-linux.json"]))
+        feed = json.loads(draft["assets"]["latest.json"].read_text(encoding="utf-8"))
+        installer = feed["platforms"]["windows-x86_64"]
+        self.assertEqual(installer["signature"], draft["assets"][names[0] + ".sig"].read_text())
+        self.assertEqual(release.verify_signature(draft["assets"][names[0]], draft["assets"][names[0] + ".sig"], feed["version"], self.public),
+                         self.key_id[::-1].hex().upper(), "the drafted feed's installer verifies against the key the apps carry")
 
     def test_the_signer_takes_the_key_only_from_its_environment(self):
         self.publish()

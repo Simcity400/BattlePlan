@@ -336,6 +336,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     if let Some(follow) = options.country(FOLLOW.name) {
         b.follow(follow);
     }
+    b.emphasis(options.emphasis());
     let found = contenders(options, t);
     let (name, paint, art) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key));
     for &i in &found.rows {

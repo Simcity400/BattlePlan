@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
@@ -264,8 +264,25 @@ pub fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
 
+static UPDATE_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+
+fn update_pool() -> Option<&'static rayon::ThreadPool> {
+    UPDATE_POOL
+        .get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|at| format!("page-update {at}"))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 pub fn broadcast_workers(work: impl Fn() + Sync) {
     crate::hosted::broadcast_projectors(&work);
+    if let Some(Some(pool)) = UPDATE_POOL.get() {
+        pool.broadcast(|_| work());
+    }
 }
 
 impl Page {
@@ -703,7 +720,13 @@ impl Page {
                 engine_allocation::collect();
                 out
             };
-            tasks.into_par_iter().map(run_one).collect()
+            if tasks.len() <= 1 {
+                return tasks.into_iter().map(run_one).collect();
+            }
+            match update_pool() {
+                Some(pool) => pool.install(|| tasks.into_par_iter().map(run_one).collect()),
+                None => tasks.into_iter().map(run_one).collect(),
+            }
         })
     }
 

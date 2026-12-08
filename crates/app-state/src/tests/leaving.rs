@@ -84,7 +84,9 @@ fn an_export_alone_asks_to_cancel_it_and_discarding_cancels_it_first() {
 #[test]
 fn a_prompt_is_left_only_by_an_answer_and_an_accepted_item_is_accepted_only_in_its_state() {
     let mut leaving = Leaving::Staying;
-    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Restart, unsaved: Unsaved::NONE }).effects(), [LeavingEffect::Restart]);
+    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Restart, unsaved: Unsaved::NONE }), Outcome::none());
+    assert_eq!(leaving.kind(), "asking", "a restart asks even with nothing unsaved");
+    assert_eq!(leaving.step(LeavingEvent::Discard).effects(), [LeavingEffect::Restart]);
     assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Close, unsaved: unsaved(1) }), Outcome::Ignored(Ignored::Unchanged));
     assert_eq!(leaving.step(LeavingEvent::Stay), Outcome::Ignored(Ignored::NotNow), "no Stay once the install is asked for");
     leaving.step(LeavingEvent::RestartFailed);

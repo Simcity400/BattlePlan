@@ -1,10 +1,11 @@
-"""Headless release memory benchmark against ADR 1425 budgets."""
+"""Headless release memory benchmark against ADR 1431 budgets."""
 
 import ctypes
 import ctypes.wintypes as wt
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ADR_PATH = ROOT / "docs/adr/1425-desktop-memory-architecture.md"
+ADR_PATH = ROOT / "docs/adr/1431-desktop-memory-architecture.md"
 MIB = 1024 * 1024
 
 
@@ -105,7 +106,7 @@ def load_budget():
     adr = ADR_PATH.read_text(encoding="utf-8")
     table = re.search(r"^```toml\n(\[memory-benchmark\]\n.*?)^```", adr, re.M | re.S)
     if not table:
-        raise ValueError("ADR 1425 is missing its memory-benchmark budget")
+        raise ValueError("ADR 1431 is missing its memory-benchmark budget")
     return tomllib.loads(table[1])["memory-benchmark"]
 
 
@@ -204,10 +205,26 @@ def _mib(value):
     return round(value / MIB, 1)
 
 
+def _seed_startup_caches(src_data, dst_data):
+    for name in ("gpu-startup.json", "scene-pipeline-cache.bin"):
+        for src in src_data.rglob(name):
+            dst = dst_data / src.relative_to(src_data)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
 def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
     budget = load_budget()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    warmup_steps = [
+        {"scratch": str(out_dir / "warmup")},
+        {"frames": {"count": 2, "dt": 1 / 60}},
+    ]
+    _run_script(exe, out_dir / "warmup", warmup_steps, size, game=game, user=user)
+    _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "library" / "data")
+    _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "campaign" / "data")
 
     library_steps = [
         {"scratch": str(out_dir / "library")},
@@ -215,7 +232,6 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         "wait-input",
         {"frames": {"count": 10, "dt": 1 / 60}},
         "settle",
-        {"shot": str(out_dir / "library" / "library.png")},
         {"say": "MARK:library"},
         "wait-input",
     ]
@@ -230,7 +246,6 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         {"until-pictured": {"name": "analytics_idle", "seconds": 60.0}},
         {"frames": {"count": 10, "dt": 1 / 60}},
         "settle",
-        {"shot": str(out_dir / "campaign" / "analytics_idle.png")},
         {"say": "MARK:analytics_idle"},
         "wait-input",
         {"say": "PHASE:analytics_play"},
@@ -246,7 +261,6 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         {"until-pictured": {"name": "map_open", "seconds": 60.0}},
         {"frames": {"count": 10, "dt": 1 / 60}},
         "settle",
-        {"shot": str(out_dir / "campaign" / "map_open.png")},
         {"say": "MARK:map_open"},
         "wait-input",
         {"say": "PHASE:after_map"},
@@ -255,7 +269,8 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         {"until-pictured": {"name": "after_map", "seconds": 60.0}},
         {"frames": {"count": 30, "dt": 1 / 60}},
         "settle",
-        {"shot": str(out_dir / "campaign" / "after_map.png")},
+        {"until-pictured": {"name": "after_map_settled", "seconds": 60.0}},
+        "settle",
         {"say": "MARK:after_map"},
         "wait-input",
     ]

@@ -113,41 +113,60 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
     });
 }
 
-pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act, extra: impl FnOnce(&mut menu::Menu<'_>, &mut Vec<Act>)) {
+fn named<T: PartialEq + Copy>(all: &[(T, &'static str)], value: T) -> &'static str {
+    all.iter().find(|(at, _)| *at == value).map_or("", |(_, label)| *label)
+}
+
+fn use_default(own: bool, label: &str) -> Option<String> {
+    own.then(|| crate::popovers::use_default(label))
+}
+
+pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act, extra: impl FnOnce(&mut menu::Menu<'_>, &mut Vec<Act>), trailing: impl FnOnce(&mut menu::Menu<'_>, &mut Vec<Act>)) {
     let c = m.kit.c;
     let id = egui::Id::new("table look");
+    let (density_default, bars_default, rank_default) = menu.defaults;
+    let own = menu.choices();
     m.separator();
     m.caption(if menu.heads { TABLE } else { ROWS });
     padded(m, |m| {
-        m.label(ROW_HEIGHT, TypeRole::Body, c.overlay_ink, false);
+        if m.edited_label(id.with("height default"), ROW_HEIGHT, TypeRole::Body, c.overlay_ink, use_default(own.density.is_some(), named(&ROW_HEIGHTS, density_default)).as_deref()) {
+            acts.push(put(menu, set, Choices { density: None, ..own.clone() }));
+        }
         let labels: Vec<&str> = ROW_HEIGHTS.iter().map(|(_, label)| *label).collect();
         let at = ROW_HEIGHTS.iter().position(|(density, _)| *density == menu.density);
         if let Some(chosen) = m.segments(id.with("height"), &Segments::new(ROW_HEIGHT, &labels, at))
             && ROW_HEIGHTS[chosen].0 != menu.density
         {
-            acts.push(put(menu, set, Choices { density: Some(ROW_HEIGHTS[chosen].0), ..menu.choices().clone() }));
+            let density = ROW_HEIGHTS[chosen].0;
+            acts.push(put(menu, set, Choices { density: (density != density_default).then_some(density), ..own.clone() }));
         }
     });
     extra(m, acts);
     if menu.ranked {
-        line(m, id.with("rank"), RANK_CHANGES, None, |m| {
-            if let Some(on) = m.switch(id.with("rank switch"), menu.rank, RANK_CHANGES, Availability::Open).to {
-                acts.push(put(menu, set, Choices { rank: Some(on), ..menu.choices().clone() }));
-            }
-        });
+        let switched = crate::popovers::value_label_of_switch(rank_default);
+        let (used, flip) = m.setting_row_edited(id.with("rank default"), RANK_CHANGES, use_default(own.rank.is_some(), switched).as_deref(), |m| m.switch(id.with("rank switch"), menu.rank, RANK_CHANGES, Availability::Open));
+        if used {
+            acts.push(put(menu, set, Choices { rank: None, ..own.clone() }));
+        } else if let Some(on) = flip.to {
+            acts.push(put(menu, set, Choices { rank: (on != rank_default).then_some(on), ..own.clone() }));
+        }
     }
     if menu.bars_offered {
         padded(m, |m| {
-            m.label(BARS, TypeRole::Body, c.overlay_ink, false);
+            if m.edited_label(id.with("bars default"), BARS, TypeRole::Body, c.overlay_ink, use_default(own.bars.is_some(), named(&BARS_CHOICES, bars_default)).as_deref()) {
+                acts.push(put(menu, set, Choices { bars: None, ..own.clone() }));
+            }
             let labels: Vec<&str> = BARS_CHOICES.iter().map(|(_, label)| *label).collect();
             let at = BARS_CHOICES.iter().position(|(mode, _)| *mode == menu.bars);
             if let Some(chosen) = m.segments(id.with("bars"), &Segments::new(BARS, &labels, at))
                 && BARS_CHOICES[chosen].0 != menu.bars
             {
-                acts.push(put(menu, set, Choices { bars: Some(BARS_CHOICES[chosen].0), ..menu.choices().clone() }));
+                let bars = BARS_CHOICES[chosen].0;
+                acts.push(put(menu, set, Choices { bars: (bars != bars_default).then_some(bars), ..own.clone() }));
             }
         });
     }
+    trailing(m, acts);
     if menu.widths_set && padded(m, |m| m.boxed(build::row(0.0), |m| m.button_as(id.with("widths"), Kind::Secondary, Size::Small, None, RESET_WIDTHS, true))).clicked() {
         acts.push(put(menu, set, menu.choices().fitted()));
     }
