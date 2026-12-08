@@ -839,17 +839,20 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(scripts)
         self.assertEqual([script for script in scripts if f"tools/{script}" not in commands], [])
 
-    def test_a_shell_only_edit_runs_the_widget_literals_check(self):
+    def test_visual_source_and_registry_changes_run_the_visual_checks(self):
         spec = importlib.util.spec_from_file_location("check_widget_literals", ROOT / "tools" / "check-widget-literals.py")
         wl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(wl)
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
         definitions = {job.name: job.definition for job in pipeline.jobs}
-        for path in wl.CHROME:
+        for path in [*wl.LEGACY_CHROME, *(f"crates/{name}/src/new_panel.rs" for name in wl.visual_crates(ROOT)), "Cargo.toml"]:
             with self.subTest(path=path):
                 ctx = context([path], tree={path})
                 ctx.pipeline, ctx.definitions, ctx.frame = pipeline, definitions, pipeline.frame
                 self.assertEqual(decide("widget-literals", ctx).state, "run")
+                self.assertEqual(decide("visual-drawing", ctx).state, "run")
+                if path == "Cargo.toml":
+                    self.assertEqual(decide("build-dependencies", ctx).state, "run")
 
     def test_linux_builds_tests_and_lints_the_shell_and_never_the_windows_recording_crates(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

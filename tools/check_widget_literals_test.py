@@ -41,6 +41,10 @@ mod tests {
 """
 
 
+def registry(root):
+    (root / "Cargo.toml").write_text('[workspace.metadata.dev-app]\nvisual = ["app-ui", "viewer-tooltip", "demo-ui"]\n', encoding="utf-8")
+
+
 class Findings(unittest.TestCase):
     def test_pixels_durations_and_colours_are_found_where_zero_one_tests_and_comments_are_not(self):
         found = wl.findings(FIXTURE)
@@ -60,6 +64,7 @@ class Findings(unittest.TestCase):
             path = Path(temp) / "crates" / "widget-demo" / "src" / "lib.rs"
             path.parent.mkdir(parents=True)
             path.write_text(source, encoding="utf-8")
+            registry(Path(temp))
             self.assertEqual(wl.colour_roles(Path(temp)), [("crates/widget-demo/src/lib.rs", 3, "ColourRole::TextPrimary")])
 
     def test_only_the_widget_frame_paints_a_foot(self):
@@ -68,16 +73,16 @@ class Findings(unittest.TestCase):
         self.assertEqual([line.split(": ", 1)[1].split(";")[0] for line in found], ["paints a foot 'foot-left'", "paints a foot 'total'"], "a family painting its own foot fails; a top caption and test code do not")
         self.assertEqual(wl.foot_painters(wl.FOOT_OWNER, text), [], "the widget frame owns the foot")
 
-    def test_only_widget_crate_sources_outside_tests_are_checked(self):
-        self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
-        self.assertTrue(wl.checked(Path("crates/app-ui/src/popovers.rs")))
-        self.assertTrue(wl.checked(Path("crates/app-ui/src/aircraft.rs")))
-        self.assertFalse(wl.checked(Path("crates/app-shell/src/shell.rs")))
-        self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs")))
-        self.assertFalse(wl.checked(Path("crates/widget-table/src/layout_tests.rs")))
-        self.assertFalse(wl.checked(Path("crates/widget-table/tests/golden.rs")))
-        self.assertFalse(wl.checked(Path("crates/scene-style/src/generated.rs")))
-        self.assertFalse(wl.checked(Path("crates/widget-table/build.toml")))
+    def test_registered_and_widget_sources_outside_tests_are_checked(self):
+        self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs"), {"app-ui", "demo-ui"}))
+        self.assertTrue(wl.checked(Path("crates/app-ui/src/popovers.rs"), {"app-ui", "demo-ui"}))
+        self.assertTrue(wl.checked(Path("crates/demo-ui/src/new_page.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/app-shell/src/shell.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/widget-table/src/layout_tests.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/widget-table/tests/golden.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/scene-style/src/generated.rs"), {"app-ui", "demo-ui"}))
+        self.assertFalse(wl.checked(Path("crates/widget-table/build.toml"), {"app-ui", "demo-ui"}))
 
 
 class Ratchet(unittest.TestCase):
@@ -89,6 +94,7 @@ class Ratchet(unittest.TestCase):
 
     def fixture_root(self, temp, ratchet):
         root = Path(temp)
+        registry(root)
         source = root / "crates" / "widget-demo" / "src"
         source.mkdir(parents=True)
         (source / "lib.rs").write_text(FIXTURE, encoding="utf-8")
@@ -115,6 +121,7 @@ class Ratchet(unittest.TestCase):
         name = "crates/widget-data/src/format.rs"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+            registry(root)
             source = root / "crates" / "widget-data" / "src"
             source.mkdir(parents=True)
             (root / "tools").mkdir()
@@ -132,6 +139,17 @@ class Ratchet(unittest.TestCase):
             code, out = self.run_in(root)
             self.assertEqual(code, 1)
             self.assertIn(f"{name}: listed in NON_VISUAL but missing", out)
+
+    def test_new_file_in_registered_crate_takes_colour_from_design(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.fixture_root(temp, {"crates/widget-demo/src/lib.rs": 7})
+            file = root / "crates/demo-ui/src/new_page.rs"
+            file.parent.mkdir(parents=True)
+            file.write_text('const COLOUR: &str = "#123456";')
+            code, out = self.run_in(root)
+            self.assertEqual(code, 1)
+            self.assertIn("crates/demo-ui/src/new_page.rs:1: colour #123456", out)
+            self.assertIn("design/*.json", out)
 
     def test_the_repository_passes(self):
         self.assertEqual(self.run_in(Path(ROOT))[0], 0)

@@ -18,7 +18,7 @@ use widget_table::{TableBuilder, TableFamily, TableModel};
 
 use dashboard_engine::cadence::{Clock, on_grid, stride};
 use dashboard_engine::core::{AHEAD, Content, Delivery, Found, Request};
-use crate::hosted::{BuiltProgram, model};
+use crate::widgets::{BuiltProgram, projected};
 use dashboard_engine::page::{Page, Placement};
 use dashboard_engine::store::{Read, window_at};
 use crate::stream_tests::{CHART, Memory, chart};
@@ -529,7 +529,8 @@ impl Run {
 
     fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
         let (view, options) = &self.views[widget];
-        model(&BuiltProgram::of(view, options), options, content.table().ok_or("a bars widget reads a table")?, &views::Beside::NONE, hour)
+        let state = content.table().ok_or("a bars widget reads a table")?;
+        projected(&BuiltProgram::of(view, options), options, state, &dataset::rows::population(state), &views::Beside::NONE, hour)
     }
 
     fn refusal(&self, widget: usize, content: &Content, hour: i32) -> Option<String> {
