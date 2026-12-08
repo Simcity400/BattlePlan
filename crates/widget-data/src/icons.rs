@@ -111,6 +111,8 @@ pub enum Icon {
     WindowRestore,
     Expand,
     Shrink,
+    WidgetExpand,
+    WidgetRestore,
 }
 
 impl Icon {
@@ -219,6 +221,8 @@ impl Icon {
         Icon::WindowRestore,
         Icon::Expand,
         Icon::Shrink,
+        Icon::WidgetExpand,
+        Icon::WidgetRestore,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -327,6 +331,8 @@ impl Icon {
             Icon::WindowRestore => "window-restore",
             Icon::Expand => "expand",
             Icon::Shrink => "shrink",
+            Icon::WidgetExpand => "widget-expand",
+            Icon::WidgetRestore => "widget-restore",
         }
     }
 

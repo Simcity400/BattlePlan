@@ -843,6 +843,63 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     assert!(!said.is_empty(), "the key on the baked line was announced: {:#}", end["accessibility"]);
 }
 
+#[test]
+fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone_and_esc_closes_its_menu_before_restoring() {
+    app_shell::install();
+    let run = Run::new("expand");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let probe = opened_dashboard(&run, &recording);
+    let rect = |snapshot: &Value, placement: u64| -> Vec<f64> { widget(snapshot, placement)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let tile = rect(&probe, 1);
+    let title = widget(&probe, 1)["title"].as_str().unwrap().to_owned();
+    let header = json!({ "click": { "x": tile[0] + 44.0, "y": tile[1] + 14.0 } });
+    let ctrl_enter = json!({ "key": { "name": "Enter", "ctrl": true } });
+    let escape = json!({ "key": { "name": "Escape" } });
+    let export = app(json!({ "ExportOf": { "Widget": [fixture::PAGE, 1] } }));
+    let steps = script([
+        opened(&recording),
+        vec![frames(2), json!("settle"), frames(2), header.clone(), frames(1), export.clone(), frames(3), json!({ "snapshot": run.path("tile-export.json") }), app(json!({ "Export": "Dismiss" })), frames(2)],
+        vec![frames(30), header.clone(), frames(1), ctrl_enter.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("expanded.json") })],
+        vec![export, frames(3), json!({ "snapshot": run.path("expanded-export.json") }), app(json!({ "Export": "Dismiss" })), frames(2)],
+        vec![json!({ "press": format!("Configure {title}") }), frames(10), json!({ "snapshot": run.path("menu.json") }), escape.clone(), frames(10), json!({ "snapshot": run.path("menu-closed.json") })],
+        vec![escape, frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("restored.json") })],
+        vec![header.clone(), header.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("double.json") })],
+        vec![ctrl_enter.clone(), frames(30), json!("settle"), frames(2), json!({ "snapshot": run.path("toggled.json") })],
+        vec![header.clone(), frames(1), ctrl_enter.clone(), frames(5), app(json!({ "Pages": "Edit" })), frames(30), json!("settle"), frames(2), ctrl_enter, header.clone(), header, frames(30)],
+    ]);
+    let end = run.play(steps, &[]);
+    let expanded = run.snapshot("expanded.json");
+    let area: Vec<f64> = expanded["dashboard"]["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let gap = tile[0] - area[0];
+    assert!(gap > 0.0 && (tile[1] - area[1] - gap).abs() < 0.5, "the first tile sits inside the grid's padding: {tile:?} in {area:?}");
+    assert_eq!(expanded["app"]["page"]["expanded"], 1, "Ctrl+Enter on the focused widget expands it");
+    assert_eq!(rect(&expanded, 1), vec![area[0] + gap, area[1] + gap, area[2] - gap, area[3] - gap], "the expanded widget fills the widget area inside the grid's own padding");
+    let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1).collect();
+    assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn: {others:?}");
+    assert!(expanded["focus"].as_str().unwrap().contains("Widget(PlacementId(1))"), "the keys go to the expanded widget: {}", expanded["focus"]);
+    let named = |snapshot: &Value, prefix: &str| labels(snapshot).into_iter().filter(|label| label.starts_with(prefix)).collect::<Vec<_>>();
+    assert_eq!(named(&expanded, "Configure "), [format!("Configure {title}")], "only the expanded widget's controls are in the accessibility tree");
+    assert_eq!((named(&expanded, "Restore "), named(&expanded, "Expand ")), (vec![format!("Restore {title}")], Vec::new()), "and its button offers Restore");
+    let viewport = |name: &str| run.snapshot(name)["app"]["export"]["viewport"].as_array().map(|size| size.iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>());
+    assert_eq!(viewport("tile-export.json"), Some(vec![tile[2] - tile[0], tile[3] - tile[1]]), "a restored widget's Match The View is its tile");
+    let full = rect(&expanded, 1);
+    assert_eq!(viewport("expanded-export.json"), Some(vec![full[2] - full[0], full[3] - full[1]]), "an expanded widget's Match The View is the area it fills");
+    let menu = run.snapshot("menu.json");
+    assert_eq!((menu["popover"].as_u64(), menu["app"]["page"]["expanded"].as_u64()), (Some(1), Some(1)), "the gear opens over the expanded widget");
+    let closed = run.snapshot("menu-closed.json");
+    assert_eq!((closed["popover"].as_u64(), closed["app"]["page"]["expanded"].as_u64()), (None, Some(1)), "Esc closes the open menu first and the widget stays expanded");
+    let restored = run.snapshot("restored.json");
+    assert_eq!(restored["app"]["page"]["expanded"], Value::Null, "the next Esc restores it");
+    assert_eq!(rect(&restored, 1), tile, "back on its own tile");
+    assert!(restored["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["excluded"] == false), "and every widget is laid out again");
+    assert_eq!(named(&restored, "Expand ").len(), restored["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).count(), "every widget shown offers Expand");
+    assert_eq!(run.snapshot("double.json")["app"]["page"]["expanded"], 1, "a double-click on the header expands it");
+    assert_eq!(run.snapshot("toggled.json")["app"]["page"]["expanded"], Value::Null, "Ctrl+Enter restores it");
+    assert_eq!((end["app"]["page"]["expanded"].clone(), end["app"]["page"]["state"].as_str()), (Value::Null, Some("editing")), "Edit restores first, and in edit mode neither Ctrl+Enter nor a double-click expands");
+    assert!(named(&end, "Expand ").is_empty(), "edit mode lays no Expand button");
+}
+
 fn pages_file(run: &Run, document: &app_state::layout::PagesDocument) {
     std::fs::write(config(run).join("pages.json"), serde_json::to_vec(&app_state::document::Stored(document.clone())).unwrap()).unwrap();
 }

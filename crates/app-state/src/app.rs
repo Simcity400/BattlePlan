@@ -142,6 +142,7 @@ pub enum AppEvent {
     Pages(PagesEvent),
     LayoutsWrite(SaveEvent<PagesDocument>),
     Frames(FramesEvent),
+    Expand(crate::frame::Expand),
     Assign(PlacementId, PathBuf),
     ResetWidget(PlacementId),
     ExportOf(Target),
@@ -218,7 +219,7 @@ impl AppEvent {
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) | AppEvent::Speeds(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
-            AppEvent::Frames(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
+            AppEvent::Frames(_) | AppEvent::Expand(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
@@ -272,6 +273,8 @@ pub struct App {
     map: Map,
     popout: PopOut,
     chosen: BTreeMap<crate::layout::PageId, PlacementId>,
+    expanded: BTreeMap<crate::layout::PageId, PlacementId>,
+    expanded_for: Option<RecordingId>,
     place: Option<MapSurface>,
     borrowed: bool,
     notices: Notices,
@@ -349,6 +352,8 @@ impl App {
             map: Map::default(),
             popout: PopOut::default(),
             chosen: BTreeMap::new(),
+            expanded: BTreeMap::new(),
+            expanded_for: None,
             place: None,
             borrowed: false,
             notices: Notices::new(notices),
@@ -635,6 +640,49 @@ impl App {
         MapWrite { status: self.settings.status(), why, unsaved: self.settings.value().map.choices.differing(&self.settings.disk().map.choices) }
     }
 
+    pub fn expanded(&self) -> Option<PlacementId> {
+        let page = self.pages.shown();
+        if matches!(self.pages.edit(page), crate::pages::Edit::Editing { .. }) {
+            return None;
+        }
+        self.expanded.get(page).copied().filter(|id| self.pages.placement(*id).is_some())
+    }
+
+    fn expand(&mut self, event: crate::frame::Expand) -> Outcome<AppEffect> {
+        use crate::frame::Expand;
+        let page = self.pages.shown().clone();
+        match event {
+            Expand::Toggle(id) => {
+                if self.pages.placement(id).is_none() {
+                    return Outcome::refuse(crate::pages::NO_WIDGET);
+                }
+                if self.campaigns.shown().is_none() || matches!(self.pages.edit(&page), crate::pages::Edit::Editing { .. }) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                if self.expanded.get(&page) == Some(&id) {
+                    self.expanded.remove(&page);
+                    return Outcome::none();
+                }
+                self.expanded.insert(page, id);
+                Outcome::Applied(self.input.step(InputEvent::Focus(Surface::Widget(id))).effects().into_iter().map(AppEffect::Input).collect())
+            }
+            Expand::Restore => match self.expanded.remove(&page) {
+                Some(_) => Outcome::none(),
+                None => Outcome::Ignored(Ignored::Unchanged),
+            },
+        }
+    }
+
+    fn follow_expanded(&mut self) {
+        let recording = self.campaigns.shown().map(|(recording, _)| recording.id.clone());
+        if recording != self.expanded_for {
+            self.expanded.clear();
+            self.expanded_for = recording;
+        }
+        let pages = &self.pages;
+        self.expanded.retain(|page, id| pages.placements_of(page).is_some_and(|placed| placed.iter().any(|placement| placement.id == *id)));
+    }
+
     pub fn arrangement(&self) -> crate::layout::Arrangement {
         crate::layout::arranged(self.pages.placements(), self.width, self.grid)
     }
@@ -729,6 +777,7 @@ impl App {
                 break;
             }
         }
+        self.follow_expanded();
         self.follow_header(at, effects);
         self.follow_maps(effects);
         self.follow_grab(effects);
@@ -1104,7 +1153,16 @@ impl App {
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
-            AppEvent::Pages(event) => self.paged(event),
+            AppEvent::Pages(event) => {
+                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
+                let page = self.pages.shown().clone();
+                let outcome = self.paged(event);
+                if restores && outcome.applied() {
+                    self.expanded.remove(&page);
+                }
+                outcome
+            }
+            AppEvent::Expand(event) => self.expand(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
                 if let Err(refusal) = self.assignable(id, &change) {

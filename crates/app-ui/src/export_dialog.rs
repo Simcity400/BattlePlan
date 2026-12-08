@@ -799,6 +799,13 @@ fn done_toast(ctx: &egui::Context, kit: &Kit, output: &Path, acts: &mut Vec<Act>
     }
 }
 
+pub fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
+    match target {
+        Some(Target::Widget(_, id)) => spots.iter().find(|spot| spot.placement == *id).map_or(view, |spot| spot.rect.size()),
+        Some(Target::Page(_) | Target::Map) | None => view,
+    }
+}
+
 pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewport: Option<[u32; 2]>, acts: &mut Vec<Act>) {
     let Some(job) = job_of(app) else { return };
     let state = app.export().state();
@@ -873,6 +880,21 @@ mod tests {
         assert_eq!(read_clock("soon"), None);
         assert_eq!(trimmed(72.0), "72");
         assert_eq!(trimmed(1.25), "1.25");
+    }
+
+    #[test]
+    fn match_the_view_is_the_widget_as_drawn_so_an_expanded_widget_exports_at_its_expanded_size() {
+        use app_state::layout::{PageId, PlacementId};
+        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new() };
+        let view = Vec2::new(1380.0, 882.0);
+        let widget = Target::Widget(PageId("army".into()), PlacementId(3));
+        let tile = [spot(2, Vec2::new(300.0, 200.0)), spot(3, Vec2::new(442.0, 268.0))];
+        assert_eq!(match_view(Some(&widget), &tile, view), Vec2::new(442.0, 268.0), "a restored widget matches its tile");
+        let expanded = [spot(3, Vec2::new(1356.0, 858.0))];
+        assert_eq!(match_view(Some(&widget), &expanded, view), Vec2::new(1356.0, 858.0), "an expanded widget matches the area it fills");
+        assert_eq!(match_view(Some(&Target::Page(PageId("army".into()))), &expanded, view), view, "a page matches the view, whatever is expanded");
+        assert_eq!(match_view(Some(&Target::Map), &expanded, view), view);
+        assert_eq!(match_view(Some(&widget), &[], view), view, "a widget not drawn falls back to the view");
     }
 
     #[test]
