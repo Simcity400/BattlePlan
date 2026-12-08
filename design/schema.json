@@ -2088,6 +2088,20 @@
    "lineTransportPadRight",
    "sliderTrackHeight",
    "sliderThumbSize",
+   "speedStepWidth",
+   "speedStepHeight",
+   "speedStepRadius",
+   "speedStepColumn",
+   "speedGroupPadX",
+   "speedGroupHeight",
+   "speedColumnRadius",
+   "speedPlayGap",
+   "speedRateGap",
+   "speedUnitGap",
+   "speedDotSize",
+   "speedDotRing",
+   "speedPreviewOpacity",
+   "speedPressScaleRatio",
    "barStubGap",
    "captionWidth",
    "captionHeight",
@@ -2188,6 +2202,9 @@
    "shellCloseGround",
    "shellCloseTint",
    "shellPillGround",
+   "speedStepTrack",
+   "speedStepOnMark",
+   "speedDotMark",
    "shellTintBand",
    "shellTintInk",
    "lineLoadDotInk",
@@ -2740,7 +2757,9 @@
    "chrome.barSpeedRadius": "radius-chip",
    "chrome.lineHatchRadius": "radius-mark",
    "chrome.lineKnobRadius": "radius-round",
-   "chrome.lineStripRadius": "radius-mark"
+   "chrome.lineStripRadius": "radius-mark",
+   "chrome.speedStepRadius": "radius-mark",
+   "chrome.speedColumnRadius": "radius-control"
   }
  }
 }

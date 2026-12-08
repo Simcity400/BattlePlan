@@ -99,6 +99,7 @@ pub enum Kind {
     Split,
     Dot(super::Dot),
     Ring(f32),
+    Step(u8),
     Slot(Slot),
     Hidden(Ctl),
     Span,
@@ -493,14 +494,21 @@ impl Builder<'_> {
         let c = self.c;
         let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
         let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
-        let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_right, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
-        let speed_text = el(
-            Style { size: sq(self.width(&transport.speed, c.bar_speed_font).max(c.bar_speed_min_width), self.line_height(c.bar_speed_font)), flex_shrink: 0.0, ..Default::default() },
-            Kind::Text { text: transport.speed.clone(), role: c.bar_speed_font, ink: Ink::Text },
-            vec![],
+        let columns: Vec<El> = (1..=5).map(|k| el(Style { size: sq(c.speed_step_column, c.speed_group_height), flex_shrink: 0.0, ..Default::default() }, Kind::Step(k), vec![])).collect();
+        let group = c.speed_step_column * 5.0 + c.speed_group_pad_x + c.speed_group_pad_x;
+        let steps = el(
+            Style { size: sq(group, c.speed_group_height), padding: pad(c.speed_group_pad_x, c.speed_group_pad_x, 0.0, 0.0), margin: edge(c.speed_play_gap, c.speed_rate_gap, 0.0, 0.0), ..row(0.0) },
+            Kind::Control(Ctl::Steps, Skin::plain(Hover::None, c.speed_column_radius)),
+            columns,
         );
-        let speed = el(Style { size: tall(c.bar_speed_height), padding: pad(c.bar_speed_pad_left, c.bar_speed_pad_right, 0.0, 0.0), ..row(c.bar_speed_gap) }, Kind::Control(Ctl::Speed, Skin::plain(Hover::Fill, c.bar_speed_radius)), vec![speed_text, self.chevron(false)]);
-        el(Style { size: tall(c.bar_joined_height), padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..row(c.bar_joined_gap) }, Kind::Joined, vec![play, sep, speed])
+        let (figure, unit) = super::speed_parts(&transport.speed);
+        let words = el(
+            Style { min_size: Size { width: length(c.bar_speed_min_width), height: auto() }, ..row(c.speed_unit_gap) },
+            Kind::Box,
+            vec![self.text(figure, c.speed_value_font, Ink::Text), self.text(unit, c.speed_unit_font, Ink::Faint)],
+        );
+        let speed = el(Style { size: tall(c.bar_speed_height), padding: pad(c.bar_speed_pad_left, c.bar_speed_pad_right, 0.0, 0.0), ..row(c.bar_speed_gap) }, Kind::Control(Ctl::Speed, Skin::plain(Hover::Fill, c.bar_speed_radius)), vec![words, self.chevron(false)]);
+        el(Style { size: tall(c.bar_joined_height), padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..row(0.0) }, Kind::Joined, vec![play, steps, speed])
     }
 
     fn line_row(&self, model: &Model) -> El {
@@ -988,19 +996,25 @@ mod tests {
                 sidebar_shown: !peeking,
                 breadcrumb: None,
                 country: Some(crate::frame::CountryChip { title: "Nationalist Spain".into(), note: None, flag: None, spoken: "Nationalist Spain".into(), open: false }),
-                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false, paused_by: 0.0, speed_was: None }),
+                transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false, paused_by: 0.0, speed_was: None, steps: steps() }),
                 history: Some("Main History".into()),
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
                 notices: None,
+                actions_shown: 1.0,
                 map_loading: false,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
+            page_veil: 0.0,
             maximised: false,
             brand: None,
         }
+    }
+
+    fn steps() -> crate::frame::Steps {
+        crate::frame::Steps { level: Some(1), filled: 1.0, hovers: [1, 2, 3, 4, 5].map(|n| format!("Page Speed {n}")), missing: None, spoken: "Page Speed 1, 1 day/s".into() }
     }
 
     fn narrow(location: Location, over: bool) -> Model {
@@ -1116,6 +1130,25 @@ mod tests {
         let collapse = l.rect_of(Ctl::Collapse).expect("Hide Sidebar is offered beside a shown sidebar");
         for (at, ctl, _, rect, _) in l.controls() {
             assert!(!in_bar_zone(&l, at) || ctl == Ctl::Collapse || apart(collapse, rect), "{ctl:?} {rect:?} covers the sidebar button {collapse:?}");
+        }
+    }
+
+    #[test]
+    fn the_step_group_lies_between_play_and_the_rate_on_the_capsule_s_centre_line_and_leads_the_timeline_row_when_narrow() {
+        let c = chrome();
+        for (m, size) in [(model(Location::Analytics, 3, 3, false), (1600.0, 1000.0)), (narrow(Location::Analytics, false), (800.0, 900.0))] {
+            let l = laid(&m, size, &Scroll::default());
+            let (play, steps, speed) = (l.rect_of(Ctl::Play).expect("play"), l.rect_of(Ctl::Steps).expect("the step group"), l.rect_of(Ctl::Speed).expect("the rate"));
+            assert_eq!((steps.width(), steps.height()), (c.speed_step_column * 5.0 + c.speed_group_pad_x * 2.0, c.speed_group_height), "{size:?}: the step group is 55 x 30");
+            assert!(play.x1 <= steps.x0 - c.speed_play_gap + 0.5 && steps.x1 <= speed.x0 - c.speed_rate_gap + 0.5, "{size:?}: play, the steps, then the rate: {play:?} {steps:?} {speed:?}");
+            for rect in [play, speed] {
+                assert!((rect.centre().y - steps.centre().y).abs() < 0.5, "{size:?}: one centre line: {rect:?} {steps:?}");
+            }
+            let columns: Vec<Rect> = l.items.iter().filter(|p| matches!(p.kind, Kind::Step(_))).map(|p| p.rect).collect();
+            assert_eq!(columns.len(), 5);
+            assert!(columns.iter().all(|column| column.x0 >= steps.x0 && column.x1 <= steps.x1 && column.width() == c.speed_step_column), "{size:?}: five 9 px columns inside the group");
+            let in_line = l.items.iter().find(|p| p.kind == Kind::Region(Region::Line)).is_some_and(|row| steps.y0 >= row.rect.y0 && steps.y1 <= row.rect.y1);
+            assert_eq!(in_line, size.0 < 1000.0, "{size:?}: the capsule leads the timeline row only below 1,000 px");
         }
     }
 

@@ -1664,6 +1664,9 @@ impl Shell {
             None if matches!(focus, Surface::Text(_)) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
             _ => {}
         }
+        if out.speed_keys != self.app.input().speed_keys() {
+            queue.push_back(AppEvent::Input(InputEvent::SpeedKeys(out.speed_keys)));
+        }
         if out.typing != self.typing {
             self.typing = out.typing;
             if out.typing == Some(app_state::input::Field::Search) {
@@ -5137,7 +5140,7 @@ impl Shell {
                 self.routing.shortcut_text = Some('/');
                 self.chrome.focus_search();
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics)) => {}
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics | Shortcut::SpeedLevel(_) | Shortcut::SpeedUp | Shortcut::SpeedDown | Shortcut::PlayPause)) => {}
             AppEffect::Exit => self.exit = true,
         }
     }

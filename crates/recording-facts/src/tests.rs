@@ -290,3 +290,24 @@ fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_ga
     assert_eq!(read, [armor.clone(), armor, Ok(Some("interface_category_land".to_owned())), Ok(None)]);
     assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
 }
+
+#[test]
+fn the_game_speed_levels_are_read_from_the_recording_s_own_defines_and_refused_by_name_without_them() {
+    let carried = std::env::temp_dir().join(format!("recording-facts-speeds-{}", std::process::id()));
+    let bare = std::env::temp_dir().join(format!("recording-facts-no-speeds-{}", std::process::id()));
+    for (root, define) in [(&carried, "NDefines = { NGame = { GAME_SPEED_SECONDS = { 2.0, 0.5, 0.2, 0.1, 0.0 } } }"), (&bare, "NDefines = { NGame = { START_DATE = \"1936.1.1.12\" } }")] {
+        let _ = std::fs::remove_dir_all(root);
+        let path = root.join("common/defines/00_defines.lua");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, define).unwrap();
+    }
+    let read = |root: &std::path::Path| {
+        let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+        crate::definitions::Decoded::default().define_numbers(&held, "NGame", "GAME_SPEED_SECONDS")
+    };
+    let (speeds, missing) = (read(&carried), read(&bare));
+    std::fs::remove_dir_all(&carried).unwrap();
+    std::fs::remove_dir_all(&bare).unwrap();
+    assert_eq!(speeds, Ok(vec![2.0, 0.5, 0.2, 0.1, 0.0]), "the five seconds per game hour the recording carries");
+    assert!(missing.as_ref().is_err_and(|why| why.contains("NDefines.NGame.GAME_SPEED_SECONDS")), "a recording without the define is refused by its name: {missing:?}");
+}

@@ -52,6 +52,7 @@ fn recording_with_gap() -> Recording {
             main: true,
         }],
         notices: Vec::new(),
+        map_levels: Default::default(),
     }
 }
 
