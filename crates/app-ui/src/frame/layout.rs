@@ -1139,14 +1139,14 @@ mod tests {
         for (m, size) in [(model(Location::Analytics, 3, 3, false), (1600.0, 1000.0)), (narrow(Location::Analytics, false), (800.0, 900.0))] {
             let l = laid(&m, size, &Scroll::default());
             let (play, steps, speed) = (l.rect_of(Ctl::Play).expect("play"), l.rect_of(Ctl::Steps).expect("the step group"), l.rect_of(Ctl::Speed).expect("the rate"));
-            assert_eq!((steps.width(), steps.height()), (c.speed_step_column * 5.0 + c.speed_group_pad_x * 2.0, c.speed_group_height), "{size:?}: the step group is 55 x 30");
+            assert_eq!((steps.width(), steps.height()), (c.speed_step_column * 5.0 + c.speed_group_pad_x * 2.0, c.speed_group_height), "{size:?}: the step group is five columns and its padding, 30 tall");
             assert!(play.x1 <= steps.x0 - c.speed_play_gap + 0.5 && steps.x1 <= speed.x0 - c.speed_rate_gap + 0.5, "{size:?}: play, the steps, then the rate: {play:?} {steps:?} {speed:?}");
             for rect in [play, speed] {
                 assert!((rect.centre().y - steps.centre().y).abs() < 0.5, "{size:?}: one centre line: {rect:?} {steps:?}");
             }
             let columns: Vec<Rect> = l.items.iter().filter(|p| matches!(p.kind, Kind::Step(_))).map(|p| p.rect).collect();
             assert_eq!(columns.len(), 5);
-            assert!(columns.iter().all(|column| column.x0 >= steps.x0 && column.x1 <= steps.x1 && column.width() == c.speed_step_column), "{size:?}: five 9 px columns inside the group");
+            assert!(columns.iter().all(|column| column.x0 >= steps.x0 && column.x1 <= steps.x1 && column.width() == c.speed_step_column), "{size:?}: five columns inside the group");
             let in_line = l.items.iter().find(|p| p.kind == Kind::Region(Region::Line)).is_some_and(|row| steps.y0 >= row.rect.y0 && steps.y1 <= row.rect.y1);
             assert_eq!(in_line, size.0 < 1000.0, "{size:?}: the capsule leads the timeline row only below 1,000 px");
         }
