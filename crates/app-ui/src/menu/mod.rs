@@ -103,6 +103,7 @@ pub enum Kind {
     Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
     Thumb { at: f32, held: bool },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
+    Ring { left: f32, role: ColourRole },
 }
 
 impl Kind {

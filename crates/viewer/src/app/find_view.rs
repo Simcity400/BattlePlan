@@ -23,6 +23,15 @@ struct Key {
     labels: Result<usize, &'static str>,
 }
 
+const BATTLE_HEIGHT: f32 = 80.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battle {
+    pub province: u32,
+    pub combat: u64,
+    pub naval: bool,
+}
+
 const LABELS_NOT_DRAWN: &str = "victory points are left out: the map's labels have not been laid \
      out for the viewing country";
 const LABELS_LOADING: &str = "victory points are loading: the map's labels have not been laid out \
@@ -57,6 +66,8 @@ pub struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
+    battle: Option<Battle>,
+    pending_battle: Option<Battle>,
     focused: Option<u32>,
 }
 
@@ -91,6 +102,13 @@ impl FindState {
         if self.focused != province {
             self.focused = province;
             self.pending = province.map(Target::Province).or(self.pending);
+        }
+    }
+
+    pub fn focus_battle(&mut self, battle: Option<Battle>) {
+        if self.battle != battle {
+            self.battle = battle;
+            self.pending_battle = battle.or(self.pending_battle);
         }
     }
 
@@ -324,7 +342,32 @@ impl Viewer {
         self.picker.find.search();
     }
 
+    fn battle_centre(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {
+        let battle = self.picker.find.pending_battle?;
+        let counters = &document.content.counters;
+        let anchor = |province: u32, kind: u32| counters.anchor(province, kind);
+        let width = document.map.width as f32;
+        let point = if battle.naval {
+            anchor(battle.province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
+        } else {
+            let side = live_of(&self.playhead_map)?;
+            let attacker = side.products().counters.land_markers.as_ref().and_then(|markers| markers.markers.iter().find(|marker| marker.id == battle.combat).and_then(|marker| marker.attacker));
+            viewer_counter_kit::combat_markers::combat_anchors(anchor, battle.province, attacker)
+                .ok()
+                .map(|(defender, attacker)| viewer_counter_kit::combat_markers::combat_midpoint(width, defender, attacker).0)
+                .map(|at| [at[0], at[2]])
+        };
+        self.picker.find.pending_battle = None;
+        let point = point.or_else(|| document.province_geometry.centroid(battle.province))?;
+        let turns = ((camera_x - point[0]) / width).round();
+        Some([point[0] + turns * width, point[1]])
+    }
+
     pub(super) fn find_view_move(&mut self, document: &Document, camera: &mut Camera, floor: Floor<'_>) {
+        if let Some(center) = self.battle_centre(document, camera.center[0]) {
+            self.camera_manual = true;
+            self.zoom.place(camera, center, Some(BATTLE_HEIGHT), floor);
+        }
         if let Some(center) = self.picker.find.take_pending(document, camera.center[0]) {
             self.camera_manual = true;
             self.zoom.place(camera, center, Some(0.0), floor);

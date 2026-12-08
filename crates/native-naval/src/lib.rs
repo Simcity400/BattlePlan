@@ -22,6 +22,7 @@ pub mod battles_log;
 pub mod battles_log_view;
 pub mod sunk_classes;
 pub mod battle_link;
+pub mod battle_ships;
 pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[dataset::Registration::Chain(&supremacy::DATASET), dataset::Registration::Chain(&sea_regions::DATASET), dataset::Registration::Chain(&losses::DATASET), dataset::Registration::Chain(&refits::DATASET), dataset::Registration::Chain(&refit_history::DATASET), dataset::Registration::Chain(&repairs::DATASET), dataset::Registration::Chain(&mines::DATASET), dataset::Registration::Chain(&convoys::DATASET), dataset::Registration::Stream(&sinkings_log::DATASET), dataset::Registration::Stream(&battles_log::DATASET), dataset::Registration::Chain(&sunk_classes::DATASET), dataset::Registration::Stream(&battle_link::DATASET), dataset::Registration::Stream(&detail::naval_battle::DATASET)];

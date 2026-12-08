@@ -560,6 +560,15 @@ impl Chrome {
             {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
+            if let Some(pin) = shown.pin_calendar {
+                let bounds = crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: pin.first, last: pin.last }, &pin.gaps);
+                let (width, gap) = (kit.c.calendar_width, kit.c.popover_gap);
+                let x0 = if pin.window.left() - gap - width >= central.left() { pin.window.left() - gap - width } else { (pin.window.right() + gap).min(central.right() - width) };
+                let anchor = egui::Rect::from_min_max(egui::pos2(x0, pin.chip.top()), egui::pos2(x0 + width, pin.chip.bottom()));
+                if let Some(hour) = crate::components::calendar::pin_picker(&ctx, &kit, pin.id.0, anchor, pin.hour, &bounds) {
+                    acts.push(Act::PinDossier { id: pin.id, hour });
+                }
+            }
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
             }
@@ -1872,20 +1881,37 @@ pub struct DetailsHead<'a> {
     pub span: Option<String>,
 }
 
-pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<(&'static str, String)> {
-    let mut rows = vec![(GAME, with.game_version.clone()), (FORMAT, with.format.to_string())];
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithRow {
+    pub label: &'static str,
+    pub value: String,
+    pub hover: Option<String>,
+}
+
+pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<WithRow> {
+    let row = |label, value: String, hover: Option<String>| WithRow { label, value, hover };
+    let not_recorded = || crate::missing::NOT_RECORDED.to_owned();
+    let mut rows = vec![
+        row(GAME, with.game_version.clone(), None),
+        row(FORMAT, with.format.map_or_else(not_recorded, |format| format.to_string()), Some(format!("Recordings from Format {} onward open in every later version", with.cutover))),
+        row(RECORDER, with.recorder.clone().unwrap_or_else(not_recorded), Some(RECORDER_HOVER.to_owned())),
+    ];
     if !with.mods.is_empty() {
-        rows.push((MODS, shown_names(&with.mods, limit).join(", ")));
+        rows.push(row(MODS, shown_names(&with.mods, limit).join(", "), None));
     }
     if !with.dlc.is_empty() {
-        rows.push((DLC, with.dlc.len().to_string()));
+        rows.push(row(DLC, with.dlc.len().to_string(), None));
     }
+    rows.push(row(HISTORIES, with.histories.to_string(), None));
     rows
 }
 
 pub const GAME: &str = "Game";
 pub const FORMAT: &str = "Format";
+pub const RECORDER: &str = "Recorder";
+pub const RECORDER_HOVER: &str = "The recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
+pub const HISTORIES: &str = "Histories";
 
 pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &DetailsHead<'_>, notices: &[Notice], reader: Option<&RecordingMeta>) {
     use crate::menu::build::{column, grow, pad, row};
@@ -1907,12 +1933,17 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
     m.rule();
     if let Some(with) = reader.map(|reader| &reader.recorded_with) {
         m.caption(RECORDED_WITH);
-        for (label, value) in recorded_with_rows(with, limit) {
-            m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..row(m.kit.menu.gap) }, |m| {
-                m.text(label, TypeRole::Body, c.overlay_quiet_ink);
+        for shown in recorded_with_rows(with, limit) {
+            let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..row(m.kit.menu.gap) };
+            let (response, ()) = m.hit(egui::Id::new(("recorded with", shown.label)), crate::menu::Look::Bare, egui::Sense::hover(), style, |m, _| {
+                m.text(shown.label, TypeRole::Body, c.overlay_quiet_ink);
                 m.filler();
-                m.wrapped(&value, TypeRole::Body, c.overlay_ink);
+                m.wrapped(&shown.value, TypeRole::Body, c.overlay_ink);
             });
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{}: {}", shown.label, shown.value)));
+            if let Some(hover) = &shown.hover {
+                let _ = kit_ui::on_hover_tooltip(response, &m.kit, hover, false);
+            }
         }
     }
     let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) };
@@ -2270,6 +2301,7 @@ mod tests {
             map: None,
             map_refused: None,
             map_loading: None,
+            pin_calendar: None,
             updating: None,
             map_tile: None,
             grid_height: 0.0,
@@ -2356,11 +2388,15 @@ mod tests {
         assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
         assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
-        let with = crate::io::RecordedWith { game_version: "v1".into(), format: 42, mods: vec!["Overhaul".into()], dlc: Vec::new() };
+        let with = crate::io::RecordedWith { game_version: "v1".into(), format: Some(42), cutover: 19, recorder: Some("1.4.2".into()), mods: vec!["Overhaul".into()], dlc: Vec::new(), histories: 3 };
+        let shown = |with: &crate::io::RecordedWith| recorded_with_rows(with, 5).into_iter().map(|row| (row.label, row.value)).collect::<Vec<_>>();
         let row = |label: &'static str, value: &str| (label, value.to_owned());
-        assert_eq!(recorded_with_rows(&with, 5), [row(GAME, "v1"), row(FORMAT, "42"), row(MODS, "Overhaul")]);
+        assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(HISTORIES, "3")]);
+        assert_eq!(recorded_with_rows(&with, 5)[1].hover.as_deref(), Some("Recordings from Format 19 onward open in every later version"), "the format's meaning is on hover, never inline");
+        let unread = crate::io::RecordedWith { format: None, recorder: None, ..with.clone() };
+        assert_eq!(shown(&unread)[1..3], [row(FORMAT, crate::missing::NOT_RECORDED), row(RECORDER, crate::missing::NOT_RECORDED)], "a header or identity without the fact says Not Recorded, never a guess");
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
-        assert_eq!(recorded_with_rows(&with, 5), [row(GAME, "v1"), row(FORMAT, "42"), row(MODS, "Overhaul"), row(DLC, "24")], "DLC folder identifiers are for the log; the panel counts them");
+        assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "DLC folder identifiers are for the log; the panel counts them");
         let sentence = unheld::Group { cause: None, reason: "This recording holds no localisation.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
         assert_eq!(unheld_title(&sentence), "This recording holds no localisation · 2 values");
     }

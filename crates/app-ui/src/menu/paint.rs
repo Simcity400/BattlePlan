@@ -379,6 +379,15 @@ impl Painter<'_> {
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
+                Kind::Ring { left, role } => {
+                    let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
+                    let width = c.focus_stroke * self.s;
+                    let outer = f32::midpoint(rect.width().min(rect.height()), 0.0);
+                    let radii = ((outer - width).max(0.0), outer);
+                    out.b.sector(key.child("track"), centre, radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.tab_track_band));
+                    let start = -std::f32::consts::FRAC_PI_2;
+                    out.b.sector(key, centre, radii, (start, start + std::f32::consts::TAU * left.clamp(0.0, 1.0)), 0.0, at.ink(*role));
+                }
                 Kind::Thumb { at: position, held } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, chrome_controls::scene::Live { held: *held, ..Default::default() }),
             }
             if clip.is_some() {

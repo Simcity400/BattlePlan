@@ -432,6 +432,10 @@ impl Recorded {
         })
     }
 
+    pub fn declared_format(&self) -> Option<u32> {
+        self.reader.file().map(recording::RecordingFile::format)
+    }
+
     pub fn reader(&self) -> &Reader {
         &self.reader
     }

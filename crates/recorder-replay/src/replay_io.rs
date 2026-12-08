@@ -1800,7 +1800,7 @@ pub fn inspect(path: &Path) -> Result<()> {
     println!(
         "replay={} format={} bytes={} campaign={:?} revision={}",
         path.display(),
-        replay.format.version(),
+        replay.declared_format().map_or_else(|| "not-recorded".to_owned(), |format| format.to_string()),
         replay.saved_length(),
         String::from_utf8_lossy(&replay.campaign_id),
         replay.revision().number

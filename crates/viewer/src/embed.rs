@@ -429,6 +429,12 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn focus_battle(&mut self, province: u32, combat: u64, naval: bool) {
+        let held = self.held();
+        held.viewer.focus_battle(Some(crate::app::find_view::Battle { province, combat, naval }));
+        held.ctx.request_repaint();
+    }
+
     pub fn fly_aircraft(&mut self, aircraft: Option<String>) {
         let held = self.held();
         held.viewer.choose_aircraft(aircraft);
@@ -666,6 +672,12 @@ impl Map {
         let held = self.0.as_ref().expect("held until dropped");
         let (content, replay) = held.viewer.battle_source().ok_or(BATTLE_WAITS)?;
         Ok(crate::battle::View::open(content, replay, battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
+    }
+
+    pub fn sea_anchor(&self, province: u32) -> Option<[f32; 2]> {
+        let held = self.0.as_ref()?;
+        let (content, _) = held.viewer.battle_source()?;
+        content.counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL).map(|at| [at[0], at[2]])
     }
 
     pub fn holds(&self, battle: &crate::battle::View) -> bool {

@@ -264,6 +264,7 @@ pub enum Done {
     SinkingResolved { id: app_state::details::DetailId, result: Result<crate::details::battle::SinkingResolution, String> },
     LandCourse { id: app_state::details::DetailId, result: Result<Option<game_model::land_battle::LandBattleCourse>, String> },
     NavalDetail { id: app_state::details::DetailId, result: Result<Option<game_model::naval_battle::NavalBattleDetail>, String> },
+    BattleRows { id: app_state::details::DetailId, result: Result<Arc<crate::details::battle_rows::BattleRows>, String> },
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
@@ -277,6 +278,7 @@ pub enum Done {
     ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { key: MapStillKey, result: Result<app_capture::Shot, String> },
+    BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
@@ -515,6 +517,7 @@ pub struct Shell {
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
     map_still: Option<MapStillHeld>,
+    battle_art: Vec<scene_marks::ArtId>,
     picking: bool,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
@@ -609,6 +612,7 @@ pub struct Shell {
     leaders: crate::details::leaders::Leaders,
     tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
+    pin_calendar: Option<app_base::ui_types::PinCalendar>,
     reader_windows: crate::details::reader::Readers,
     army: crate::details::army::Army,
     army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
@@ -1109,6 +1113,7 @@ impl Shell {
             export_texture: None,
             backdrop_pixels: None,
             map_still: None,
+            battle_art: Vec::new(),
             picking: false,
             export_encoder: None,
             export_jobs: 0,
@@ -1207,6 +1212,7 @@ impl Shell {
             army_pressed: None,
             leader_pressed: None,
             cache_writer,
+            pin_calendar: None,
             exit: false,
             gpu,
         };
@@ -2012,6 +2018,7 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
+            pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
             map_tile: match self.app.map_place() {
@@ -2114,6 +2121,13 @@ impl Shell {
                     let text = self.diagnostics();
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
+                }
+                Act::PinDossier { id, hour } => {
+                    self.pin_calendar = None;
+                    if let Some(hour) = hour {
+                        self.leaders.pin_at(id, hour);
+                    }
+                    self.redraw = true;
                 }
                 Act::CopyText(text) => {
                     self.chrome.context().copy_text(text.clone());
@@ -2271,6 +2285,7 @@ impl Shell {
         wanted_handles.extend(self.leaders.wanted_art());
         wanted_handles.extend(self.tables.wanted_art());
         wanted_handles.extend(self.army.wanted_art());
+        wanted_handles.extend(self.battles.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
@@ -2761,7 +2776,7 @@ impl Shell {
                 let options = self.battle_map_options();
                 if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
                     let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
-                    self.map.lend(&options, fresh.then_some(lend.province));
+                    self.map.lend(&options, fresh.then_some((lend.province, lend.combat, lend.naval)));
                     self.lent = Some((lend.id, options));
                 }
                 let area = embed::Area { x: lend.body.x0.max(0.0) as u32, y: lend.body.y0.max(0.0) as u32, width: lend.body.width().max(1.0) as u32, height: lend.body.height().max(1.0) as u32 };
@@ -3145,7 +3160,7 @@ impl Shell {
 
     fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {
         use crate::details::Pane;
-        use crate::details::battle::{Body, Pass};
+        use crate::details::battle::Pass;
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip, PreparedPass};
         let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
         let size = [target.width(), target.height()];
@@ -3166,20 +3181,17 @@ impl Shell {
         let battle_panes = if shown { self.battles.panes(self.app.details(), size, lent) } else { Vec::new() };
         let mut passes: Vec<(app_state::details::DetailId, Pass<'_>)> = Vec::new();
         let mut lent_pass: Option<(app_state::details::DetailId, Lent<'_>)> = None;
-        let mut frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<PixelClip>)> = BTreeMap::new();
+        let mut frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<PixelClip>, Option<PixelClip>)> = BTreeMap::new();
         for pane in battle_panes {
-            let body = match pane.body {
-                Some(Body::Battle(view, origin, clip)) => {
-                    passes.push((pane.id, Pass { view, origin: [origin.x0, origin.y0], ppp }));
-                    Some(clip)
-                }
-                Some(Body::Map(clip)) => {
-                    lent_pass = slot.take().map(|map| (pane.id, Lent(map)));
-                    lent_pass.as_ref().map(|_| clip)
-                }
-                None => None,
-            };
-            frames.insert(pane.id, (pane.widget, pane.clip, body));
+            let game = pane.game.map(|(view, origin, clip, scale)| {
+                passes.push((pane.id, Pass { view, origin: [origin.x0, origin.y0], ppp: ppp * scale }));
+                clip
+            });
+            let map = pane.map.and_then(|clip| {
+                lent_pass = slot.take().map(|map| (pane.id, Lent(map)));
+                lent_pass.as_ref().map(|_| clip)
+            });
+            frames.insert(pane.id, (pane.widget, pane.clip, game, map));
         }
         let mut game_passes: Vec<(app_state::details::DetailId, crate::details::game::Pass<'_>, PixelClip)> = Vec::new();
         let mut game_frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<(scene_render::WidgetId, PixelClip)>)> = BTreeMap::new();
@@ -3198,16 +3210,17 @@ impl Shell {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).chain(&army_windows).find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((widget, clip, body)) = frames.remove(&id) {
-                let body = body.and_then(|body| match pass_of.remove(&id) {
-                    Some(pass) => Some((pass as &mut dyn PreparedPass, body, false)),
-                    None => lent_of.take().filter(|(lent, _)| *lent == id).map(|(_, map)| (map as &mut dyn PreparedPass, body, true)),
-                });
-                panes.push(Pane::Body { widget, clip, body });
+            } else if let Some((widget, clip, game, map)) = frames.remove(&id) {
+                let game = game.and_then(|body| pass_of.remove(&id).map(|pass| (pass as &mut dyn PreparedPass, body)));
+                let map = map.and_then(|body| lent_of.take().filter(|(lent, _)| *lent == id).map(|(_, map)| (map as &mut dyn PreparedPass, body)));
+                panes.push(Pane::Battle { widget, clip, map, game });
             } else if let Some((widget, clip, front)) = game_frames.remove(&id) {
                 let body = game_pass_of.remove(&id).map(|(pass, body)| (pass as &mut dyn PreparedPass, body));
                 panes.push(Pane::Layered { widget, clip, body, front });
             }
+        }
+        for (widget, clip, ..) in std::mem::take(&mut frames).into_values() {
+            panes.push(Pane::Battle { widget, clip, map: None, game: None });
         }
         let apart = self.full_screen == Some(FullScreen::Main) && crate::overlay_window::NATIVE;
         let layers = if apart {
@@ -3737,15 +3750,26 @@ impl Shell {
     }
 
     fn battles_pass(&mut self, dt: f64) {
-        use crate::details::battle::{self, Tab};
+        use crate::details::battle;
         if !self.details_shown() {
             return;
         }
-        for want in self.battles.follow(self.app.details(), &mut self.renderer) {
+        let saved = self.app.settings().value().windows.battle.clone();
+        for want in self.battles.follow(self.app.details(), &mut self.renderer, &saved) {
             self.link_battle(want);
         }
         for want in self.battles.follow_courses(self.app.details()) {
             self.load_battle_course(want);
+        }
+        for want in self.battles.follow_rows() {
+            self.walk_battle(want);
+        }
+        for (id, rect) in self.battles.take_resizes() {
+            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
+        }
+        self.battle_art.extend(self.battles.take_freed_art());
+        for want in self.battles.follow_backdrops() {
+            self.draw_backdrop(want);
         }
         if self.battles.advance(dt) {
             self.due_for("battle playing", 1.0 / 60.0);
@@ -3758,7 +3782,7 @@ impl Shell {
             let wake = Arc::clone(&self.wake);
             let Some(held) = self.battles.get_mut(id) else { continue };
             held.caught();
-            let open = held.tab == Tab::Battle && !held.reached && held.selection().is_some() && held.clock.is_some();
+            let open = held.selection().is_some() && held.clock.is_some();
             if !open {
                 held.view = None;
                 held.presented = None;
@@ -3772,7 +3796,7 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
-                        held.note = Some(why);
+                        held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
                         continue;
                     }
                 }
@@ -3792,12 +3816,16 @@ impl Shell {
             let pointer = held.pointer.take();
             let size = [body.width().max(1.0) as u32, body.height().max(1.0) as u32];
             let Some(view) = held.view.as_mut() else { continue };
-            let out = view.frame(&request, size, ppp, pointer);
+            let out = view.frame(&request, size, ppp * held.arranged.map_or(1.0, |arranged| arranged.scale), pointer);
             if let Some((hour, sequence)) = out.presented {
                 held.presented = Some((hour, sequence));
                 if let Some(clock) = held.clock.as_mut() {
                     clock.acknowledge(hour, sequence);
                 }
+            }
+            if out.native.is_some() && held.native != out.native {
+                held.native = out.native;
+                self.redraw = true;
             }
             held.failed = out.failed;
             held.note = out.note;
@@ -3817,6 +3845,84 @@ impl Shell {
         for id in closing {
             self.act(AppEvent::Details(DetailsEvent::Close(id)));
         }
+    }
+
+    fn draw_backdrop(&mut self, want: crate::details::battle::WantedBackdrop) {
+        let (Some((recording, branch)), Some([x, z])) = (self.app.campaigns().shown(), self.map.sea_anchor(want.key.province)) else {
+            self.battles.backdrop_waits(want.id);
+            return;
+        };
+        let extent = branch.extent;
+        let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(want.hour), width: want.key.size[0], height: want.key.size[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
+        let place = app_state::map::Place { x, z, height: crate::details::battle::BACKDROP_HEIGHT };
+        let framed = app_state::export::Framed { hour: want.hour, place: Some(place), viewport: None, drill: None, map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
+        let job = app_state::export::Job { recording: recording.id.clone(), branch: want.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("battle-backdrop.png")), framed };
+        let (Ok(inputs), Some(reader)) = (self.export_inputs(&job), self.export_reader(&job)) else {
+            self.battles.backdrop_waits(want.id);
+            return;
+        };
+        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+        self.export_jobs += 1;
+        let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        let (id, key, hour) = (want.id, want.key, want.hour);
+        self.pool.run_named(
+            "battle backdrop".to_owned(),
+            move || {
+                let result = (|| {
+                    let recipe = crate::export::freeze(inputs, &reader)?;
+                    let control = crate::export::Control::default();
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
+                })();
+                Done::BattleBackdrop { id, key, result }
+            },
+            move |why| Done::BattleBackdrop { id, key, result: Err(why) },
+        );
+    }
+
+    fn backdrop_drawn(&mut self, id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, shot: &app_capture::Shot) {
+        let queue = self.gpu.queue().clone();
+        let mut tiles = Vec::new();
+        for (y0, x0, w, h) in crate::details::battle::backdrop_tiles([shot.width, shot.height]) {
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for row in y0..y0 + h {
+                let start = ((row * shot.width + x0) * 4) as usize;
+                rgba.extend_from_slice(&shot.rgba[start..start + (w * 4) as usize]);
+            }
+            let art = self.battle_art.pop().unwrap_or_else(|| self.art.reserve());
+            match self.renderer.set_art(&queue, art, "battle backdrop", w, h, &rgba) {
+                Ok(()) => tiles.push((scene_marks::Rect::new(x0 as f32, y0 as f32, (x0 + w) as f32, (y0 + h) as f32), art)),
+                Err(why) => {
+                    self.battle_art.push(art);
+                    crate::missing::met("Battle backdrop", &why.to_string(), None);
+                }
+            }
+        }
+        let old = self.battles.backdrop_drawn(id, crate::details::battle::Backdrop { key, tiles });
+        self.battle_art.extend(old);
+        self.redraw = true;
+    }
+
+    fn walk_battle(&mut self, want: crate::details::battle::WantedRows) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let id = want.id;
+        self.pool.run_each("battle rows".to_owned(), move |emit| {
+            let native = reader.native();
+            let facts = match native.facts(want.branch) {
+                Ok(facts) => facts,
+                Err(why) => return emit(Done::BattleRows { id, result: Err(why) }),
+            };
+            let region = want.province.and_then(|province| facts.definitions.province_strategic_region(province).ok().flatten());
+            let walk = crate::details::battle_rows::Walk { kind: want.kind, combat: want.combat, branch: want.branch, hours: want.hours, region };
+            let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+            native.scoped(|| {
+                crate::details::battle_rows::walk(&frames, &walk, &facts.names, |rows| {
+                    emit(Done::BattleRows { id, result: Ok(rows) });
+                    true
+                });
+            });
+        });
     }
 
     fn hover_reads_pass(&mut self) {
@@ -3940,11 +4046,17 @@ impl Shell {
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
             _ => {
-                if let Some(held) = self.battles.get_mut(id) {
-                    if matches!(hit, Hit::Tab(_) | Hit::Play | Hit::Scrub | Hit::Retry) {
-                        held.focus = Some(hit);
-                    }
-                    held.press(hit);
+                let mut saved = None;
+                if let Some(held) = self.battles.get_mut(id)
+                    && held.press(hit)
+                    && crate::details::battle::Held::saves(hit)
+                {
+                    saved = Some(held.saved(&self.app.settings().value().windows.battle));
+                }
+                if let Some(battle) = saved {
+                    let mut next = self.app.settings().value().clone();
+                    next.windows.battle = battle;
+                    self.act(AppEvent::Settings(next));
                 }
                 self.act(AppEvent::Details(DetailsEvent::Raise(id)));
             }
@@ -3958,11 +4070,12 @@ impl Shell {
         {
             held.keys = false;
         }
-        use crate::details::battle::{Hit, Tab};
+        use crate::details::battle::{Hit, Side};
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
         let lent = self.lent.as_ref().is_some_and(|(lent, _)| *lent == id);
-        let tab = self.battles.get(id).map(|held| held.tab);
+        let on_map = lent && self.battles.get(id).is_some_and(|held| held.side == Side::Map && !held.collapsed);
+        let pressed_game = self.battle_pressed.is_some_and(|(pressed, hit)| pressed == id && hit == Hit::Game);
         match event {
             egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
                 for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
@@ -3980,8 +4093,8 @@ impl Shell {
                             held.scrub_to(px(*pos)[0]);
                         }
                     }
-                    Some(Hit::Body) if tab == Some(Tab::Map) && lent => self.battle_map_input(event),
-                    Some(Hit::Body) if primary => {
+                    Some(Hit::Body) if on_map => self.battle_map_input(event),
+                    Some(Hit::Game) if primary => {
                         if let Some(held) = self.battles.get_mut(id) {
                             held.point(Some(px(*pos)), Some(true), 0.0, *modifiers);
                         }
@@ -3995,17 +4108,17 @@ impl Shell {
                 let pressed = self.battle_pressed.take();
                 if let Some(held) = self.battles.get_mut(id) {
                     held.scrubbing = false;
-                    if tab == Some(Tab::Battle) && *button == egui::PointerButton::Primary && pressed.is_some_and(|(_, hit)| hit == Hit::Body) {
+                    if *button == egui::PointerButton::Primary && pressed.is_some_and(|(_, hit)| hit == Hit::Game) {
                         held.point(Some(px(*pos)), Some(false), 0.0, *modifiers);
                     }
                 }
-                if tab == Some(Tab::Map) && lent {
+                if on_map {
                     self.battle_map_input(event);
                 }
                 if let Some((pressed, at)) = pressed
                     && pressed == id
                     && hit == Some(at)
-                    && matches!(at, Hit::Close | Hit::Tab(_) | Hit::Play | Hit::Retry)
+                    && crate::details::battle::presses(at)
                 {
                     self.press_battle(id, at);
                 }
@@ -4017,41 +4130,55 @@ impl Shell {
                     let delta = *at - from;
                     self.routing.drag = Some((id, *at));
                     self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
-                } else if lent && tab == Some(Tab::Map) {
-                    self.battle_map_input(event);
-                } else if let Some(held) = self.battles.get_mut(id) {
-                    if held.scrubbing {
-                        held.scrub_to(px(*at)[0]);
-                    } else if held.tab == Tab::Battle {
-                        held.point(Some(px(*at)), None, 0.0, egui::Modifiers::NONE);
+                } else {
+                    let hit = self.battle_hit(id, px(*at));
+                    if on_map && hit == Some(Hit::Body) {
+                        self.battle_map_input(event);
+                    }
+                    if let Some(held) = self.battles.get_mut(id) {
+                        held.hover_pane(Some(px(*at)));
+                        if held.scrubbing {
+                            held.scrub_to(px(*at)[0]);
+                        } else if hit == Some(Hit::Game) || pressed_game {
+                            held.point(Some(px(*at)), None, 0.0, egui::Modifiers::NONE);
+                        } else {
+                            held.point(None, None, 0.0, egui::Modifiers::NONE);
+                        }
                     }
                 }
             }
             egui::Event::PointerGone => {
                 if let Some(held) = self.battles.get_mut(id) {
                     held.point(None, None, 0.0, egui::Modifiers::NONE);
+                    held.hover_pane(None);
                 }
                 if lent {
                     self.battle_map_input(event);
                 }
             }
             egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
-                let scrollable = tab == Some(Tab::Details)
-                    || self.battles.get(id).is_some_and(crate::details::battle::Held::showing_unlinked_sinking);
-                if scrollable {
-                    let line = scene_style::FamilyStyles::at(self.tokens.scale).chrome.battle_scroll_step;
-                    if let Some(held) = self.battles.get_mut(id) {
-                        let dy = match unit {
-                            egui::MouseWheelUnit::Point => -delta.y * ppp,
-                            egui::MouseWheelUnit::Line => -delta.y * line,
-                            egui::MouseWheelUnit::Page => -delta.y * held.body().map_or(line, |body| body.height()),
-                        };
-                        held.scroll_by(dy);
+                let at = self.routing.pointer.map(px);
+                let hit = at.and_then(|at| self.battle_hit(id, at));
+                match hit {
+                    Some(Hit::Game) => {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.point(at, None, delta.y, *modifiers);
+                        }
                     }
-                } else if lent && tab == Some(Tab::Map) {
-                    self.battle_map_input(event);
-                } else if let Some(held) = self.battles.get_mut(id) {
-                    held.point(self.routing.pointer.map(px), None, delta.y, *modifiers);
+                    Some(Hit::Body) if on_map => self.battle_map_input(event),
+                    _ => {
+                        let line = scene_style::FamilyStyles::at(self.tokens.scale).chrome.battle_scroll_step;
+                        if let Some(held) = self.battles.get_mut(id) {
+                            let page = held.pane().map_or(line, |pane| pane.height());
+                            let dy = match unit {
+                                egui::MouseWheelUnit::Point => -delta.y * ppp,
+                                egui::MouseWheelUnit::Line => -delta.y * line,
+                                egui::MouseWheelUnit::Page => -delta.y * page,
+                            };
+                            held.scroll_by(dy);
+                            held.hover_pane(at);
+                        }
+                    }
                 }
             }
             egui::Event::Key { key, pressed: true, modifiers, .. } => self.battle_key(id, *key, *modifiers),
@@ -4070,7 +4197,6 @@ impl Shell {
     }
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
-        use crate::details::battle::Hit;
         use egui::Key;
         let nudge = app_state::details::NUDGE;
         let focus = self.battles.get(id).and_then(|held| held.focus);
@@ -4092,7 +4218,7 @@ impl Shell {
                 self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
             }
             Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::Enter | Key::Space if matches!(focus, Some(Hit::Close | Hit::Tab(_) | Hit::Play | Hit::Retry)) => {
+            Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
                 if let Some(hit) = focus {
                     self.press_battle(id, hit);
                 }
@@ -4115,21 +4241,23 @@ impl Shell {
         let view = pixels(self.central, self.pixels_per_point);
         let countries = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let country_rev = countries.as_ref().map_or(0, |list| (list.as_ptr() as usize as u64) ^ (list.len() as u64));
-        let resolve_country = |slot: u32| -> Option<String> {
+        let resolve_country = |slot: u32| -> Option<crate::details::battle::Country> {
             countries
                 .as_deref()?
                 .iter()
                 .find(|country| country.slot == slot)
-                .map(|country| country.display_name().unwrap_or(&country.tag).to_owned())
+                .map(|country| crate::details::battle::Country { name: country.display_name().unwrap_or(&country.tag).to_owned(), art: country.art.clone() })
         };
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
-            self.battles.sync_with_countries(
+            self.battles.set_reduced(self.look.reduced);
+            self.battles.sync(
                 self.app.details(),
                 view,
                 &mut self.renderer,
                 &self.tokens,
                 &*self.text,
+                &self.art,
                 self.pixels_per_point,
                 self.revision,
                 lent,
@@ -4142,6 +4270,7 @@ impl Shell {
                 let shown = self.app.campaigns().shown();
                 let pages = self.app.pages();
                 let window_shown = self.app.details().shown();
+                self.leaders.set_columns(self.app.settings().value().windows.dossier_columns);
                 self.leaders.sync(
                     self.app.details(),
                     view,
@@ -4152,6 +4281,7 @@ impl Shell {
                     &self.art,
                     self.pixels_per_point,
                     self.revision,
+                    &|tag: &str| countries.as_deref()?.iter().find(|country| country.tag == tag).map(|country| country.display_name().unwrap_or(&country.tag).to_owned()),
                     |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
                 )
             })
@@ -4159,6 +4289,14 @@ impl Shell {
             .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
+        }
+        if self.battles.animating() {
+            self.due_for("battle motion", 1.0 / 60.0);
+            self.redraw = true;
+        }
+        for (id, rect) in self.leaders.take_resizes() {
+            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
+            self.redraw = true;
         }
     }
 
@@ -4462,33 +4600,56 @@ impl Shell {
     }
 
     fn press_leader(&mut self, id: app_state::details::DetailId, hit: crate::details::leaders::Hit) {
-        use crate::details::leaders::Hit;
+        use crate::details::leaders::{Hit, Menu};
+        if !matches!(hit, Hit::Time | Hit::Gear | Hit::Columns(_)) {
+            self.leaders.close_menu(id);
+        }
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Follow => {
-                let playhead = self.app.sample().map(|sample| sample.hour());
-                self.leaders.toggle_follow(id, playhead);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            Hit::Time => self.leaders.toggle_menu(id, Menu::Time),
+            Hit::Gear => self.leaders.toggle_menu(id, Menu::Gear),
+            Hit::Live => {
+                if self.leaders.get(id).is_some_and(|held| !held.following) {
+                    let playhead = self.app.sample().map(|sample| sample.hour());
+                    self.leaders.toggle_follow(id, playhead);
+                }
             }
-            Hit::Pin => {
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                self.pin_leader(id);
+            Hit::PinDate => self.open_pin_calendar(id),
+            Hit::Columns(columns) => {
+                self.leaders.close_menu(id);
+                if self.app.settings().value().windows.dossier_columns != columns {
+                    let mut next = self.app.settings().value().clone();
+                    next.windows.dossier_columns = columns;
+                    self.act(AppEvent::Settings(next));
+                }
+                self.leaders.set_columns(columns);
             }
+            Hit::Fold(fold) => self.leaders.toggle_fold(id, fold),
+            Hit::Pin => self.pin_leader(id),
             Hit::Prev => {
                 self.leaders.step_commander(id, -1);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
             }
             Hit::Next => {
                 self.leaders.step_commander(id, 1);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
             }
-            Hit::Retry => {
-                self.leaders.retry(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+            Hit::Retry => self.leaders.retry(id),
+            Hit::Title | Hit::Body => {}
+        }
+        if hit != Hit::Close {
+            self.act(AppEvent::Details(DetailsEvent::Raise(id)));
         }
         self.redraw = true;
+    }
+
+    fn open_pin_calendar(&mut self, id: app_state::details::DetailId) {
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(chip) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Time) else { return };
+        let Some(hour) = self.leaders.get(id).map(|held| held.hour) else { return };
+        let Some(window) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Title) else { return };
+        let ppp = self.pixels_per_point;
+        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / ppp, r.y0 / ppp), egui::pos2(r.x1 / ppp, r.y1 / ppp));
+        let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last)).collect();
+        self.pin_calendar = Some(app_base::ui_types::PinCalendar { id, chip: points(chip), window: points(window), hour, first: branch.extent.first, last: branch.extent.last, gaps });
     }
 
     fn leader_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::leaders::Hit> {
@@ -4511,6 +4672,9 @@ impl Shell {
                 }
                 self.act(AppEvent::Details(DetailsEvent::Raise(id)));
                 let hit = self.leader_hit(id, px(*pos));
+                if hit.is_none_or(|hit| !hit.presses()) && self.leaders.close_menu(id) {
+                    self.redraw = true;
+                }
                 self.leader_pressed = hit.map(|hit| (id, hit));
                 if hit == Some(Hit::Title) {
                     self.routing.drag = Some((id, *pos));
@@ -4522,12 +4686,15 @@ impl Shell {
                 if let Some((pressed, at)) = self.leader_pressed.take()
                     && pressed == id
                     && hit == Some(at)
-                    && matches!(at, Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)
+                    && at.presses()
                 {
                     self.press_leader(id, at);
                 }
             }
             egui::Event::PointerMoved(at) => {
+                if self.leaders.hover(id, Some(px(*at))) {
+                    self.redraw = true;
+                }
                 if let Some((dragged, from)) = self.routing.drag
                     && dragged == id
                 {
@@ -4547,19 +4714,27 @@ impl Shell {
                 self.leaders.scroll_by(id, by);
                 self.redraw = true;
             }
+            egui::Event::PointerGone => {
+                if self.leaders.hover(id, None) {
+                    self.redraw = true;
+                }
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } => self.leader_key(id, *key, *modifiers),
             _ => {}
         }
     }
 
     fn leader_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
-        use crate::details::leaders::Hit;
         use egui::Key;
         let nudge = app_state::details::NUDGE;
         let step = self.styles.chrome.dossier_scroll_step;
         let focus = self.leaders.get(id).and_then(|held| held.focus);
         match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Escape => {
+                if !self.leaders.close_menu(id) {
+                    self.act(AppEvent::Details(DetailsEvent::Escape));
+                }
+            }
             Key::Tab => {
                 let inside = self.leaders.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
                 if !inside {
@@ -4591,7 +4766,7 @@ impl Shell {
                 self.leaders.scroll_by(id, f32::MAX / 4.0);
             }
             Key::Enter | Key::Space => {
-                if let Some(hit @ (Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)) = focus {
+                if let Some(hit) = focus.filter(|hit| hit.presses()) {
                     self.press_leader(id, hit);
                 }
             }
@@ -6454,6 +6629,10 @@ impl Shell {
                 self.battles.naval_detail_loaded(id, result);
                 self.redraw = true;
             }
+            Done::BattleRows { id, result } => {
+                self.battles.rows_loaded(id, result);
+                self.redraw = true;
+            }
             Done::NavalHover { ticket, read } => {
                 if self.naval_hover.arrived(ticket, read) {
                     self.redraw = true;
@@ -6487,6 +6666,10 @@ impl Shell {
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+            Done::BattleBackdrop { id, key, result } => match result {
+                Ok(shot) => self.backdrop_drawn(id, key, &shot),
+                Err(why) => crate::missing::met("Battle backdrop", &why, None),
+            },
             Done::MapStill { key, result } => {
                 if let Some(held) = self.map_still.as_mut().filter(|held| held.key == key) {
                     match result {

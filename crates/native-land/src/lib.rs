@@ -30,6 +30,7 @@ pub mod leader_values;
 pub mod leader_commands;
 pub mod career_views;
 pub mod battle_link;
+pub mod battle_forces;
 pub mod division_name;
 pub mod division_choices;
 pub mod service_record;
