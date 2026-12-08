@@ -32,6 +32,7 @@ SQUASHFS_MAGIC = b"hsqs"
 UNSHIPPED_LIBRARIES = ("libdxil.so",)
 DESKTOP_DIRS = ("applications", "mime", "icons")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MOUNT_GRACE_SECONDS = 10
 
 
 def tree_entries(root):
@@ -208,15 +209,41 @@ def audit_dependencies(image, manifest=MANIFEST, unsquashfs="unsquashfs"):
     return problems
 
 
-def leftover_mounts(tmp, label):
-    """Names and lazily unmounts each FUSE mount the image left in its temporary folder, so the
-    scratch folder can be removed and the run says which mode left one behind."""
+def mount_holders(mount):
+    """Each running process the AppImage runtime started under `mount`, named by pid and command,
+    found by the APPDIR the runtime gives the program and every child it starts."""
+    wanted = f"APPDIR={mount}".encode()
+    holders = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if wanted not in (proc / "environ").read_bytes().split(b"\0"):
+                continue
+            command = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        holders.append(f"{proc.name} ({command})")
+    return holders
+
+
+def leftover_mounts(tmp, label, grace=MOUNT_GRACE_SECONDS):
+    """Names and lazily unmounts each FUSE mount still in the image's temporary folder `grace`
+    seconds after its program exited, with the processes keeping it, so the scratch folder can be
+    removed and the run says which mode left one behind. The runtime unmounts only after the
+    program it started has exited, so a mount is always still there for a moment."""
+    deadline = time.monotonic() + grace
+    while (mounts := sorted(tmp.glob(".mount_*"))) and time.monotonic() < deadline:
+        time.sleep(0.05)
     problems = []
-    for mount in sorted(tmp.glob(".mount_*")):
-        problems.append(f"{label}: the image left its FUSE mount {mount.name} behind after its programs exited")
+    for mount in mounts:
+        holders = mount_holders(mount)
+        kept = f", kept by {'; '.join(holders)}" if holders else ", with no process of its own left running"
+        problems.append(f"{label}: the image left its FUSE mount {mount.name} behind {grace} s after its program exited{kept}")
         for tool in ("fusermount3", "fusermount"):
-            if subprocess.run([tool, "-uz", str(mount)], capture_output=True).returncode == 0:
-                break
+            try:
+                if subprocess.run([tool, "-uz", str(mount)], capture_output=True).returncode == 0:
+                    break
+            except OSError:
+                continue
     return problems
 
 

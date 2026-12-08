@@ -250,23 +250,24 @@ def create_synthetic_dxc_zip(dest: Path) -> Path:
 
 def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
-    resources = []
-    if with_resources:
+    def resources(file_name):
+        if not with_resources:
+            return []
         manifest_xml = (ROOT / "crates" / "engine-heap" / "segment-heap.manifest").read_bytes()
         group_icon = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHIH", 16, 16, 0, 0, 1, 32, 4, 1)
-        version_info = build_synthetic_version_info(version, f"BattlePlan ({label})")
-        resources = [
+        return [
             (rpw.RT_ICON, 1, b"\x89PNG"),
             (rpw.RT_GROUP_ICON, 1, group_icon),
-            (rpw.RT_VERSION, 1, version_info),
+            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, f"BattlePlan ({label})", file_name)),
             (rpw.RT_MANIFEST, 1, manifest_xml),
         ]
+
     w1 = build_synthetic_pe(
         is_dll=False,
         subsystem=subsystem,
         direct_imports=["KERNEL32.dll", "USER32.dll", "VCRUNTIME140.dll"],
         delay_imports=["SHELL32.dll"],
-        resources=resources,
+        resources=resources("battleplan.exe"),
     )
     w2 = build_synthetic_pe(
         is_dll=False,
@@ -283,6 +284,7 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         is_dll=False,
         subsystem=3,
         direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
+        resources=resources("battleplan-cli.exe"),
     )
     (dest / "collector.dll").write_bytes(w3)
     (dest / "battleplan-cli.exe").write_bytes(w11)

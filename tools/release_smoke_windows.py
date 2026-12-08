@@ -113,6 +113,38 @@ def scan_tree(root: Path) -> tuple[dict[str, Path], list[str]]:
     return found, problems
 
 
+RESOURCED = ("W1", "W11")
+
+
+def resource_problems(label: str, file_name: str, rsrc: dict, manifest: dict) -> list[str]:
+    """How a program's embedded heap manifest, icon and version resource differ from the release's."""
+    problems = []
+    manifest_rsrc = rsrc.get("manifest")
+    if not manifest_rsrc:
+        problems.append(f"{label}: missing embedded RT_MANIFEST resource")
+    else:
+        if not manifest_rsrc.get("segment_heap"):
+            problems.append(f"{label}: RT_MANIFEST does not enable SegmentHeap")
+        if not manifest_rsrc.get("common_controls_v6"):
+            problems.append(f"{label}: RT_MANIFEST does not declare Common-Controls v6")
+    if not rsrc.get("group_icon_ids") or rsrc.get("icon_count", 0) < 1:
+        problems.append(f"{label}: missing embedded RT_GROUP_ICON / RT_ICON resources")
+    ver = rsrc.get("version")
+    if not ver:
+        problems.append(f"{label}: missing embedded RT_VERSION resource")
+        return problems
+    strings = ver.get("strings", {})
+    for key, expected in (
+        ("ProductName", f"BattlePlan ({manifest['channel_label']})"),
+        ("OriginalFilename", file_name),
+        ("FileVersion", manifest["version"]),
+        ("ProductVersion", manifest["version"]),
+    ):
+        if strings.get(key) != expected:
+            problems.append(f"{label}: RT_VERSION {key} is {strings.get(key)!r}, expected {expected!r}")
+    return problems
+
+
 def audit_pe_file(
     path: Path,
     entry_id: str,
@@ -141,47 +173,10 @@ def audit_pe_file(
     if wanted and pe_info["subsystem"] != wanted:
         problems.append(f"{entry_id} ({path.name}): PE subsystem is {pe_info['subsystem']}, expected {wanted}")
 
-    if entry_id == "W1":
-        if require_gui_subsystem and pe_info["subsystem"] != "gui":
-            problems.append(f"W1 ({path.name}): PE subsystem is {pe_info['subsystem']}, expected gui")
-        if require_resources:
-            rsrc = pe_info.get("resources", {})
-            manifest_rsrc = rsrc.get("manifest")
-            if not manifest_rsrc:
-                problems.append("W1 (battleplan.exe): missing embedded RT_MANIFEST resource")
-            else:
-                if not manifest_rsrc.get("segment_heap"):
-                    problems.append("W1 (battleplan.exe): RT_MANIFEST does not enable SegmentHeap")
-                if not manifest_rsrc.get("common_controls_v6"):
-                    problems.append("W1 (battleplan.exe): RT_MANIFEST does not declare Common-Controls v6")
-            if not rsrc.get("group_icon_ids") or rsrc.get("icon_count", 0) < 1:
-                problems.append("W1 (battleplan.exe): missing embedded RT_GROUP_ICON / RT_ICON resources")
-            ver = rsrc.get("version")
-            if not ver:
-                problems.append("W1 (battleplan.exe): missing embedded RT_VERSION resource")
-            else:
-                strings = ver.get("strings", {})
-                expected_product = f"BattlePlan ({manifest['channel_label']})"
-                if strings.get("ProductName") != expected_product:
-                    problems.append(
-                        f"W1 (battleplan.exe): RT_VERSION ProductName is {strings.get('ProductName')!r}, "
-                        f"expected {expected_product!r}"
-                    )
-                if strings.get("OriginalFilename") != "battleplan.exe":
-                    problems.append(
-                        f"W1 (battleplan.exe): RT_VERSION OriginalFilename is {strings.get('OriginalFilename')!r}, "
-                        "expected 'battleplan.exe'"
-                    )
-                if strings.get("FileVersion") != manifest["version"]:
-                    problems.append(
-                        f"W1 (battleplan.exe): RT_VERSION FileVersion is {strings.get('FileVersion')!r}, "
-                        f"expected {manifest['version']!r}"
-                    )
-                if strings.get("ProductVersion") != manifest["version"]:
-                    problems.append(
-                        f"W1 (battleplan.exe): RT_VERSION ProductVersion is {strings.get('ProductVersion')!r}, "
-                        f"expected {manifest['version']!r}"
-                    )
+    if entry_id == "W1" and require_gui_subsystem and pe_info["subsystem"] != "gui":
+        problems.append(f"W1 ({path.name}): PE subsystem is {pe_info['subsystem']}, expected gui")
+    if entry_id in RESOURCED and require_resources:
+        problems.extend(resource_problems(f"{entry_id} ({path.name})", path.name, pe_info.get("resources", {}), manifest))
     return pe_info, problems
 
 
@@ -470,7 +465,7 @@ def parse_args(argv=None):
     parser.add_argument("--staged", type=Path, help="Staged directory (W1-W7) to verify without NSIS extraction")
     parser.add_argument("--shipped-spec", type=Path, default=rpw.DEFAULT_MANIFEST)
     parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe")
-    parser.add_argument("--require-resources", action="store_true", help="Require W1 RT_MANIFEST, RT_GROUP_ICON and RT_VERSION resources")
+    parser.add_argument("--require-resources", action="store_true", help="Require W1 and W11 RT_MANIFEST, RT_GROUP_ICON and RT_VERSION resources")
     parser.add_argument("--require-gui-subsystem", action="store_true", help="Require W1 PE subsystem to be Windows GUI (after P2)")
     parser.add_argument("--recording", type=Path, help="Optional synthetic recording for headless smoke")
     parser.add_argument("--script", type=Path, help="Optional headless script JSON for headless smoke")

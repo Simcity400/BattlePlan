@@ -88,8 +88,9 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
             if entry["id"] == "W11":
                 entry["size"] = len(windowed)
                 entry["sha256"] = rpw.sha256_bytes(windowed)
-        _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
+        _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False, require_resources=True)
         self.assertIn("W11 (battleplan-cli.exe): PE subsystem is gui, expected cui", problems, "a windowed CLI returns before its work is done")
+        self.assertIn("W11 (battleplan-cli.exe): missing embedded RT_VERSION resource", problems)
 
     def test_wrong_product_name_in_w1_version_resource_fails_when_required(self):
         bad_prebuilt = helpers.create_synthetic_prebuilt(self.root / "bad-bin", "0.1.2", "Nightly")
