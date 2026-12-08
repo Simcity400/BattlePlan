@@ -55,7 +55,6 @@ pub fn record(
         opening: recording.opening,
         auto_save: Some(recording.auto_save),
         names_wanted: Some(recording.names_wanted),
-        #[cfg(feature = "alloc-fault-injection")]
         alloc_fault: None,
     };
     recording::capture(game.0, &options, control, stage)

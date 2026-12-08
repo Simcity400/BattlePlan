@@ -386,17 +386,21 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let out = run.path("page.png");
     let data = run.data().to_string_lossy().into_owned();
     let page = format!("page:{}", fixture::PAGE);
-    let rendered = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
-    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stderr));
-    assert_eq!(String::from_utf8_lossy(&rendered.stdout).trim(), out, "the published path is printed on stdout");
+    let unconfirmed = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
+    assert_eq!(unconfirmed.status.code(), Some(3), "writing a file needs --confirm");
+    let rendered = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out, "--confirm"]).output().unwrap();
+    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stdout));
+    let reply: serde_json::Value = serde_json::from_slice(&rendered.stdout).expect("one JSON envelope");
+    assert_eq!(reply["result"]["path"].as_str(), Some(out.as_str()), "the published path is in the reply");
+    assert_eq!(reply["result"]["size"], serde_json::json!([640, 360]));
     let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
     assert_eq!([shot.width, shot.height], [640, 360]);
-    let uhd = Command::new(battleplan()).args(["export-video", "--recording", &recording, "--target", &page, "--from-hour", "10", "--to-hour", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4")]).output().unwrap();
+    let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4"), "--confirm"]).output().unwrap();
     assert_eq!(uhd.status.code(), Some(2), "a size past 2160p is a refused argument");
-    assert!(String::from_utf8_lossy(&uhd.stderr).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stderr));
-    let map = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png")]).output().unwrap();
+    assert!(String::from_utf8_lossy(&uhd.stdout).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stdout));
+    let map = Command::new(battleplan()).args(["render", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png"), "--confirm"]).output().unwrap();
     assert_eq!(map.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&map.stderr).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stderr));
+    assert!(String::from_utf8_lossy(&map.stdout).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stdout));
     assert!(!run.dir.join("uhd.mp4").exists() && !run.dir.join("map.png").exists(), "refused commands write nothing");
 }
 
@@ -5093,9 +5097,8 @@ fn a_data_argument_that_is_not_unicode_is_refused_by_name() {
     app_shell::install();
     let run = CommandLine::new("data-unicode");
     let refused = run.command().arg("data").arg("read").arg(run.0.join(not_unicode("campaign "))).arg("world.factories").output().unwrap();
-    assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stderr));
-    assert!(spoken(&refused.stderr).contains("every argument must be Unicode text"), "{}", spoken(&refused.stderr));
-    assert!(refused.stdout.is_empty());
+    assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stdout));
+    assert!(spoken(&refused.stdout).contains("must be Unicode text"), "the refusal is the reply's error: {}", spoken(&refused.stdout));
 }
 
 #[test]
