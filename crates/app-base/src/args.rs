@@ -128,15 +128,19 @@ pub const EXPORT_VIDEO: &str = "export-video";
 pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
-OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 2560x1440), --branch N, --join CHILD=PARENT,
+OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
          --overwrite, --framing full|viewport, --date-stamp on|off, --follow-pinned, --audio,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
-         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
+         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
+         or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25,
+         --preset view|16:9|9:16|1:1, --interface-scale auto|PERCENT (of Auto: 75, 125, 150 or 200), --size-limit MB,
+         and for the map --framing HOUR:X,Z,HEIGHT (repeated for a Scripted Move), --follow front|territory|unit:ID|unit:army:ID
+         with --country TAG, and --follow-zoom FACTOR";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
     Picture { hour: f64 },
-    Video { from: i32, to: i32, fps: u32, speed: Option<f64>, linear: bool, cut_seconds: f64 },
+    Video { from: i32, to: i32, fps: u32, speed: Option<f64>, linear: bool, cut_seconds: f64, looped: Option<(app_state::export::LoopFormat, app_state::export::Seam)> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +162,51 @@ pub struct Export {
     pub crop: app_state::export::Crop,
     pub camera: Option<app_state::map::Place>,
     pub viewport: Option<[u32; 2]>,
+    pub preset: Option<app_state::export::Shape>,
+    pub interface: app_state::export::InterfaceScale,
+    pub size_limit: Option<f64>,
+    pub framings: Vec<app_state::export::KeyFraming>,
+    pub follow: Option<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>)>,
+    pub country: Option<String>,
+    pub follow_zoom: f32,
+}
+
+fn preset(text: &str) -> Result<app_state::export::Shape, String> {
+    app_state::export::Shape::ALL.into_iter().find(|shape| shape.label().eq_ignore_ascii_case(text)).ok_or_else(|| format!("--preset takes view, 16:9, 9:16 or 1:1, not {text}"))
+}
+
+fn interface(text: &str) -> Result<app_state::export::InterfaceScale, String> {
+    if text.eq_ignore_ascii_case("auto") {
+        return Ok(app_state::export::InterfaceScale::Auto);
+    }
+    let percent = text.trim_end_matches('%').parse::<u16>().ok().filter(|percent| app_state::export::INTERFACE_STEPS.contains(percent));
+    percent.map(app_state::export::InterfaceScale::Percent).ok_or_else(|| format!("--interface-scale takes auto, 75, 125, 150 or 200, not {text}"))
+}
+
+fn key_framing(text: &str) -> Result<app_state::export::KeyFraming, String> {
+    let whole = "--framing takes HOUR:X,Z,HEIGHT with a height above zero";
+    let (hour, place) = text.split_once(':').ok_or(whole)?;
+    let hour = hour.trim().parse::<i32>().map_err(|_| whole)?;
+    let [x, z, height] = numbers("--framing", place, "HOUR:X,Z,HEIGHT")?;
+    if height <= 0.0 {
+        return Err(whole.to_owned());
+    }
+    Ok(app_state::export::KeyFraming { hour, place: app_state::map::Place { x, z, height } })
+}
+
+fn follow(text: &str) -> Result<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>), String> {
+    use app_state::export::{FollowTarget, UnitRef};
+    let whole = format!("--follow takes front, territory, unit:ID or unit:army:ID, not {text}");
+    match text {
+        "front" => Ok((FollowTarget::Front, None)),
+        "territory" => Ok((FollowTarget::Territory, None)),
+        _ => {
+            let unit = text.strip_prefix("unit:").ok_or_else(|| whole.clone())?;
+            let (army, id) = unit.strip_prefix("army:").map_or((false, unit), |id| (true, id));
+            let id = id.parse::<u64>().map_err(|_| whole)?;
+            Ok((FollowTarget::Unit, Some(if army { UnitRef::Army(id) } else { UnitRef::Division(id) })))
+        }
+    }
 }
 
 pub fn target(text: &str) -> Result<app_state::export::Target, String> {
@@ -200,6 +249,8 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::FullPage, app_state::export::Quality::High);
     let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
     let video = command == EXPORT_VIDEO;
+    let (mut format, mut seam) = (None, None);
+    let (mut shape, mut scale, mut limit, mut framings, mut followed, mut country, mut zoom) = (None, app_state::export::InterfaceScale::Auto, None, Vec::new(), None, None, 1.0_f32);
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value\n{EXPORT_USAGE}"));
@@ -216,13 +267,12 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
                 joins.insert(child.to_owned(), parent.to_owned());
             }
             "--overwrite" => overwrite = true,
-            "--framing" => {
-                framing = match text(&flag, value()?)?.as_str() {
-                    "full" => app_state::export::Framing::FullPage,
-                    "viewport" => app_state::export::Framing::Viewport,
-                    other => return Err(format!("--framing takes full or viewport, not {other}")),
-                }
-            }
+            "--framing" => match text(&flag, value()?)?.as_str() {
+                "full" => framing = app_state::export::Framing::FullPage,
+                "viewport" => framing = app_state::export::Framing::Viewport,
+                other if other.contains(':') => framings.push(key_framing(other)?),
+                other => return Err(format!("--framing takes full or viewport for a page, or HOUR:X,Z,HEIGHT for the map, not {other}")),
+            },
             "--date-stamp" => {
                 date_stamp = match text(&flag, value()?)?.as_str() {
                     "on" => true,
@@ -231,6 +281,12 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
                 }
             }
             "--follow-pinned" => follow_pinned = true,
+            "--preset" => shape = Some(preset(&text(&flag, value()?)?)?),
+            "--interface-scale" => scale = interface(&text(&flag, value()?)?)?,
+            "--size-limit" if video => limit = Some(app_state::export::parse_size_limit(&text(&flag, value()?)?).map_err(|refusal| refusal.0)?),
+            "--follow" => followed = Some(follow(&text(&flag, value()?)?)?),
+            "--country" => country = Some(text(&flag, value()?)?.to_ascii_uppercase()),
+            "--follow-zoom" => zoom = text(&flag, value()?)?.parse::<f32>().ok().filter(|zoom| zoom.is_finite() && *zoom > 0.0).ok_or("--follow-zoom takes a factor above zero")?,
             "--audio" => audio = true,
             "--crop" => cropped = crop(&text(&flag, value()?)?)?,
             "--camera" => {
@@ -246,7 +302,21 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
             "--hour" if !video => hour = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|hour| hour.is_finite()).ok_or("--hour takes an hour such as 120 or 120.5")?),
             "--from-hour" if video => from = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--from-hour takes a whole hour")?),
             "--to-hour" if video => to = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--to-hour takes a whole hour")?),
-            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().ok().filter(|fps| app_state::export::Fps::of(*fps).is_some()).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?),
+            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().map_err(|_| "--fps takes a whole number of frames a second")?),
+            "--format" if video => {
+                format = Some(match text(&flag, value()?)?.as_str() {
+                    "gif" => app_state::export::LoopFormat::Gif,
+                    "webp" => app_state::export::LoopFormat::Webp,
+                    other => return Err(format!("--format takes gif or webp, not {other}")),
+                });
+            }
+            "--seam" if video => {
+                seam = Some(match text(&flag, value()?)?.as_str() {
+                    "end" => app_state::export::Seam::StartEqualsEnd,
+                    "pingpong" => app_state::export::Seam::PingPong,
+                    other => return Err(format!("--seam takes end or pingpong, not {other}")),
+                });
+            }
             "--speed" if video => speed = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|speed| speed.is_finite() && *speed > 0.0).ok_or("--speed takes hours a second above zero")?),
             "--linear" if video => linear = true,
             "--cut-seconds" if video => cut = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|cut| cut.is_finite() && *cut >= 0.0).ok_or("--cut-seconds takes zero or more seconds")?),
@@ -263,8 +333,25 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         }
     }
     let needs = |what: &str| format!("battleplan {command} needs {what}\n{EXPORT_USAGE}");
+    if followed.is_some() && !framings.is_empty() {
+        return Err("--follow and --framing choose different cameras; give one".to_owned());
+    }
+    if followed.is_some() && country.is_none() {
+        return Err(needs("--country with --follow"));
+    }
+    if seam.is_some() && format.is_none() {
+        return Err(needs("--format with --seam"));
+    }
+    let looped = format.map(|format| (format, seam.unwrap_or_default()));
+    let fps = match (fps, looped) {
+        (Some(fps), Some(_)) if !app_state::export::LOOP_FPS.contains(&fps) => return Err(format!("--fps takes {}", app_state::export::LOOP_FPS_CHOICES)),
+        (Some(fps), None) if app_state::export::Fps::of(fps).is_none() => return Err(format!("--fps takes {}", app_state::export::FPS_CHOICES)),
+        (Some(fps), _) => fps,
+        (None, Some(_)) => 15,
+        (None, None) => 60,
+    };
     let media = if video {
-        Media::Video { from: from.ok_or_else(|| needs("--from-hour"))?, to: to.ok_or_else(|| needs("--to-hour"))?, fps: fps.unwrap_or(60), speed, linear, cut_seconds: cut.unwrap_or(1.0) }
+        Media::Video { from: from.ok_or_else(|| needs("--from-hour"))?, to: to.ok_or_else(|| needs("--to-hour"))?, fps, speed, linear, cut_seconds: cut.unwrap_or(1.0), looped }
     } else {
         Media::Picture { hour: hour.ok_or_else(|| needs("--hour"))? }
     };
@@ -274,7 +361,19 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         target: target(&target_text.ok_or_else(|| needs("--target"))?)?,
         out: resolved(&out.ok_or_else(|| needs("--out"))?)?,
         data,
-        size: chosen_size.unwrap_or([1920, 1080]),
+        size: chosen_size.unwrap_or_else(|| match (looped, shape) {
+            (Some(_), Some(shape)) => shape.loop_sizes().first().copied().unwrap_or(app_state::export::DEFAULT_LOOP_SIZE),
+            (Some(_), None) => app_state::export::DEFAULT_LOOP_SIZE,
+            (None, Some(shape)) => shape.sizes().iter().map(|(_, size)| *size).find(|size| size[0].min(size[1]) == 1080).unwrap_or(app_state::export::DEFAULT_SIZE),
+            (None, None) => app_state::export::DEFAULT_SIZE,
+        }),
+        preset: shape,
+        interface: scale,
+        size_limit: limit,
+        framings,
+        follow: followed,
+        country,
+        follow_zoom: zoom,
         branch,
         joins,
         overwrite,
@@ -371,6 +470,35 @@ mod tests {
         }
         let alone = parse(["--hour".into(), "5".into()]).expect_err("a map option needs a recording");
         assert!(alone.contains("need a recording"), "{alone}");
+    }
+
+    #[test]
+    fn the_creator_export_options_parse_into_the_same_choices_the_dialog_makes_and_name_what_they_refuse() {
+        use app_state::export::{FollowTarget, InterfaceScale, LoopFormat, Seam, Shape, UnitRef};
+        let base = ["--recording", "a.battleplan", "--target", "map", "--from-hour", "1", "--to-hour", "90", "--out", "a.mp4"];
+        let run = |extra: &[&str]| parse_export(EXPORT_VIDEO, base.iter().chain(extra).map(OsString::from));
+        let looped = run(&["--format", "gif", "--seam", "pingpong", "--preset", "9:16"]).unwrap();
+        assert!(matches!(looped.media, Media::Video { fps: 15, looped: Some((LoopFormat::Gif, Seam::PingPong)), .. }), "{:?}", looped.media);
+        assert_eq!((looped.size, looped.preset), ([270, 480], Some(Shape::Tall)), "a 9:16 loop opens at its first loop size");
+        assert_eq!(run(&["--preset", "1:1"]).unwrap().size, [1080, 1080], "a 1:1 video opens at 1080 x 1080");
+        let scripted = run(&["--framing", "40:2775,1240,380", "--framing", "10:3000,1500,900", "--interface-scale", "150", "--size-limit", "7.5"]).unwrap();
+        assert_eq!(scripted.framings.iter().map(|framing| framing.hour).collect::<Vec<_>>(), [40, 10]);
+        assert_eq!((scripted.interface, scripted.size_limit), (InterfaceScale::Percent(150), Some(7.5)));
+        let followed = run(&["--follow", "unit:army:2", "--country", "spr", "--follow-zoom", "1.5"]).unwrap();
+        assert_eq!((followed.follow, followed.country.as_deref(), followed.follow_zoom), (Some((FollowTarget::Unit, Some(UnitRef::Army(2)))), Some("SPR"), 1.5));
+        for (extra, said) in [
+            (&["--follow", "front"][..], "--country"),
+            (&["--follow", "front", "--country", "SPR", "--framing", "1:1,1,1"][..], "different cameras"),
+            (&["--format", "gif", "--fps", "60"][..], "10, 15, 20 or 25"),
+            (&["--seam", "end"][..], "--format"),
+            (&["--interface-scale", "100"][..], "auto, 75, 125, 150 or 200"),
+            (&["--size-limit", "0"][..], app_state::export::SIZE_LIMIT_INVALID),
+            (&["--framing", "1:1,1,0"][..], "above zero"),
+            (&["--preset", "4:3"][..], "view, 16:9, 9:16 or 1:1"),
+        ] {
+            let refused = run(extra).expect_err("refused by name");
+            assert!(refused.contains(said), "{extra:?}: {refused}");
+        }
     }
 
     #[test]

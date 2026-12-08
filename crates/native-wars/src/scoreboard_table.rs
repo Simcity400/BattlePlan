@@ -355,7 +355,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         r.country(tag);
     }
     if found.rows.is_empty() && found.missing.is_empty() {
-        b.empty("No countries at this date.", None);
+        b.empty("No Countries", None);
     }
     b.build().map_err(|e| e.to_string())
 }

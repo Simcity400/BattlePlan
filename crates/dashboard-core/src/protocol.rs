@@ -455,7 +455,7 @@ impl MapOptions {
 }
 
 pub use crate::map_display::{
-    AirMission, CampaignMapSettings, CounterFilter, MapAudio, MapAudioOverrides, MapGraphics,
+    AirMission, CampaignMapSettings, MapAudio, MapAudioOverrides, MapGraphics,
     MapGraphicsOverrides, MapTextKind, PlanKind, ResolvedMapSettings,
 };
 
@@ -744,7 +744,6 @@ pub struct DashboardMapState {
 pub struct AppliedMapSettings {
     pub graphics: MapGraphics,
     pub audio: MapAudio,
-    pub counters: CounterFilter,
     pub visual_mods: Vec<String>,
 }
 
@@ -1076,9 +1075,6 @@ b"
                 music: 15.0,
                 ..Default::default()
             },
-            counters: super::CounterFilter::Countries {
-                tags: vec!["Opaque mod | country".into()],
-            },
             visual_mods: vec!["workshop/1".into()],
         };
         let state = super::DashboardMapState {
@@ -1090,7 +1086,6 @@ b"
         assert_eq!(json["applied"]["graphics"]["shadows"], false);
         assert_eq!(json["applied"]["graphics"]["samples"], 2);
         assert_eq!(json["applied"]["audio"]["music"], 15.0);
-        assert_eq!(json["applied"]["counters"]["kind"], "countries");
         assert_eq!(json["applied"]["visualMods"][0], "workshop/1");
         let back: super::DashboardMapState = serde_json::from_value(json).unwrap();
         assert_eq!(back.applied, Some(applied));

@@ -163,30 +163,38 @@ impl Stock {
         if let Some(reason) = self.unavailable() {
             return Some(reason.to_owned());
         }
-        let missing = self
-            .tables()
-            .iter()
-            .find(|table| !scope::records(mode, **table))?;
-        Some(format!(
-            "Not in this recording: a {mode} recording leaves out {missing:?}, which this map mode reads."
-        ))
+        let missing: Vec<String> = self.tables().iter().filter(|table| !scope::records(mode, **table)).map(|table| part_name(*table)).collect();
+        (!missing.is_empty()).then(|| not_recorded(&missing.join(", ")))
     }
+}
+
+pub const NOT_IN_THIS_RECORDING: &str = "Not in this recording";
+
+fn not_recorded(parts: &str) -> String {
+    format!("§R{NOT_IN_THIS_RECORDING}: {parts}§!")
+}
+
+fn part_name(table: replay_data::rows::TableId) -> String {
+    let mut words = String::new();
+    for (at, letter) in format!("{table:?}").chars().enumerate() {
+        if letter.is_ascii_uppercase() && at > 0 {
+            words.push(' ');
+        }
+        words.push(letter.to_ascii_lowercase());
+    }
+    words
 }
 
 impl MapMode {
     pub fn unavailable_in(&self, mode: CaptureMode) -> Option<String> {
         match self {
             Self::Stock(stock) => stock.unavailable_in(mode),
-            Self::Scripted(_) => (mode != CaptureMode::Full).then(|| {
-                format!(
-                    "Not in this recording: content map modes evaluate scripts over data a {mode} recording leaves out."
-                )
-            }),
+            Self::Scripted(_) => (mode != CaptureMode::Full).then(|| not_recorded("the data its scripts read")),
         }
     }
 }
 
-pub const SUPPLY_UNAVAILABLE: &str = "Not available in replays: the game computes this map mode from the supply network's per-province sources and hourly hub amounts, which recordings do not hold.";
+pub const SUPPLY_UNAVAILABLE: &str = "§RNot in this recording: supply sources and hub amounts§!";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MapMode {

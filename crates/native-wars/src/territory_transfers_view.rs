@@ -8,8 +8,8 @@ use widget_models::table::{BarsMode, Kind, TableBuilder, TableModel, Who};
 
 use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS, VICTORY_POINTS};
 
-pub const EMPTY: &str = "No territory transfers yet";
-pub const EMPTY_PARTIAL: &str = "No transfers observed";
+pub const EMPTY: &str = "No Territory Transfers Yet";
+pub const EMPTY_PARTIAL: &str = "No Transfers Observed";
 const ABSENT: &str = "The recording holds no territory transfer figure for this country at this hour.";
 const MISSING: &str = "The dataset holds no territory transfers";
 const NO_NAME: &str = "The recording holds no name for this country.";

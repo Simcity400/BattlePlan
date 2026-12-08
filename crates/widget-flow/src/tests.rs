@@ -1411,7 +1411,7 @@ fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
 }
 
 #[test]
-fn a_node_that_changes_rank_slides_to_its_new_place_on_the_lifted_plate_and_a_leaving_ribbon_thins_to_nothing() {
+fn a_node_that_changes_rank_slides_to_its_new_place_and_a_leaving_ribbon_thins_to_nothing() {
     let kit = Kit::new();
     let sources = |a: i64, b: i64, c: Option<i64>| {
         let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
@@ -1431,8 +1431,6 @@ fn a_node_that_changes_rank_slides_to_its_new_place_on_the_lifted_plate_and_a_le
     let bar = |k: &str| bar_of(&d.layout, &node(k));
     assert!(bar("A").from.y0 < bar("B").from.y0, "A leads at this reading");
     assert!(bar("A").to.y0 > bar("B").to.y0, "and slides below B, which overtakes it by the next");
-    let plated = |k: &str| placed(&d.layout, &node(k)).marks.iter().any(|m| matches!(m, Mark::Plate { .. }));
-    assert!(plated("A") && plated("B"), "a label whose rank changes rides the lifted plate");
     let leaving = band(placed(&d.layout, &ribbon("C", "D"))).1;
     assert!(leaving.from.a1 - leaving.from.a0 > 1.0 && (leaving.to.a1 - leaving.to.a0).abs() < 1e-3, "a pair gone by the next reading thins to nothing: {leaving:?}");
 }

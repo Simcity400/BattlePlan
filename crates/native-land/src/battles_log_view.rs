@@ -13,7 +13,7 @@ use crate::battles_log::{self, BATTLES_LOG};
 
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No recorded battles match these settings.";
+pub const EMPTY: &str = "No Matching Battles";
 pub const DETAIL: &str = "battle:land";
 const MISSING_CELL: &str = "The battle log holds no reading here";
 

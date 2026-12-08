@@ -565,9 +565,7 @@ pub struct Notes {
     pub name: Option<String>,
     pub flag: Option<String>,
     pub factions: BTreeMap<String, Faction>,
-    pub counter_countries: BTreeMap<String, Vec<String>>,
     pub joins: Joins,
-    pub map: crate::map::MapToggles,
     pub aircraft: Option<String>,
     #[serde(default)]
     pub branch: Option<u64>,
@@ -622,10 +620,7 @@ pub enum NoteEdit {
     Rename(RecordingId, String),
     Flag(RecordingId, Option<String>),
     Faction(RecordingId, String, Faction),
-    Counter(RecordingId, String, Vec<String>),
     Join(RecordingId, String, Option<String>),
-    Map(RecordingId, crate::map::MapToggles),
-    MapChoice(RecordingId, crate::map_settings::MapChange),
     Aircraft(RecordingId, Option<String>),
     #[serde(skip)]
     Branch(RecordingId, Option<u64>),
@@ -642,7 +637,8 @@ pub const NAME_A_SET: &str = "Enter a name for the colour set.";
 
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const OLDEST: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
         let mut ids = std::collections::BTreeSet::new();
@@ -653,9 +649,6 @@ impl Document for CampaignNotes {
             if !ids.insert(&set.id) {
                 return Err(Refusal(format!("Two colour sets share the id {}.", set.id)));
             }
-        }
-        for notes in self.campaigns.values() {
-            notes.map.choices.check()?;
         }
         Ok(())
     }
@@ -694,15 +687,6 @@ impl CampaignNotes {
                     notes.factions.insert(identity, faction);
                 }
             }),
-            NoteEdit::Counter(id, scope, tags) => next.campaign(id, |notes| {
-                let mut tags: Vec<String> = tags.into_iter().filter(|tag| !tag.trim().is_empty()).collect();
-                tags.dedup();
-                if tags.is_empty() {
-                    notes.counter_countries.remove(&scope);
-                } else {
-                    notes.counter_countries.insert(scope, tags);
-                }
-            }),
             NoteEdit::Join(id, segment, parent) => next.campaign(id, |notes| match parent {
                 Some(parent) => {
                     notes.joins.insert(segment, parent);
@@ -711,8 +695,6 @@ impl CampaignNotes {
                     notes.joins.remove(&segment);
                 }
             }),
-            NoteEdit::Map(id, toggles) => next.campaign(id, |notes| notes.map = toggles),
-            NoteEdit::MapChoice(id, change) => next.campaign(id, |notes| notes.map = notes.map.changed(&change)),
             NoteEdit::Aircraft(id, aircraft) => next.campaign(id, |notes| notes.aircraft = aircraft),
             NoteEdit::Branch(id, branch) => next.campaign(id, |notes| notes.branch = branch),
             NoteEdit::Place(id, place) => next.campaign(id, |notes| notes.place = place),

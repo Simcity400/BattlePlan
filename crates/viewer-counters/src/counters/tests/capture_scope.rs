@@ -121,10 +121,6 @@ fn map_counters_markers_and_selections_read_only_recorded_tables() {
                     }
                 };
                 scoped(
-                    "fleet choices",
-                    crate::naval_selection::fleet_choices(&frame, viewer).map(drop),
-                );
-                scoped(
                     "fleet home bases",
                     viewer_counters_naval::naval::home_bases(&frame, viewer, &fleets).map(drop),
                 );

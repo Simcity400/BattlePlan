@@ -112,6 +112,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
     }
 
     let mut b = TableBuilder::new(hour);
+    b.noun("Goal", "Goals");
     let who_col = b.who("item", "Goal").pinned().id();
     let prog_col = b
         .figure(PROGRESS.key, PROGRESS.label, Format::Number(NumberFormat::new(1).percent(Percent::Points)))
@@ -177,7 +178,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         let _ = out;
     }
     if shown == 0 {
-        b.empty("No faction goals match this status filter at this hour", None);
+        b.empty("No Matching Faction Goals", None);
     }
     b.build().map_err(|e| e.to_string())
 }
