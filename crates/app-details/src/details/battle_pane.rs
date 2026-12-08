@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use game_model::battle_link::BattleKind;
@@ -54,6 +55,8 @@ pub const SUNK_BY: &str = "Sunk By";
 pub const SUNK: &str = "Sunk";
 pub const ENTERED_WITH: &str = "Entered With";
 pub const MORE: &str = "More";
+pub const FEWER: &str = "Fewer";
+const ITEMS_PER_SIDE: usize = 1 << 14;
 pub const UNITS_LOST: &str = "Units Lost";
 pub const SHARE_OF_IC: &str = "Share Of IC Lost";
 pub const COURSE_UNREAD: &str = super::land_battle::COURSE_UNREAD;
@@ -127,6 +130,16 @@ struct Pen<'a, 'b> {
     wants: Vec<(Arc<str>, ArtSize)>,
     card: Option<Card>,
     sides: [Color; 2],
+    overflow: Option<Section>,
+    expanded: &'b BTreeSet<(Section, u8)>,
+    menu: Option<Overflow>,
+}
+
+struct Overflow {
+    section: Section,
+    anchor: Rect,
+    items: Vec<(u8, String)>,
+    chosen: u8,
 }
 
 fn whole(value: i64) -> String {
@@ -294,17 +307,26 @@ impl Pen<'_, '_> {
         let pad = c.tab_track_pad;
         let widths: Vec<f32> = labels.iter().map(|label| self.shape(label, c.tab_font, None).width + c.tab_pad_x * 2.0).collect();
         let room = (self.width() - c.battle_chevron_size - c.battle_dot_size * 2.0 - pad * 2.0).max(0.0);
-        let total: f32 = widths.iter().sum::<f32>() + c.tab_gap * labels.len().saturating_sub(1) as f32;
-        let shrink = if total > room && total > 0.0 { room / total } else { 1.0 };
-        let track = Rect::new(self.x0, top + (height - h) / 2.0 - pad, self.x0 + total * shrink + pad * 2.0, top + (height + h) / 2.0 + pad);
+        let span = |count: usize| widths[..count].iter().sum::<f32>() + c.tab_gap * count.saturating_sub(1) as f32;
+        let tail_label = |kept: usize| if usize::from(chosen) >= kept { labels[usize::from(chosen)].clone() } else { MORE.to_owned() };
+        let tail_width = |pen: &Self, label: &str| pen.shape(label, c.tab_font, None).width + c.tab_pad_x * 2.0 + c.battle_chevron_size;
+        let mut kept = labels.len();
+        if span(kept) > room {
+            kept = (1..labels.len()).rev().find(|&k| span(k) + c.tab_gap + tail_width(&*self, &tail_label(k)) <= room).unwrap_or(0);
+        }
+        let tail = (kept < labels.len()).then(|| tail_label(kept));
+        let tail_w = tail.as_ref().map_or(0.0, |label| tail_width(&*self, label));
+        let joins = if tail.is_some() && kept > 0 { c.tab_gap } else { 0.0 };
+        let total = span(kept) + joins + tail_w;
+        let track = Rect::new(self.x0, top + (height - h) / 2.0 - pad, self.x0 + total + pad * 2.0, top + (height + h) / 2.0 + pad);
         let radius = self.tokens.radius.get(c.chip_radius);
         if self.visible(track.y0, track.y1) {
             let band = self.ink(c.tab_track_band);
             self.b.rect(Key::of(("battle seg track", section as u8)), track, &RectStyle::fill(band).radius(radius));
         }
         let mut x = track.x0 + pad;
-        for (at, label) in labels.iter().enumerate() {
-            let w = widths[at] * shrink;
+        for (at, label) in labels.iter().enumerate().take(kept) {
+            let w = widths[at];
             let rect = Rect::new(x, track.y0 + pad, x + w, track.y1 - pad);
             let on = at as u8 == chosen;
             let hover = self.hovered(rect);
@@ -316,9 +338,52 @@ impl Pen<'_, '_> {
             let hit = Hit::Segment(section, at as u8);
             self.hits.push((rect, hit));
             self.node(super::battle::key(hit), egui::accesskit::Role::Tab, label, on.then(|| "selected".to_owned()), rect);
-            x += w + c.tab_gap * shrink;
+            x += w + c.tab_gap;
+        }
+        if let Some(label) = tail {
+            let rect = Rect::new(x, track.y0 + pad, x + tail_w, track.y1 - pad);
+            let on = usize::from(chosen) >= kept;
+            let open = self.overflow == Some(section);
+            if self.visible(rect.y0, rect.y1) && (on || open || self.hovered(rect)) {
+                let band = self.ink(if on { c.tab_selected_band } else { c.row_hover_band });
+                self.b.rect(Key::of(("battle seg band", section as u8, u8::MAX)), rect, &RectStyle::fill(band).radius(radius));
+            }
+            let ink = if on { c.tab_selected_ink } else { c.tab_ink };
+            let chevron = c.battle_chevron_size;
+            let text_w = rect.width() - chevron;
+            self.put(Key::of(("battle seg label", section as u8, u8::MAX)), &label, c.tab_font, ink, rect.x0 + text_w / 2.0, rect.y0, rect.height(), 0.5, Some(text_w));
+            let cx = rect.x1 - c.tab_pad_x - chevron / 2.0;
+            let chev = Rect::new(cx - chevron / 2.0, rect.y0 + (rect.height() - chevron) / 2.0, cx + chevron / 2.0, rect.y0 + (rect.height() + chevron) / 2.0);
+            if self.visible(chev.y0, chev.y1) {
+                let colour = self.ink(ink);
+                widget_core::icons::paint(self.b, Key::of(("battle seg chevron", section as u8)), chev, widget_core::icons::Icon::ChevronDown, colour);
+            }
+            let hit = Hit::Overflow(section);
+            self.hits.push((rect, hit));
+            self.node(super::battle::key(hit), egui::accesskit::Role::ComboBox, &label, Some(if open { "expanded" } else { "collapsed" }.to_owned()), rect);
+            if open {
+                self.menu = Some(Overflow { section, anchor: rect, items: labels.iter().enumerate().skip(kept).map(|(at, label)| (at as u8, label.clone())).collect(), chosen });
+            }
         }
         track.x1
+    }
+
+    fn more(&mut self, section: Section, side: u8, hidden: usize) {
+        let height = self.c.battle_row_height;
+        let open = self.expanded.contains(&(section, side));
+        let label = if open { FEWER.to_owned() } else { format!("{} {MORE}", whole(hidden as i64)) };
+        let hit = Hit::More(section, side);
+        let shaped = self.shape(&label, TypeRole::Body, None);
+        let rect = Rect::new(self.x0, self.y, self.x0 + shaped.width + self.c.tab_pad_x, self.y + height);
+        let ink = if self.hovered(rect) { ColourRole::TextPrimary } else { ColourRole::TextTertiary };
+        self.put(super::battle::key(hit), &label, TypeRole::Body, ink, self.x0, self.y, height, 0.0, None);
+        self.hits.push((rect, hit));
+        self.node(super::battle::key(hit), egui::accesskit::Role::Button, &label, Some(if open { "expanded" } else { "collapsed" }.to_owned()), rect);
+        self.y += height;
+    }
+
+    fn shown_rows(&self, section: Section, side: u8, rows: usize) -> usize {
+        if self.expanded.contains(&(section, side)) { usize::MAX } else { rows }
     }
 
     fn note(&mut self, key: Key, text: &str) {
@@ -332,10 +397,10 @@ impl Pen<'_, '_> {
     }
 }
 
-fn side_colours(tokens: &Tokens) -> [Color; 2] {
-    let a = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
-    let d = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Negative).into());
-    [a, d]
+pub fn side_colours(tokens: &Tokens) -> [Color; 2] {
+    let attacker = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Warning).into());
+    let defender = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
+    [attacker, defender]
 }
 
 fn series(tokens: &Tokens, slot: u8) -> Color {
@@ -366,6 +431,9 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         wants: Vec::new(),
         card: None,
         sides: side_colours(tokens),
+        overflow: held.overflow,
+        expanded: &held.expanded,
+        menu: None,
     };
     let start = pen.y;
     match held.kind {
@@ -376,8 +444,48 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
     if let Some(card) = pen.card.take() {
         draw_card(&mut pen, &card, rect);
     }
+    if let Some(menu) = pen.menu.take() {
+        draw_overflow(&mut pen, &menu, rect);
+    }
     pen.b.set_clip(ClipId::WIDGET);
     Out { content_height, hits: pen.hits, nodes: pen.nodes, wants: pen.wants }
+}
+
+fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
+    let c = pen.c;
+    let pad = c.widget_menu_pad;
+    let row = c.widget_menu_row_height;
+    let widest = menu.items.iter().map(|(_, label)| pen.shape(label, c.button_font, None).width).fold(0.0_f32, f32::max);
+    let width = (widest + (pad + c.widget_menu_row_pad_x) * 2.0 + c.widget_menu_icon_size + c.tab_gap).max(c.widget_menu_min_width).min(view.width());
+    let height = pad * 2.0 + row * menu.items.len() as f32;
+    let x0 = menu.anchor.x0.min(view.x1 - width).max(view.x0);
+    let below = menu.anchor.y1 + c.tab_track_pad;
+    let y0 = if below + height <= view.y1 { below } else { (menu.anchor.y0 - c.tab_track_pad - height).max(view.y0) };
+    let rect = Rect::new(x0, y0, x0 + width, y0 + height);
+    super::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
+    pen.hits.push((rect, Hit::Pane));
+    let radius = pen.tokens.radius.get(c.control_radius);
+    let mut y = y0 + pad;
+    for (at, label) in &menu.items {
+        let r = Rect::new(x0 + pad, y, x0 + width - pad, y + row);
+        let on = *at == menu.chosen;
+        if on || pen.hovered(r) {
+            let band = pen.ink(if on { c.menu_selected_band } else { c.row_hover_band });
+            pen.b.rect(Key::of(("battle overflow band", menu.section as u8, *at)), r, &RectStyle::fill(band).radius(radius));
+        }
+        let tx = r.x0 + c.widget_menu_row_pad_x;
+        pen.put(Key::of(("battle overflow label", menu.section as u8, *at)), label, c.button_font, c.row_ink, tx, y, row, 0.0, Some(r.x1 - tx));
+        if on {
+            let glyph = c.widget_menu_icon_size;
+            let accent = pen.ink(ColourRole::Accent);
+            let x1 = r.x1 - c.widget_menu_row_pad_x;
+            widget_core::icons::paint(pen.b, Key::of(("battle overflow check", menu.section as u8)), Rect::new(x1 - glyph, y + (row - glyph) / 2.0, x1, y + (row + glyph) / 2.0), widget_core::icons::Icon::Check, accent);
+        }
+        let hit = Hit::Segment(menu.section, *at);
+        pen.hits.push((r, hit));
+        pen.node(super::battle::key(hit), egui::accesskit::Role::MenuItemRadio, label, on.then(|| "selected".to_owned()), r);
+        y += row;
+    }
 }
 
 struct Names {
@@ -841,17 +949,18 @@ fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour
             pen.b.rect(Key::of(("battle eq share rest", side as u8)), Rect::new(x, bar.y0, bar.x1, bar.y1), &RectStyle::fill(rest));
         }
         pen.y += line;
-        for (at, item) in by_ic.iter().take(EQUIPMENT_ROWS).enumerate() {
+        let shown = pen.shown_rows(Section::Equipment, side as u8, EQUIPMENT_ROWS);
+        for (at, item) in by_ic.iter().take(shown).enumerate() {
             let top = pen.y;
             let r = Rect::new(pen.x0, top, pen.x1, top + line);
             let units = fixed5(item.amount_raw);
             let ic = item.ic_fixed5.map_or_else(|| DASH.to_owned(), fixed5);
-            let k = Key::of(("battle eq row", side as u8, at as u8));
+            let k = Key::of(("battle eq row", side as u8, at));
             let w_ic = pen.c.battle_axis_width * 2.0;
             pen.put(k.child("ic"), &ic, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x1, top, line, 1.0, Some(w_ic));
             pen.put(k.child("units"), &units, TypeRole::Figure, ColourRole::TextSecondary, pen.x1 - w_ic, top, line, 1.0, Some(w_ic));
             pen.put(k.child("name"), &item.name, TypeRole::Body, ColourRole::TextPrimary, pen.x0, top, line, 0.0, Some((pen.width() - w_ic * 2.0).max(0.0)));
-            pen.hits.push((r, Hit::Item(Section::Equipment, (side * 16 + at) as u16)));
+            pen.hits.push((r, Hit::Item(Section::Equipment, item_index(side, at))));
             pen.node(k, egui::accesskit::Role::Row, &item.name, Some(format!("{UNITS_LOST} {units}, {IC_LOST} {ic}")), r);
             if pen.hovered(r) {
                 let share = item.ic_fixed5.filter(|_| total_ic > 0).map(|ic| ic as f32 / total_ic as f32);
@@ -864,7 +973,7 @@ fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour
             pen.y += line;
         }
         if by_ic.len() > EQUIPMENT_ROWS {
-            pen.note(Key::of(("battle eq more", side as u8)), &format!("{} {MORE}", whole((by_ic.len() - EQUIPMENT_ROWS) as i64)));
+            pen.more(Section::Equipment, side as u8, by_ic.len() - EQUIPMENT_ROWS);
         }
     }
     pen.gap();
@@ -980,10 +1089,11 @@ fn tactics(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         if shares.is_empty() {
             pen.note(Key::of(("battle tactic none", side as u8)), DASH);
         }
-        for (at, share) in shares.iter().take(TACTIC_ROWS).enumerate() {
+        let shown = pen.shown_rows(Section::Tactics, side as u8, TACTIC_ROWS);
+        for (at, share) in shares.iter().take(shown).enumerate() {
             let top = pen.y;
             let part = share.hours as f32 / total.max(1) as f32;
-            let k = Key::of(("battle tactic", side as u8, at as u8));
+            let k = Key::of(("battle tactic", side as u8, at));
             let pct = format!("{}%", (part * 100.0).round() as i64);
             let bar_w = pen.c.battle_axis_width * 1.5;
             pen.put(k.child("pct"), &pct, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x1, top, line, 1.0, None);
@@ -994,8 +1104,15 @@ fn tactics(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
             pen.node(k, egui::accesskit::Role::Row, &name, Some(pct), Rect::new(pen.x0, top, pen.x1, top + line));
             pen.y += line;
         }
+        if shares.len() > TACTIC_ROWS {
+            pen.more(Section::Tactics, side as u8, shares.len() - TACTIC_ROWS);
+        }
     }
     pen.gap();
+}
+
+fn item_index(side: usize, at: usize) -> u16 {
+    u16::try_from(side * ITEMS_PER_SIDE + at.min(ITEMS_PER_SIDE - 1)).unwrap_or(u16::MAX)
 }
 
 fn swatch(tokens: &Tokens, swatch: Swatch) -> RectStyle {
@@ -1307,10 +1424,11 @@ fn ship_list(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour
             continue;
         }
         side_heading(pen, Key::of(("battle ships side", section as u8, side as u8)), side, &rows_side_name(side));
-        for (at, ship) in lists[side].iter().take(LIST_ROWS).enumerate() {
+        let shown = pen.shown_rows(section, side as u8, LIST_ROWS);
+        for (at, ship) in lists[side].iter().take(shown).enumerate() {
             let top = pen.y;
             let r = Rect::new(pen.x0, top, pen.x1, top + line);
-            let k = Key::of(("battle ship", section as u8, side as u8, at as u8));
+            let k = Key::of(("battle ship", section as u8, side as u8, at));
             if pen.hovered(r) && pen.visible(top, top + line) {
                 let band = pen.ink(pen.c.row_hover_band);
                 pen.b.rect(k.child("hover"), r, &RectStyle::fill(band).radius(pen.c.battle_dot_size));
@@ -1342,7 +1460,7 @@ fn ship_list(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour
             if pen.visible(r.y1 - 1.0, r.y1) {
                 pen.b.rect(k.child("rule"), Rect::new(r.x0, r.y1 - pen.c.control_stroke, r.x1, r.y1), &RectStyle::fill(rule));
             }
-            pen.hits.push((r, Hit::Item(section, (side * 64 + at) as u16)));
+            pen.hits.push((r, Hit::Item(section, item_index(side, at))));
             pen.node(k, egui::accesskit::Role::Row, &name, Some(sub.clone()), r);
             if pen.hovered(r) {
                 pen.card = Some(ship_card(pen, rows, ship, side, r));
@@ -1350,7 +1468,7 @@ fn ship_list(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour
             pen.y += line;
         }
         if lists[side].len() > LIST_ROWS {
-            pen.note(Key::of(("battle ships more", section as u8, side as u8)), &format!("{} {MORE}", whole((lists[side].len() - LIST_ROWS) as i64)));
+            pen.more(section, side as u8, lists[side].len() - LIST_ROWS);
         }
     }
     pen.gap();

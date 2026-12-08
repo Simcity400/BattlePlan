@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
@@ -7,7 +7,7 @@ use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::Tokens;
+use scene_style::{MotionRole, Tokens};
 use viewer::battle as surface;
 use widget_data::art::ArtAtlas;
 
@@ -126,6 +126,8 @@ pub enum Hit {
     Pane,
     Fold(Section),
     Segment(Section, u8),
+    Overflow(Section),
+    More(Section, u8),
     Item(Section, u16),
     Body,
 }
@@ -144,13 +146,15 @@ pub fn key(hit: Hit) -> Key {
         Hit::Pane => Key::of("battle pane"),
         Hit::Fold(section) => Key::of(("battle fold", section as u8)),
         Hit::Segment(section, at) => Key::of(("battle segment", section as u8, at)),
+        Hit::Overflow(section) => Key::of(("battle overflow", section as u8)),
+        Hit::More(section, side) => Key::of(("battle more", section as u8, side)),
         Hit::Item(section, at) => Key::of(("battle item", section as u8, at)),
         Hit::Body => Key::of("battle body"),
     }
 }
 
 pub fn presses(hit: Hit) -> bool {
-    matches!(hit, Hit::Close | Hit::Side(_) | Hit::Panel | Hit::Play | Hit::Retry | Hit::Fold(_) | Hit::Segment(..))
+    matches!(hit, Hit::Close | Hit::Side(_) | Hit::Panel | Hit::Play | Hit::Retry | Hit::Fold(_) | Hit::Segment(..) | Hit::Overflow(_) | Hit::More(..))
 }
 
 const FOCUS_ORDER: [Hit; 6] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub];
@@ -668,6 +672,10 @@ pub struct Held {
     pub collapsed: bool,
     pub open: BTreeMap<Section, bool>,
     pub choice: BTreeMap<Section, u8>,
+    pub overflow: Option<Section>,
+    pub expanded: BTreeSet<(Section, u8)>,
+    fade: Option<MotionRole>,
+    fading: bool,
     pub rows: RowsState,
     pub scroll: f32,
     pub content_height: f32,
@@ -722,6 +730,10 @@ impl Held {
             collapsed: saved.collapsed,
             open,
             choice,
+            overflow: None,
+            expanded: BTreeSet::new(),
+            fade: Some(MotionRole::OverlayIn),
+            fading: false,
             rows: RowsState::Wanted,
             scroll: 0.0,
             content_height: 0.0,
@@ -897,7 +909,25 @@ impl Held {
     }
 
     pub fn press(&mut self, hit: Hit) -> bool {
+        let menu = self.overflow.take();
+        self.fade = match hit {
+            Hit::Side(_) => Some(MotionRole::Page),
+            Hit::Panel => Some(MotionRole::Exit),
+            Hit::Fold(_) | Hit::More(..) => Some(MotionRole::Fold),
+            Hit::Segment(..) | Hit::Overflow(_) => Some(MotionRole::Settle),
+            _ => self.fade,
+        };
         match hit {
+            Hit::Overflow(section) => {
+                self.overflow = (menu != Some(section)).then_some(section);
+                true
+            }
+            Hit::More(section, side) => {
+                if !self.expanded.remove(&(section, side)) {
+                    self.expanded.insert((section, side));
+                }
+                true
+            }
             Hit::Side(side) => {
                 let changed = self.side != side;
                 self.side = side;
@@ -915,7 +945,7 @@ impl Held {
             Hit::Segment(section, at) => {
                 let changed = self.chosen(section) != at;
                 self.choice.insert(section, at);
-                changed
+                changed || menu.is_some()
             }
             Hit::Play => {
                 if let Some(clock) = &mut self.clock {
@@ -943,7 +973,7 @@ impl Held {
                 }
                 false
             }
-            _ => false,
+            _ => menu.is_some(),
         }
     }
 
@@ -1033,6 +1063,7 @@ pub struct Laid {
 pub struct Battles {
     held: BTreeMap<DetailId, Held>,
     viewport: Option<Rect>,
+    reduced: bool,
     resizes: Vec<(DetailId, Area)>,
     freed_art: Vec<scene_marks::ArtId>,
 }
@@ -1249,18 +1280,26 @@ impl Battles {
     }
 
     pub fn advance(&mut self, seconds: f64) -> bool {
-        let mut playing = false;
+        let mut moving = false;
         for held in self.held.values_mut() {
             if let Some(clock) = &mut held.clock {
                 clock.advance(seconds);
-                playing |= clock.playing();
+                moving |= clock.playing();
+            }
+            if held.fading {
+                held.scene.advance(seconds as f32);
+                moving = true;
             }
         }
-        playing
+        moving
+    }
+
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
     }
 
     pub fn borrow_map(&self) -> bool {
-        self.held.values().any(|held| held.side == Side::Map && !held.collapsed)
+        self.held.values().any(|held| !held.showing_unlinked_sinking())
     }
 
     pub fn waiting(&self) -> bool {
@@ -1335,12 +1374,23 @@ impl Battles {
                 (stamp, (held.drawn != Some(stamp)).then(|| lay(&look, (rect.width(), rect.height()), ppp, tokens, text)))
             };
             if let Some((build, laid)) = made {
-                held.scene.reconcile(build, Fades::NONE);
+                let fades = match held.fade.take() {
+                    Some(role) if !self.reduced => {
+                        let seconds = tokens.motion.get(role).seconds();
+                        Fades { enter: seconds, exit: seconds }
+                    }
+                    _ => Fades::NONE,
+                };
+                held.scene.reconcile(build, fades);
+                held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.content_height = laid.content_height;
                 held.scroll = held.scroll.clamp(0.0, laid.max_scroll);
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
+            } else if held.fading {
+                held.fading = !held.scene.is_settled();
+                renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
         }
         Ok(())
@@ -1534,7 +1584,7 @@ impl Look<'_> {
         self.art.revision().hash(&mut hasher);
         [rect.width().to_bits(), rect.height().to_bits()].hash(&mut hasher);
         revision.hash(&mut hasher);
-        (held.side, held.collapsed, &held.open, &held.choice).hash(&mut hasher);
+        (held.side, held.collapsed, &held.open, &held.choice, held.overflow, &held.expanded).hash(&mut hasher);
         held.scroll.to_bits().hash(&mut hasher);
         held.pane_pointer.map(|[x, y]| (x.to_bits(), y.to_bits())).hash(&mut hasher);
         held.focus.map(key).map(|key| key.0).hash(&mut hasher);
@@ -1757,5 +1807,24 @@ mod tests {
         assert!(held.key(egui::Key::Space, false));
         assert!(held.clock.as_ref().unwrap().playing());
         assert!(!held.key(egui::Key::A, false));
+    }
+
+    #[test]
+    fn a_folded_toggle_menu_closes_on_any_other_press_and_more_opens_one_side() {
+        let mut held = Held::new(BattleKind::Naval, "combat:42:100@100.7".into());
+        assert!(held.press(Hit::Overflow(Section::Ships)));
+        assert_eq!(held.overflow, Some(Section::Ships));
+        assert!(held.press(Hit::Segment(Section::Ships, 3)), "choosing from the menu closes it even when the choice is unchanged");
+        assert_eq!((held.overflow, held.chosen(Section::Ships)), (None, 3));
+        held.press(Hit::Overflow(Section::Ships));
+        held.press(Hit::Overflow(Section::Ships));
+        assert_eq!(held.overflow, None, "pressing the folded segment again closes its menu");
+        held.press(Hit::Overflow(Section::Ships));
+        held.press(Hit::Fold(Section::Damage));
+        assert_eq!(held.overflow, None, "any other press closes the menu");
+        assert!(held.press(Hit::More(Section::Ships, 1)));
+        assert!(held.expanded.contains(&(Section::Ships, 1)) && !held.expanded.contains(&(Section::Ships, 0)));
+        held.press(Hit::More(Section::Ships, 1));
+        assert!(held.expanded.is_empty(), "Fewer folds the side back");
     }
 }

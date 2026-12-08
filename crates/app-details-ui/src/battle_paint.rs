@@ -8,7 +8,7 @@ use game_model::battle_link::BattleKind;
 use game_model::land_battle::ResultAt;
 use game_model::naval_battle::NavalResultAt;
 use scene_marks::{Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ColourRole, GlassSurface, Tokens, TypeRole};
+use scene_style::{ColourRole, Tokens, TypeRole};
 use widget_core::icons::{self, Icon};
 
 struct Chip {
@@ -43,25 +43,10 @@ fn result(look: &Look<'_>, hour: i32) -> Option<Chip> {
 }
 
 fn sides(tokens: &Tokens) -> [Color; 2] {
-    let a = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
-    let d = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Negative).into());
-    [a, d]
+    app_details::details::battle_pane::side_colours(tokens)
 }
 
-pub fn plate(b: &mut SceneBuilder, key: Key, rect: Rect, tokens: &Tokens, radius: f32, elevated: bool) {
-    let styles = tokens.styles();
-    let c = &styles.chrome;
-    let mut material = tokens.material(GlassSurface::Overlay);
-    material.tint = tokens.colour(c.overlay_plate);
-    material.flat_tint = material.tint;
-    material.edge = tokens.colour(c.overlay_edge);
-    material.highlight = tokens.colour(c.overlay_highlight);
-    material.radius = radius;
-    if elevated {
-        material.shadow = tokens.elevation.get(c.modal_elevation);
-    }
-    b.glass_surface(key, rect, &material);
-}
+pub use app_details::details::plate;
 
 pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
     let styles = tokens.styles();
