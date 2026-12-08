@@ -63,12 +63,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
             Tab::Map => MAP_TAB,
             Tab::Details => DETAILS_TAB,
         };
-        let (node, control) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Tab(tab)), rect, label: name, name, face: Face::Choice { selected: held.tab == tab }, enabled: true, focused: held.focus == Some(Hit::Tab(tab)) });
+        let (node, control) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Tab(tab)), rect, label: name, name, face: Face::Choice { selected: held.tab == tab }, enabled: true, focused: held.ring(Hit::Tab(tab)) });
         hits.push((rect, Hit::Tab(tab)));
         nodes.push(node);
         controls.extend(control);
     }
-    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: CLOSE, enabled: true, focused: held.focus == Some(Hit::Close) }));
+    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: CLOSE, enabled: true, focused: held.ring(Hit::Close) }));
     hits.push((close, Hit::Close));
 
     let transport = Rect::new(0.0, (h - c.battle_transport_height).max(header), w, h);
@@ -152,7 +152,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
     let playing = held.clock.as_ref().is_some_and(Local::playing);
     let playable = held.clock.as_ref().is_some_and(|clock| clock.span().last > clock.span().first);
     controls::glyph(&mut b, &kit, key(Hit::Play), play, if playing { Icon::Pause } else { Icon::Play }, if playable { ColourRole::TextPrimary } else { ColourRole::TextTertiary });
-    if held.focus == Some(Hit::Play) {
+    if held.ring(Hit::Play) {
         controls::ring(&mut b, &kit, key(Hit::Play), play);
     }
     hits.push((play, Hit::Play));
@@ -185,7 +185,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &
         let knob_r = c.battle_knob_radius;
         b.rect(Key::of("battle fill"), Rect::new(track.x0, mid - stroke, knob_x, mid + stroke), &RectStyle::fill(ink(ColourRole::FocusRing)));
         b.rect(Key::of("battle knob"), Rect::new(knob_x - knob_r, mid - knob_r, knob_x + knob_r, mid + knob_r), &RectStyle::fill(ink(ColourRole::TextPrimary)).radius(knob_r));
-        if held.focus == Some(Hit::Scrub) {
+        if held.ring(Hit::Scrub) {
             controls::ring(&mut b, &kit, key(Hit::Scrub), track);
         }
         hits.push((track, Hit::Scrub));

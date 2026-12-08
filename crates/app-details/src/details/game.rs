@@ -242,6 +242,7 @@ pub struct Held {
     note: Option<String>,
     pub failed: Option<String>,
     pub focus: Option<Hit>,
+    pub keys: bool,
     pub hover: Option<usize>,
     thumb: Option<Thumb>,
     widget: Option<WidgetId>,
@@ -274,6 +275,7 @@ impl Held {
             note: Some(READING.to_owned()),
             failed: None,
             focus: None,
+            keys: false,
             hover: None,
             thumb: None,
             widget: None,
@@ -452,6 +454,7 @@ impl Held {
     }
 
     pub fn key(&mut self, key: egui::Key) -> bool {
+        self.keys = true;
         use egui::Key;
         let Some(Hit::Region(index)) = self.focus else { return false };
         let list = self.regions().get(index).and_then(|region| region.scroll.as_ref()).is_some_and(|scroll| scroll.control == GameWindowScrollControl::List);
@@ -475,7 +478,12 @@ impl Held {
         order
     }
 
+    pub fn ring(&self, hit: Hit) -> bool {
+        self.keys && self.focus == Some(hit)
+    }
+
     pub fn focus_next(&mut self, back: bool) -> bool {
+        self.keys = true;
         let order = self.focus_order();
         let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
         let next = match (at, back) {
