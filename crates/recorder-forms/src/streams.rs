@@ -124,7 +124,13 @@ impl SeriesWriter {
     }
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
+        if bytes.is_empty() && !dataset::stream::segment_starts(hour) && self.inherit.as_ref().is_none_or(|inherit| inherit.baseline.is_none()) {
+            return Ok(());
+        }
         let records = self.decoder.hour(hour, bytes).map_err(|why| invalid(format!("{name}: the series hour does not read: {why:?}")))?;
+        if records.is_empty() && self.inherit.as_ref().is_none_or(|inherit| inherit.baseline.is_none()) {
+            return Ok(());
+        }
         let mut set: BTreeMap<u64, Option<Reading>> = BTreeMap::new();
         let mut gap: Option<Arc<str>> = None;
         self.replay.hour(hour, &records, |event| match event {

@@ -84,6 +84,7 @@ def recordings_task(args):
 
 
 CAPTURE_FLAGS = ("--out", "-out", "-captureroot")
+RECORDER_CLI = {"battleplan-recorder-cli", "battleplan-recorder-cli.exe", "recorder", "recorder.exe"}
 
 
 def capture_guard(command, work):
@@ -94,14 +95,15 @@ def capture_guard(command, work):
     names = {Path(part.strip('"')).name.lower() for part in command}
     if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
         raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
-    if not {"recorder", "recorder.exe", "smoke.ps1"} & names:
+    recorder_cli = bool(RECORDER_CLI & names)
+    if not recorder_cli and "smoke.ps1" not in names:
         return
     given = [command[index + 1] for index, part in enumerate(command[:-1]) if part.lower() in CAPTURE_FLAGS]
     if not given:
         raise RuntimeError("a recorder or smoke command needs --out, -Out or -CaptureRoot inside scratch")
     for folder in given:
         scratch.within(folder if Path(folder).is_absolute() else ROOT / folder, work)
-    for part in command[1:] if {"recorder", "recorder.exe"} & names else ():
+    for part in command[1:] if recorder_cli else ():
         path = Path(part) if Path(part).is_absolute() else ROOT / part
         if path.exists() and not (scratch.inside(path, work) or scratch.inside(path, ROOT)):
             raise RuntimeError(f"{part} is outside scratch and the repository: a recorder command only works on copies")

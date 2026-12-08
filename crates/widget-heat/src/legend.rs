@@ -14,7 +14,6 @@ use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
 pub const NO_ACTIVITY: &str = "No Activity";
-pub const MORE: &str = "More";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -166,7 +165,7 @@ fn items(legend: &Legend) -> Vec<Item<'_>> {
 }
 
 fn more(n: usize) -> String {
-    format!("+{n} {MORE}")
+    widget_core::paint::more_label(n)
 }
 
 fn more_id() -> std::sync::Arc<str> {
@@ -298,7 +297,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
     let lines = flow(legend, rect.width(), max_lines, step, cx);
     let all = items(legend);
     let row_h = rect.height() / lines.len().max(1) as f32;
-    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.hidden_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     let shown: usize = lines.iter().flatten().filter(|&&i| i < all.len()).count();
@@ -337,7 +336,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
     let fit = if legend.open && folded { all.len() + 1 } else { fit };
     let hidden = all.len().saturating_sub(fit);
     let shown = if hidden > 0 { fit.saturating_sub(1) } else { all.len() };
-    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(cx.styles.heat_lanes.muted_ink), step, radius: ramp_radius };
+    let mut pen = Pen { marks: Vec::new(), hits: Vec::new(), cx, ink: cx.ink(l.ink), muted: cx.ink(l.hidden_ink), step, radius: ramp_radius };
     let unit = legend.unit.as_deref();
     let mut ramp = false;
     for (r, item) in all.iter().take(shown).enumerate() {

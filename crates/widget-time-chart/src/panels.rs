@@ -117,7 +117,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
     let side_w = cx.styles.legend.side_width.min(body.width());
     let legend_w = if placed == LegendAt::Side { side_w } else { body.width() };
-    let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * st.legend_height;
+    let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * cx.styles.legend.row_height;
     let full = body;
     let (body, legend_rect) = match placed {
         LegendAt::Top => (Rect::new(full.x0, full.y0 + legend_h, full.x1, full.y1), Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),

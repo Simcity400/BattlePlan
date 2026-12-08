@@ -19,26 +19,16 @@ pub struct Kit {
     pub bar: f32,
     pub reduced: bool,
     pub frame: scene_style::FrameStyle,
+    pub density: Density,
 }
 
-pub use chrome_controls::{Kind, Size};
+pub use chrome_controls::{Availability, Density, Kind, Size, Toggle};
+use chrome_controls::metrics;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Warning,
     Error,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    Back,
-    On,
-    Play,
-    Pause,
-    Up,
-    Down,
-    Left,
-    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +163,7 @@ impl PopoverScope {
     pub fn autofocus(&mut self, response: &Response) {
         let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
         if self.just_opened && !self.autofocused && (self.keyboard || typed) {
-            response.request_focus();
+            chrome_controls::focus::focus_quietly(response);
             self.autofocused = true;
         }
     }
@@ -359,7 +349,7 @@ pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
 
 impl Kit {
     pub fn new(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
-        Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame }
+        Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular }
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
@@ -422,6 +412,7 @@ impl Kit {
 
     pub fn compact(&self) -> Kit {
         let mut kit = self.clone();
+        kit.density = Density::Menu;
         let c = &mut kit.c;
         c.menu_row_min_height = c.widget_menu_row_height;
         c.menu_row_pad_x = c.widget_menu_row_pad_x;
@@ -433,20 +424,36 @@ impl Kit {
         c.popover_compact_pad = c.widget_menu_pad;
         c.picker_pad = c.widget_menu_pad;
         c.picker_row_height = c.widget_menu_row_height;
-        c.picker_search_height = c.widget_control_height;
-        c.picker_mode_tab_height = c.widget_tab_height;
-        c.field_height = c.widget_control_height;
-        c.field_pad_x = c.widget_control_pad_x;
-        c.button_small_height = c.widget_control_height;
-        c.button_small_pad_x = c.widget_control_pad_x;
-        c.row_height = c.widget_settings_row_height;
-        c.tab_height = c.widget_tab_height;
-        c.tab_pad_x = c.widget_tab_pad_x;
-        c.tab_track_pad = c.widget_tab_track_pad;
         c.popover_heading_height = c.widget_heading_height;
-        c.popover_action_size = c.widget_action_size;
-        c.popover_reset_height = c.widget_control_height;
         kit
+    }
+
+    pub fn field(&self) -> metrics::Control {
+        metrics::field(&self.c, self.density)
+    }
+
+    pub fn button(&self, size: Size) -> metrics::Control {
+        metrics::button(&self.c, self.density, size)
+    }
+
+    pub fn segment(&self) -> metrics::Segment {
+        metrics::segment(&self.c, self.density)
+    }
+
+    pub fn icon_button(&self) -> metrics::IconButton {
+        metrics::icon_button(&self.c, self.density)
+    }
+
+    pub fn row(&self) -> metrics::Row {
+        metrics::row(&self.c, self.density)
+    }
+
+    pub fn slider(&self) -> metrics::Slider {
+        metrics::slider(&self.c, self.density)
+    }
+
+    pub fn switch(&self) -> metrics::Switch {
+        metrics::switch(&self.c)
     }
 
     pub fn menu_width<'a>(&self, ctx: &egui::Context, labels: impl IntoIterator<Item = &'a str>, icons: bool) -> f32 {
@@ -513,26 +520,7 @@ fn rim(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, radius: CornerRadiu
     painter.add(egui::epaint::PathShape::line(left.chain(right).collect(), egui::epaint::PathStroke { width: c.control_stroke, color: fade, kind: StrokeKind::Middle }));
 }
 
-const KEYBOARD_LED: &str = "input keyboard led";
-
-pub fn note_input(ctx: &egui::Context, events: &[egui::Event]) {
-    let led = events.iter().rev().find_map(|event| match event {
-        egui::Event::PointerButton { pressed: true, .. } => Some(false),
-        egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => Some(true),
-        _ => None,
-    });
-    if let Some(led) = led {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new(KEYBOARD_LED), led));
-    }
-}
-
-pub fn keyboard_led(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(egui::Id::new(KEYBOARD_LED))).unwrap_or(true)
-}
-
-fn focus_ring(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
-    chrome_controls::focus_ring(ui, &kit.c, &kit.tokens, rect, radius);
-}
+pub use chrome_controls::focus::{keyboard_led, note_input};
 
 pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
     let below = anchor.rect.bottom() + c.popover_gap;
@@ -891,96 +879,28 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Re
 }
 
 pub fn button_with_icon(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, icon: Icon, label: &str) -> Response {
-    let c = &kit.c;
-    let (height, pad, glyph) = match size {
-        Size::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
-        Size::Small => (c.button_small_height, c.button_small_pad_x, c.popover_small_icon_size),
-    };
-    let ink = match kind {
-        Kind::Primary => kit.ink(c.primary_ink),
-        Kind::Secondary => kit.ink(c.button_ink),
-        Kind::Quiet => kit.ink(c.quiet_ink),
-        Kind::Danger => kit.ink(c.danger_ink),
-    };
-    let galley = egui::WidgetText::from(kit.weighted(label, c.button_font, ink)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
-    let width = (pad + pad + glyph + c.edit_button_gap + galley.size().x).ceil().max(height);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    let radius = kit.radius(c.chip_radius);
-    let band = match kind {
-        Kind::Primary => kit.ink(c.primary_band),
-        Kind::Danger => kit.faded(c.danger_band, c.danger_opacity),
-        _ if response.is_pointer_button_down_on() => kit.ink(c.button_press_band),
-        _ if response.hovered() || response.has_focus() => kit.ink(c.button_hover_band),
-        Kind::Quiet => Color32::TRANSPARENT,
-        Kind::Secondary => kit.ink(c.button_band),
-    };
-    let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, kit.ink(c.control_line)) } else { Stroke::NONE };
-    let painter = ui.painter();
-    painter.rect(rect, radius, band, line, StrokeKind::Inside);
-    let content = Vec2::new(glyph + c.edit_button_gap + galley.size().x, glyph.max(galley.size().y));
-    let inner = egui::Align2::CENTER_CENTER.align_size_within_rect(content, rect);
-    icons::paint(painter, egui::Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(glyph), inner), icon, ink);
-    painter.galley(egui::Align2::RIGHT_CENTER.align_size_within_rect(galley.size(), inner).min, galley, ink);
-    if response.has_focus() {
-        focus_ring(ui, kit, rect, radius);
-    }
-    response
+    chrome_controls::press(ui, &kit.c, &kit.tokens, kit.density, &chrome_controls::Button::new(kind, size, label).leading(icon))
 }
 
 pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id) -> Response {
     let c = &kit.c;
     let response = ui
         .scope(|ui| {
-            ui.spacing_mut().interact_size.y = c.field_height;
+            let field = kit.field();
+            ui.spacing_mut().interact_size.y = field.height;
             ui.add(
                 egui::TextEdit::singleline(text)
                     .id(id)
                     .hint_text(kit.text(name, c.field_font, c.quiet_ink))
                     .font(kit.font(c.field_font))
-                    .margin(Kit::margin(c.field_pad_x, 0.0))
+                    .margin(Kit::margin(field.pad_x, 0.0))
                     .vertical_align(egui::Align::Center)
-                    .min_size(Vec2::new(0.0, c.field_height))
+                    .min_size(Vec2::new(0.0, field.height))
                     .desired_width(f32::INFINITY),
             )
         })
         .inner;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
-    response
-}
-
-pub fn row(ui: &mut Ui, kit: &Kit, selected: bool, label: &str) -> Response {
-    let c = &kit.c;
-    let radius = kit.radius(c.control_radius);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(c.row_pad_x, 0.0);
-            ui.spacing_mut().interact_size.y = c.row_height;
-            let width = ui.available_width();
-            ui.add(egui::Button::selectable(selected, kit.text(label, c.button_font, c.row_ink)).min_size(Vec2::new(width, c.row_height)).corner_radius(radius))
-        })
-        .inner;
-    if response.has_focus() {
-        focus_ring(ui, kit, response.rect, radius);
-    }
-    response
-}
-
-pub fn tab(ui: &mut Ui, kit: &Kit, selected: bool, label: &str) -> Response {
-    let c = &kit.c;
-    let ink = if selected { c.tab_selected_ink } else { c.tab_ink };
-    let radius = kit.radius(c.chip_radius);
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
-            ui.spacing_mut().interact_size = Vec2::new(c.tab_height, c.tab_height);
-            let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
-            ui.add(egui::Button::new(kit.text(label, c.tab_font, ink)).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(radius).min_size(Vec2::new(c.tab_height, c.tab_height)))
-        })
-        .inner;
-    if response.has_focus() {
-        focus_ring(ui, kit, response.rect, radius);
-    }
     response
 }
 
@@ -1130,25 +1050,59 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
 }
 
 pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
+    loading_state_with(ctx, kit, id, area, title, loading.is_some(), None, loading)
+}
+
+#[allow(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
+pub fn loading_state_with(
+    ctx: &egui::Context,
+    kit: &Kit,
+    id: egui::Id,
+    area: egui::Rect,
+    title: &str,
+    active: bool,
+    detail: Option<&str>,
+    hover: Option<&str>,
+) -> Option<Response> {
     let c = &kit.c;
     let parts_key = id.with("loading parts");
-    if let Some(parts) = loading {
-        ctx.data_mut(|data| data.insert_temp(parts_key, parts.to_owned()));
+    let detail_key = id.with("loading detail");
+    if active {
+        match hover {
+            Some(parts) => {
+                ctx.data_mut(|data| {
+                    data.insert_temp(parts_key, parts.to_owned());
+                });
+            }
+            None => ctx.data_mut(|data| data.remove::<String>(parts_key)),
+        }
+        match detail {
+            Some(text) => {
+                ctx.data_mut(|data| {
+                    data.insert_temp(detail_key, text.to_owned());
+                });
+            }
+            None => ctx.data_mut(|data| data.remove::<String>(detail_key)),
+        }
     }
     let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
     let leave = kit.tokens.motion.overlay_out;
-    let time = match (kit.reduced, loading.is_some()) {
+    let time = match (kit.reduced, active) {
         (true, _) => 0.0,
         (false, true) => enter.seconds(),
         (false, false) => leave.seconds(),
     };
-    let shown = ctx.animate_bool_with_time(id.with("loading shown"), loading.is_some(), time);
+    let shown = ctx.animate_bool_with_time(id.with("loading shown"), active, time);
     if shown <= 0.0 {
-        ctx.data_mut(|data| data.remove::<String>(parts_key));
+        ctx.data_mut(|data| {
+            data.remove::<String>(parts_key);
+            data.remove::<String>(detail_key);
+        });
         return None;
     }
     let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
-    let (opacity, offset_y) = if loading.is_some() && time > 0.0 {
+    let detail_text = ctx.data(|data| data.get_temp::<String>(detail_key)).unwrap_or_default();
+    let (opacity, offset_y) = if active && time > 0.0 {
         let eased = enter.progress(shown * time);
         (eased, c.empty_rise_offset * (1.0 - eased))
     } else {
@@ -1176,6 +1130,10 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
                     turning_arc(ui, kit, egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)));
                     ui.add_space(c.settings_row_pad_y);
                     ui.add(egui::Label::new(kit.text(title, c.empty_title_font, c.overlay_ink)).wrap().selectable(false));
+                    if !detail_text.is_empty() {
+                        ui.add_space(c.popover_gap);
+                        ui.add(egui::Label::new(kit.text(&detail_text, TypeRole::Label, c.quiet_ink)).wrap().selectable(false));
+                    }
                 });
             });
             let response = ui.interact(card.response.rect, id.with("plate"), Sense::HOVER | Sense::FOCUSABLE);
@@ -1192,11 +1150,13 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
     };
     ctx.set_transform_layer(shown_area.response.layer_id, transform);
     let response = shown_area.inner;
-    if response.hovered() {
-        return Some(on_hover_tooltip(response, kit, &parts, false));
-    }
-    if response.has_focus() {
-        text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+    if !parts.is_empty() {
+        if response.hovered() {
+            return Some(on_hover_tooltip(response, kit, &parts, false));
+        }
+        if response.has_focus() {
+            text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+        }
     }
     Some(response)
 }
@@ -1281,49 +1241,6 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState
         ctx.request_repaint();
     }
     pressed
-}
-
-fn triangle(painter: &egui::Painter, box_: egui::Rect, mark: Mark, ink: Color32) {
-    let points = match mark {
-        Mark::Back | Mark::Left => vec![box_.left_center(), box_.right_top(), box_.right_bottom()],
-        Mark::Up => vec![box_.center_top(), box_.right_bottom(), box_.left_bottom()],
-        Mark::Down => vec![box_.left_top(), box_.right_top(), box_.center_bottom()],
-        Mark::On | Mark::Play | Mark::Right | Mark::Pause => vec![box_.left_top(), box_.right_center(), box_.left_bottom()],
-    };
-    painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
-}
-
-pub fn mark(ui: &mut Ui, kit: &Kit, mark: Mark, name: &str, enabled: bool) -> Response {
-    let c = &kit.c;
-    let side = c.icon_button_size;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), if enabled { Sense::click() } else { Sense::hover() });
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
-    let fill = if !enabled {
-        Color32::TRANSPARENT
-    } else if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if response.hovered() || response.has_focus() {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
-    };
-    let painter = ui.painter();
-    let shape = if mark == Mark::Play || mark == Mark::Pause { c.round_radius } else { c.chip_radius };
-    painter.rect_filled(rect, kit.radius(shape), fill);
-    if response.has_focus() {
-        focus_ring(ui, kit, rect, kit.radius(shape));
-    }
-    let ink = if enabled { kit.ink(c.transport_mark) } else { kit.faded(c.transport_mark, c.disabled_opacity) };
-    let box_ = egui::Rect::from_center_size(rect.center(), Vec2::splat(c.transport_mark_size));
-    match mark {
-        Mark::Pause => {
-            let bar = c.transport_bar_width;
-            painter.rect_filled(egui::Rect::from_min_max(box_.left_top(), egui::pos2(box_.left() + bar, box_.bottom())), CornerRadius::ZERO, ink);
-            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(box_.right() - bar, box_.top()), box_.right_bottom()), CornerRadius::ZERO, ink);
-        }
-        _ => triangle(painter, box_, mark, ink),
-    }
-    on_hover_tooltip(response, kit, name, false)
 }
 
 fn tone_ink(c: &ChromeStyle, tone: Tone) -> ColourRole {
@@ -1713,8 +1630,6 @@ mod tests {
             let mut output = ctx.run_ui(raw, |ui| {
                 heading(ui, &kit, "SettingsHeading");
                 button(ui, &kit, Kind::Secondary, Size::Regular, "ActionButton");
-                row(ui, &kit, false, "SidebarRow");
-                tab(ui, &kit, true, "ActiveTab");
                 ui.label(kit.text("1936-01-11 11:00", kit.c.date_font, kit.c.button_ink));
                 ui.label(kit.text("1936-08-08 08:00", kit.c.date_font, kit.c.button_ink));
             });
@@ -1724,8 +1639,6 @@ mod tests {
             for (needle, role) in [
                 ("SettingsHeading", kit.c.heading_font),
                 ("ActionButton", kit.c.button_font),
-                ("SidebarRow", kit.c.button_font),
-                ("ActiveTab", kit.c.tab_font),
             ] {
                 let spec = tokens.type_scale.get(role);
                 let found = texts
@@ -1810,18 +1723,13 @@ mod tests {
         styles.chrome.button_small_height *= compact;
         styles.chrome.button_pad_x *= compact;
         styles.chrome.button_small_pad_x *= compact;
-        styles.chrome.row_height *= compact;
-        styles.chrome.row_pad_x *= compact;
-        styles.chrome.tab_height *= compact;
-        styles.chrome.tab_pad_x *= compact;
         styles.chrome.field_height *= compact;
         styles.chrome.field_pad_x *= compact;
-        styles.chrome.icon_button_size *= compact;
 
         let kit = Kit::new(&tokens, &styles, false);
         let focus_stroke = Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line));
 
-        for kind in ["button", "button_small", "row", "tab", "field", "mark"] {
+        for kind in ["button", "button_small", "field"] {
             let ctx = egui::Context::default();
             ctx.set_fonts(crate::style::fonts());
             ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
@@ -1835,10 +1743,7 @@ mod tests {
                 let response = match kind {
                     "button" => button(ui, &kit, Kind::Secondary, Size::Regular, "Save"),
                     "button_small" => button(ui, &kit, Kind::Secondary, Size::Small, "Copy"),
-                    "row" => row(ui, &kit, false, "Campaign"),
-                    "tab" => tab(ui, &kit, true, "Dark"),
                     "field" => field(ui, &kit, &mut text, "Search", egui::Id::new("density_field")),
-                    "mark" => mark(ui, &kit, Mark::Play, "Play", true),
                     _ => unreachable!(),
                 };
                 target_id = Some(response.id);
@@ -1851,10 +1756,7 @@ mod tests {
                 let response = match kind {
                     "button" => button(ui, &kit, Kind::Secondary, Size::Regular, "Save"),
                     "button_small" => button(ui, &kit, Kind::Secondary, Size::Small, "Copy"),
-                    "row" => row(ui, &kit, false, "Campaign"),
-                    "tab" => tab(ui, &kit, true, "Dark"),
                     "field" => field(ui, &kit, &mut text, "Search", egui::Id::new("density_field")),
-                    "mark" => mark(ui, &kit, Mark::Play, "Play", true),
                     _ => unreachable!(),
                 };
                 measured = Some((response.rect, response.interact_rect, response.has_focus()));
@@ -1865,10 +1767,7 @@ mod tests {
             let expected_h = match kind {
                 "button" => kit.c.button_height,
                 "button_small" => kit.c.button_small_height,
-                "row" => kit.c.row_height,
-                "tab" => kit.c.tab_height,
                 "field" => kit.c.field_height,
-                "mark" => kit.c.icon_button_size,
                 _ => unreachable!(),
             };
             assert!(
