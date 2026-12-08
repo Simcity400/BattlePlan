@@ -431,6 +431,19 @@ impl Map {
         self.held().viewer.document.as_ref().map(|document| document.content.game_keybinds.clone())
     }
 
+    pub fn keys_signature(&self) -> (Option<usize>, Option<bool>, usize) {
+        let Some(held) = self.0.as_ref() else {
+            return (None, None, 0);
+        };
+        let doc = held.viewer.document.as_ref().map(|document| std::sync::Arc::as_ptr(&document.content) as usize);
+        let (buttons_ok, buttons_len) = match &held.viewer.game_buttons {
+            None => (None, 0),
+            Some(Ok(list)) => (Some(true), list.len()),
+            Some(Err(err)) => (Some(false), err.len()),
+        };
+        (doc, buttons_ok, buttons_len)
+    }
+
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
         held.viewer.host_diagnostics(shown);
@@ -597,6 +610,7 @@ impl Map {
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
         let held = self.held();
+        held.viewer.flush_pending_submit();
         let state = &held.state;
         let mut renderer = state.renderer.write();
         for (id, deltas) in held.textures.0.set.drain() {

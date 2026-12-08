@@ -547,6 +547,13 @@ pub struct Shell {
     keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
+    keys_cached: Option<(
+        (Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool),
+        Option<String>,
+        (Option<usize>, Option<bool>, usize),
+        app_state::keys::Overrides,
+        app_state::keys::Keymap,
+    )>,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -1163,6 +1170,7 @@ impl Shell {
             keybinds: None,
             game_buttons: crate::input::CampaignRead::default(),
             campaign_keybinds: crate::input::CampaignRead::default(),
+            keys_cached: None,
             game_settings: crate::map_settings::GameSettings::default(),
             game_asked: None,
             visual_mods: crate::map_mods::Mods::default(),
@@ -2819,16 +2827,30 @@ impl Shell {
     fn keys_pass(&mut self) {
         let folders = self.app.folders();
         let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
+        let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.as_str());
+        let map_sig = self.map.keys_signature();
+        let overrides = &self.app.settings().value().keys;
+        let keymap = self.app.keymap();
+        if let Some((held_wanted, held_campaign, held_sig, held_overrides, held_keymap)) = &self.keys_cached
+            && *held_wanted == wanted
+            && held_campaign.as_deref() == campaign
+            && *held_sig == map_sig
+            && held_overrides == overrides
+            && held_keymap == keymap
+        {
+            return;
+        }
+        let campaign_owned = campaign.map(str::to_owned);
+        let overrides_owned = overrides.clone();
         if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
             let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
-            self.keybinds = Some((wanted, read));
+            self.keybinds = Some((wanted.clone(), read));
         }
         let Some((_, installed)) = &self.keybinds else { return };
-        let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.clone());
         let read = self.map.game_buttons();
-        let buttons = self.game_buttons.follow(campaign.as_deref(), read);
+        let buttons = self.game_buttons.follow(campaign_owned.as_deref(), read);
         let layered = self.map.game_keybinds();
-        let keybinds = self.campaign_keybinds.follow(campaign.as_deref(), layered).unwrap_or(installed);
+        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).unwrap_or(installed);
         let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
         let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
         if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
@@ -2836,6 +2858,13 @@ impl Shell {
         }
         let keys = crate::input::viewer_keys(self.app.keymap(), &self.app.settings().value().keys);
         self.map.keys(&keys);
+        self.keys_cached = Some((
+            wanted,
+            campaign_owned,
+            map_sig,
+            overrides_owned,
+            self.app.keymap().clone(),
+        ));
     }
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, at: MapAt<'_>) {

@@ -1326,7 +1326,10 @@ impl History {
         self.queued.clear();
         self.updates.clear();
         match province_frame {
-            Some(taken) => self.updates.extend_from_slice(taken.updates()),
+            Some(taken) => {
+                self.updates.extend(taken.updates_iter());
+                self.updates.sort_unstable_by_key(|&(id, _)| id);
+            }
             None => {
                 let schedule = Arc::clone(&self.schedule);
                 let mut schedule = schedule

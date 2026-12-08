@@ -189,6 +189,13 @@ impl ProvinceSet {
         self.occupied.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.occupied
+            .iter()
+            .map(|&slot| self.slots[slot as usize].bits.count_ones() as usize)
+            .sum()
+    }
+
     pub fn clear(&mut self) {
         if self.occupied.is_empty() {
             return;
@@ -229,6 +236,9 @@ pub struct Schedule {
     phase: u32,
     clean: ProvinceSet,
     in_view: ProvinceSet,
+    in_view_version: u64,
+    in_view_matches_admitted: bool,
+    in_view_matches_present: bool,
     off_screen: ProvinceSet,
     pending: bool,
     presented: Option<f32>,
@@ -251,19 +261,33 @@ pub type Shared = Arc<Mutex<Schedule>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvinceFrame {
-    updates: Vec<(u32, Update)>,
+    in_view: ProvinceSet,
+    off_screen: ProvinceSet,
 }
 
 impl ProvinceFrame {
-    pub fn updates(&self) -> &[(u32, Update)] {
-        &self.updates
+    pub fn updates_iter(&self) -> impl Iterator<Item = (u32, Update)> + '_ {
+        self.in_view
+            .iter()
+            .map(|id| (id, Update::InView))
+            .chain(self.off_screen.iter().map(|id| (id, Update::OffScreen)))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn updates(&self) -> Vec<(u32, Update)> {
+        let mut updates: Vec<_> = self.updates_iter().collect();
+        updates.sort_unstable_by_key(|&(id, _)| id);
+        updates
     }
 
     pub fn update(&self, province: u32) -> Option<Update> {
-        self.updates
-            .binary_search_by_key(&province, |&(id, _)| id)
-            .ok()
-            .map(|at| self.updates[at].1)
+        if self.in_view.contains(province) {
+            Some(Update::InView)
+        } else if self.off_screen.contains(province) {
+            Some(Update::OffScreen)
+        } else {
+            None
+        }
     }
 }
 
@@ -304,7 +328,11 @@ impl Schedule {
                 self.forced.insert(id, 2);
                 if self.listed(id) {
                     self.off_screen.remove(id);
-                    self.in_view.insert(id);
+                    if self.in_view.insert(id) {
+                        self.in_view_version = self.in_view_version.wrapping_add(1);
+                        self.in_view_matches_admitted = false;
+                        self.in_view_matches_present = false;
+                    }
                     self.clean.remove(id);
                 }
             }
@@ -372,6 +400,7 @@ impl Schedule {
                 }
             }
             self.admitted_for = Some((camera, viewport, boxes));
+            self.in_view_matches_admitted = false;
         }
         self.advance_cached(steady);
     }
@@ -389,7 +418,12 @@ impl Schedule {
     fn advance_cached(&mut self, steady: bool) {
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
-        self.in_view.clone_from(&self.admitted);
+        if !(self.non_admitted.is_empty() && self.in_view_matches_admitted) {
+            self.in_view.clone_from(&self.admitted);
+            self.in_view_version = self.in_view_version.wrapping_add(1);
+            self.in_view_matches_admitted = true;
+            self.in_view_matches_present = false;
+        }
         if self.non_admitted.is_empty() {
             self.clean.clear();
         } else {
@@ -405,6 +439,7 @@ impl Schedule {
                 if self.dirty(id) {
                     if self.forced.contains_key(&id) {
                         self.in_view.insert(id);
+                        self.in_view_matches_admitted = false;
                     } else {
                         self.off_screen.insert(id);
                         self.clean.insert(id);
@@ -420,6 +455,7 @@ impl Schedule {
                         && self.non_admitted_buckets[(id % 100) as usize].contains(&id)
                     {
                         self.in_view.insert(id);
+                        self.in_view_matches_admitted = false;
                     }
                 }
             }
@@ -440,6 +476,9 @@ impl Schedule {
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
         self.in_view.clear();
+        self.in_view_version = self.in_view_version.wrapping_add(1);
+        self.in_view_matches_admitted = false;
+        self.in_view_matches_present = false;
         self.off_screen.clear();
         for &id in &self.selected {
             self.forced.insert(id, 2);
@@ -509,10 +548,16 @@ impl Schedule {
                 }
             }
             self.present_for = Some((camera, viewport, key));
+            self.in_view_matches_present = false;
         }
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
-        self.in_view.clone_from(&self.present_admitted);
+        if !(self.present_non_admitted.is_empty() && self.in_view_matches_present) {
+            self.in_view.clone_from(&self.present_admitted);
+            self.in_view_version = self.in_view_version.wrapping_add(1);
+            self.in_view_matches_present = true;
+            self.in_view_matches_admitted = false;
+        }
         if self.present_non_admitted.is_empty() {
             self.clean.clear();
         } else {
@@ -531,6 +576,7 @@ impl Schedule {
                         && self.present_buckets[(id % 100) as usize].contains(&id)
                     {
                         self.in_view.insert(id);
+                        self.in_view_matches_present = false;
                     }
                 }
             }
@@ -589,6 +635,18 @@ impl Schedule {
         pending
     }
 
+    pub fn in_view_set(&self) -> &ProvinceSet {
+        &self.in_view
+    }
+
+    pub fn in_view_version(&self) -> u64 {
+        self.in_view_version
+    }
+
+    pub fn all_dirty(&self) -> bool {
+        self.clean.is_empty()
+    }
+
     pub fn take_frame(&mut self) -> Option<(ProvinceFrame, FrameRestore)> {
         if !self.pending {
             return None;
@@ -601,9 +659,13 @@ impl Schedule {
             })
             .collect();
         self.take_pending();
-        let mut updates: Vec<_> = self.updates().collect();
-        updates.sort_unstable_by_key(|&(id, _)| id);
-        Some((ProvinceFrame { updates }, FrameRestore { spent }))
+        Some((
+            ProvinceFrame {
+                in_view: self.in_view.clone(),
+                off_screen: self.off_screen.clone(),
+            },
+            FrameRestore { spent },
+        ))
     }
 
     pub fn untake_frame(&mut self, restore: FrameRestore) {
@@ -619,6 +681,9 @@ impl Schedule {
         }
         self.clean.remove_all(&self.off_screen);
         self.in_view.clear();
+        self.in_view_version = self.in_view_version.wrapping_add(1);
+        self.in_view_matches_admitted = false;
+        self.in_view_matches_present = false;
         self.off_screen.clear();
         self.presented = None;
     }

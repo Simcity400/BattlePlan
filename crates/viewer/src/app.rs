@@ -1986,6 +1986,12 @@ impl Viewer {
         self.picker.find.focus(province);
     }
 
+    pub(crate) fn flush_pending_submit(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.flush_pending_submit();
+        }
+    }
+
     pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
         self.picker.find.focus_battle(battle);
     }
@@ -4582,6 +4588,9 @@ impl Viewer {
                         }
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
                         window.upload(&mut gpu);
+                        if window.side().has_carried_uploads() {
+                            ui.ctx().request_repaint();
+                        }
                     }
                     window.take(viewer_playback::side::Wants { warnings: wanted, highlight: self.highlight_wanted });
                     withdrawn = window.take_overlay_withdrawal();
@@ -5861,7 +5870,7 @@ impl Viewer {
                         .movement()
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .begin_frame(
+                        .begin_frame_from_set(
                             viewer_unit_reads::counter_move::MovementFrame {
                                 time: animation_time,
                                 hour: movement_hour,
@@ -5874,10 +5883,8 @@ impl Viewer {
                                 speeds: document.content.counters.defines.movement_speeds,
                                 steady: self.options.window_dump,
                             },
-                            schedule.updates().filter_map(|(province, update)| {
-                                (update == viewer_gpu::province_schedule::Update::InView)
-                                    .then_some(province)
-                            }),
+                            schedule.in_view_set(),
+                            schedule.in_view_version(),
                         );
                 }
             }
@@ -6862,6 +6869,9 @@ impl Viewer {
             self.gpu_time_seq = self.gpu_time_seq.wrapping_add(1);
             scene.time_frame(self.gpu_time_seq);
         }
+        scene.set_deferred_submit(
+            self.hosted.is_some() && !self.options.window_dump && self.capture.is_none(),
+        );
         let rendered = scene
             .render(
                 &state.device,

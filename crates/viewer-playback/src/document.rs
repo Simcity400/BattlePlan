@@ -391,14 +391,19 @@ impl Content {
 fn note_scope(schedule: &viewer_gpu::province_schedule::Schedule, bounds: &BTreeMap<u32, [f32; 4]>) {
     use viewer_gpu::province_schedule::Update;
     use viewer_runtime::redraws::note;
-    let (mut in_view, mut dirty) = (0_u64, 0_u64);
-    for &province in bounds.keys() {
-        match schedule.update(province) {
-            Some(Update::InView) => in_view += 1,
-            _ if schedule.dirty(province) => dirty += 1,
-            _ => {}
+    let (in_view, dirty) = if schedule.all_dirty() && schedule.in_view_set().len() == bounds.len() {
+        (bounds.len() as u64, 0_u64)
+    } else {
+        let (mut in_view, mut dirty) = (0_u64, 0_u64);
+        for &province in bounds.keys() {
+            match schedule.update(province) {
+                Some(Update::InView) => in_view += 1,
+                _ if schedule.dirty(province) => dirty += 1,
+                _ => {}
+            }
         }
-    }
+        (in_view, dirty)
+    };
     note("scope.provinces", bounds.len() as u64);
     note("scope.provinces_in_view", in_view);
     note("scope.provinces_dirty_off_screen", dirty);

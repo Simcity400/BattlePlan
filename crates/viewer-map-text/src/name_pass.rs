@@ -784,16 +784,29 @@ fn drawn_order(vertices: &[NameVertex], country_layer: bool) -> Vec<NameVertex> 
 }
 
 #[derive(Default)]
+struct KeyedSlot {
+    vertices: Vec<NameVertex>,
+    placed: Vec<StaticName>,
+    gpu_chunk: Option<usize>,
+    gpu_base: u32,
+    gpu_len: u32,
+}
+
+#[derive(Default)]
 struct Keyed {
     begun: u64,
     generation: u64,
     keys: std::collections::BTreeMap<u64, usize>,
-    slots: Vec<(Vec<NameVertex>, Vec<StaticName>)>,
+    slots: Vec<KeyedSlot>,
     free: Vec<usize>,
     merged: Vec<(wgpu::Buffer, usize)>,
     merged_len: usize,
     scratch: Vec<NameVertex>,
     merged_dirty: bool,
+    dirty_slots: Vec<usize>,
+    tail_vertices: u32,
+    live_vertices: u32,
+    dead_vertices: u32,
 }
 
 fn keyed_source(key: u64) -> usize {
@@ -1059,8 +1072,12 @@ impl NamePass {
                 return;
             }
         }
-        if self.keyed.as_ref().is_some_and(|keyed| keyed.merged_dirty) {
-            self.rebuild_keyed_buffers(device, queue);
+        if self
+            .keyed
+            .as_ref()
+            .is_some_and(|keyed| keyed.merged_dirty || !keyed.dirty_slots.is_empty())
+        {
+            self.sync_keyed_buffers(device, queue);
         }
         if self.country_layer {
             let key = (
@@ -1171,14 +1188,26 @@ impl NamePass {
         }
         let first = keyed_source(key);
         if let Some(slot) = keyed.keys.remove(&key) {
-            keyed.slots[slot].0.clear();
-            keyed.slots[slot].1.clear();
+            let entry = &mut keyed.slots[slot];
+            if entry.gpu_chunk.is_some() {
+                keyed.dead_vertices = keyed.dead_vertices.saturating_add(entry.gpu_len);
+                keyed.live_vertices = keyed.live_vertices.saturating_sub(entry.gpu_len);
+                entry.gpu_chunk = None;
+                entry.gpu_base = 0;
+                entry.gpu_len = 0;
+            }
+            entry.vertices.clear();
+            entry.placed.clear();
             keyed.free.push(slot);
-            keyed.merged_dirty = true;
+            if keyed.merged_len == 1 && !keyed.merged_dirty {
+                keyed.dirty_slots.push(slot);
+            } else {
+                keyed.merged_dirty = true;
+            }
         }
         if !names.is_empty() {
             let slot = keyed.free.pop().unwrap_or_else(|| {
-                keyed.slots.push((Vec::new(), Vec::new()));
+                keyed.slots.push(KeyedSlot::default());
                 keyed.slots.len() - 1
             });
             let (mut vertices, mut placed) = (Vec::new(), Vec::new());
@@ -1193,9 +1222,19 @@ impl NamePass {
                 }
                 let vertices = drawn_order(&vertices, self.country_layer);
                 let _ = queue;
-                keyed.slots[slot] = (vertices, placed);
+                keyed.slots[slot] = KeyedSlot {
+                    vertices,
+                    placed,
+                    gpu_chunk: None,
+                    gpu_base: 0,
+                    gpu_len: 0,
+                };
                 keyed.keys.insert(key, slot);
-                keyed.merged_dirty = true;
+                if keyed.merged_len == 1 && !keyed.merged_dirty {
+                    keyed.dirty_slots.push(slot);
+                } else {
+                    keyed.merged_dirty = true;
+                }
             } else {
                 keyed.free.push(slot);
             }
@@ -1205,6 +1244,70 @@ impl NamePass {
         Ok(())
     }
 
+    fn sync_keyed_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(keyed) = self.keyed.as_mut() else {
+            return;
+        };
+        if !keyed.merged_dirty && keyed.merged_len == 1 && !keyed.dirty_slots.is_empty() {
+            let stride = std::mem::size_of::<NameVertex>();
+            let cap_vertices = keyed.merged[0].1 / stride;
+            let mut added_vertices = 0usize;
+            for &slot in &keyed.dirty_slots {
+                let entry = &keyed.slots[slot];
+                if entry.gpu_chunk.is_none() && !entry.vertices.is_empty() {
+                    added_vertices += entry.vertices.len();
+                }
+            }
+            let fits = keyed.tail_vertices as usize + added_vertices <= cap_vertices
+                && keyed.dead_vertices <= keyed.live_vertices.max(512);
+            if fits {
+                let dirty = std::mem::take(&mut keyed.dirty_slots);
+                for slot in dirty {
+                    let entry = &mut keyed.slots[slot];
+                    if entry.gpu_chunk.is_some() || entry.vertices.is_empty() {
+                        continue;
+                    }
+                    let base = keyed.tail_vertices;
+                    let len = entry.vertices.len() as u32;
+                    let byte_offset = (base as usize * stride) as u64;
+                    queue.write_buffer(
+                        &keyed.merged[0].0,
+                        byte_offset,
+                        bytemuck::cast_slice(&entry.vertices),
+                    );
+                    entry.gpu_chunk = Some(0);
+                    entry.gpu_base = base;
+                    entry.gpu_len = len;
+                    keyed.tail_vertices = base + len;
+                    keyed.live_vertices = keyed.live_vertices.saturating_add(len);
+                }
+                self.names.clear();
+                for &slot in keyed.keys.values() {
+                    let entry = &keyed.slots[slot];
+                    let Some(chunk) = entry.gpu_chunk else {
+                        continue;
+                    };
+                    for name in &entry.placed {
+                        let range = name.vertices.start as usize..name.vertices.end as usize;
+                        let len = range.end.saturating_sub(range.start);
+                        if len == 0 || range.end > entry.vertices.len() {
+                            continue;
+                        }
+                        let mut moved = name.clone();
+                        moved.chunk = chunk;
+                        moved.vertices =
+                            (entry.gpu_base + name.vertices.start)..(entry.gpu_base + name.vertices.end);
+                        self.names.push(moved);
+                    }
+                }
+                self.names_version = self.names_version.wrapping_add(1);
+                self.draws_for = None;
+                return;
+            }
+        }
+        self.rebuild_keyed_buffers(device, queue);
+    }
+
     fn rebuild_keyed_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let Some(keyed) = self.keyed.as_mut() else {
             return;
@@ -1212,6 +1315,10 @@ impl NamePass {
         let limit = device.limits().max_buffer_size;
         let max_vertices = (limit / std::mem::size_of::<NameVertex>() as u64).max(6) as usize;
         keyed.merged_len = 0;
+        keyed.dirty_slots.clear();
+        keyed.tail_vertices = 0;
+        keyed.live_vertices = 0;
+        keyed.dead_vertices = 0;
         self.names.clear();
         keyed.scratch.clear();
         let flush = |chunk_index: usize, vertices: &[NameVertex], merged: &mut Vec<(wgpu::Buffer, usize)>| {
@@ -1221,7 +1328,11 @@ impl NamePass {
             if reuse {
                 queue.write_buffer(&merged[chunk_index].0, 0, bytes);
             } else {
-                let cap = need.next_power_of_two().max(64 * 1024).min(limit as usize).max(need);
+                let cap = (need + need / 2)
+                    .next_power_of_two()
+                    .max(64 * 1024)
+                    .min(limit as usize)
+                    .max(need);
                 let buffer = shader_pipeline::gpu::stats::create_buffer(
                     device,
                     &wgpu::BufferDescriptor {
@@ -1239,30 +1350,46 @@ impl NamePass {
                 }
             }
         };
-        for &slot in keyed.keys.values() {
-            let (src, placed) = &keyed.slots[slot];
-            for name in placed {
+        let keys: Vec<usize> = keyed.keys.values().copied().collect();
+        for slot in keys {
+            let entry = &mut keyed.slots[slot];
+            let slot_len = entry.vertices.len();
+            if slot_len == 0 {
+                entry.gpu_chunk = None;
+                entry.gpu_base = 0;
+                entry.gpu_len = 0;
+                continue;
+            }
+            if !keyed.scratch.is_empty() && keyed.scratch.len() + slot_len > max_vertices {
+                flush(keyed.merged_len, &keyed.scratch, &mut keyed.merged);
+                keyed.merged_len += 1;
+                keyed.scratch.clear();
+            }
+            let slot_base = keyed.scratch.len() as u32;
+            keyed.scratch.extend_from_slice(&entry.vertices);
+            entry.gpu_chunk = Some(keyed.merged_len);
+            entry.gpu_base = slot_base;
+            entry.gpu_len = slot_len as u32;
+            for name in &entry.placed {
                 let range = name.vertices.start as usize..name.vertices.end as usize;
                 let len = range.end.saturating_sub(range.start);
-                if len == 0 || range.end > src.len() {
+                if len == 0 || range.end > slot_len {
                     continue;
                 }
-                if !keyed.scratch.is_empty() && keyed.scratch.len() + len > max_vertices {
-                    flush(keyed.merged_len, &keyed.scratch, &mut keyed.merged);
-                    keyed.merged_len += 1;
-                    keyed.scratch.clear();
-                }
-                let base = keyed.scratch.len() as u32;
-                keyed.scratch.extend_from_slice(&src[range]);
                 let mut moved = name.clone();
                 moved.chunk = keyed.merged_len;
-                moved.vertices = base..base + len as u32;
+                moved.vertices = (slot_base + name.vertices.start)..(slot_base + name.vertices.end);
                 self.names.push(moved);
             }
         }
         if !keyed.scratch.is_empty() {
+            let tail = keyed.scratch.len() as u32;
             flush(keyed.merged_len, &keyed.scratch, &mut keyed.merged);
             keyed.merged_len += 1;
+            if keyed.merged_len == 1 {
+                keyed.tail_vertices = tail;
+                keyed.live_vertices = tail;
+            }
         }
         keyed.merged_dirty = false;
         self.names_version = self.names_version.wrapping_add(1);

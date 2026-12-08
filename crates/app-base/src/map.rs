@@ -432,6 +432,10 @@ impl MapView {
         self.held.as_mut().and_then(|held| held.map.game_buttons())
     }
 
+    pub fn keys_signature(&self) -> (Option<usize>, Option<bool>, usize) {
+        self.held.as_ref().map_or((None, None, 0), |held| held.map.keys_signature())
+    }
+
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
     }

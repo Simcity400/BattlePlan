@@ -1579,10 +1579,13 @@ impl PoliticalGpu {
             let t = f32::from_bits(bits.0);
             let field = FieldDefines { center: f32::from_bits(bits.1), ..*layer.field };
             let reach = gradient::field_reach(t, &field);
-            for (d2, a) in self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride]
-                .iter_mut()
-                .enumerate()
-            {
+            let slice = &mut self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride];
+            let limit = if reach >= 0.0 {
+                ((reach * reach).floor() as usize + 1).min(self.alpha_stride)
+            } else {
+                0
+            };
+            for (d2, a) in slice[..limit].iter_mut().enumerate() {
                 let d = (d2 as f32).sqrt();
                 *a = if d <= reach {
                     gradient::field_alpha(d, t, field.center)
@@ -1590,6 +1593,7 @@ impl PoliticalGpu {
                     0
                 };
             }
+            slice[limit..].fill(0);
             self.alpha_keys.insert(bits, slot);
             alpha_changes.push(slot);
         }
@@ -1627,13 +1631,15 @@ impl PoliticalGpu {
         for &slot in self.keys.values().filter(|&&slot| slot != 0) {
             *self.alpha_users.entry(self.thickness[slot]).or_default() += 1;
         }
-        let halo = self.halo();
-        for &province in &changed {
-            self.mark(province, halo);
-        }
-        for province in 0..self.mapping.len() {
-            if affected[self.mapping[province] as usize] {
-                self.mark(province, 1);
+        if self.initialized && !self.pending {
+            let halo = self.halo();
+            for &province in &changed {
+                self.mark(province, halo);
+            }
+            for province in 0..self.mapping.len() {
+                if affected[self.mapping[province] as usize] {
+                    self.mark(province, 1);
+                }
             }
         }
         let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;

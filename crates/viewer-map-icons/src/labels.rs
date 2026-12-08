@@ -465,6 +465,9 @@ impl PreparedLabels {
     }
 
     pub fn dirty(&self, schedule: &Schedule) -> Vec<bool> {
+        if schedule.all_dirty() {
+            return vec![true; self.placed.len()];
+        }
         self.placed
             .iter()
             .map(|label| schedule.dirty(label.province))
