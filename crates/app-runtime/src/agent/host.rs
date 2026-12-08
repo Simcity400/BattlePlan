@@ -66,7 +66,15 @@ pub fn main(args: Vec<OsString>) -> u8 {
         }
     };
     let folder = sessions::folder(&options.agent, &options.id);
-    let held = match sessions::hold(&folder) {
+    let mut held = sessions::hold(&folder);
+    for _ in 0..20 {
+        if !matches!(held, Ok(None)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        held = sessions::hold(&folder);
+    }
+    let held = match held {
         Ok(Some(held)) => held,
         Ok(None) => {
             eprintln!("battleplan-cli session-host: session {} is already running", options.id);

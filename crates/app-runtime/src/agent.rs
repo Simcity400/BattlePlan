@@ -514,12 +514,30 @@ fn from_wire(reply: &Value, session: &str) -> Reply {
     reply
 }
 
+pub const REPLY_GRACE: Duration = Duration::from_secs(120);
+
+fn reply_within(request: &Request) -> Option<Duration> {
+    if request.command.runs != Runs::App {
+        return None;
+    }
+    let own = match request.command.name {
+        "app open" => request.number("timeout").unwrap_or(60.0),
+        "app wait" => request.number("timeout").unwrap_or(30.0).max(request.number("seconds").unwrap_or(0.0)),
+        _ => request.number("timeout").unwrap_or(10.0),
+    };
+    Some(Duration::from_secs_f64(own.clamp(0.0, 3600.0)) + WAIT + REPLY_GRACE)
+}
+
 fn ask(endpoint: &str, request: &Request, extra: Value) -> Result<Value, std::io::Error> {
     let mut wire = request.wire();
     if let (Some(wire), Some(extra)) = (wire.as_object_mut(), extra.as_object()) {
         wire.extend(extra.clone());
     }
-    app_agent::channel::ask(endpoint, &wire, WAIT)
+    let Some(within) = reply_within(request) else { return app_agent::channel::ask(endpoint, &wire, WAIT) };
+    let (sent, answer) = std::sync::mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    std::thread::spawn(move || drop(sent.send(app_agent::channel::ask(&endpoint, &wire, WAIT))));
+    answer.recv_timeout(within).unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds; the session may be stuck (`session stop` ends it)", within.as_secs()))))
 }
 
 fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
@@ -575,6 +593,7 @@ fn launch_window(data: Option<&Path>, endpoint: &str) -> Result<(), Failure> {
         command.arg("--data").arg(data);
     }
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    private_std_handles();
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
@@ -604,7 +623,7 @@ fn remote(request: &Request, id: &str, start: bool) -> Reply {
             }
         }
         Standing::Live(record) => return Reply::failed(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("`{CLI_NAME} session stop {id}`, then start it again."))),
-        Standing::Starting => match wait_ready(&folder, Duration::from_secs(60)) {
+        Standing::Starting => match wait_ready(&folder, Duration::from_secs(60), None) {
             Ok(record) => record,
             Err(failure) => return Reply::failed(failure),
         },
@@ -623,24 +642,37 @@ fn remote(request: &Request, id: &str, start: bool) -> Reply {
             reply.warnings.splice(0..0, warnings);
             reply
         }
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("Session {id} didn't answer: {error}")).hint(format!("`{CLI_NAME} session stop {id}` ends a stuck session."))),
         Err(error) => Reply::failed(Failure::unavailable("session.unknown", format!("Session {id} didn't answer: {error}"))),
     }
 }
 
-fn wait_ready(folder: &Path, within: Duration) -> Result<sessions::Record, Failure> {
+fn failed_to_start(folder: &Path) -> Failure {
+    let log = folder.join(sessions::LOG);
+    let tail = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    let code = if tail.contains("adapter") || tail.contains("graphics") { "gpu.unavailable" } else { "session.failedToStart" };
+    Failure::failed(code, format!("The session stopped before it was ready: {tail}")).details(json!({ "log": log }))
+}
+
+fn wait_ready(folder: &Path, within: Duration, mut child: Option<&mut std::process::Child>) -> Result<sessions::Record, Failure> {
     let deadline = Instant::now() + within;
     loop {
-        match sessions::standing(folder) {
-            Standing::Live(record) if app_agent::channel::connect(&record.pipe, Duration::ZERO).is_ok() => return Ok(record),
-            Standing::Gone(_) => {
-                let log = folder.join(sessions::LOG);
-                let tail = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-                let code = if tail.contains("adapter") || tail.contains("graphics") { "gpu.unavailable" } else { "session.failedToStart" };
-                return Err(Failure::failed(code, format!("The session stopped before it was ready: {tail}")).details(json!({ "log": log })));
-            }
-            _ if Instant::now() > deadline => return Err(Failure::timeout("The session didn't become ready in time.")),
-            _ => std::thread::sleep(Duration::from_millis(100)),
+        if let Some(record) = sessions::read(folder)
+            && app_agent::channel::connect(&record.pipe, Duration::ZERO).is_ok()
+        {
+            return Ok(record);
         }
+        let ended = match child.as_deref_mut() {
+            Some(child) => child.try_wait().ok().flatten().is_some(),
+            None => matches!(sessions::standing(folder), Standing::Gone(_)),
+        };
+        if ended {
+            return Err(failed_to_start(folder));
+        }
+        if Instant::now() > deadline {
+            return Err(Failure::timeout("The session didn't become ready in time."));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -674,9 +706,28 @@ fn start_session(agent: &Path, id: &str, request: &Request) -> Result<sessions::
     }
     command.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?).stderr(log);
     detach(&mut command);
-    command.spawn().map_err(|error| Failure::failed("session.failedToStart", format!("The session process couldn't be started: {error}")))?;
-    wait_ready(&folder, STARTUP)
+    private_std_handles();
+    let mut child = command.spawn().map_err(|error| Failure::failed("session.failedToStart", format!("The session process couldn't be started: {error}")))?;
+    wait_ready(&folder, STARTUP, Some(&mut child))
 }
+
+#[cfg(windows)]
+fn private_std_handles() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle only reads this process's standard handles, and clearing the inherit flag changes nothing but what a child receives.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn private_std_handles() {}
 
 #[cfg(windows)]
 fn detach(command: &mut std::process::Command) {
@@ -837,6 +888,7 @@ fn start_recorder() -> Result<(), Failure> {
     #[cfg(windows)]
     {
         let recorder = std::env::current_exe().map_err(|error| Failure::internal(error.to_string()))?.with_file_name(crate::recorder_launch::RECORDER);
+        private_std_handles();
         crate::recorder_launch::launch(&mut crate::recorder_launch::command(&recorder)).map_err(|why| Failure::unavailable("recorder.unreachable", why))?;
         let endpoint = recorder_endpoint()?;
         let deadline = Instant::now() + Duration::from_secs(20);
