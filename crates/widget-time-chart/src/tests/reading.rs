@@ -246,7 +246,7 @@ fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
             b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
         }
         let m = b.build().unwrap().into_model();
-        let (_, entries, hits) = draw(&kit, &m, None, &ChartState::default(), 420.0, 300.0).layout.legend.clone()?;
+        let (_, entries, hits) = draw(&kit, &m, None, &ChartState::default(), 420.0, 300.0).layout.legend?;
         (entries.last()?.label == "+1 More").then_some((n, hits))
     });
     let (n, hits) = one_folded.expect("some series count folds exactly one series");
