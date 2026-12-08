@@ -173,7 +173,8 @@ pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: 
     let mut hours: Vec<i32> = labelled.iter().chain(&marks).map(|h| h.round() as i32).collect();
     hours.sort_unstable();
     hours.dedup();
-    let labelled: std::collections::HashSet<i32> = labelled.iter().map(|h| h.round() as i32).collect();
+    let labelled: Vec<i32> = labelled.iter().map(|h| h.round() as i32).collect();
+    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour) as f32;
     let mut right = f32::NEG_INFINITY;
     let mut shown_year = None;
     hours
@@ -181,12 +182,14 @@ pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: 
         .map(|hour| {
             let major = year_start(hour);
             let text = labelled.contains(&hour).then(|| game_date(hour)).flatten().and_then(|d| {
-                let x = ((f64::from(hour) - from) * per_hour) as f32;
-                let fits = |text: &String| {
+                let x = x_of(hour);
+                let fits = |text: &String, limit: f32| {
                     let end = x + measure(text);
-                    x >= right + st.tick_gap && end <= axis.width && !axis.clear.iter().any(|&(a, b)| end > a && x < b)
+                    x >= right + st.tick_gap && end <= limit && !axis.clear.iter().any(|&(a, b)| end > a && x < b)
                 };
-                let text = Some(label(step, d, shown_year != Some(d.year), axis.short)).filter(&fits).or_else(|| Some(label(step, d, false, axis.short)).filter(&fits))?;
+                let next = labelled.iter().find(|&&h| h > hour).map_or(axis.width, |&h| (x_of(h) - st.tick_gap).min(axis.width));
+                let dated = (shown_year != Some(d.year)).then(|| label(step, d, true, axis.short)).filter(|text| fits(text, next));
+                let text = dated.or_else(|| Some(label(step, d, false, axis.short)).filter(|text| fits(text, axis.width)))?;
                 right = x + measure(&text);
                 shown_year = Some(d.year);
                 Some(text)
@@ -221,6 +224,9 @@ mod tests {
         assert_eq!(wide, ["1939", "Feb", "Mar", "Apr", "May", "Jun"], "six months at 520 px label every month, the year on January");
         let narrow: Vec<String> = ticks(axis(200.0), &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert_eq!(narrow, ["1939", "Apr"], "a narrow plot steps to quarters");
+        let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[] };
+        let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
+        assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
         let late = Axis { from: hour(1939, 2, 10), ..axis(520.0) };
         let first = ticks(late, &measure, &st).into_iter().find_map(|t| t.label);
         assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");
