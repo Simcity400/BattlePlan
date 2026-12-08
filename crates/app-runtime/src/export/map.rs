@@ -16,6 +16,7 @@ use widget_core::body::{Body, Span, Subject};
 use super::stamp::Stamp;
 use super::{Control, Device, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
+use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
@@ -177,6 +178,7 @@ pub(super) struct Map {
     shown: Option<Shown>,
     path: CameraPath,
     pub(super) follow: Option<FollowCamera>,
+    region: Option<Rect>,
 }
 
 fn named(failed: &[video_export::readiness::Failed]) -> String {
@@ -184,7 +186,7 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
 }
 
 impl Map {
-    pub(super) fn new(run: &Run<'_>) -> Result<Self, String> {
+    pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
         let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
@@ -210,12 +212,13 @@ impl Map {
             map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
         }
         let [width, height] = run.recipe.size;
-        let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
+        let area = region.map_or(embed::Area { x: 0, y: 0, width, height }, |region| embed::Area { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0 };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
         card.set_tier(GlassTier::Full);
-        let widget = card.add_widget(Placement { rect: Rect::new(0.0, 0.0, width as f32, height as f32), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
+        let widget = card.add_widget(Placement { rect: region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let output_seconds = match &run.recipe.media {
@@ -224,7 +227,7 @@ impl Map {
         };
         let path = CameraPath::of(job, output_seconds);
         let follow = FollowCamera::of(run)?;
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow })
+        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region })
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
@@ -241,7 +244,7 @@ impl Map {
                     return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
                 }
             }
-            let size = self.target.size();
+            let size = [self.view.area.width, self.view.area.height];
             if let Some(follow) = self.follow.as_mut() {
                 follow.prepare(&self.map, size).map_err(|why| control.stopped(why))?;
             }
@@ -287,20 +290,29 @@ impl Map {
         let [width, height] = self.target.size();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1);
         let mut out = widget_core::out::Out::<()>::new();
-        widget_core::states::marks(&body, &said, Rect::new(0.0, 0.0, width as f32, height as f32), &cx, &mut out);
+        widget_core::states::marks(&body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), &cx, &mut out);
         self.scene.reconcile(out.finish().0, Fades::NONE);
         self.card.apply(self.widget, &self.scene.patch()).map_err(|error| error.to_string())
     }
 
-    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>) -> Result<(), String> {
+    pub(super) fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut Stamp>, widgets: Option<&mut super::Page>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
         let canvas_clear = Some(self.tokens.colour(ColourRole::SurfaceCanvas));
-        let mut passes = match self.shown {
-            Some(Shown::Map) => DrawPasses { canvas_clear, renderers: Vec::new(), layers: vec![Layer::Map { pass: &mut self.map, clip: None }] },
-            Some(Shown::Card) => DrawPasses { canvas_clear, renderers: vec![&mut self.card], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] },
+        let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
+        let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
+        match self.shown {
+            Some(Shown::Map) => passes.layers.push(Layer::Map { pass: &mut self.map, clip }),
+            Some(Shown::Card) => {
+                passes.layers.push(Layer::Scene { renderer: 0, backdrop: true, only: None, clip });
+                passes.renderers.push(&mut self.card);
+            }
             None => return Err(UNSETTLED.to_owned()),
-        };
+        }
+        if let Some(widgets) = widgets {
+            passes.layers.push(Layer::Scene { renderer: passes.renderers.len(), backdrop: false, only: Some(widgets.page.widget_ids()), clip: None });
+            passes.renderers.push(&mut widgets.renderer);
+        }
         if let Some(stamp) = stamp {
             passes.layers.push(Stamp::layer(passes.renderers.len()));
             passes.renderers.push(stamp.renderer());

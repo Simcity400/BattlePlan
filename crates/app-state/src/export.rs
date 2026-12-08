@@ -21,6 +21,7 @@ pub const MAP_INTERFACE_HELD: &str = "The game's map interface goes up to 300%";
 pub const MAP_INTERFACE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const INTERFACE_STEPS: [u16; 4] = [75, 125, 150, 200];
 pub const TALL_LAYOUT_WIDTH: f32 = 390.0;
+pub const DEFAULT_WIDGETS: usize = 2;
 pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
 pub const BESIDE_SHARE: f32 = 1.0 / 3.0;
 pub const BELOW_SHARE: f32 = 0.42;
