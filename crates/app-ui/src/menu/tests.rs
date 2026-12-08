@@ -165,6 +165,32 @@ fn a_long_list_lays_out_only_its_shown_rows_and_clips_half_shown_ones() {
 }
 
 #[test]
+fn an_unwrapped_report_scrolls_sideways_inside_its_view_and_clips_what_lies_outside() {
+    let kit = kit();
+    let text = Text { tokens: &kit.tokens, measure: &Mono };
+    let report = Id::new("report");
+    let line = "x".repeat(400);
+    let nodes = vec![
+        Node { key: Id::new("root"), parent: None, style: taffy::Style { size: taffy::Size { width: taffy::prelude::length(300.0), height: taffy::prelude::auto() }, ..build::column(0.0) }, kind: Kind::Box },
+        Node { key: report, parent: Some(0), style: taffy::Style { max_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(200.0) }, overflow: taffy::Point { x: taffy::Overflow::Scroll, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, align_items: taffy::AlignItems::FLEX_START, ..build::column(0.0) }, kind: Kind::Scroll { id: report } },
+        Node { key: Id::new("body"), parent: Some(1), style: taffy::Style { flex_shrink: 0.0, ..build::column(0.0) }, kind: Kind::Box },
+        Node { key: Id::new("text"), parent: Some(2), style: taffy::Style::default(), kind: Kind::Mono { text: format!("{line}
+short"), ink: kit.c.overlay_ink, wrap: false } },
+    ];
+    let across = |offset: f32| lay_out(&nodes, Bounds { width: Some(300.0), min_width: 0.0, max: (2000.0, 2000.0) }, &text, &|id| if id == super::layout::across_id(report) { offset } else { 0.0 });
+    let still = across(0.0);
+    let scrolled = still.scroll(report).expect("the report scrolls");
+    assert!(scrolled.across > scrolled.view.width() + 100.0, "the long line is wider than the view: {scrolled:?}");
+    let moved = across(120.0);
+    let text_at = |laid: &super::Laid| laid.get(Id::new("text")).map(|placed| placed.rect.x0).unwrap();
+    assert!((text_at(&still) - text_at(&moved) - 120.0).abs() < 0.01, "a sideways offset moves the text left by that much");
+    assert_eq!(moved.scroll(report).map(|s| s.offset_across), Some(120.0));
+    let clamped = across(1.0e6);
+    assert!((clamped.scroll(report).unwrap().offset_across - (scrolled.across - scrolled.view.width())).abs() < 0.01, "and stops at the far edge");
+    assert_eq!(moved.get(Id::new("text")).and_then(|placed| placed.clip), Some(scrolled.view), "what lies outside the view is clipped");
+}
+
+#[test]
 fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it() {
     let kit = kit();
     let text = Text { tokens: &kit.tokens, measure: &Mono };

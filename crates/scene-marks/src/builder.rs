@@ -138,6 +138,35 @@ pub struct GradientStyle {
     pub corners: Corners,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RadialStyle {
+    pub from: Color,
+    pub to: Color,
+    pub centre: [f32; 2],
+    pub reach: f32,
+    pub middle: [f32; 2],
+    pub blur: f32,
+    pub radius: f32,
+}
+
+impl RadialStyle {
+    pub fn new(from: Color, to: Color, centre: [f32; 2], reach: f32) -> Self {
+        Self { from, to, centre, reach: reach.max(f32::EPSILON), middle: [0.5, 0.5], blur: 0.0, radius: 0.0 }
+    }
+
+    pub fn middle(self, at: f32, share: f32) -> Self {
+        Self { middle: [at.clamp(f32::EPSILON, 1.0 - f32::EPSILON), share.clamp(0.0, 1.0)], ..self }
+    }
+
+    pub fn blur(self, blur: f32) -> Self {
+        Self { blur: blur.max(0.0), ..self }
+    }
+
+    pub fn radius(self, radius: f32) -> Self {
+        Self { radius, ..self }
+    }
+}
+
 impl GradientStyle {
     pub fn new(from: Color, to: Color, horizontal: bool) -> Self {
         Self { from, to, horizontal, radius: 0.0, corners: Corners::ROUND }
@@ -1329,6 +1358,21 @@ impl SceneBuilder {
             b: [style.radius, 0.0, 0.0, 0.0],
             kind: kind::RECT,
             flags: two | style.corners.0 | flag::GRADIENT | horizontal,
+            color: style.from.0,
+            color2: style.to.0,
+            ..Record::default()
+        });
+    }
+
+    pub fn radial(&mut self, key: Key, rect: Rect, style: &RadialStyle) {
+        self.begin(key);
+        let [cx, cy] = style.centre;
+        self.push(Record {
+            a: rect.to_array(),
+            f: [style.middle[0], style.middle[1], style.blur / style.reach, 0.0],
+            b: [style.radius, cx, cy, style.reach],
+            kind: kind::RECT,
+            flags: flag::GRADIENT,
             color: style.from.0,
             color2: style.to.0,
             ..Record::default()
