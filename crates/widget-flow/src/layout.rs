@@ -956,7 +956,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let wide = widget_core::paint::wide(body, cx);
     let at = model.spec.0.legend.unwrap_or_default().shown(wide);
-    let lines = if at == LegendAt::Side { ((body.height() / cx.styles.legend.row_height).floor() as usize).max(1) } else if body.height() >= cx.styles.legend.wrap_min_height { 1 + 1 } else { 1 };
+    let lines = widget_core::paint::legend_lines(at, body.height(), cx);
     let gap = st.body_gap;
     let pass = |strip: (f32, f32)| {
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });

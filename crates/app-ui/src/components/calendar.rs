@@ -532,20 +532,19 @@ pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32
 }
 
 pub fn trigger(m: &mut Menu<'_>, id: Id, label: &str, text: &str, width: Option<f32>, open: bool) -> Response {
-    let c = m.kit.c;
+    let (c, field) = (m.kit.c, m.kit.field());
     let style = Style {
-        size: Size { width: width.map_or(auto(), length), height: length(c.field_height) },
+        size: Size { width: width.map_or(auto(), length), height: length(field.height) },
         min_size: Size { width: length(0.0), height: auto() },
-        padding: build::pad(c.field_pad_x, 0.0),
+        padding: build::pad(field.pad_x, 0.0),
         flex_grow: if width.is_some() { 0.0 } else { 1.0 },
         flex_shrink: if width.is_some() { 0.0 } else { 1.0 },
         ..build::row(c.menu_row_gap)
     };
-    let (response, ()) = m.hit(id, Look::Field, Sense::click(), style, |m, _| {
+    let response = m.field_face(id, open, style, |m| {
         m.label(text, c.field_font, c.overlay_ink, false);
         m.icon(Icon::Calendar, c.picker_icon_size, c.overlay_quiet_ink, false);
     });
-    m.light(id, open);
     let spoken = format!("{label}: {text}");
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, true, spoken.as_str());
@@ -689,11 +688,8 @@ fn range_fields(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut 
 
 fn arrow(m: &mut Menu<'_>, id: Id, icon: Icon, label: &str, enabled: bool) -> bool {
     let c = m.kit.c;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let style = Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, ..build::fixed(c.calendar_nav_height, c.calendar_nav_height) };
-    let (response, ()) = m.hit(id, Look::Ghost { danger: false }, sense, style, |m, _| m.icon(icon, c.calendar_nav_icon_size, c.overlay_quiet_ink, !enabled));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-    enabled && response.clicked()
+    let size = chrome_controls::metrics::IconButton { hit: c.calendar_nav_height, glyph: c.calendar_nav_icon_size };
+    m.icon_button_sized(id, icon, label, size, false, crate::components::Availability::held_if(!enabled, "")).clicked()
 }
 
 fn title(m: &mut Menu<'_>, id: Id, memory: &mut Memory, first: i32, last: i32) {
@@ -707,16 +703,7 @@ fn title(m: &mut Menu<'_>, id: Id, memory: &mut Memory, first: i32, last: i32) {
         let text = format!("{} {year}", MONTH_NAMES[usize::from(month - 1)]);
         let style = Style { size: Size { width: auto(), height: length(c.calendar_nav_height) }, justify_content: JustifyContent::CENTER, ..build::grow(build::row(c.menu_item_gap)) };
         let open = memory.years;
-        let (response, ()) = m.hit(id.with("title"), Look::Ghost { danger: false }, Sense::click(), style, |m, _| {
-            m.text(&text, TypeRole::BodyStrong, c.overlay_ink);
-            m.icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, c.chevron_icon_size, c.overlay_quiet_ink, false);
-        });
-        m.light(id.with("title"), open);
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::Button, true, format!("{CHOOSE_MONTH}: {text}"));
-            info.selected = Some(open);
-            info
-        });
+        let response = m.title_toggle(id.with("title"), &format!("{CHOOSE_MONTH}: {text}"), &text, open, style);
         if response.clicked() {
             memory.years = !memory.years;
         }
@@ -917,11 +904,7 @@ fn step_focus(ctx: &egui::Context, bounds: &CalendarBounds, memory: &mut Memory,
 }
 
 fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
-    let c = m.kit.c;
-    let style = Style { size: Size { width: auto(), height: length(c.button_small_height) }, padding: build::pad(c.button_small_pad_x, 0.0), justify_content: JustifyContent::CENTER, ..build::row(0.0) };
-    let (response, ()) = m.hit(id, Look::Ghost { danger: false }, Sense::click(), style, |m, _| m.text(label, TypeRole::LabelStrong, ColourRole::AccentInk));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    response.clicked()
+    m.link(id, label).clicked()
 }
 
 fn footer(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, memory: &mut Memory, commit: &str) -> Option<Picked> {

@@ -1,3 +1,4 @@
+pub mod controls;
 pub mod army;
 pub mod battle;
 pub mod drill;

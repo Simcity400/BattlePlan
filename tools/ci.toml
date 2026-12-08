@@ -116,7 +116,7 @@ name = "widget-literals"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/widget-*/**", "crates/app-base/src/**", "crates/app-ui/src/**", "crates/app-shell/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json"]
+inputs = ["crates/widget-*/**", "crates/app-base/src/**", "crates/app-ui/src/**", "crates/app-shell/src/**", "crates/app-details/src/**", "crates/app-details-ui/src/**", "crates/recorder-app/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json", "tools/controls-ratchet.json"]
 command = ["{python}", "tools/check-widget-literals.py"]
 
 [[job]]

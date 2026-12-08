@@ -93,6 +93,10 @@ impl Painter<'_> {
         self.cx.ink(role)
     }
 
+    fn kit(&self) -> chrome_controls::scene::Paint<'_> {
+        chrome_controls::scene::Paint { c: self.c, tokens: self.cx.tokens, scale: self.s, opacity: 1.0 }
+    }
+
     fn ink(&self, ink: Ink) -> Color {
         match ink {
             Ink::Text => self.colour(self.c.shell_ink),
@@ -310,14 +314,6 @@ impl Painter<'_> {
                     _ => self.text_in(&mut out.b, key, text, *role, placed.rect, pose, colour),
                 }
             }
-            Kind::UpDown => {
-                let r = self.r(placed.rect);
-                let colour = self.ink(Ink::Faint);
-                let w = r.width();
-                let (top, bottom) = (Rect::new(r.x0, r.y0, r.x1, r.y0 + w), Rect::new(r.x0, r.y1 - w, r.x1, r.y1));
-                widget_core::icons::draw(out, key.child("up"), top, widget_core::icons::Icon::ChevronUp, colour);
-                widget_core::icons::draw(out, key.child("down"), bottom, widget_core::icons::Icon::ChevronDown, colour);
-            }
             Kind::Ring(progress) => {
                 let r = self.r(placed.rect);
                 let stroke = self.c.bar_ring_stroke * self.s;
@@ -410,15 +406,13 @@ impl Painter<'_> {
             out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
-            let ring = self.c.focus_stroke * self.s;
-            let r = Rect::new(rect.x0 - ring, rect.y0 - ring, rect.x1 + ring, rect.y1 + ring);
-            out.b.rect(key.child("focus"), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius + ring).stroke(ring, self.colour(self.c.shell_focus_tint)));
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, false);
         }
         if ctl == Ctl::Search {
             let ground = if self.look.focused == Some(ctl) || self.look.hovered == Some(ctl) { self.c.shell_hover_ground } else { self.c.shell_pill_ground };
             out.b.rect(key, rect, &RectStyle::fill(self.colour(ground)).radius(radius));
             if self.look.focused == Some(ctl) {
-                out.b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(self.c.focus_stroke * self.s, self.colour(self.c.shell_focus_tint)));
+                chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, true);
             }
         }
     }

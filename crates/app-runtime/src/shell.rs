@@ -1777,6 +1777,15 @@ impl Shell {
                 Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+                Act::StepDetail { id, key, by } => {
+                    if self.battles.hit_of(id, key) == Some(crate::details::battle::Hit::Scrub) {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.focus = Some(crate::details::battle::Hit::Scrub);
+                            held.key(if by > 0 { egui::Key::ArrowRight } else { egui::Key::ArrowLeft }, false);
+                        }
+                        self.redraw = true;
+                    }
+                }
                 Act::ActivateDetail { id, key } => {
                     if let Some(hit) = self.battles.hit_of(id, key) {
                         self.press_battle(id, hit);
@@ -3582,6 +3591,11 @@ impl Shell {
     }
 
     fn battle_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.battles.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::battle::{Hit, Tab};
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -3909,6 +3923,11 @@ impl Shell {
     }
 
     fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.army.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::army::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -4115,6 +4134,11 @@ impl Shell {
     }
 
     fn leader_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.leaders.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::leaders::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -6179,7 +6203,6 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
-            Action::ChooseHolder { .. } => IntentAction::OpenPopover(Popover::Settings),
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -6342,6 +6365,11 @@ impl Shell {
     }
 
     fn game_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
+            && let Some(held) = self.games.get_mut(id)
+        {
+            held.keys = false;
+        }
         use crate::details::game::Hit;
         let ppp = self.pixels_per_point;
         let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
@@ -6555,7 +6583,6 @@ mod tests {
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::ChooseHolder { tag: "GER".into() }), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),

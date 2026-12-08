@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use egui::{Id, Response, Sense, Vec2, WidgetInfo, WidgetType};
+use egui::{Id, Response, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 use taffy::prelude::*;
 use widget_core::art::Art;
@@ -9,7 +9,7 @@ use widget_core::art::Art;
 use crate::components::{self as kit_ui, Kit};
 use crate::icons::Icon;
 use crate::menu::build;
-use crate::menu::{Look, Menu};
+use crate::menu::Menu;
 
 const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
 const HEADER_FLAG_KEY: &str = "battleplan header flag size";
@@ -148,14 +148,10 @@ fn search_row(m: &mut Menu<'_>, query: &mut String, placeholder: &str, label: &s
     let c = m.kit.c;
     let mut cleared = false;
     let mut field = None;
-    m.boxed(Style { padding: taffy::Rect { left: length(c.picker_search_inset), right: length(c.picker_search_inset), top: length(c.picker_search_inset), bottom: length(c.picker_search_margin_bottom) }, ..build::row(c.picker_row_gap) }, |m| {
-        let response = m.field(id, query, label, placeholder, Some(Icon::Search));
-        if !query.is_empty() && m.ghost(id.with("clear"), Icon::Close, CLEAR_SEARCH, false, c.picker_clear_size, c.popover_small_icon_size).clicked() {
-            query.clear();
-            response.request_focus();
-            cleared = true;
-        }
-        field = Some(response);
+    m.boxed(Style { padding: taffy::Rect { left: length(c.picker_search_inset), right: length(c.picker_search_inset), top: length(c.picker_search_inset), bottom: length(c.picker_search_margin_bottom) }, ..build::column(0.0) }, |m| {
+        let search = m.search(id, query, label, placeholder, "");
+        cleared = search.cleared;
+        field = Some(search.field);
     });
     (field.expect("the search row holds its field"), cleared)
 }
@@ -167,7 +163,8 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
         Some(_) => Style { min_size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..build::row(c.picker_row_gap) },
         None => Style { size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
     };
-    let (response, ()) = m.hit(id, Look::Row { checked: entry.selected, danger: false }, Sense::click(), style, |m, response| {
+    let state = crate::menu::build::RowState { selected: entry.selected, check: true, ..Default::default() };
+    let (response, ()) = m.menu_row(id, &state, style, |m, response| {
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
             let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
@@ -200,9 +197,6 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
         }
         if let (Some(_), Some(tag)) = (entry.name, entry.tag) {
             m.text(tag, TypeRole::LabelStrong, if entry.selected || highlighted { c.overlay_ink } else { c.overlay_quiet_ink });
-        }
-        if entry.selected {
-            m.icon(Icon::Check, c.picker_icon_size, c.primary_band, false);
         }
     });
     m.light(id, active || sole);
@@ -401,14 +395,15 @@ pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> 
         for item in chosen {
             let shown = item.name.unwrap_or(item.tag);
             let style = Style { size: Size { width: auto(), height: length(c.picker_chosen_row_height) }, padding: build::pad(c.picker_chosen_pad_x, 0.0), ..build::row(c.picker_chosen_gap) };
-            m.hit(Id::new(("chosen row", salt, item.tag)), Look::Row { checked: false, danger: false }, Sense::hover(), style, |m, _| {
+            let state = crate::menu::build::RowState { availability: crate::components::Availability::Held(""), ..Default::default() };
+            m.menu_row(Id::new(("chosen row", salt, item.tag)), &state, style, |m, _| {
                 let art = if item.present { flag_art(item.art, item.tag) } else { Art::missing(item.tag, item.subtitle.unwrap_or_default()) };
                 m.art(art, c.picker_chosen_flag_width, c.picker_chosen_flag_height, c.flag_radius);
                 m.boxed(build::grow(build::column(0.0)), |m| {
                     m.label(shown, TypeRole::Body, c.row_ink, false);
                     m.label(item.subtitle.unwrap_or(item.tag), TypeRole::Micro, c.overlay_quiet_ink, false);
                 });
-                let remove = m.ghost(Id::new(("chosen remove", salt, item.tag)), Icon::Close, &format!("{REMOVE} {shown}"), false, c.picker_remove_size, c.popover_small_icon_size);
+                let remove = m.icon_button_sized(Id::new(("chosen remove", salt, item.tag)), Icon::Close, &format!("{REMOVE} {shown}"), chrome_controls::metrics::IconButton { hit: c.picker_remove_size, glyph: c.popover_small_icon_size }, false, crate::components::Availability::Open);
                 if remove.clicked() {
                     removed = Some(item.tag.to_owned());
                 }
@@ -623,7 +618,7 @@ mod tests {
         run();
         let sheets = crate::menu::sheets(&ctx);
         let items: Vec<&crate::menu::Placed> = sheets.iter().flat_map(|sheet| sheet.laid.items.iter()).collect();
-        let rows = items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Hit { look: Look::Row { .. }, .. })).count();
+        let rows = items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Hit { look: crate::menu::Look::Row { .. }, .. })).count();
         let shown_rows = (kit.c.picker_list_max_height / kit.c.picker_row_height).ceil() as usize;
         assert!(rows > 0 && rows <= shown_rows + 2, "only the rows in view are laid out: {rows} of 1500");
         let arts: Vec<&Art> = items

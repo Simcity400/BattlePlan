@@ -91,7 +91,6 @@ pub enum Kind {
     Region(Region),
     Text { text: String, role: TypeRole, ink: Ink },
     Icon { icon: Icon, ink: Ink, turn: bool },
-    UpDown,
     Art { art: Art },
     Brand(Option<scene_marks::ArtId>),
     Rule,
@@ -415,11 +414,12 @@ impl Builder<'_> {
             Some(art) => el(Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![]),
             None => el(centred(w, h), Kind::Box, vec![self.icon(Icon::Flag, c.nav_parent_icon_size, Ink::Quiet)]),
         };
-        let updown = el(Style { size: sq(c.side_chev_size, c.side_chev_size + c.side_chev_size), flex_shrink: 0.0, margin: edge(c.side_title_gap, 0.0, 0.0, 0.0), ..Default::default() }, Kind::UpDown, vec![]);
+        let mut chevron = self.chevron(false);
+        chevron.style.margin = edge(c.side_title_gap, 0.0, 0.0, 0.0);
         el(
             Style { padding: pad(inset, inset, inset, inset), ..row(c.side_campaign_gap) },
             Kind::Control(Ctl::Campaign, Skin::plain(Hover::Fill, c.nav_item_radius)),
-            vec![flag, el(Style { ..column(0.0) }.grown(), Kind::Box, words), updown],
+            vec![flag, el(Style { ..column(0.0) }.grown(), Kind::Box, words), chevron],
         )
     }
 
