@@ -811,16 +811,16 @@ impl Widget {
                 ent.colour,
             );
             a0 = a1;
-            let ly = body.y0 + i as f32 * st.legend_row_height;
-            if ly + st.legend_row_height > body.y1 {
+            let ly = body.y0 + i as f32 * c.s.legend.row_height;
+            if ly + c.s.legend.row_height > body.y1 {
                 continue;
             }
-            let sy = (ly + (st.legend_row_height - st.swatch) * 0.5).round();
+            let sy = (ly + (c.s.legend.row_height - st.swatch) * 0.5).round();
             b.rect(Key::of(("swatch", e)), Rect::new(legend_x, sy, legend_x + st.swatch, sy + st.swatch), &RectStyle::fill(ent.colour).radius(st.swatch_radius));
             let nm = c.text.shape(&ent.name, &c.ty(TypeRole::Body), Some((body.x1 - legend_x) * 0.5));
-            b.text(Key::of(("lname", e)), Point::new(legend_x + st.swatch + 6.0 * c.t.scale.factor(), baseline(ly, st.legend_row_height, &nm)), &nm, c.ink(ColourRole::TextPrimary));
+            b.text(Key::of(("lname", e)), Point::new(legend_x + st.swatch + 6.0 * c.t.scale.factor(), baseline(ly, c.s.legend.row_height, &nm)), &nm, c.ink(ColourRole::TextPrimary));
             let share = c.shape(&format!("{:.1}%", c.e[e].value(fig as f64) / totals(fig as f64) * 100.0), TypeRole::Data, None);
-            b.text(Key::of(("share", e)), Point::new((body.x1 - share.width).round(), baseline(ly, st.legend_row_height, &share)), &share, c.ink(ColourRole::TextSecondary));
+            b.text(Key::of(("share", e)), Point::new((body.x1 - share.width).round(), baseline(ly, c.s.legend.row_height, &share)), &share, c.ink(ColourRole::TextSecondary));
         }
         let total = c.shape(&compact(totals(fig as f64)), st.hole_figure_font, None);
         b.text(Key::of("total"), Point::new((centre.x - total.width * 0.5).round(), (centre.y + total.ascent * 0.35).round()), &total, c.ink(ColourRole::TextPrimary));

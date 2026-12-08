@@ -29,7 +29,7 @@ use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, Dr
 use crate::publish::{MediaPublished, MediaStage, Overwrite, Published};
 
 pub mod dialog {
-    pub use app_base::export_meta::{TITLE_PICTURE, TITLE_VIDEO, crumbs, file_name, job_of};
+    pub use app_base::export_meta::{TITLE_LOOP, TITLE_PICTURE, TITLE_VIDEO, crumbs, file_name, job_of};
     pub use app_base::ui_types::ExportShown as Shown;
 }
 mod map;
@@ -78,6 +78,20 @@ impl Follow {
 pub enum Media {
     Picture { hour: i32, fraction: f64, hours_per_second: f64 },
     Video { schedule: ScheduleRequest, quality: video_export::Quality, profile: ValidationProfile },
+    Loop { schedule: ScheduleRequest, profile: ValidationProfile, seam: video_export::loops::Seam, colours: u32 },
+}
+
+fn export_quality(quality: app_state::export::Quality) -> video_export::Quality {
+    match quality {
+        app_state::export::Quality::Standard => video_export::Quality::Standard,
+        app_state::export::Quality::High => video_export::Quality::High,
+        app_state::export::Quality::Max => video_export::Quality::Maximum,
+    }
+}
+
+pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
+    let ways = if config.seam == app_state::export::Seam::PingPong { 2.0 } else { 1.0 };
+    ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.loop_fps, hours_per_second: config.hours_per_second * ways, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds }
 }
 
 #[derive(Clone, Debug)]
@@ -219,7 +233,7 @@ pub fn presented<'f, 'g>(
                 if present { chip(format!("{name} · Pinned"), art) } else { chip(format!("{name} · Not at this date"), None) }
             }
             Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
-            Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
+            Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().into_owned(), None),
             None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
                 Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
                 None => crate::shell::multi_country_chip(catalogue, placement, lookup),
@@ -241,6 +255,7 @@ pub fn presented<'f, 'g>(
                 time_static,
                 table: Some(crate::table_choices::saved(&placement.table)),
                 exported: None,
+                expand: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),
@@ -277,12 +292,17 @@ pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, Stri
         Output::Picture => Media::Picture { hour: config.at.floor() as i32, fraction: config.at.fract(), hours_per_second: config.hours_per_second },
         Output::Video => Media::Video {
             schedule: ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds },
-            quality: match config.quality {
-                app_state::export::Quality::Standard => video_export::Quality::Standard,
-                app_state::export::Quality::High => video_export::Quality::High,
-                app_state::export::Quality::Max => video_export::Quality::Maximum,
-            },
+            quality: export_quality(config.quality),
             profile: inputs.profile,
+        },
+        Output::Loop(_) => Media::Loop {
+            schedule: loop_schedule(&config),
+            profile: inputs.profile,
+            seam: match config.seam {
+                app_state::export::Seam::StartEqualsEnd => video_export::loops::Seam::StartEqualsEnd,
+                app_state::export::Seam::PingPong => video_export::loops::Seam::PingPong,
+            },
+            colours: video_export::size_plan::palette(export_quality(config.quality)),
         },
     };
     Ok(Recipe { inputs, drawing, size, media })
@@ -295,7 +315,7 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let config = job.config;
     let start = match config.output {
         Output::Picture => config.at.floor() as i32,
-        Output::Video => config.from,
+        Output::Video | Output::Loop(_) => config.from,
     };
     let countries = native.facts(job.branch).and_then(|facts| crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), Vec::new())).map(|countries| countries.at(start)).unwrap_or_default();
     let player = inputs.player.and_then(|slot| countries.iter().find(|country| country.slot == slot).map(|country| country.tag.clone()));
@@ -383,7 +403,7 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
         Media::Picture { hour, fraction, hours_per_second } => {
             FramePlan::build_still(StillPlanRequest { hour: *hour, fraction: *fraction, hours_per_second: *hours_per_second, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion })
         }
-        Media::Video { schedule, profile, .. } => FramePlan::build_video(VideoPlanRequest { schedule: schedule.clone(), profile: *profile, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion }),
+        Media::Video { schedule, profile, .. } | Media::Loop { schedule, profile, .. } => FramePlan::build_video(VideoPlanRequest { schedule: schedule.clone(), profile: *profile, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion }),
     }
     .map_err(|error| error.to_string())
 }
@@ -394,7 +414,10 @@ pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::sc
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: job.recording.0.clone(), offset: 0 }];
     let participants = vec![ParticipantBinding { placement: MAP, label: String::new(), tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time: ParticipantTime::Follow }];
     let config = job.config;
-    let schedule = ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds };
+    let schedule = match config.output {
+        Output::Loop(_) => loop_schedule(&config),
+        Output::Video | Output::Picture => ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.fps.per_second(), hours_per_second: config.hours_per_second, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds },
+    };
     let request = VideoPlanRequest { schedule, profile: ValidationProfile::Gui, reference_track: TRACK, coverage: CoverageScope::SingleWidget { placement: MAP }, tracks, participants, follow_pinned: false, reduced_motion: false };
     FramePlan::build_video(request).map(|plan| plan.summary().schedule.clone()).map_err(|error| error.to_string())
 }
@@ -757,7 +780,47 @@ pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
         Media::Video { quality, .. } => video(run, &plan, &mut painter, *quality, frames, watch),
+        Media::Loop { seam, colours, schedule, .. } => looped(run, &plan, &mut painter, (*seam, *colours, schedule.fps), frames, watch),
     }
+}
+
+fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, colours, fps): (video_export::loops::Seam, u32, u32), frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+    let dither = colours > video_export::size_plan::SMALLEST_PALETTE;
+    let mut gif = video_export::gif_loop::GifLoop::create(stage.path(), run.recipe.size, fps, colours, dither).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    let mut through = run.recipe.inputs.job.config.from;
+    let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
+    let mut drawn = 0u32;
+    while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
+        painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
+        let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
+        watch.accepted(&frame.key, &pixels);
+        watch.at(Stage::Encode, frame.key.frame_index);
+        run.control.check()?;
+        match seam {
+            video_export::loops::Seam::StartEqualsEnd => gif.push_rgba(&pixels).map_err(|error| Stopped::failed(error.to_string()))?,
+            video_export::loops::Seam::PingPong => held.push(pixels),
+        }
+        drawn += 1;
+        through = hour_of(&frame);
+        watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
+    }
+    run.control.check()?;
+    if seam == video_export::loops::Seam::PingPong {
+        let total = (2 * held.len()).saturating_sub(2).max(held.len()) as u32;
+        for at in video_export::loops::order(total, video_export::loops::Seam::PingPong) {
+            gif.push_rgba(&held[at as usize]).map_err(|error| Stopped::failed(error.to_string()))?;
+        }
+    }
+    let written = gif.frames();
+    gif.finish().and_then(|mut out| std::io::Write::flush(&mut out)).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
+    watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
+    let published = stage.publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
+        let bytes = std::fs::read(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
+        if bytes.starts_with(b"GIF89a") { Ok(()) } else { Err(format!("{} did not read back as a GIF", path.display())) }
+    }).map_err(|why| run.control.stopped(why))?;
+    Ok(Finished { path: published.path, frames: u64::from(written), samples: None, warnings: published.warning.into_iter().collect(), backend: None })
 }
 
 fn hour_of(frame: &PlannedFrame) -> i32 {
@@ -944,24 +1007,54 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     config.date_stamp = args.date_stamp;
     config.follow_pinned = args.follow_pinned;
     config.crop = args.crop;
+    config.interface = args.interface;
+    config.size_limit = args.size_limit;
+    if let Some(shape) = args.preset {
+        config.shape = shape;
+    }
     match args.media {
         crate::args::Media::Picture { hour } => {
             config.output = Output::Picture;
             config.at = hour;
         }
-        crate::args::Media::Video { from, to, fps, speed, linear, cut_seconds } => {
-            config.output = Output::Video;
+        crate::args::Media::Video { from, to, fps, speed, linear, cut_seconds, looped } => {
             config.from = from;
             config.to = to;
-            config.fps = app_state::export::Fps::of(fps).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?;
-            config.hours_per_second = speed.unwrap_or(if to - from > 2_400 { 72.0 } else { 24.0 });
             config.skip_gaps = !linear;
             config.cut_card_seconds = cut_seconds;
+            match looped {
+                Some((format, seam)) => {
+                    config.output = Output::Loop(format);
+                    config.seam = seam;
+                    config.loop_fps = fps;
+                    config.shape = app_state::export::Shape::Square;
+                    config.hours_per_second = speed.unwrap_or_else(|| (f64::from(to - from) / app_state::export::DEFAULT_LOOP_SECONDS).max(app_state::export::MIN_DEFAULT_SPEED));
+                }
+                None => {
+                    config.output = Output::Video;
+                    config.fps = app_state::export::Fps::of(fps).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?;
+                    config.hours_per_second = speed.unwrap_or_else(|| app_state::export::default_speed(from, to));
+                }
+            }
         }
     }
     config.check(extent).map_err(|refusal| refusal.0)?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, ..app_state::export::Framed::default() };
+    let mut camera = app_state::export::CameraSpec { zoom: args.follow_zoom, country: args.country.clone(), ..app_state::export::CameraSpec::default() };
+    if !args.framings.is_empty() {
+        camera.mode = app_state::export::CameraMode::Scripted;
+        camera.framings = video_export::camera::sorted(args.framings.iter().map(|framing| video_export::camera::Framing { hour: framing.hour, view: video_export::camera::View { x: framing.place.x, z: framing.place.z, height: framing.place.height } }).collect())
+            .into_iter()
+            .map(|framing| app_state::export::KeyFraming { hour: framing.hour, place: app_state::map::Place { x: framing.view.x, z: framing.view.z, height: framing.view.height } })
+            .collect();
+    }
+    if let Some((target, unit)) = args.follow {
+        (camera.mode, camera.follow, camera.unit) = (app_state::export::CameraMode::Follow, target, unit);
+    }
+    if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
+        return Err(why.to_owned());
+    }
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
 
@@ -1027,7 +1120,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     };
     let worker = match recipe.media {
         Media::Video { .. } => setup.worker(),
-        Media::Picture { .. } => None,
+        Media::Picture { .. } | Media::Loop { .. } => None,
     };
     let text = setup.text();
     let art = setup.art(&reader, &settings, &cache);

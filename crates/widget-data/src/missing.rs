@@ -6,7 +6,7 @@ use crate::value::Reason;
 pub const DASH: &str = "\u{2014}";
 pub const BUSY: &str = "\u{2026}";
 pub const NOT_RECORDED: &str = "Not recorded";
-pub const RECORDING_GAP: &str = "Recording gap";
+pub const RECORDING_GAP: &str = "Recording Gap";
 
 thread_local! {
     static SUBJECT: RefCell<String> = const { RefCell::new(String::new()) };

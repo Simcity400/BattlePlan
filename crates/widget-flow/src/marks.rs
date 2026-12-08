@@ -4,7 +4,7 @@ use scene_marks::{BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectS
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Leave, Out, Phases, Slide};
-use widget_core::paint::{focus_ring, legend_at, legend_places, lift_plate_in};
+use widget_core::paint::{focus_ring, legend_at, legend_places};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark, Placed, collapsed, ink};
@@ -47,7 +47,6 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
-            Mark::Plate { rect } => lift_plate_in(out, k, *rect, cx),
             Mark::Follow(Some(at)) => {
                 if let Some(w) = within {
                     out.eased(Eased::shift(k.child("eased"), w, *at));

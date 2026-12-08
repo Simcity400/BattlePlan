@@ -13,7 +13,7 @@ use crate::template_equipment::TEMPLATE_EQUIPMENT;
 
 const CHOOSE: &str = "Choose a country to see its division equipment.";
 const MISSING: &str = "The dataset holds no division equipment";
-const NONE: &str = "No divisions at this date";
+const NONE: &str = "No Divisions";
 const UNREAD: &str = "Divisions not recorded";
 const STOCKPILE: &str = "In stockpile";
 
@@ -69,6 +69,7 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
     let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"])?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
+    b.noun("Equipment Type", "Equipment Types");
     let who = b.who("type", "Equipment").pinned().id();
     let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).id();
     let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).id();
@@ -116,6 +117,7 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"])?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
+    b.noun("Template", "Templates");
     let who = b.who("template", "Template").pinned().id();
     let divisions = b.figure("divisions", "Divisions", Format::Integer).absent(chosen::absent()).id();
     let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment Fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());

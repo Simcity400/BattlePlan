@@ -76,7 +76,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         return l;
     }
     let mut marks = Vec::new();
-    let content = layout::split_foot(c, body, &mut marks);
+    let content = layout::split_outside(c, body, &mut marks);
     let mut anchors = HashMap::new();
     let whole_missing = c.level.depth == 0 && c.model.spec.0.whole.measured().is_none() && c.level.parts.is_empty();
     if whole_missing {

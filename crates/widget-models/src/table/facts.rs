@@ -436,8 +436,8 @@ impl CellFacts<'_> {
             Shape::Mark(m) => mark_art(m).short.to_string(),
             Shape::Figure(f) => {
                 let value = match &f.of {
-                    Some(of) => format!("{} of {}", said(f.value.text()), said(of.text())),
-                    None => said(f.value.text()).to_owned(),
+                    Some(of) if !of.text().look.is_missing() => format!("{} of {}", said(f.value.text()), said(of.text())),
+                    _ => said(f.value.text()).to_owned(),
                 };
                 let value = with([f.prefix.as_ref().map(|p| said(p.text())), Some(&value)], " ");
                 with([Some(value.as_str()), f.note.as_ref().map(|n| said(n.text()))], ", ")

@@ -352,23 +352,6 @@ impl Kit {
         Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular }
     }
 
-    pub fn busy(&self, ui: &Ui, area: egui::Rect) {
-        let f = &self.frame;
-        let at = scene_marks::Rect::new(area.min.x, area.min.y, area.max.x, area.max.y);
-        let dots = widget_core::states::busy_dots_of(at, f);
-        let now = ui.ctx().input(|input| input.time) as f32;
-        let ink = self.ink(f.busy_mark);
-        for (i, dot) in dots.iter().enumerate() {
-            let wave = scene_marks::Wave::between(f.busy_low_opacity, 1.0, widget_core::pose::seconds(f.busy_period_ms)).phased(widget_core::states::busy_phase(i, dots.len()));
-            let opacity = if self.reduced { 1.0 } else { wave.at(1.0, now) };
-            let rect = egui::Rect::from_min_max(egui::pos2(dot.x0, dot.y0), egui::pos2(dot.x1, dot.y1));
-            ui.painter().rect_filled(rect, CornerRadius::same(widget_core::states::busy_dot_radius(*dot).round().clamp(0.0, f32::from(u8::MAX)) as u8), ink.gamma_multiply(opacity));
-        }
-        if !self.reduced {
-            ui.ctx().request_repaint();
-        }
-    }
-
     pub fn ink(&self, role: ColourRole) -> Color32 {
         colour(&self.tokens, role)
     }
@@ -1067,25 +1050,59 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
 }
 
 pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rect, title: &str, loading: Option<&str>) -> Option<Response> {
+    loading_state_with(ctx, kit, id, area, title, loading.is_some(), None, loading)
+}
+
+#[allow(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
+pub fn loading_state_with(
+    ctx: &egui::Context,
+    kit: &Kit,
+    id: egui::Id,
+    area: egui::Rect,
+    title: &str,
+    active: bool,
+    detail: Option<&str>,
+    hover: Option<&str>,
+) -> Option<Response> {
     let c = &kit.c;
     let parts_key = id.with("loading parts");
-    if let Some(parts) = loading {
-        ctx.data_mut(|data| data.insert_temp(parts_key, parts.to_owned()));
+    let detail_key = id.with("loading detail");
+    if active {
+        match hover {
+            Some(parts) => {
+                ctx.data_mut(|data| {
+                    data.insert_temp(parts_key, parts.to_owned());
+                });
+            }
+            None => ctx.data_mut(|data| data.remove::<String>(parts_key)),
+        }
+        match detail {
+            Some(text) => {
+                ctx.data_mut(|data| {
+                    data.insert_temp(detail_key, text.to_owned());
+                });
+            }
+            None => ctx.data_mut(|data| data.remove::<String>(detail_key)),
+        }
     }
     let enter = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
     let leave = kit.tokens.motion.overlay_out;
-    let time = match (kit.reduced, loading.is_some()) {
+    let time = match (kit.reduced, active) {
         (true, _) => 0.0,
         (false, true) => enter.seconds(),
         (false, false) => leave.seconds(),
     };
-    let shown = ctx.animate_bool_with_time(id.with("loading shown"), loading.is_some(), time);
+    let shown = ctx.animate_bool_with_time(id.with("loading shown"), active, time);
     if shown <= 0.0 {
-        ctx.data_mut(|data| data.remove::<String>(parts_key));
+        ctx.data_mut(|data| {
+            data.remove::<String>(parts_key);
+            data.remove::<String>(detail_key);
+        });
         return None;
     }
     let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
-    let (opacity, offset_y) = if loading.is_some() && time > 0.0 {
+    let detail_text = ctx.data(|data| data.get_temp::<String>(detail_key)).unwrap_or_default();
+    let (opacity, offset_y) = if active && time > 0.0 {
         let eased = enter.progress(shown * time);
         (eased, c.empty_rise_offset * (1.0 - eased))
     } else {
@@ -1103,7 +1120,6 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
         .constrain(false)
         .interactable(true)
         .show(ctx, |ui| {
-            ui.set_clip_rect(area);
             ui.multiply_opacity(opacity);
             let card = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
                 ui.set_width(inner_w);
@@ -1114,18 +1130,33 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
                     turning_arc(ui, kit, egui::Rect::from_center_size(tile.center(), Vec2::splat(c.empty_icon_size)));
                     ui.add_space(c.settings_row_pad_y);
                     ui.add(egui::Label::new(kit.text(title, c.empty_title_font, c.overlay_ink)).wrap().selectable(false));
+                    if !detail_text.is_empty() {
+                        ui.add_space(c.popover_gap);
+                        ui.add(egui::Label::new(kit.text(&detail_text, TypeRole::Label, c.quiet_ink)).wrap().selectable(false));
+                    }
                 });
             });
             let response = ui.interact(card.response.rect, id.with("plate"), Sense::HOVER | Sense::FOCUSABLE);
             response.widget_info(|| WidgetInfo::labeled(WidgetType::ProgressIndicator, true, title));
             response
         });
+    let plate = shown_area.response.rect;
+    let fit = (area.width() / plate.width()).min(area.height() / plate.height()).min(1.0);
+    let transform = if fit < 1.0 && fit > 0.0 {
+        let centre = area.center().to_vec2();
+        egui::emath::TSTransform::from_translation(centre) * egui::emath::TSTransform::from_scaling(fit) * egui::emath::TSTransform::from_translation(-centre)
+    } else {
+        egui::emath::TSTransform::IDENTITY
+    };
+    ctx.set_transform_layer(shown_area.response.layer_id, transform);
     let response = shown_area.inner;
-    if response.hovered() {
-        return Some(on_hover_tooltip(response, kit, &parts, false));
-    }
-    if response.has_focus() {
-        text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+    if !parts.is_empty() {
+        if response.hovered() {
+            return Some(on_hover_tooltip(response, kit, &parts, false));
+        }
+        if response.has_focus() {
+            text_tooltip_in(ctx, kit, response.id.with("hover tip"), &parts, response.rect, None, false);
+        }
     }
     Some(response)
 }

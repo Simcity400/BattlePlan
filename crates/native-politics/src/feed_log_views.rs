@@ -13,8 +13,8 @@ use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder,
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 
-pub const NO_DECISIONS: &str = "No decisions match these settings.";
-pub const NO_CHOICES: &str = "No events match these settings.";
+pub const NO_DECISIONS: &str = "No Matching Decisions";
+pub const NO_CHOICES: &str = "No Matching Events";
 pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";

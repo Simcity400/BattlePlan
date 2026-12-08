@@ -138,7 +138,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
             r.country(owner);
         }
     }
-    b.empty("No air aces at this date.", None);
+    b.empty("No Air Aces", None);
     b.build().map_err(|e| e.to_string())
 }
 
