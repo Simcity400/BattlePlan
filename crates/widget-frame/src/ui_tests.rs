@@ -83,7 +83,11 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
     let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
     assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
-    assert_eq!((tiny.folded, tiny.icon), (vec![FrameControl::ViewMenu, FrameControl::Time], None), "and the widget icon goes");
+    assert_eq!(tiny.folded, vec![FrameControl::ViewMenu, FrameControl::Time], "the gear offers the folded time");
+    assert!(tiny.icon.is_some(), "the widget icon stays while the title fits whole beside it");
+    let long = FrameContent { title: "Military Factory Spending".into(), ..content() };
+    let squeezed = frame::layout(&long, 200.0, 300.0, true, &cx);
+    assert!(squeezed.icon.is_none(), "the icon gives way only so that the title is not cut");
 }
 
 #[test]

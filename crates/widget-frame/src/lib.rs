@@ -173,8 +173,12 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         return exported_layout(content, shown, width, height, cx);
     }
     if width < cx.styles.frame.fold_time_width && content.time.is_some() {
-        let folded = FrameContent { time: None, icon: None, ..content.clone() };
+        let folded = FrameContent { time: None, ..content.clone() };
         let mut l = laid(&folded, width, height, show_summary, cx);
+        let whole = cx.text.width(&shown_title(content), &cx.ty(cx.styles.frame.title_font));
+        if folded.icon.is_some() && l.title.as_ref().is_some_and(|(_, t)| t.width + cx.styles.frame.fit_slack < whole) {
+            l = laid(&FrameContent { icon: None, ..folded }, width, height, show_summary, cx);
+        }
         l.folded.push(FrameControl::Time);
         l.stage = TIME_FOLDED;
         return l;

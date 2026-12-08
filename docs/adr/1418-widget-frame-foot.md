@@ -8,4 +8,8 @@ A path that does not fit keeps the current level first, then the parent, then th
 
 A hidden legend key shows a hollow swatch and its name struck through, as Flow's signed design asked, in every family's legend.
 
+## The header folds in one order, with one width exception
+
+The header drops the summary, compacts the country, tightens its padding, turns the measure and then the view into icons, turns the country and time into icons, and folds the measure and then the view into the gear, each step only when the one before does not fit. Below `foldTimeWidth` the time chip also folds into the gear, the one deliberate width exception, which the expand button's fold shares. The widget icon stays there too unless the title would otherwise be cut.
+
 [Frame foot](../../crates/widget-core/src/frame.rs) · [Panel](../../crates/widget-core/src/panel.rs) · [Family](../../crates/widget-core/src/family.rs)
