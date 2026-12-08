@@ -66,6 +66,52 @@ pub enum ButtonSize {
     Small,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Menu {
+    pub row_height: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub gap: f32,
+    pub icon: f32,
+    pub pad: f32,
+    pub popover_pad: f32,
+    pub compact_pad: f32,
+    pub picker_pad: f32,
+    pub picker_row_height: f32,
+    pub heading_height: f32,
+}
+
+pub fn menu(c: &ChromeStyle, density: Density) -> Menu {
+    match density {
+        Density::Regular => Menu {
+            row_height: c.menu_row_min_height,
+            pad_x: c.menu_row_pad_x,
+            pad_y: c.menu_row_pad_y,
+            gap: c.menu_row_gap,
+            icon: c.menu_icon_size,
+            pad: c.menu_pad,
+            popover_pad: c.popover_pad,
+            compact_pad: c.popover_compact_pad,
+            picker_pad: c.picker_pad,
+            picker_row_height: c.picker_row_height,
+            heading_height: c.popover_heading_height,
+        },
+        Density::Menu => Menu {
+            row_height: c.widget_menu_row_height,
+            pad_x: c.widget_menu_row_pad_x,
+            pad_y: c.widget_menu_row_pad_y,
+            gap: c.widget_menu_row_gap,
+            icon: c.widget_menu_icon_size,
+            pad: c.widget_menu_pad,
+            popover_pad: c.widget_menu_pad,
+            compact_pad: c.widget_menu_pad,
+            picker_pad: c.widget_menu_pad,
+            picker_row_height: c.widget_menu_row_height,
+            heading_height: c.widget_heading_height,
+        },
+    }
+}
+
 pub fn switch(c: &ChromeStyle) -> Switch {
     Switch { width: c.switch_width, height: c.switch_height, knob: c.switch_knob_size, inset: c.switch_knob_inset }
 }

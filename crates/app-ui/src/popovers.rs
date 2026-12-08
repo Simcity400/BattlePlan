@@ -131,8 +131,7 @@ pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: 
     let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).width(c.speed_menu_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
         let mut rows = Vec::new();
         let mut chosen = None;
         for (speed, label) in &speeds {
@@ -188,7 +187,7 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     let typed = text.trim().to_owned();
     let refusal = (!typed.is_empty()).then(|| Speed::custom(typed.parse::<f64>().unwrap_or(f64::NAN)).err()).flatten();
     let ground = applied.then_some(c.row_selected_band);
-    let style = taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(c.menu_row_gap) };
+    let style = taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(m.kit.menu.gap) };
     let at = match ground {
         Some(role) => m.add(style, crate::menu::Kind::Fill { role, radius: m.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 }),
         None => m.add(style, crate::menu::Kind::Box),
@@ -196,7 +195,7 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     let field = m.inside(at, |m| {
         let field = m.field_with(id, text, CUSTOM_SPEED_FIELD, CUSTOM, build::FieldExtras { icon: None, unit: Some(SPEED_UNIT), refused: refusal.is_some() });
         if applied {
-            m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            m.icon(Icon::Check, m.kit.menu.icon, c.primary_band, false);
         }
         field
     });
@@ -578,7 +577,7 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
             id: Id::new(("header rows", placement.id.0, spec.name)),
             search_label: choices.find,
             search_placeholder: choices.find,
-            max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
+            max_height: m.kit.menu.picker_row_height * c.picker_shown_rows_count as f32,
             multi,
             loading: false,
             error,
@@ -803,7 +802,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     let buttons = Id::new(("widget buttons", id.0));
-    let (export, rooted) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
+    let (export, rooted) = m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(c.popover_gap) }, |m| {
         let export = export.then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
         let rooted = drilled.map(|_| m.button_as(buttons.with("rooted"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_AS_WIDGET, true));
         (export, rooted)
@@ -912,6 +911,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
     let head = chosen_head(&option.label, chosen.len());
     let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).min_width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    let picker_height = m.kit.menu.picker_row_height * c.picker_shown_rows_count as f32;
     sub_popover(m, config, |s| {
         let action = picker::picker(
             s,
@@ -919,7 +919,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
                 id: menu_id.with("picker"),
                 search_label: choices.find,
                 search_placeholder: choices.find,
-                max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
+                max_height: picker_height,
                 multi,
                 loading: false,
                 error,
@@ -995,7 +995,7 @@ fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
 
 fn padded<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
-    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(c.menu_item_gap) }, add)
+    m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
 fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>]) -> Option<OptionValue> {
@@ -1059,7 +1059,7 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
 fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
     let c = m.kit.c;
     let count = labels.len().max(1) as f32;
-    let inner = c.widget_settings_width - c.widget_menu_pad - c.widget_menu_pad - c.menu_row_pad_x - c.menu_row_pad_x;
+    let inner = c.widget_settings_width - c.widget_menu_pad - c.widget_menu_pad - m.kit.menu.pad_x - m.kit.menu.pad_x;
     let room = (inner - c.tab_track_pad - c.tab_track_pad - c.tab_gap * (count - 1.0)) / count;
     labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
@@ -1080,14 +1080,13 @@ fn count_text(value: f64) -> String {
 
 
 fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Option<u32>, value: Option<&OptionValue>) -> Option<OptionValue> {
-    let c = m.kit.c;
     let current = match value {
         Some(OptionValue::Count(count)) => *count,
         _ => default,
     };
     let mut shown = f64::from(current.unwrap_or(min));
     let steps = Steps { low: f64::from(min), high: f64::from(max), step: 1.0, text: &count_text };
-    let response = padded(m, |m| m.row(c.menu_row_gap, |m| m.range(Id::new(("count option", label)), &mut shown, &steps, label, Availability::Open)));
+    let response = padded(m, |m| m.row(m.kit.menu.gap, |m| m.range(Id::new(("count option", label)), &mut shown, &steps, label, Availability::Open)));
     let next = Some(shown.round() as u32);
     (response.changed() && next != current).then_some(OptionValue::Count(next))
 }
@@ -1405,7 +1404,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
         let tabs = [(false, crate::groups::AT_HOUR, crate::groups::AT_HOUR_HINT), (true, crate::groups::EVER, crate::groups::EVER_HINT)];
         let labels: Vec<&str> = tabs.iter().map(|(_, label, _)| *label).collect();
         let tips: Vec<&str> = tabs.iter().map(|(_, _, tip)| *tip).collect();
-        let picked = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_row_gap) }, |m| {
+        let picked = m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, |m| {
             m.label(MEMBERS, c.group_font, c.group_ink, false);
             m.segments(id, &Segments::new(MEMBERS, &labels, Some(usize::from(ever))).tips(&tips))
         });

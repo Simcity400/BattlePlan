@@ -865,7 +865,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     };
     let mut names = Vec::new();
     if let Some(a) = lane.flag {
-        picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), st.flag_radius, "art", &mut names);
+        picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "art", &mut names);
     } else if let Some(a) = lane.icon {
         picture(&mut m, &mut x, a, (st.icon_size, st.icon_size), st.icon_radius, "art", &mut names);
     } else if let Some(p) = lane.swatch {
@@ -908,7 +908,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             m.push(Mark::Text { origin: Tween::from(Point::new(sx.round(), y)), text: sep, ink: cx.ink(st.sub_ink) });
             let mut px = sx + w + st.pair_gap;
             if let Some(a) = lane.pair_flag {
-                picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), st.flag_radius, "pair art", &mut names);
+                picture(&mut m, &mut px, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "pair art", &mut names);
             }
             if pair_named {
                 let (_, shown) = words(&mut m, (px, (right - px).max(0.0), name_mid), p, facts::NAME, font, ink, c);

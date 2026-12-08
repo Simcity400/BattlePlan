@@ -169,7 +169,7 @@ fn unread(m: &mut Menu<'_>, why: &str) {
     page::hairline(m, true);
     let at = m.add(Style { padding: build::pad(c.settings_row_pad_x, m.kit.space(SpaceRole::Sm)), ..build::row(c.notice_gap) }, Mark::Fill { role: c.notice_band, radius: 0.0, opacity: c.notice_opacity });
     m.inside(at, |m| {
-        m.icon(Icon::Alert, c.menu_icon_size, c.warning_ink, false);
+        m.icon(Icon::Alert, m.kit.menu.icon, c.warning_ink, false);
         m.boxed(Style { min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::column(0.0)) }, |m| m.wrapped(gear::GAME_UNREAD, TypeRole::Body, c.overlay_ink));
         let id = egui::Id::new("settings game unread details");
         let details = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, DETAILS, true);
@@ -181,7 +181,7 @@ fn unread(m: &mut Menu<'_>, why: &str) {
             let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(details.rect), DETAILS).align(kit_ui::PopoverAlign::End).width(c.confirm_width).opener(kit_ui::popover_opener(&ctx, id));
             let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
                 let c = m.kit.c;
-                m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| m.wrapped(why, TypeRole::Body, c.overlay_ink));
+                m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(0.0) }, |m| m.wrapped(why, TypeRole::Body, c.overlay_ink));
             });
             if out.closed {
                 kit_ui::popover_close(&ctx, id, true);
@@ -301,7 +301,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
         let (on, all) = counted(scoped, parts.iter().map(|part| part.switch));
         let count = parts_count(on, all);
         let spoken = format!("{label} · {count}");
-        m.row(c.menu_row_gap, |m| {
+        m.row(m.kit.menu.gap, |m| {
             let (row, ()) = m.disclosure(egui::Id::new(("settings layer row", key)), &title, open, Height::Tight, |m| m.text(&count, TypeRole::Label, c.quiet_ink));
             row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.as_str()));
             toggle |= row.clicked();

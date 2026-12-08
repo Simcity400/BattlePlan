@@ -82,7 +82,7 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let mut close = false;
     crate::menu::popover(ui.ctx(), kit, config, |m| {
         let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::column(c.menu_item_gap) }, |m| {
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::column(c.menu_item_gap) }, |m| {
             m.wrapped(&shown.label, TypeRole::BodyStrong, c.overlay_ink);
             if let Some(detail) = &shown.detail {
                 m.wrapped(detail, TypeRole::Label, c.quiet_ink);

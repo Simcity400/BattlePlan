@@ -29,19 +29,29 @@ pub struct Skin {
     pub press: bool,
     pub radius: f32,
     pub tint: bool,
+    pub chip: bool,
+    pub step: Option<Icon>,
 }
 
 impl Skin {
     const fn plain(hover: Hover, radius: f32) -> Skin {
-        Skin { glass: None, hover, press: false, radius, tint: false }
+        Skin { glass: None, hover, press: false, radius, tint: false, chip: false, step: None }
     }
 
     const fn glass(face: Face, hover: Hover, radius: f32) -> Skin {
-        Skin { glass: Some(face), hover, press: true, radius, tint: false }
+        Skin { glass: Some(face), hover, press: true, radius, tint: false, chip: false, step: None }
     }
 
     const fn tinted(radius: f32) -> Skin {
-        Skin { glass: None, hover: Hover::None, press: false, radius, tint: true }
+        Skin { glass: None, hover: Hover::None, press: false, radius, tint: true, chip: false, step: None }
+    }
+
+    const fn chip(radius: f32) -> Skin {
+        Skin { glass: Some(Face::Plain), hover: Hover::Lift { raise: true, shadow: false }, press: true, radius, tint: false, chip: true, step: None }
+    }
+
+    const fn step(icon: Icon, radius: f32) -> Skin {
+        Skin { glass: None, hover: Hover::Fill, press: true, radius, tint: false, chip: false, step: Some(icon) }
     }
 }
 
@@ -272,8 +282,13 @@ impl Builder<'_> {
     }
 
     fn chevron(&self, turn: bool) -> El {
-        let size = self.c.side_chev_size;
+        let size = scene_controls::chip::shell(self.c).chevron;
         el(Style { size: sq(size, size), flex_shrink: 0.0, ..Default::default() }, Kind::Icon { icon: Icon::ChevronDown, ink: Ink::Faint, turn }, vec![])
+    }
+
+    fn step(&self, ctl: Ctl, icon: Icon) -> El {
+        let size = scene_controls::stepper::shell(self.c).hit;
+        el(centred(size, size), Kind::Control(ctl, Skin::step(icon, self.round(size))), vec![])
     }
 
     fn tally(&self, count: &str, ink: Ink) -> El {
@@ -282,8 +297,8 @@ impl Builder<'_> {
         tally
     }
 
-    fn flag(&self, art: &Art) -> El {
-        el(Style { size: sq(self.c.side_flag_width, self.c.side_flag_height), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![])
+    fn flag(&self, art: &Art, (w, h): (f32, f32)) -> El {
+        el(Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![])
     }
 
     fn ghost(&self, ctl: Ctl, size: f32, round: bool, icon: Icon, glyph: f32) -> El {
@@ -340,7 +355,7 @@ impl Builder<'_> {
     fn library_row(&self, at: usize, entry: &super::Row) -> El {
         let c = self.c;
         let lead = match &entry.lead {
-            Lead::Flag(art) => self.flag(art),
+            Lead::Flag(art) => self.flag(art, (self.c.side_flag_width, self.c.side_flag_height)),
             Lead::Icon(icon) => el(centred(c.side_flag_width, c.side_flag_height), Kind::Box, vec![self.icon(*icon, c.nav_child_icon_size, Ink::Quiet)]),
         };
         let role = if entry.current { c.nav_child_current_font } else { c.nav_child_font };
@@ -527,7 +542,7 @@ impl Builder<'_> {
         kids.push(el(Style { size: tall(c.line_height), ..grow() }, Kind::Control(Ctl::Timeline, Skin::plain(Hover::None, 0.0)), vec![]));
         let role = c.side_tally_font;
         let span = el(Style { size: sq(c.line_zoom_label_min_width.max(self.width("00 Yr", role)), self.line_height(role)), flex_shrink: 0.0, ..Default::default() }, Kind::Span, vec![]);
-        let zoom = vec![self.ghost(Ctl::ZoomOut, c.line_zoom_button_size, true, Icon::ZoomOut, c.line_zoom_glyph_size), span, self.ghost(Ctl::ZoomIn, c.line_zoom_button_size, true, Icon::ZoomIn, c.line_zoom_glyph_size)];
+        let zoom = vec![self.step(Ctl::ZoomOut, Icon::ZoomOut), span, self.step(Ctl::ZoomIn, Icon::ZoomIn)];
         let top = (c.line_base_y - super::half(c.line_zoom_button_size)).max(0.0);
         kids.push(el(Style { align_self: Some(AlignSelf::FLEX_START), margin: edge(c.line_zoom_pad_left, 0.0, top, 0.0), ..row(c.line_zoom_gap) }, Kind::Box, zoom));
         el(Style { size: tall(c.line_height), ..row(0.0) }, Kind::Region(Region::Line), kids)
@@ -535,6 +550,7 @@ impl Builder<'_> {
 
     fn bar(&self, model: &Model, fold: Fold) -> El {
         let c = self.c;
+        let slot = scene_controls::chip::shell(c);
         let bar = &model.bar;
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
         let mut left = vec![collapse];
@@ -546,9 +562,9 @@ impl Builder<'_> {
         if let Some(chip) = &bar.country {
             let mut kids = Vec::new();
             if let Some(flag) = &chip.flag {
-                kids.push(self.flag(flag));
+                kids.push(self.flag(flag, slot.flag));
             }
-            kids.push(self.fill_text(&chip.title, c.bar_chip_font, Ink::Text));
+            kids.push(self.fill_text(&chip.title, slot.font, Ink::Text));
             if let Some(note) = &chip.note {
                 kids.push(self.text(note, c.side_caption_font, Ink::Faint));
             }
@@ -556,7 +572,7 @@ impl Builder<'_> {
             left.push(self.chip(Ctl::Country, kids));
         }
         if let Some(history) = &bar.history {
-            left.push(self.chip(Ctl::History, vec![self.icon(Icon::History, c.bar_icon_size, Ink::Quiet), self.fill_text(history, c.bar_chip_font, Ink::Text), self.chevron(false)]));
+            left.push(self.chip(Ctl::History, vec![self.icon(Icon::History, slot.glyph, Ink::Quiet), self.fill_text(history, slot.font, Ink::Text), self.chevron(false)]));
         }
         let left = el(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..row(c.bar_left_gap) }, Kind::Region(Region::BarLeft), left);
         let mut kids = vec![left];
@@ -580,7 +596,7 @@ impl Builder<'_> {
             right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_icon_size));
         }
         if let Some(chip) = bar.aircraft.as_ref().filter(|_| !fold.aircraft) {
-            let mut kids = vec![self.icon(Icon::Plane, c.bar_icon_size, Ink::Quiet), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)];
+            let mut kids = vec![self.icon(Icon::Plane, slot.glyph, Ink::Quiet), self.fill_text(&chip.title, slot.font, Ink::Text)];
             if let Some(dot) = chip.dot {
                 kids.push(el(Style { size: sq(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(dot), vec![]));
             }
@@ -624,9 +640,9 @@ impl Builder<'_> {
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
                 Some(progress) => el(Style { size: sq(c.bar_ring_size, c.bar_ring_size), flex_shrink: 0.0, ..Default::default() }, Kind::Ring(progress), vec![]),
-                None => self.icon(Icon::Download, c.bar_icon_size, Ink::Tint),
+                None => self.icon(Icon::Download, slot.glyph, Ink::Tint),
             };
-            let mut chip = self.chip(Ctl::Exporting, vec![lead, self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)]);
+            let mut chip = self.chip(Ctl::Exporting, vec![lead, self.fill_text(&chip.title, slot.font, Ink::Text)]);
             chip.style.flex_shrink = 0.0;
             right.push(chip);
         }
@@ -648,9 +664,10 @@ impl Builder<'_> {
 
     fn chip(&self, ctl: Ctl, kids: Vec<El>) -> El {
         let c = self.c;
+        let m = scene_controls::chip::shell(c);
         el(
-            Style { size: tall(c.bar_chip_height), max_size: Size { width: length(c.bar_chip_max_width), height: auto() }, padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), flex_shrink: 1.0, min_size: Size { width: length(c.bar_chip_height), height: auto() }, ..row(c.bar_chip_gap) },
-            Kind::Control(ctl, Skin::glass(Face::Plain, Hover::Lift { raise: true, shadow: false }, c.bar_chip_radius)),
+            Style { size: tall(m.height), max_size: Size { width: length(c.bar_chip_max_width), height: auto() }, padding: pad(m.pad_left, m.pad_right, 0.0, 0.0), flex_shrink: 1.0, min_size: Size { width: length(m.height), height: auto() }, ..row(m.gap) },
+            Kind::Control(ctl, Skin::chip(m.radius)),
             kids,
         )
     }
