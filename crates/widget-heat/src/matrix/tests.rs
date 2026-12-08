@@ -751,7 +751,6 @@ fn the_legend_never_drops_what_explains_a_mark() {
     b.column("a", Head::named("A")).column("b", Head::named("B")).column("c", Head::named("C")).column("d", Head::named("D"));
     b.row("r", Head::named("R")).absent(Entry::word("No network")).cell("a", Entry::value(known(4))).cell("b", Entry::value(unread())).cell("c", Entry::value(at_least(9)));
     let m = b.build().unwrap();
-    let st = &kit.styles.heat_matrix;
     for w in [1200.0f32, 700.0, 320.0, 200.0, 120.0] {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
         let placed = &d.layout.legend_marks;

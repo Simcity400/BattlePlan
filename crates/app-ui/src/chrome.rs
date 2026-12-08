@@ -1033,7 +1033,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), "Choose Country")
         .align(kit_ui::PopoverAlign::Start)
         .min_width(kit.c.country_menu_width)
-        .padding(egui::Vec2::splat(kit.c.picker_pad))
+        .padding(egui::Vec2::splat(kit.menu.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let picked = picker::picker(
@@ -1699,12 +1699,12 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
         use crate::menu::build::{column, fixed, grow, pad, row};
         let c = m.kit.c;
         let track_width = c.history_track_width;
-        m.boxed(taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..column(c.menu_item_gap) }, |m| m.group(HISTORY));
+        m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| m.group(HISTORY));
         let mut rows = Vec::new();
         for other in &recording.branches {
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
-            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
+            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
             let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
             let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
@@ -1729,13 +1729,13 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 m.scope.close();
             }
         }
-        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_years_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) }, |m| {
+        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_years_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) }, |m| {
             m.filler();
             m.boxed(fixed(track_width, c.history_years_height), |m| history_years(m, track_width, (first, last)));
-            m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
+            m.add(fixed(m.kit.menu.icon, m.kit.menu.icon), crate::menu::Kind::Box);
         });
         for (at, join) in notes.iter().enumerate() {
-            m.boxed(taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..column(c.menu_item_gap) }, |m| {
+            m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| {
                 m.wrapped(&join_note(join), TypeRole::Body, c.quiet_ink);
                 if join.choices.len() > 1 || join.evidence == Evidence::Chosen {
                     m.wrapped(GOES_ON_FROM, TypeRole::Body, c.quiet_ink);
@@ -1800,7 +1800,7 @@ fn history_years(m: &mut crate::menu::Menu<'_>, track_width: f32, (first, last):
         let text = year.to_string();
         let width = m.width(&text, TypeRole::Label);
         let left = x - f32::midpoint(width, 0.0);
-        if left > right_edge + c.menu_row_gap {
+        if left > right_edge + m.kit.menu.gap {
             right_edge = left + width;
             m.text_at(&text, TypeRole::Label, c.quiet_ink, left);
         }
@@ -1908,10 +1908,10 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
     let c = m.kit.c;
     let groups = detail_groups(notices);
     let limit = c.recording_details_names_count as usize;
-    m.boxed(taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) }, |m| {
+    m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..row(m.kit.menu.gap) }, |m| {
         match &head.flag {
             Some(flag) => m.art(flag.clone(), c.side_campaign_flag_width, c.side_campaign_flag_height, m.kit.tokens.radius.get(scene_style::RadiusRole::Mark)),
-            None => m.icon(crate::icons::Icon::Flag, c.menu_icon_size, c.overlay_quiet_ink, false),
+            None => m.icon(crate::icons::Icon::Flag, m.kit.menu.icon, c.overlay_quiet_ink, false),
         }
         m.boxed(grow(column(0.0)), |m| {
             m.wrapped(head.name, TypeRole::BodyStrong, c.overlay_ink);
@@ -1924,7 +1924,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
     if let Some(with) = reader.map(|reader| &reader.recorded_with) {
         m.caption(RECORDED_WITH);
         for shown in recorded_with_rows(with, limit) {
-            let style = taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+            let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..row(m.kit.menu.gap) };
             let (response, ()) = m.hit(egui::Id::new(("recorded with", shown.label)), crate::menu::Look::Bare, egui::Sense::hover(), style, |m, _| {
                 m.text(shown.label, TypeRole::Body, c.overlay_quiet_ink);
                 m.filler();
@@ -1936,7 +1936,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
             }
         }
     }
-    let style = taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..column(c.menu_item_gap) };
+    let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) };
     m.boxed(style, |m| {
         for (title, lines) in &groups {
             m.wrapped(&format!("{title} · {}", lines.len()), TypeRole::BodyStrong, c.row_ink);
@@ -2032,8 +2032,7 @@ pub(crate) fn notices_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     let config = kit_ui::PopoverConfig::new(id, anchor, NOTICES).align(kit_ui::PopoverAlign::End).width(kit.c.notices_popover_width).padding(egui::Vec2::splat(kit.c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let last = lines.len() == 1;
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        let c = m.kit.c;
-        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(NOTICES));
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(NOTICES));
         for (at, line) in lines.into_iter().enumerate() {
             if at > 0 {
                 m.rule();
@@ -2798,7 +2797,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
     let hosted = crate::menu::surface(ctx, &floating, &surface, scope, 1.0, |_| screen.min, |m| {
         let (grab, ()) = m.hit(egui::Id::new("pop-out bar caption"), Look::Bare, egui::Sense::click_and_drag(), build::grow(build::row(c.button_gap)), |m, _| {
             if let Some(flag) = &shown.flag {
-                m.art(flag.clone(), c.campaign_flag_width, c.campaign_flag_height, c.side_flag_radius);
+                m.flag(flag.clone(), c.campaign_flag_width, c.campaign_flag_height);
             }
             m.said(crate::map::POPOUT_TITLE, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Label);
             m.filler();

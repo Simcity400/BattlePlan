@@ -353,7 +353,7 @@ pub fn ask(m: &mut Menu<'_>, key: egui::Id, opener: &str, icon: Option<Icon>, as
         return pressed.then_some(Asked::Pressed);
     };
     let mut chosen = None;
-    m.column(c.popover_compact_pad, |m| {
+    m.column(m.kit.menu.compact_pad, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
         m.boxed(Style { justify_content: taffy::JustifyContent::FLEX_END, ..build::row(c.button_gap) }, |m| {
             let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));

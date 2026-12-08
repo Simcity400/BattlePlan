@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Drill {
     pub title: Option<String>,
     pub suffix: String,
@@ -63,7 +63,7 @@ fn reason_of(v: &crate::Value) -> Option<&str> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     pub text: String,
     pub note: Option<String>,

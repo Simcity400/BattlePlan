@@ -387,7 +387,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             chosen = Some(scene_style::Colour::new(hsv.srgb(), base.alpha));
         }
         m.row(gap, |m| {
-            m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
+            m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(HEX, c.group_font, c.quiet_ink);
                 let hex_id = id.with("hex");
                 let shown = hex_of(base);
@@ -398,7 +398,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
                     chosen = typed_hex(&draft, base.alpha);
                 }
             });
-            m.boxed(build::grow(build::column(c.popover_compact_pad)), |m| {
+            m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(RGB, c.group_font, c.quiet_ink);
                 let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
                 let rgb_id = id.with("rgb");

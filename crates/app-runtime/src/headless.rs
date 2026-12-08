@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::script::{self, Action};
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
+const WAIT_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
 pub const NO_POPOUT_TO_SHOOT: &str = "No pop-out window is open to shoot";
 
 pub struct Offscreen {
@@ -281,6 +283,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Frames { count, dt } => {
                 for _ in 0..count {
                     turn(&mut shell, &mut target, &window, dt, &mut app, &mut events)?;
+                }
+            }
+            Action::Wait(millis) => {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+                let mut last = std::time::Instant::now();
+                while std::time::Instant::now() < until {
+                    std::thread::sleep(WAIT_FRAME);
+                    let now = std::time::Instant::now();
+                    turn(&mut shell, &mut target, &window, (now - last).as_secs_f64(), &mut app, &mut events)?;
+                    last = now;
                 }
             }
             Action::Settle => {

@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+scene-controls.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 widget-core.workspace = true

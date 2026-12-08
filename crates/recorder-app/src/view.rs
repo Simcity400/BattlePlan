@@ -128,23 +128,36 @@ impl Draw<'_> {
         self.kit.tokens.mode == scene_style::Mode::Dark
     }
 
-    fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, name: &str, country: &str, size: Vec2) {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        let line = egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.c.overlay_line));
+    fn flag(&mut self, ui: &mut Ui, flag: Option<&FlagImage>, country: &str, size: Vec2) {
         let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
-        let painter = ui.painter();
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let kit = self.kit;
+        let painter = ui.painter_at(rect);
         match texture {
             Some(texture) => {
+                let corner = corner(widget_core::flag::radius(&kit.c));
                 painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                painter.rect_stroke(rect, corner, egui::Stroke::new(kit.tokens.stroke.get(scene_style::StrokeRole::Hairline), kit.ink(kit.frame.art_edge)), egui::StrokeKind::Inside);
+                if !country.is_empty() {
+                    response.on_hover_text(country);
+                }
             }
             None => {
-                let letters: String = name.chars().filter(|c| c.is_alphanumeric()).take(3).collect::<String>().to_uppercase();
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, letters, self.kit.font(TypeRole::Micro), self.kit.ink(self.kit.c.quiet_ink));
+                let shown = widget_core::flag::placeholder(&kit.tokens, &kit.frame, &kit.missing, rect.height());
+                let hatch = shown.hatch;
+                let corner = corner(hatch.radius);
+                let rgba = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+                painter.rect_filled(rect, corner, rgba([hatch.ground.r(), hatch.ground.g(), hatch.ground.b(), hatch.ground.a()]));
+                let line = egui::Stroke::new(hatch.width, rgba([hatch.line.r(), hatch.line.g(), hatch.line.b(), hatch.line.a()]));
+                let mut x = rect.left() - rect.height();
+                while x < rect.right() {
+                    painter.line_segment([egui::pos2(x, rect.bottom()), egui::pos2(x + rect.height(), rect.top())], line);
+                    x += hatch.pitch.max(1.0);
+                }
+                painter.rect_stroke(rect, corner, egui::Stroke::new(shown.edge_width, rgba([shown.edge.r(), shown.edge.g(), shown.edge.b(), shown.edge.a()])), egui::StrokeKind::Inside);
+                let not_recorded = widget_core::flag::NOT_RECORDED;
+                response.on_hover_text(if country.is_empty() { not_recorded.to_owned() } else { format!("{country} · {not_recorded}") });
             }
-        }
-        painter.rect_stroke(rect, egui::CornerRadius::same(1), line, egui::StrokeKind::Inside);
-        if !country.is_empty() {
-            response.on_hover_text(country);
         }
     }
 
@@ -246,12 +259,21 @@ impl Draw<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.header_strip(ui);
+            kit::divider(ui, self.kit);
+        });
+    }
+
+    fn header_strip(&mut self, ui: &mut Ui) {
         let c = &self.kit.c;
         let width = ui.available_width();
-        let (rect, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height), Sense::drag());
+        let (above, drag) = ui.allocate_exact_size(Vec2::new(width, c.tray_header_height - c.control_stroke), Sense::drag());
         if drag.drag_started() {
             self.out.drag = true;
         }
+        let rect = above.with_max_y(above.bottom() + c.control_stroke);
         let glyph = self.pictures.glyph(ui.ctx(), self.model.snapshot.light(), self.dark());
         let left = rect.left() + f32::from(BODY_PAD);
         let glyph_rect = egui::Rect::from_center_size(egui::pos2(left + GLYPH / 2.0, rect.center().y), Vec2::splat(GLYPH));
@@ -259,16 +281,15 @@ impl Draw<'_> {
         let ink = self.kit.ink(ColourRole::TextSecondary);
         let galley = ui.painter().layout_no_wrap("BattlePlan Recorder".to_owned(), self.kit.font(TypeRole::Label), ink);
         ui.painter().galley(egui::pos2(glyph_rect.right() + 8.0, rect.center().y - galley.size().y / 2.0), galley, ink);
-        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - c.caption_width, rect.top()), Vec2::new(c.caption_width, rect.height()));
-        let minimise = close.translate(Vec2::new(-c.caption_width, 0.0));
+        let caption = kit::caption_width(self.kit);
+        let close = egui::Rect::from_min_size(egui::pos2(rect.right() - caption, rect.top()), Vec2::new(caption, rect.height()));
+        let minimise = close.translate(Vec2::new(-caption, 0.0));
         if kit::caption(ui, self.kit, minimise, Icon::WindowMinimise, words::MINIMISE, false).clicked() {
             self.act(Act::Minimise);
         }
         if kit::caption(ui, self.kit, close, Icon::Close, words::CLOSE, true).clicked() {
             self.act(Act::Close);
         }
-        let line = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), Vec2::new(rect.width(), c.control_stroke));
-        ui.painter().rect_filled(line, egui::CornerRadius::ZERO, self.kit.ink(ColourRole::Hairline));
     }
 
     fn body(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui)) {
@@ -368,7 +389,7 @@ impl Draw<'_> {
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
         let flag_rect = egui::Rect::from_min_size(egui::pos2(row.left(), row.center().y - FLAG.y / 2.0), FLAG);
         let mut flag_ui = ui.new_child(egui::UiBuilder::new().max_rect(flag_rect));
-        self.flag(&mut flag_ui, card.flag.as_ref(), &card.name, country, FLAG);
+        self.flag(&mut flag_ui, card.flag.as_ref(), country, FLAG);
         let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let action = match card.action {
             Some(CardAction::Stop) => {
@@ -710,7 +731,7 @@ impl Draw<'_> {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(ROW_HEIGHT + 8.0);
-                self.flag(ui, row.flag.as_ref(), &name, words::name_parts(&name).0, ROW_FLAG);
+                self.flag(ui, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let room = (ui.available_width() - 130.0).max(60.0);
@@ -770,7 +791,7 @@ impl Draw<'_> {
         }
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         inner.spacing_mut().item_spacing.x = 10.0;
-        self.flag(&mut inner, row.flag.as_ref(), &name, words::name_parts(&name).0, ROW_FLAG);
+        self.flag(&mut inner, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
         inner.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let room = (ui.available_width() - kit::icon_side(self.kit) - 8.0).max(60.0);
@@ -913,6 +934,10 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         Tone::Quiet => 3,
     });
     rows
+}
+
+fn corner(radius: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
 pub fn draw(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pictures) -> Out {

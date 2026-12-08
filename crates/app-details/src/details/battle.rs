@@ -1390,6 +1390,10 @@ impl Battles {
         moving || !self.closing.is_empty()
     }
 
+    pub fn animating(&self) -> bool {
+        !self.closing.is_empty() || self.held.values().any(Held::animating)
+    }
+
     pub fn set_reduced(&mut self, reduced: bool) {
         self.reduced = reduced;
     }
@@ -1716,6 +1720,7 @@ impl Look<'_> {
         [rect.width().to_bits(), rect.height().to_bits()].hash(&mut hasher);
         revision.hash(&mut hasher);
         (held.side, held.collapsed, &held.open, &held.choice, held.overflow, &held.expanded).hash(&mut hasher);
+        held.fold_shares.iter().map(|(section, share)| (*section, share.to_bits())).collect::<Vec<_>>().hash(&mut hasher);
         held.scroll.to_bits().hash(&mut hasher);
         held.pane_pointer.map(|[x, y]| (x.to_bits(), y.to_bits())).hash(&mut hasher);
         held.focus.map(key).map(|key| key.0).hash(&mut hasher);
@@ -1957,5 +1962,32 @@ mod tests {
         assert!(held.expanded.contains(&(Section::Ships, 1)) && !held.expanded.contains(&(Section::Ships, 0)));
         held.press(Hit::More(Section::Ships, 1));
         assert!(held.expanded.is_empty(), "Fewer folds the side back");
+    }
+
+    #[test]
+    fn a_fold_springs_open_and_shut_over_its_motion_and_snaps_under_reduced_motion() {
+        let tokens = Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Light), scene_style::Scale::ONE);
+        let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
+        held.fold_springs(&tokens, false);
+        assert_eq!(held.fold_shares.get(&Section::Equipment), Some(&0.0), "a shut section starts with no height");
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&tokens, false);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        held.fold_springs(&tokens, false);
+        let opening = held.fold_shares[&Section::Equipment];
+        assert!(opening > 0.05 && opening < 1.0, "part-way open while the fold moves: {opening}");
+        assert!(held.animating());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        held.fold_springs(&tokens, false);
+        assert_eq!(held.fold_shares[&Section::Equipment], 1.0);
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&tokens, false);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        held.fold_springs(&tokens, false);
+        let shutting = held.fold_shares[&Section::Equipment];
+        assert!(shutting > 0.0 && shutting < 0.95, "part-way shut while the fold moves: {shutting}");
+        held.press(Hit::Fold(Section::Equipment));
+        held.fold_springs(&tokens, true);
+        assert_eq!(held.fold_shares[&Section::Equipment], 1.0, "Reduced Motion opens at once");
     }
 }

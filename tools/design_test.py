@@ -135,13 +135,13 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["type"][0].update(line=0), first("type"))
             self.refused(root, "tokens.json", lambda t: t["grid"].update(row=0), "grid.row")
             self.refused(root, "tokens.json", lambda t: t["grid"].update(gap=-1), "grid.gap")
-            self.refused(root, "family-styles.json", lambda s: s["bars"].update(flagRadius=-1), "bars.flagRadius")
+            self.refused(root, "family-styles.json", lambda s: s["chrome"].update(flagRadius=-1), "chrome.flagRadius")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["radius"] if e["role"] == "radius-mark").update(value=-1), "radius.radius-mark")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-axis").update(value=-1), "stroke.stroke-axis")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-hairline").update(value=-1), "stroke.stroke-hairline")
             self.edit(root, "tokens.json", lambda t: next(e for e in t["radius"] if e["role"] == "radius-mark").update(value=0))
             self.edit(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-axis").update(value=0))
-            self.edit(root, "family-styles.json", lambda s: (s["bars"].update(flagRadius=0), s["frame"].update(spinnerStroke=0)))
+            self.edit(root, "family-styles.json", lambda s: (s["chrome"].update(flagRadius=0), s["frame"].update(spinnerStroke=0)))
             self.edit(root, "tokens.json", lambda t: t["grid"].update(gap=0))
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
@@ -232,8 +232,8 @@ class Design(unittest.TestCase):
                 ("family-styles.json", lambda s: s["bars"].update(colour="self"), ("bars.colour", "self")),
                 ("family-styles.json", lambda s: s["frame"].update(headerHieght=36), ("frame.headerHieght", "not a key")),
                 ("family-styles.json", lambda s: s["table"].update(textMinWidth=s["table"]["textMaxWidth"] + 1), ("table.textMinWidth", "table.textMaxWidth")),
-                ("family-styles.json", lambda s: s["timeChart"].update(yearStepRatios=[0.1, 2, 5, 10, 20, 50]), ("timeChart.yearStepRatios",)),
-                ("family-styles.json", lambda s: s["timeChart"].update(dayStepRatios=[1, 2, 3, 5, 7]), ("timeChart.dayStepRatios", "6")),
+                ("family-styles.json", lambda s: s["dateAxis"].update(yearStepRatios=[0.1, 2, 5, 10, 20, 50]), ("dateAxis.yearStepRatios",)),
+                ("family-styles.json", lambda s: s["dateAxis"].update(dayStepRatios=[1, 2, 3, 5, 7]), ("dateAxis.dayStepRatios", "6")),
                 ("family-styles.json", lambda s: s["frame"].update(headerHeight=1e-46), ("frame.headerHeight",)),
                 ("tokens.json", lambda t: t["stroke"][0].update(device="true"), (f"{first('stroke')}.device", "true or false")),
                 ("tokens.json", lambda t: follower(t, "rank-follower").update(bogus=1), ("followers.rank-follower.bogus", "not a key")),

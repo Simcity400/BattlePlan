@@ -24,6 +24,7 @@ pub enum WheelUnit {
 pub enum Step {
     App(Box<AppEvent>),
     Frames { count: u32, dt: f64 },
+    Wait(u64),
     Settle,
     Shot(PathBuf),
     PopoutShot(PathBuf),
@@ -99,6 +100,7 @@ pub enum Action {
     A11yClick(String),
     RetryWidget(usize),
     Frames { count: u32, dt: f64 },
+    Wait(u64),
     Settle,
     Visible(bool),
     Scheme(Scheme),
@@ -164,6 +166,7 @@ impl Action {
             | Action::A11yClick(_)
             | Action::RetryWidget(_)
             | Action::Frames { .. }
+            | Action::Wait(_)
             | Action::Settle
             | Action::Visible(_)
             | Action::Scheme(_)
@@ -206,6 +209,7 @@ pub fn action(step: Step) -> Result<Action, String> {
     Ok(match step {
         Step::App(event) => Action::App(event),
         Step::Frames { count, dt } => Action::Frames { count, dt },
+        Step::Wait(millis) => Action::Wait(millis),
         Step::Settle => Action::Settle,
         Step::Shot(path) => Action::Shot(path),
         Step::PopoutShot(path) => Action::PopoutShot(path),

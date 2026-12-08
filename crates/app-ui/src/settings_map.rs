@@ -278,7 +278,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
         let (on, all) = counted(scoped, parts.iter().map(|part| part.switch));
         let count = parts_count(on, all);
         let spoken = format!("{label} · {count}");
-        m.row(c.menu_row_gap, |m| {
+        m.row(m.kit.menu.gap, |m| {
             let (row, ()) = m.disclosure(egui::Id::new(("settings layer row", key)), &title, open, Height::Tight, |m| m.text(&count, TypeRole::Label, c.quiet_ink));
             row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, spoken.as_str()));
             toggle |= row.clicked();

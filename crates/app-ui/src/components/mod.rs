@@ -20,6 +20,7 @@ pub struct Kit {
     pub reduced: bool,
     pub frame: scene_style::FrameStyle,
     pub density: Density,
+    pub menu: metrics::Menu,
 }
 
 pub use chrome_controls::{Availability, Density, Kind, Size, Toggle};
@@ -337,7 +338,7 @@ pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
         SurfaceLevel::Tooltip => shadow_of(&glass.shadow[0]),
     };
     let (radius, pad_x, pad_y) = match level {
-        SurfaceLevel::Overlay => (kit.radius(c.overlay_radius), c.popover_pad, c.popover_pad),
+        SurfaceLevel::Overlay => (kit.radius(c.overlay_radius), kit.menu.popover_pad, kit.menu.popover_pad),
         SurfaceLevel::Window => (kit.radius(c.overlay_radius), 0.0, 0.0),
         SurfaceLevel::Tooltip => (kit.radius(c.chip_radius), c.text_tooltip_pad_x, c.text_tooltip_pad_y),
     };
@@ -351,7 +352,7 @@ pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
 
 impl Kit {
     pub fn new(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
-        Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular }
+        Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular, menu: metrics::menu(&styles.chrome, Density::Regular) }
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
@@ -413,21 +414,7 @@ impl Kit {
     }
 
     pub fn compact(&self) -> Kit {
-        let mut kit = self.clone();
-        kit.density = Density::Menu;
-        let c = &mut kit.c;
-        c.menu_row_min_height = c.widget_menu_row_height;
-        c.menu_row_pad_x = c.widget_menu_row_pad_x;
-        c.menu_row_pad_y = c.widget_menu_row_pad_y;
-        c.menu_row_gap = c.widget_menu_row_gap;
-        c.menu_icon_size = c.widget_menu_icon_size;
-        c.menu_pad = c.widget_menu_pad;
-        c.popover_pad = c.widget_menu_pad;
-        c.popover_compact_pad = c.widget_menu_pad;
-        c.picker_pad = c.widget_menu_pad;
-        c.picker_row_height = c.widget_menu_row_height;
-        c.popover_heading_height = c.widget_heading_height;
-        kit
+        Kit { density: Density::Menu, menu: metrics::menu(&self.c, Density::Menu), ..self.clone() }
     }
 
     pub fn field(&self) -> metrics::Control {
@@ -462,9 +449,9 @@ impl Kit {
         let c = &self.c;
         let font = self.font(TypeRole::Body);
         let widest = labels.into_iter().map(|label| ctx.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)).fold(0.0, f32::max);
-        let slot = c.menu_icon_size + c.menu_row_gap;
-        let row = c.menu_row_pad_x + if icons { slot } else { 0.0 } + widest + slot + c.menu_row_pad_x;
-        (row + c.menu_pad + c.menu_pad).ceil().max(c.widget_menu_min_width)
+        let slot = self.menu.icon + self.menu.gap;
+        let row = self.menu.pad_x + if icons { slot } else { 0.0 } + widest + slot + self.menu.pad_x;
+        (row + self.menu.pad + self.menu.pad).ceil().max(c.widget_menu_min_width)
     }
 
     pub fn track(&self) -> egui::Frame {
@@ -956,11 +943,11 @@ pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option
     overlay(ui, kit, frame, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = c.notice_gap;
-            icons::draw(ui, c.menu_icon_size, Icon::Alert, kit.ink(ink));
+            icons::draw(ui, kit.menu.icon, Icon::Alert, kit.ink(ink));
             ui.vertical(|ui| {
                 ui.add(egui::Label::new(kit.text(text, TypeRole::Body, ink)).wrap());
                 if let Some(action) = action {
-                    ui.add_space(c.popover_compact_pad);
+                    ui.add_space(kit.menu.compact_pad);
                     pressed = button(ui, kit, Kind::Secondary, Size::Small, action).clicked();
                 }
             });
@@ -1090,7 +1077,7 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
     loading_state_with(ctx, kit, id, area, title, loading.is_some(), None, loading)
 }
 
-#[allow(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
+#[expect(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
 pub fn loading_state_with(
     ctx: &egui::Context,
     kit: &Kit,
@@ -1335,7 +1322,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
             m.row(c.tooltip_head_gap, |m| {
                 if let Some(art) = &tip.art {
-                    m.art(art.clone(), c.tooltip_flag_width, c.tooltip_flag_height, c.flag_radius);
+                    m.flag(art.clone(), c.tooltip_flag_width, c.tooltip_flag_height);
                 }
                 m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(head), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
                     m.wrapped(&tip.title, c.tooltip_title_font, c.overlay_ink);
@@ -1371,7 +1358,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             m.swatch(paint.resolve(&kit.tokens), c.tooltip_swatch_size, c.tooltip_swatch_radius);
                         }
                         if let Some(art) = &row.art {
-                            m.art(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height, c.flag_radius);
+                            m.flag(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                         }
                         let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
                         m.label(&row.label, role, ink, false);
