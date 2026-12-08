@@ -2111,6 +2111,7 @@
    "captionHeight",
    "captionGlyphSize",
    "captionResizeEdge",
+   "trayHeaderHeight",
    "lineHeight",
    "lineBaseY",
    "lineLabelY",
