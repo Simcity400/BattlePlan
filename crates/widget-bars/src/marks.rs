@@ -57,7 +57,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     for (i, a) in l.axes.iter().enumerate() {
         out.axis(Axis { key: axis_key(i), span: a.span, target: a.target, data: a.data });
     }
-    let rows_bottom = l.rows_top + l.viewport;
+    let rows_bottom = l.rows_end();
     out.group(Key::of(("bars", "chrome")), l.chrome, |out| chrome(model, l, cx, out));
 
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
@@ -149,7 +149,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     let spec = &model.spec.0;
     let ink = cx.ink(st.primary_ink);
     let muted = cx.ink(st.secondary_ink);
-    let rows_bottom = l.rows_top + l.viewport;
+    let rows_bottom = l.rows_end();
     if let Some(h) = l.head_rect {
         heads(l, h, cx, out);
     }
@@ -277,7 +277,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     for (target, rect) in &p.areas {
         out.area(target.clone(), *rect);
     }
-    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport);
+    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_end());
 
     for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
         let Some(key) = *key else { continue };
@@ -323,8 +323,8 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             let a = l.axes[ai];
             let half = match (*sign, a.sign > 0.0) {
                 (Sign::Any, _) => None,
-                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_top + l.viewport)),
-                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_top + l.viewport)),
+                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_end())),
+                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_end())),
             };
             if let Some(h) = half {
                 let c = out.b.clip(h);

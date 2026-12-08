@@ -145,7 +145,6 @@ pub struct FlowLayout {
     pub content_top: f32,
     pub viewport: f32,
     pub extent: f32,
-    pub scroll: f32,
     pub fixed: Fixed,
     pub links: Vec<Placed>,
     pub nodes: Vec<Placed>,
@@ -155,7 +154,7 @@ pub struct FlowLayout {
 
 impl FlowLayout {
     pub fn offset(&self) -> f32 {
-        self.content_top - self.scroll
+        self.content_top
     }
 
     pub fn placed(&self, target: &FlowTarget) -> Option<&Placed> {
@@ -1005,7 +1004,6 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     let content_top = header_top + header_h + st.body_gap;
     let viewport = (plot.y1 - content_top).max(0.0);
     let extent = geo.extent;
-    let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
     let mut stops: Vec<Stop> = Vec::with_capacity(all_nodes.len() + all_links.len());
     for (p, i) in all_nodes.iter().zip(0..) {
         let g = geo.nodes[i];
@@ -1016,7 +1014,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     }
     let present: Vec<Key> = all_links.iter().chain(&all_nodes).map(|p| p.group).collect();
     recede(lens(state), &plan, &mut all_links.iter_mut().chain(all_nodes.iter_mut()).collect::<Vec<_>>());
-    let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + viewport;
+    let visible = |r: &Rect| r.y1 >= 0.0 && r.y0 <= viewport;
     all_links.retain(|p| visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));
     if let Some(prev) = &previous {
@@ -1056,7 +1054,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, scroll, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

@@ -102,6 +102,7 @@ pub struct MeterLayout {
     pub tops: Vec<(f32, f32)>,
     pub rows_top: f32,
     pub viewport: f32,
+    pub window: f32,
     pub extent: f32,
     pub scroll: f32,
     pub chips: Vec<Option<ChipSpot>>,
@@ -266,9 +267,15 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let extent = y;
     let rows_top = body.y0 + st.pad_y;
     let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
-    let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
+    let trim = widget_core::list::spans(&tops, extent, viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let extent = extent - widget_core::list::tightened(&mut tops, trim);
+    let (scroll, window) = {
+        let track = widget_core::list::spans(&tops, extent, viewport);
+        let scroll = track.clamp(state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
     let first = tops.partition_point(|(top, h)| top + h <= scroll);
-    let last = first + tops[first..].partition_point(|(top, _)| *top < scroll + viewport);
+    let last = first + tops[first..].partition_point(|(top, _)| *top < scroll + window);
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
@@ -322,5 +329,5 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, folded: shut, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, chips, owner, visible, folding, arrived }
+    MeterLayout { body, cols, columns, tops, rows_top, viewport, window, extent, scroll, chips, owner, visible, folding, arrived }
 }

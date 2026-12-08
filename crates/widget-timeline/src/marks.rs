@@ -95,7 +95,7 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     }
     let geo = &l.geo;
     let body = l.body;
-    let bottom = geo.rows_top + geo.viewport;
+    let bottom = geo.rows_top + l.whole;
     let window = Window { px: geo.plot, data: Tween::new(data(l, l.window), data(l, l.next_window.unwrap_or(l.window))), origin: 0.0 };
     out.domain(Domain { key: lanes_y(), target: (0.0, 1.0), data: Tween::from((0.0, 1.0)) });
     out.node(Node::new(list_key(), Role::List, Rect::new(body.x0, geo.rows_top, body.x1, bottom)).hour(model.hour));

@@ -407,7 +407,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             }
         }
         Input::Release { .. } => {}
-        Input::Wheel { at, delta } => {
+        Input::Wheel { at, delta, .. } => {
             if delta.y != 0.0 && l.plot.contains(*at) {
                 let (a, z) = shown(model, l, s.zoom);
                 let ratio = f64::from(cx.styles.time_chart.wheel_zoom_ratio);

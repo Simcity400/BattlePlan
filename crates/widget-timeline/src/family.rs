@@ -49,7 +49,7 @@ impl Family for Timeline {
             return (next, Vec::new());
         }
         match input {
-            Input::Wheel { at, delta } if over_axis(layout, *at) => {
+            Input::Wheel { at, delta, .. } if over_axis(layout, *at) => {
                 let zoom = zoomed(model, layout, state, *at, *delta, cx);
                 return (TimelineState { zoom, ..state.clone() }, Vec::new());
             }
@@ -114,6 +114,10 @@ impl Family for Timeline {
 
     fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {
         state.list.pointed(&layout.rows(model))
+    }
+
+    fn scroll(state: &mut TimelineState) -> Option<&mut widget_core::Scroll> {
+        Some(&mut state.list.scroll)
     }
 
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {

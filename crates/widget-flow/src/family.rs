@@ -39,7 +39,11 @@ impl Family for Flow {
     }
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        if matches!(input, Input::Wheel { .. }) {
+            return (state.clone(), Vec::new());
+        }
+        let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        list.scroll = widget_core::Scroll::default();
         let mut legend_open = state.legend_open;
         let mut intents = Vec::new();
         for e in events {

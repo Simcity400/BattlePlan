@@ -109,6 +109,7 @@ pub struct ListArea {
     pub rect: Rect,
     pub extent: f32,
     pub scroll: f32,
+    pub whole: f32,
     pub rows: Vec<ListRow>,
 }
 
@@ -543,8 +544,13 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         tops.push((y, h));
         y += h;
     }
-    let extent = y;
-    let scroll = widget_core::list::clamp_scroll(c.state.list.scroll, &Fixed { extent, viewport: rect.height() });
+    let trim = widget_core::list::spans(&tops, y, rect.height()).tighten(0.0, cx.styles.frame.row_tighten);
+    let extent = y - widget_core::list::tightened(&mut tops, trim);
+    let (scroll, whole) = {
+        let track = widget_core::list::spans(&tops, extent, rect.height());
+        let scroll = track.clamp(c.state.list.scroll.at());
+        (scroll, track.window(scroll))
+    };
     let format = &c.model.spec.0.format;
     let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
@@ -556,7 +562,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let mut rows = Vec::with_capacity(specs.len());
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
-    let last_visible = tops.partition_point(|(t, _)| *t < scroll + rect.height());
+    let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
         if n < first_visible.saturating_sub(1) || n > last_visible {
@@ -644,36 +650,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             place: u32::try_from(n).unwrap_or(u32::MAX),
         });
     }
-    (ListArea { rect, extent, scroll, rows }, entries)
-}
-
-struct Fixed {
-    extent: f32,
-    viewport: f32,
-}
-
-impl Rows<Piece> for Fixed {
-    fn len(&self) -> usize {
-        0
-    }
-    fn target(&self, _: usize) -> Piece {
-        Piece::Whole
-    }
-    fn position(&self, _: &Piece) -> Option<usize> {
-        None
-    }
-    fn span(&self, _: usize) -> (f32, f32) {
-        (0.0, 0.0)
-    }
-    fn name(&self, _: usize) -> &str {
-        ""
-    }
-    fn viewport(&self) -> f32 {
-        self.viewport
-    }
-    fn extent(&self) -> f32 {
-        self.extent
-    }
+    (ListArea { rect, extent, scroll, whole, rows }, entries)
 }
 
 pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {

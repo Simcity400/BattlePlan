@@ -508,7 +508,7 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     assert!(d.layout.labels.is_empty(), "end labels belong to the head, which is out of view");
     let plot = d.layout.plot;
     let mid = Point::new(plot.centre().x, plot.centre().y);
-    let (wheeled, _) = TimeChart::reduce(&m, &d.layout, &state, &Input::Wheel { at: mid, delta: Point::new(0.0, -1.0) }, &kit.cx());
+    let (wheeled, _) = TimeChart::reduce(&m, &d.layout, &state, &Input::Wheel { at: mid, delta: Point::new(0.0, -1.0), step: widget_core::Step::Free }, &kit.cx());
     let Some(crate::Zoom::Window(a, z)) = wheeled.zoom else { panic!("{:?}", wheeled.zoom) };
     assert!(z - a < zoom.1 - zoom.0, "wheel up zooms in");
     let press = Input::Press { at: mid, over: Some(widget_core::Hit { target: ChartTarget::Hour(0), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
@@ -1238,7 +1238,7 @@ fn wheel_zoom_clamps_its_span_and_the_whole_campaign_is_not_the_default_window()
     let wheel = |state: &ChartState, dy: f32| {
         let d = draw(&kit, &m, None, state, 600.0, 240.0);
         let at = Point::new(d.layout.plot.x0 + d.layout.plot.width() * 0.3, d.layout.plot.centre().y);
-        TimeChart::reduce(&m, &d.layout, state, &Input::Wheel { at, delta: Point::new(0.0, dy) }, &kit.cx()).0
+        TimeChart::reduce(&m, &d.layout, state, &Input::Wheel { at, delta: Point::new(0.0, dy), step: widget_core::Step::Free }, &kit.cx()).0
     };
     let mut state = ChartState::default();
     for _ in 0..64 {

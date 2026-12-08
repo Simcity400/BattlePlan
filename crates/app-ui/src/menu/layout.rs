@@ -21,6 +21,12 @@ pub struct Scrolled {
     pub view: Rect,
     pub content: f32,
     pub offset: f32,
+    pub across: f32,
+    pub offset_across: f32,
+}
+
+pub fn across_id(id: Id) -> Id {
+    id.with("scroll across")
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,7 +122,7 @@ impl Text<'_> {
             AvailableSpace::MinContent if wrap => 0.0,
             AvailableSpace::MinContent | AvailableSpace::MaxContent => widest,
         };
-        let width = known.width.unwrap_or_else(|| widest.min(room.max(0.0)));
+        let width = known.width.unwrap_or_else(|| if wrap { widest.min(room.max(0.0)) } else { widest });
         let lines = mono_lines(text, wrap, width.max(1.0), &measure).len().max(1);
         Size { width, height: known.height.unwrap_or(lines as f32 * style.line_height) }
     }
@@ -165,7 +171,7 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
     let mut ids: Vec<NodeId> = Vec::with_capacity(nodes.len());
     let mut children: Vec<Vec<NodeId>> = vec![Vec::new(); nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
-        let made = if matches!(node.kind, Kind::Text { .. } | Kind::Mono { .. }) { tree.new_leaf_with_context(node.style.clone(), at) } else { tree.new_leaf(node.style.clone()) };
+        let made = if matches!(node.kind, Kind::Text { .. } | Kind::Mono { .. } | Kind::Fading { .. }) { tree.new_leaf_with_context(node.style.clone(), at) } else { tree.new_leaf(node.style.clone()) };
         let Ok(id) = made else { return Laid::default() };
         ids.push(id);
         if let Some(parent) = node.parent {
@@ -190,6 +196,7 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
         taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
             Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
             Some(Kind::Mono { text: words, wrap, .. }) => text.mono(words, *wrap, known, available),
+            Some(Kind::Fading { text: words, role, .. }) => text.size(words, *role, crate::menu::Lines::One, known, available, 0.0),
             _ => Size::ZERO,
         })
     });
@@ -198,21 +205,27 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
     }
     let mut laid = Laid::default();
     let mut shift: Vec<f32> = vec![0.0; nodes.len()];
+    let mut shift_x: Vec<f32> = vec![0.0; nodes.len()];
     let mut clips: Vec<Option<Rect>> = vec![None; nodes.len()];
     for (at, node) in nodes.iter().enumerate() {
         let Ok(l) = tree.layout(ids[at]) else { continue };
-        let (ox, oy) = node.parent.map_or((0.0, 0.0), |p| (laid.items[p].rect.x0, laid.items[p].rect.y0 + shift[p]));
+        let (ox, oy) = node.parent.map_or((0.0, 0.0), |p| (laid.items[p].rect.x0 + shift_x[p], laid.items[p].rect.y0 + shift[p]));
         let rect = match (&node.kind, node.parent) {
-            (Kind::Span { .. }, Some(p)) => laid.items[p].rect.translate(0.0, shift[p]),
+            (Kind::Span { .. }, Some(p)) => laid.items[p].rect.translate(shift_x[p], shift[p]),
             _ => Rect::new(ox + l.location.x, oy + l.location.y, ox + l.location.x + l.size.width, oy + l.location.y + l.size.height),
         };
         let clip = node.parent.and_then(|p| clips[p]);
         if let Kind::Scroll { id } = node.kind {
-            let content = children[at].first().and_then(|&inner| tree.layout(inner).ok()).map_or(l.size.height, |inner| inner.size.height);
+            let inner = children[at].first().and_then(|&inner| tree.layout(inner).ok());
+            let content = inner.map_or(l.size.height, |inner| inner.size.height);
             let offset = offsets(id).clamp(0.0, (content - l.size.height).max(0.0));
+            let sideways = node.style.overflow.x == taffy::Overflow::Scroll;
+            let across = if sideways { inner.map_or(l.size.width, |inner| inner.size.width) } else { l.size.width };
+            let offset_across = if sideways { offsets(across_id(id)).clamp(0.0, (across - l.size.width).max(0.0)) } else { 0.0 };
             shift[at] = -offset;
+            shift_x[at] = -offset_across;
             clips[at] = Some(clip.map_or(rect, |outer| intersect(rect, outer)));
-            laid.scrolls.push(Scrolled { id, view: rect, content, offset });
+            laid.scrolls.push(Scrolled { id, view: rect, content, offset, across, offset_across });
         } else {
             clips[at] = clip.or_else(|| node.parent.is_none().then_some(rect));
         }

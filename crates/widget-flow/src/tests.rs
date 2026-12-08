@@ -968,11 +968,10 @@ proptest! {
     }
 
     #[test]
-    fn any_flow_at_any_size_lays_out_and_draws_the_same_bytes(g in arb_gen(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
+    fn any_flow_at_any_size_lays_out_and_draws_the_same_bytes(g in arb_gen(), w in 1.0f32..1600.0, h in 1.0f32..1200.0) {
         let kit = Kit::new();
         let m = model_of(&g);
-        let mut state = FlowState::default();
-        state.list.scroll = scroll;
+        let state = FlowState::default();
         let body = Rect::new(0.0, 0.0, w, h);
         let a = draw_with(&kit, &m, None, &state, body);
         let b = draw_with(&kit, &m, None, &state, body);

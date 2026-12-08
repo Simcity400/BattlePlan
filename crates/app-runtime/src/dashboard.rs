@@ -979,47 +979,27 @@ impl Dashboard {
         }
     }
 
-    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Vec<(WidgetId, scene_marks::Key)> {
+    pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<(WidgetId, scene_marks::Key)> {
         let mut out = Vec::new();
         for at in 0..self.widgets.len() {
             if self.widgets[at].hidden {
                 continue;
             }
-            let Some(before) = self.scene(at).map(scene_marks::Scene::painted) else { continue };
             let id = self.widgets[at].id;
-            let repainted = match &mut self.widgets[at].drawn {
-                Drawn::Alone(panel) => {
-                    panel.rebuild(probe, Fades::NONE);
-                    let painted = panel.scene().painted();
-                    panel.rebuild(live, Fades::NONE);
-                    Some((painted, panel.patch()))
-                }
-                drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live)),
-            };
-            let Some((after, patch)) = repainted else { continue };
-            if !patch.is_empty() {
-                let _ = renderer.apply(id, &patch);
+            if let Some((before, after)) = self.probe_one(id, probe, live) {
+                out.extend(app_base::usage::used(&before, &after).into_iter().map(|key| (id, key)));
             }
-            out.extend(app_base::usage::used(&before, &after).into_iter().map(|key| (id, key)));
         }
         out
     }
 
-    pub fn probe_one(&mut self, id: WidgetId, probe: &Ctx<'_>, live: &Ctx<'_>, renderer: &mut Renderer) -> Option<(Vec<scene_marks::Painted>, Vec<scene_marks::Painted>)> {
+    pub fn probe_one(&mut self, id: WidgetId, probe: &Ctx<'_>, live: &Ctx<'_>) -> Option<(Vec<scene_marks::Painted>, Vec<scene_marks::Painted>)> {
         let at = self.widgets.iter().position(|widget| widget.id == id)?;
         let before = self.scene(at)?.painted();
-        let (after, patch) = match &mut self.widgets[at].drawn {
-            Drawn::Alone(panel) => {
-                panel.rebuild(probe, Fades::NONE);
-                let painted = panel.scene().painted();
-                panel.rebuild(live, Fades::NONE);
-                (painted, panel.patch())
-            }
-            drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.repaint(index, probe, live))?,
+        let after = match &mut self.widgets[at].drawn {
+            Drawn::Alone(panel) => panel.probe(probe, live),
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).and_then(|(page, index)| page.probe(index, probe, live))?,
         };
-        if !patch.is_empty() {
-            let _ = renderer.apply(id, &patch);
-        }
         Some((before, after))
     }
 
@@ -1162,7 +1142,7 @@ impl Dashboard {
                     Input::Leave => panel.pointer_leave(cx),
                     Input::Press(p, b) => panel.press(cx, local(p), b),
                     Input::Release(p, b) => panel.release(cx, local(p), b),
-                    Input::Wheel { at: p, delta } => panel.wheel(cx, local(p), delta),
+                    Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
                 };
