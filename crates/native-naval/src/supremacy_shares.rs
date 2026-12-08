@@ -274,7 +274,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ];
 
     let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent, &parts);
-    b.unit("%").empty("No active sea regions at this date.").status(CONTROL_LABEL);
+    b.unit("%").empty("No Active Sea Regions").status(CONTROL_LABEL);
     if let Ok(caption) = Text::new(CAPTION_TEXT) {
         b.caption(TextValue::Known(caption), None);
     }

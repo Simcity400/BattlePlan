@@ -259,7 +259,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(targets.contains(&Target::Action(Action::Retry(Retry::Stream))), "failed always offers retry");
 
     let (spoken, _, hatched) = state(&Body::NotRecorded { reason: Some("spy table absent".into()), span: Some(Span { first: 100, last: 200 }) });
-    assert!(spoken.iter().any(|s| s.starts_with("Recording gap · ")), "{spoken:?}");
+    assert!(spoken.iter().any(|s| s.starts_with("Recording Gap · ")), "{spoken:?}");
     assert!(hatched, "a recording gap hatches the body");
 
     let missing = [
@@ -268,14 +268,14 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec!["Not recorded".to_owned(), "Change Time".to_owned()], "{body:?}");
+        assert_eq!(spoken, vec![widget_core::body::STATE_NOT_RECORDED.to_owned(), "Change Time".to_owned()], "{body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
     let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
     assert_eq!(spoken.len(), 2, "{spoken:?}");
-    assert!(spoken[0].starts_with("This time is outside the recording. The recording covers "), "an error the user acts on keeps its plain sentence: {spoken:?}");
+    assert!(spoken[0].starts_with("Outside Recording ") && spoken[0].contains('\u{2013}'), "a time outside the recording names the state and the range it covers: {spoken:?}");
     assert_eq!(spoken[1], "Change Time");
     assert_eq!(targets, vec![Target::Action(Action::ChangeTime)]);
     assert!(!hatched, "a time outside the recording is never a hatched box");
@@ -285,11 +285,11 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
     let (spoken, _, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: true } });
-    assert_eq!(spoken, vec!["No battles yet.".to_owned()]);
+    assert_eq!(spoken, vec!["No Battles Yet".to_owned()]);
     assert!(!hatched, "an empty period draws no partial swatch");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
-    assert_eq!(spoken[0], "Choose a country to see its naval losses.");
+    assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");
     assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
 
     let (spoken, targets, _) = state(&Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: true });

@@ -2819,7 +2819,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
     let nodes = d.scene.semantics();
-    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty top race states why: {nodes:?}");
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);

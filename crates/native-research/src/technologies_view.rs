@@ -17,7 +17,7 @@ use crate::research_view::{CHOOSE, COMPLETED, IN_PROGRESS, Journal, NO_HOLDERS, 
 pub const RESEARCHING: &str = "Researching";
 pub const NOT_EXACT: &str = "The recording saw this research start or finish only between readings, so its days are not known exactly.";
 const NO_OUTCOME: &str = "The recording holds no outcome for this research.";
-const EMPTY: &str = "No research recorded yet.";
+const EMPTY: &str = "No Research Yet";
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
 
 struct Researched {

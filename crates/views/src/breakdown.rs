@@ -152,7 +152,7 @@ impl Parts {
 const NO_WHOLE: &str = "The recording holds no whole for this country at this hour.";
 const NOT_PARTS: &str = "The dataset is not a parts table";
 pub const PARTS_NOT_RECORDED: &str = "Parts Not Recorded";
-pub const NOTHING: &str = "Nothing recorded yet.";
+pub const NOTHING: &str = "Not Recorded";
 
 fn text(t: &Table, row: usize, column: usize) -> Option<&str> {
     match t.cell(row, column) {

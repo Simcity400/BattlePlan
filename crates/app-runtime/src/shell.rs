@@ -5829,7 +5829,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         },
         Intent::State(action) => match action {
             Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
-            Action::ChooseHolder => IntentAction::OpenPopover(Popover::Settings),
+            Action::ChooseHolder { .. } => IntentAction::OpenPopover(Popover::Settings),
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
             Action::Details { technical } => IntentAction::ShowDetails(technical),
@@ -6188,7 +6188,7 @@ mod tests {
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::ChooseHolder), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::State(Action::ChooseHolder { tag: "GER".into() }), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
             (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),

@@ -153,6 +153,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     b.media_rows();
+    b.noun("Commander", "Commanders");
     let who = b.who("commander", "Commander").pinned().id();
     let flags = b.flags("country", "Country").id();
     let mut skills = Vec::with_capacity(figures.len());
@@ -225,7 +226,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             r.country(&owner);
         }
     }
-    b.empty("No commanders at this date.", None);
+    b.empty("No Commanders", None);
     b.build().map_err(|e| e.to_string())
 }
 
