@@ -10,7 +10,8 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows, WindowExtWindows},
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{Icon, Window, WindowLevel},
 };
 
@@ -102,7 +103,6 @@ impl Gpu {
 
 pub struct PanelWindow {
     pub window: Arc<Window>,
-    pub instance: u64,
     gpu: Gpu,
     ctx: egui::Context,
     state: egui_winit::State,
@@ -139,7 +139,7 @@ fn work_area(bounds: Area) -> Option<Area> {
 }
 
 impl PanelWindow {
-    pub fn open(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>, instance: u64) -> Result<Self, String> {
+    pub fn build(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<AppEvent>) -> Result<Self, String> {
         let attributes = Window::default_attributes()
             .with_title(app_update::recorder_name())
             .with_decorations(false)
@@ -162,7 +162,7 @@ impl PanelWindow {
         ctx.set_global_style(kit.style());
         let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, proxy.clone());
-        Ok(Self { window, instance, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
+        Ok(Self { window, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
     }
 
     pub fn event(&mut self, event: &WindowEvent) -> bool {
@@ -240,9 +240,74 @@ impl PanelWindow {
         f64::from(self.height)
     }
 
+    fn hwnd(&self) -> Option<windows_sys::Win32::Foundation::HWND> {
+        match self.window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as windows_sys::Win32::Foundation::HWND),
+            _ => None,
+        }
+    }
+
     pub fn show(&self) {
+        self.no_activate(false);
+        self.window.set_window_level(WindowLevel::AlwaysOnTop);
         self.window.set_visible(true);
         self.window.focus_window();
         self.window.request_redraw();
+    }
+
+    pub fn show_quietly(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow};
+        let Some(hwnd) = self.hwnd() else {
+            self.show();
+            return;
+        };
+        self.no_activate(true);
+        // SAFETY: the handle is this live window's own; neither call activates it.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        }
+        self.window.request_redraw();
+    }
+
+    pub fn no_activate(&self, on: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
+        let Some(hwnd) = self.hwnd() else { return };
+        // SAFETY: the handle is this live window's own; only its extended style bit changes.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if on { style | WS_EX_NOACTIVATE as isize } else { style & !(WS_EX_NOACTIVATE as isize) };
+            if next != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            }
+        }
+    }
+
+    pub fn settle(&self) {
+        self.no_activate(false);
+        self.window.set_window_level(WindowLevel::Normal);
+    }
+
+    pub fn minimise(&self) {
+        self.window.set_skip_taskbar(false);
+        self.window.set_minimized(true);
+    }
+
+    pub fn restored(&self) -> bool {
+        if self.window.is_minimized() == Some(true) {
+            return false;
+        }
+        self.window.set_skip_taskbar(true);
+        true
+    }
+
+    pub fn restore(&self) {
+        self.window.set_minimized(false);
+        self.window.set_skip_taskbar(true);
+        self.window.focus_window();
+    }
+
+    pub fn minimised(&self) -> bool {
+        self.window.is_minimized() == Some(true)
     }
 }

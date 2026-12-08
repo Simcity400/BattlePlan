@@ -635,6 +635,7 @@ impl Recorder {
                 can_stop: inner.capturing
                     && inner.snapshot.phase == Phase::Recording
                     && !inner.snapshot.stopping,
+                saving: saving_to_quit || inner.snapshot.phase == Phase::Saving || inner.snapshot.stopping,
             };
             (published, shown)
         };
@@ -1303,6 +1304,9 @@ impl Recorder {
         self.update(app, |inner| {
             if let Some(waiting) = waiting {
                 inner.set_aside = waiting.to_vec();
+                let unsaved: Vec<&Waiting> = waiting.iter().filter(|waiting| !waiting.saving).collect();
+                inner.snapshot.waiting = unsaved.len();
+                inner.snapshot.waiting_name = unsaved.first().and_then(|waiting| inner.names.get(&waiting.campaign)).cloned();
             }
             if let Some(error) = failure {
                 let problem = words::trouble(controller::trouble(&error, true), &error);

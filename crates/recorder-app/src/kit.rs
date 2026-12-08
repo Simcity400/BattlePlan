@@ -103,10 +103,6 @@ impl Kit {
         RichText::new(text).font(self.font(font)).color(self.ink(ink)).variation(b"wght", 600.0)
     }
 
-    pub fn space(&self, role: SpaceRole) -> f32 {
-        self.tokens.space.get(role)
-    }
-
     pub fn style(&self) -> egui::Style {
         let c = &self.c;
         let tokens = &self.tokens;
@@ -176,7 +172,7 @@ impl Kit {
         egui::Frame::new()
             .fill(self.ink(self.c.overlay_plate))
             .stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.overlay_edge)))
-            .inner_margin(margin(self.space(SpaceRole::Lg), self.space(SpaceRole::Md)))
+            .inner_margin(Margin::ZERO)
     }
 
     pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect) {
@@ -202,10 +198,6 @@ pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
 
 pub fn heading(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.heading_font, kit.c.overlay_ink))
-}
-
-pub fn quiet(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
-    ui.add(egui::Label::new(kit.text(text, TypeRole::Label, kit.c.quiet_ink)).wrap())
 }
 
 pub fn body(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
@@ -244,7 +236,176 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, kit: &Kit, name: &str, current: T,
 pub fn divider(ui: &mut Ui, kit: &Kit) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, kit.c.control_stroke), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(kit.c.divider_line));
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(ColourRole::Hairline));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    Minimise,
+    Close,
+    Back,
+    Settings,
+    Recordings,
+    Folder,
+    More,
+    App,
+}
+
+fn paint_glyph(painter: &egui::Painter, glyph: Glyph, centre: egui::Pos2, size: f32, ink: Color32) {
+    let stroke = Stroke::new(1.0, ink);
+    let half = size / 2.0;
+    let at = |x: f32, y: f32| egui::pos2(centre.x + x * half, centre.y + y * half);
+    match glyph {
+        Glyph::Minimise => {
+            painter.line_segment([at(-1.0, 0.0), at(1.0, 0.0)], stroke);
+        }
+        Glyph::Close => {
+            painter.line_segment([at(-1.0, -1.0), at(1.0, 1.0)], stroke);
+            painter.line_segment([at(1.0, -1.0), at(-1.0, 1.0)], stroke);
+        }
+        Glyph::Back => {
+            painter.line_segment([at(0.35, -0.8), at(-0.35, 0.0)], Stroke::new(1.5, ink));
+            painter.line_segment([at(-0.35, 0.0), at(0.35, 0.8)], Stroke::new(1.5, ink));
+        }
+        Glyph::Settings => {
+            painter.circle_stroke(centre, half * 0.55, Stroke::new(1.5, ink));
+            for tooth in 0..8 {
+                let angle = std::f32::consts::TAU * tooth as f32 / 8.0;
+                let (sin, cos) = angle.sin_cos();
+                painter.line_segment([at(cos * 0.62, sin * 0.62), at(cos, sin)], Stroke::new(1.6, ink));
+            }
+            painter.circle_stroke(centre, half * 0.2, stroke);
+        }
+        Glyph::Recordings => {
+            for row in [-0.6_f32, 0.0, 0.6] {
+                painter.circle_filled(at(-0.8, row), 1.1, ink);
+                painter.line_segment([at(-0.4, row), at(1.0, row)], stroke);
+            }
+        }
+        Glyph::Folder => {
+            let body = egui::Rect::from_min_max(at(-1.0, -0.45), at(1.0, 0.85));
+            painter.rect_stroke(body, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.line_segment([at(-1.0, -0.45), at(-1.0, -0.85)], stroke);
+            painter.line_segment([at(-1.0, -0.85), at(-0.2, -0.85)], stroke);
+            painter.line_segment([at(-0.2, -0.85), at(0.05, -0.45)], stroke);
+        }
+        Glyph::More => {
+            for x in [-0.7_f32, 0.0, 0.7] {
+                painter.circle_filled(at(x, 0.0), 1.2, ink);
+            }
+        }
+        Glyph::App => {
+            let frame = egui::Rect::from_min_max(at(-1.0, -0.8), at(1.0, 0.8));
+            painter.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.line_segment([at(-1.0, -0.3), at(1.0, -0.3)], stroke);
+        }
+    }
+}
+
+pub fn caption(ui: &mut Ui, kit: &Kit, rect: egui::Rect, glyph: Glyph, label: &str, close: bool) -> Response {
+    let c = &kit.c;
+    let response = ui.interact(rect, ui.id().with(("caption", label)), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hovered = response.hovered() || response.has_focus();
+    let ground = match (hovered, close) {
+        (true, true) => kit.ink(c.shell_close_ground),
+        (true, false) => kit.ink(c.shell_hover_ground),
+        _ => Color32::TRANSPARENT,
+    };
+    let radius = kit.radius(c.overlay_radius);
+    let corner = if close { CornerRadius { ne: radius.ne, ..CornerRadius::ZERO } } else { CornerRadius::ZERO };
+    ui.painter().rect_filled(rect, corner, ground);
+    let ink = if hovered && close { kit.ink(c.shell_close_tint) } else { kit.ink(ColourRole::TextSecondary) };
+    paint_glyph(ui.painter(), glyph, rect.center(), c.caption_glyph_size, ink);
+    response.on_hover_text(label)
+}
+
+pub fn icon_button(ui: &mut Ui, kit: &Kit, glyph: Glyph, label: &str, side: f32, enabled: bool, badge: Option<usize>) -> Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    let response = ui.add_enabled_ui(enabled, |ui| icon_button_at(ui, kit, rect, glyph, label)).inner;
+    if let Some(count) = badge {
+        let centre = egui::pos2(rect.right() - 5.0, rect.top() + 5.0);
+        ui.painter().circle_filled(centre, 6.5, kit.ink(ColourRole::Accent));
+        ui.painter().text(centre, egui::Align2::CENTER_CENTER, count.min(99).to_string(), kit.font(TypeRole::Micro), kit.ink(ColourRole::TextOnAccent));
+    }
+    response
+}
+
+pub fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, glyph: Glyph, label: &str) -> Response {
+    let c = &kit.c;
+    let response = ui.interact(rect, ui.id().with(("icon", label, rect.min.x.to_bits(), rect.min.y.to_bits())), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, kit.radius(c.chip_radius), kit.ink(c.row_hover_band));
+    }
+    if response.has_focus() {
+        chrome_controls::focus_ring(ui, c, &kit.tokens, rect, kit.radius(c.chip_radius));
+    }
+    let ink = if ui.is_enabled() { kit.ink(ColourRole::TextSecondary) } else { kit.ink(c.quiet_ink) };
+    paint_glyph(ui.painter(), glyph, rect.center(), 12.0, ink);
+    response.on_hover_text(label)
+}
+
+pub fn icon_label_button(ui: &mut Ui, kit: &Kit, glyph: Glyph, label: &str) -> Response {
+    let response = button(ui, kit, Kind::Secondary, &format!("    {label}"), true);
+    paint_glyph(ui.painter(), glyph, egui::pos2(response.rect.left() + 13.0, response.rect.center().y), 10.0, kit.ink(kit.c.button_ink));
+    response
+}
+
+pub fn chip(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
+    egui::Frame::new()
+        .fill(kit.ink(ColourRole::FillControl))
+        .corner_radius(kit.radius(kit.c.chip_radius))
+        .inner_margin(Margin::symmetric(6, 2))
+        .show(ui, |ui| ui.label(kit.text(text, TypeRole::Label, ColourRole::TextSecondary)))
+        .inner
+}
+
+pub fn switch(ui: &mut Ui, kit: &Kit, label: &str, on: bool, enabled: bool) -> Option<bool> {
+    let c = &kit.c;
+    let size = Vec2::new(c.switch_width, c.switch_height);
+    let (rect, response) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
+    let radius = CornerRadius::same(whole(size.y / 2.0, f32::from(u8::MAX)) as u8);
+    let band = if on { kit.ink(c.switch_on_band) } else { kit.ink(c.switch_band) };
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, band);
+    if !on {
+        painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.switch_line)), egui::StrokeKind::Inside);
+    }
+    let knob = c.switch_knob_size / 2.0;
+    let x = if on { rect.right() - c.switch_knob_inset - knob } else { rect.left() + c.switch_knob_inset + knob };
+    painter.circle_filled(egui::pos2(x, rect.center().y), knob, kit.ink(c.switch_knob_tint));
+    if response.has_focus() {
+        chrome_controls::focus_ring(ui, c, &kit.tokens, rect, radius);
+    }
+    response.clicked().then_some(!on)
+}
+
+pub fn menu(ui: &mut Ui, kit: &Kit, id: egui::Id, anchor: egui::Rect, items: &[&str]) -> Option<usize> {
+    let mut chosen = None;
+    egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(anchor.right() - 150.0, anchor.bottom() + 2.0)).show(ui.ctx(), |ui| {
+        egui::Frame::new()
+            .fill(kit.ink(kit.c.overlay_plate))
+            .stroke(Stroke::new(kit.c.control_stroke, kit.ink(kit.c.overlay_edge)))
+            .corner_radius(kit.radius(kit.c.overlay_radius))
+            .inner_margin(Margin::same(4))
+            .show(ui, |ui| {
+                ui.set_min_width(150.0);
+                for (at, item) in items.iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *item));
+                    if response.hovered() {
+                        ui.painter().rect_filled(rect, kit.radius(kit.c.chip_radius), kit.ink(kit.c.row_hover_band));
+                    }
+                    ui.painter().text(egui::pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, *item, kit.font(TypeRole::Label), kit.ink(kit.c.overlay_ink));
+                    if response.clicked() {
+                        chosen = Some(at);
+                    }
+                }
+            });
+    });
+    chosen
 }
 
 #[cfg(test)]
