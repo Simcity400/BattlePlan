@@ -73,6 +73,9 @@ class DevVisual(unittest.TestCase):
         graph["app-dev"].add("adapter")
         graph["adapter"] = {"leaf"}
         self.assertIn("adapter -> leaf", "\n".join(check(graph, {"adapter", "leaf"}, profile)))
+        graph["app-dev"].remove("leaf")
+        self.assertIn("link the registered visual crate directly from app-dev",
+                      "\n".join(check(graph, {"adapter", "leaf"}, profile)))
         graph["native-world"] = {"adapter"}
         self.assertIn("native-world -> adapter: keep visual leaves out of heavy crates",
                       "\n".join(check(graph, {"adapter", "leaf"}, profile)))
