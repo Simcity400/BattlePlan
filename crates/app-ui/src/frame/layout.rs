@@ -81,6 +81,7 @@ pub enum Region {
     BarRow,
     BarLeft,
     BarRight,
+    Actions,
     Line,
 }
 
@@ -132,6 +133,8 @@ pub struct Laid {
     pub folded: Vec<Tool>,
     pub aircraft_folded: bool,
     pub peeking: bool,
+    pub leaving: Vec<Placed>,
+    pub outgoing: bool,
 }
 
 impl Laid {
@@ -580,20 +583,21 @@ impl Builder<'_> {
             chip.style.flex_shrink = 0.0;
             right.push(chip);
         }
+        let mut actions = Vec::new();
         match bar.page_actions {
             super::PageActions::None => {}
             super::PageActions::View { narrow } => {
                 if narrow {
-                    right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
+                    actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
                 }
-                right.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
-                right.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_icon_size));
             }
             super::PageActions::Arranging { dirty, .. } => {
-                right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
-                right.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
-                right.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
-                right.push(el(
+                actions.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_icon_size));
+                actions.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_icon_size));
+                actions.push(el(Style { size: sq(self.hairline(), c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_left, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]));
+                actions.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
                     Kind::Control(Ctl::Discard, Skin::plain(Hover::Fill, c.bar_chip_radius)),
                     vec![self.text(crate::arrange::DISCARD, c.bar_chip_font, Ink::Danger)],
@@ -605,8 +609,11 @@ impl Builder<'_> {
                 let done = el(Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) }, Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)), label);
                 let sep = el(Style { size: sq(self.hairline(), c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
                 let menu = el(centred(c.bar_chip_height, c.bar_chip_height), Kind::Control(Ctl::DoneMenu, Skin::plain(Hover::Fill, c.bar_chip_radius)), vec![self.icon(Icon::ChevronDown, c.side_chev_size, Ink::Tint)]);
-                right.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
+                actions.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
             }
+        }
+        if !actions.is_empty() {
+            right.push(el(Style { flex_shrink: 0.0, ..row(c.bar_stub_gap) }, Kind::Region(Region::Actions), actions));
         }
         if let Some(chip) = &bar.exporting {
             let lead = match chip.progress {
@@ -752,12 +759,13 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     }
     let mut folded = Vec::new();
     let mut aircraft_folded = false;
+    let mut fold = 0;
     let over = deficit(&items, c);
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
     let most = list.len() + usize::from(model.bar.aircraft.is_some());
     if over >= 1.0 && most > 0 {
         let step = c.bar_ghost_size + c.bar_stub_gap;
-        let fold = (((over + step) / step).ceil() as usize).min(most);
+        fold = (((over + step) / step).ceil() as usize).min(most);
         (items, contents) = shell(&b, model, size, fold);
         folded = list[list.len() - fold.min(list.len())..].to_vec();
         aircraft_folded = fold > list.len();
@@ -817,8 +825,21 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             laid.tint = laid.tint.map(|(rect, clip)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0)));
         }
     }
+    if let Some(was) = model.bar.actions_was {
+        let mut old = model.clone();
+        old.bar.page_actions = was;
+        old.bar.actions_was = None;
+        let (old_items, _) = shell(&b, &old, size, fold);
+        laid.leaving = region(&old_items, 0, Region::Actions).map(|root| subtree(&old_items, root)).unwrap_or_default();
+    }
     laid.items = items;
     laid
+}
+
+fn subtree(items: &[Placed], root: usize) -> Vec<Placed> {
+    let kept: Vec<usize> = (0..items.len()).filter(|&at| at == root || ancestor(items, at, root)).collect();
+    let moved = |at: Option<usize>| at.and_then(|at| kept.iter().position(|&k| k == at));
+    kept.iter().map(|&at| Placed { parent: moved(items[at].parent), owner: moved(items[at].owner), ..items[at].clone() }).collect()
 }
 
 fn place_side(b: &Builder<'_>, side: &super::Side, (brand, head): (Option<scene_marks::ArtId>, f32), room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
@@ -1003,11 +1024,11 @@ mod tests {
                 exporting: None,
                 notices: None,
                 actions_shown: 1.0,
+                actions_was: None,
                 map_loading: false,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
-            page_veil: 0.0,
             maximised: false,
             brand: None,
         }
@@ -1421,6 +1442,18 @@ mod tests {
         assert!(l.items.iter().any(|p| p.kind == Kind::Dot(crate::frame::Dot::Unsaved) && p.rect.x0 >= done.x0 && p.rect.x1 <= done.x1), "an unsaved draft puts its dot inside Done");
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
+        assert!(l.leaving.is_empty(), "nothing fades out once the switch has settled");
+        m.bar.actions_was = Some(crate::frame::PageActions::View { narrow: false });
+        let crossing = laid(&m, (1600.0, 900.0), &Scroll::default());
+        assert_eq!(crossing.items, l.items, "the outgoing set never moves the incoming one");
+        let view = laid(&Model { bar: Bar { page_actions: crate::frame::PageActions::View { narrow: false }, actions_was: None, ..m.bar.clone() }, ..m }, (1600.0, 900.0), &Scroll::default());
+        let at = |items: &[Placed], ctl: Ctl| items.iter().find(|p| matches!(p.kind, Kind::Control(at, _) if at == ctl)).map(|p| p.rect);
+        for ctl in [Ctl::Edit, Ctl::ExportPage] {
+            assert_eq!(at(&crossing.leaving, ctl), view.rect_of(ctl), "{ctl:?} fades out where it stood before editing");
+            assert!(crossing.find(ctl).is_none(), "and can't be hit, focused or named while it goes");
+        }
+        let right = |items: &[Placed]| items.iter().find(|p| p.kind == Kind::Region(Region::Actions)).map(|p| p.rect.x1);
+        assert_eq!(right(&crossing.leaving), right(&crossing.items), "both sets end at the same right edge, so they overlap");
     }
 
     #[test]

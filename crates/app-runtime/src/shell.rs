@@ -1468,7 +1468,7 @@ impl Shell {
             if self.dashboard.stats.models > 0 {
                 dashboard_base::stamps::first("first model built");
             }
-            self.redraw |= self.dashboard.patched || self.renderer.waving();
+            self.redraw |= self.dashboard.patched || self.dashboard.turning() || self.renderer.waving();
             if sample.playing && self.trace {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
                 self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));
@@ -2698,7 +2698,8 @@ impl Shell {
         let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
         self.passes.end(Pass::Dashboard);
         let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
-        let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
+        let turn = if reduced { 0.0 } else { self.tokens.motion.page.seconds() };
+        let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
         for (placement, kind) in self.dashboard.moves() {
             let Some(view) = self.app.pages().placement(placement).filter(|placed| placed.view.kind != kind).map(|placed| app_state::layout::ViewRef { kind, view: placed.view.view.clone() }) else { continue };
