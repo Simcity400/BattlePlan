@@ -386,17 +386,26 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let out = run.path("page.png");
     let data = run.data().to_string_lossy().into_owned();
     let page = format!("page:{}", fixture::PAGE);
-    let rendered = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
-    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stderr));
-    assert_eq!(String::from_utf8_lossy(&rendered.stdout).trim(), out, "the published path is printed on stdout");
+    let unconfirmed = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
+    assert_eq!(unconfirmed.status.code(), Some(3), "writing a file needs --confirm");
+    let rendered = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out, "--confirm"]).output().unwrap();
+    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stdout));
+    let reply: serde_json::Value = serde_json::from_slice(&rendered.stdout).expect("one JSON envelope");
+    assert_eq!(reply["result"]["path"].as_str(), Some(out.as_str()), "the published path is in the reply");
+    assert_eq!(reply["result"]["size"], serde_json::json!([640, 360]));
     let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
     assert_eq!([shot.width, shot.height], [640, 360]);
-    let uhd = Command::new(battleplan()).args(["export-video", "--recording", &recording, "--target", &page, "--from-hour", "10", "--to-hour", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4")]).output().unwrap();
+    let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4"), "--confirm"]).output().unwrap();
     assert_eq!(uhd.status.code(), Some(2), "a size past 2160p is a refused argument");
-    assert!(String::from_utf8_lossy(&uhd.stderr).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stderr));
-    let map = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png")]).output().unwrap();
+    assert!(String::from_utf8_lossy(&uhd.stdout).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stdout));
+    let empty = run.dir.join("no-game");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut settings = app_state::settings::Settings::default();
+    (settings.folders.game, settings.folders.user) = (Some(empty.clone()), Some(empty));
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    let map = Command::new(battleplan()).args(["render", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png"), "--confirm"]).output().unwrap();
     assert_eq!(map.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&map.stderr).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stderr));
+    assert!(String::from_utf8_lossy(&map.stdout).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stdout));
     assert!(!run.dir.join("uhd.mp4").exists() && !run.dir.join("map.png").exists(), "refused commands write nothing");
 }
 
@@ -5095,9 +5104,8 @@ fn a_data_argument_that_is_not_unicode_is_refused_by_name() {
     app_shell::install();
     let run = CommandLine::new("data-unicode");
     let refused = run.command().arg("data").arg("read").arg(run.0.join(not_unicode("campaign "))).arg("world.factories").output().unwrap();
-    assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stderr));
-    assert!(spoken(&refused.stderr).contains("every argument must be Unicode text"), "{}", spoken(&refused.stderr));
-    assert!(refused.stdout.is_empty());
+    assert_eq!(refused.status.code(), Some(2), "{}", spoken(&refused.stdout));
+    assert!(spoken(&refused.stdout).contains("must be Unicode text"), "the refusal is the reply's error: {}", spoken(&refused.stdout));
 }
 
 #[test]
@@ -5159,4 +5167,58 @@ fn a_profile_held_without_an_endpoint_refuses_by_name() {
     let refused = run.command().arg("--data").arg(run.0.join("data")).arg("--recording").arg(run.0.join("campaign.battleplan")).output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{}", spoken(&refused.stderr));
     assert!(spoken(&refused.stderr).contains(app_shell::io::IN_USE), "{}", spoken(&refused.stderr));
+}
+
+fn resolved_widgets(snapshot: &Value, key: &str) -> Vec<(u64, Value)> {
+    snapshot["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| !w["resolved"][key].is_null()).map(|w| (w["placement"].as_u64().unwrap(), w["resolved"][key].clone())).collect()
+}
+
+#[test]
+fn highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset() {
+    app_shell::install();
+    let run = Run::new("widget-highlight");
+    let recording = run.recording("campaign");
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["widgets"] = json!({ "highlight": false });
+    let settle = || vec![frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([vec![frames(1), app(json!({ "Settings": saved.clone() }))], opened(&recording), settle()]), &[]);
+    let following = resolved_widgets(&first, "highlight");
+    assert!(!following.is_empty(), "the shown page holds a widget with a followed row");
+    assert!(following.iter().all(|(_, on)| *on == json!({ "Toggle": false })), "every following widget draws Settings › Widgets: {following:?}");
+    let chosen = following[0].0;
+    let steps = script([
+        vec![frames(1), app(json!({ "Settings": saved }))],
+        opened(&recording),
+        settle(),
+        vec![app(json!({ "Frames": { "Set": [chosen, { "Option": ["highlight", { "Toggle": true }] }] } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("overridden.json") })],
+        vec![app(json!({ "Go": { "Settings": "Widgets" } })), frames(3), json!({ "snapshot": run.path("page.json") })],
+        vec![app(json!({ "Pages": { "ResetOverrides": "Highlight" } })), frames(2), json!("settle"), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    let overridden = run.snapshot("overridden.json");
+    assert!(resolved_widgets(&overridden, "highlight").contains(&(chosen, json!({ "Toggle": true }))), "the gear's change is the widget's own value");
+    let layouts = serde_json::to_string(&overridden["documents"]["layouts"]).unwrap();
+    assert!(layouts.contains("\"highlight\":{\"Toggle\":true}"), "the override is saved with the widget");
+    assert!(find(&run.snapshot("page.json"), "1 Widget").is_some(), "the Widgets page counts the override in its pill");
+    assert!(find(&end, "1 Widget").is_none(), "Reset Overrides leaves no pill");
+    assert!(resolved_widgets(&end, "highlight").iter().all(|(_, on)| *on == json!({ "Toggle": false })), "after the reset the widget follows the global again");
+}
+
+#[test]
+fn countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept() {
+    app_shell::install();
+    let run = Run::new("widget-top");
+    let recording = run.recording("campaign");
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["widgets"] = json!({ "top": "Fifteen" });
+    let settle = || vec![frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([vec![frames(1), app(json!({ "Settings": saved.clone() }))], opened(&recording), settle()]), &[]);
+    let ranked = resolved_widgets(&first, "top");
+    assert!(!ranked.is_empty(), "the shown page holds a ranked widget");
+    assert!(ranked.iter().all(|(_, top)| *top == json!({ "Count": 15 })), "every following ranked widget shows 15: {ranked:?}");
+    let chosen = ranked[0].0;
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved }))], opened(&recording), settle(), vec![app(json!({ "Frames": { "Set": [chosen, { "Option": ["top", { "Count": 5 }] }] } })), frames(2), json!("settle"), frames(2)]]), &[]);
+    let after = resolved_widgets(&end, "top");
+    assert!(after.contains(&(chosen, json!({ "Count": 5 }))), "a widget's own 5 is kept over the global 15: {after:?}");
+    assert!(after.iter().filter(|(placement, _)| *placement != chosen).all(|(_, top)| *top == json!({ "Count": 15 })), "the others keep following");
 }

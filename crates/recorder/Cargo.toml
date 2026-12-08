@@ -9,13 +9,8 @@ license.workspace = true
 [lib]
 doctest = false
 
-[[bin]]
-name = "battleplan-recorder-cli"
-path = "src/main.rs"
-test = false
 
 [features]
-alloc-fault-injection = []
 
 [dependencies]
 engine-native-memory.workspace = true

@@ -124,12 +124,20 @@ impl Menu<'_> {
     }
 
     pub fn range(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
+        self.range_sized(id, value, steps, label, availability, false)
+    }
+
+    pub fn range_wide(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
+        self.range_sized(id, value, steps, label, availability, true)
+    }
+
+    fn range_sized(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>, wide: bool) -> Response {
         let metrics = self.kit.slider();
         let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
         let span = (high - low).max(f64::EPSILON);
         let before = *value;
         let open = availability.open();
-        let style = Style { size: Size { width: length(metrics.width), height: length(metrics.height) }, min_size: Size { width: length(metrics.thumb + metrics.thumb), height: auto() }, flex_shrink: 1.0, ..Default::default() };
+        let style = Style { size: Size { width: if wide { auto() } else { length(metrics.width) }, height: length(metrics.height) }, min_size: Size { width: length(metrics.thumb + metrics.thumb), height: auto() }, flex_grow: if wide { 1.0 } else { 0.0 }, flex_shrink: 1.0, ..Default::default() };
         let (mut response, ()) = self.hit(id, Look::Slider, sense(availability, Sense::click_and_drag()), style, |m, response| {
             let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
             if open {
@@ -307,17 +315,30 @@ impl Menu<'_> {
     }
 
     pub fn select_trigger(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool) -> Response {
+        self.select_trigger_warned(id, label, shown, width, open, None)
+    }
+
+    pub fn select_trigger_warned(&mut self, id: Id, label: &str, shown: &str, width: Option<f32>, open: bool, warn: Option<&str>) -> Response {
         let c = self.kit.c;
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
         let style = Style { size: Size { width: width.map_or(auto(), length), height: length(button.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(button.pad_x, 0.0), flex_shrink: 1.0, ..row(c.edit_button_gap) };
         let (trigger, ()) = self.hit(id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
             m.label(shown, c.button_font, c.button_ink, false);
+            if warn.is_some() {
+                m.icon(Icon::Alert, glyph, c.warning_ink, false);
+            }
             m.icon(Icon::ChevronDown, glyph, c.button_ink, false);
         });
         self.light(id, open);
         access::combo(&trigger, label, shown, open, Availability::Open);
-        trigger
+        match warn {
+            Some(why) => {
+                self.ctx().accesskit_node_builder(trigger.id, |node| node.set_description(why));
+                kit_ui::on_hover_tooltip(trigger, &self.kit, why, false)
+            }
+            None => trigger,
+        }
     }
 
     pub fn menu_row<R>(&mut self, id: Id, state: &RowState<'_>, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
@@ -338,7 +359,7 @@ impl Menu<'_> {
     pub fn check(&mut self, shown: bool) {
         let c = self.kit.c;
         if shown {
-            self.icon(Icon::Check, self.kit.menu.icon, c.primary_band, false);
+            self.icon(Icon::Check, self.kit.menu.icon, c.switch_on_band, false);
         } else {
             self.add(fixed(self.kit.menu.icon, self.kit.menu.icon), Kind::Box);
         }
@@ -460,6 +481,50 @@ impl Menu<'_> {
         self.boxed(style, |m| m.labelled(label, control))
     }
 
+    pub fn edited_dot(&mut self) {
+        let c = self.kit.c;
+        let dot = c.calendar_dot_size;
+        self.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.guide_line), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+    }
+
+    pub fn edited_label(&mut self, id: Id, label: &str, role: TypeRole, ink: ColourRole, edited: Option<&str>) -> bool {
+        let c = self.kit.c;
+        let mut used = false;
+        self.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(c.button_gap)) }, |m| {
+            if edited.is_some() {
+                m.edited_dot();
+            }
+            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, flex_shrink: 1.0, ..row(0.0) }, |m| m.label(label, role, ink, false));
+            if let Some(tip) = edited {
+                used = m.icon_button(id, Icon::Undo, tip, false, Availability::Open).clicked();
+            }
+        });
+        used
+    }
+
+    pub fn setting_row_edited<R>(&mut self, id: Id, label: &str, edited: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> (bool, R) {
+        let c = self.kit.c;
+        let style = self.row_style(Height::Row);
+        let (role, ink, gap) = (self.kit.row().label, c.overlay_ink, self.kit.row().gap);
+        self.boxed(style, |m| {
+            m.row(gap, |m| {
+                let used = m.edited_label(id, label, role, ink, edited);
+                let control = m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..row(c.button_gap) }, control);
+                (used, control)
+            })
+        })
+    }
+
+    pub fn caption_edited(&mut self, id: Id, text: &str, edited: Option<&str>) -> bool {
+        let c = self.kit.c;
+        if edited.is_none() {
+            self.caption(text);
+            return false;
+        }
+        let style = Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
+        self.boxed(style, |m| m.edited_label(id, text, c.group_font, c.group_ink, edited))
+    }
+
     pub fn setting_row_sub<R>(&mut self, label: &str, sub: Option<&str>, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let style = self.row_style(height);
@@ -536,6 +601,16 @@ impl Menu<'_> {
             _ => access::button(&response, label, availability),
         }
         self.held_tip(response, availability)
+    }
+
+    pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {
+        let c = self.kit.c;
+        let style = centred(Style { size: Size { width: auto(), height: length(c.pill_height) }, flex_shrink: 0.0, padding: pad(c.pill_pad_x, 0.0), ..row(0.0) });
+        let (response, ()) = self.hit(id, Look::Pill { open }, Sense::click(), style, |m, _| {
+            m.crossfade(id.with("digits"), text, c.pill_font, c.overlay_quiet_ink);
+        });
+        access::button(&response, label, Availability::Open);
+        response
     }
 
     pub fn icon_button(&mut self, id: Id, icon: Icon, label: &str, danger: bool, availability: Availability<'_>) -> Response {

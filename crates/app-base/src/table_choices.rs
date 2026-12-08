@@ -2,24 +2,42 @@ use std::sync::Arc;
 
 use app_state::table::{Bars, ColumnChoice, RowHeight, TableChoices, TableSort};
 use widget_data::value::Direction;
-use widget_models::table::{BarsMode, Choices, Density, Saved};
+use widget_models::table::{BarsMode, Choices, Density, Inherited, Saved};
+
+fn density(height: RowHeight) -> Density {
+    match height {
+        RowHeight::Compact => Density::Compact,
+        RowHeight::Normal => Density::Normal,
+        RowHeight::Comfortable => Density::Comfortable,
+    }
+}
+
+fn mode(bars: Bars) -> BarsMode {
+    match bars {
+        Bars::Every => BarsMode::All,
+        Bars::Sorted => BarsMode::Sorted,
+        Bars::Off => BarsMode::Off,
+    }
+}
+
+pub fn inherited(widgets: &app_state::widget_defaults::WidgetDefaults) -> Inherited {
+    Inherited { density: widgets.row_height().map(density), bars: widgets.bars().map(mode), rank: widgets.table_ranks() }
+}
+
+pub fn resolved(table: &TableChoices, widgets: &app_state::widget_defaults::WidgetDefaults) -> Saved {
+    let saved = saved(table);
+    Saved { choices: std::sync::Arc::new(Choices { inherited: inherited(widgets), ..(*saved.choices).clone() }), ..saved }
+}
 
 pub fn saved(table: &TableChoices) -> Saved {
     let columns = table.columns.iter().map(|(key, c)| (Arc::<str>::from(key.as_str()), widget_models::table::ColumnChoice { shown: c.shown, names: c.names, width: c.width })).collect();
     let choices = Choices {
-        density: table.height.map(|height| match height {
-            RowHeight::Compact => Density::Compact,
-            RowHeight::Normal => Density::Normal,
-            RowHeight::Comfortable => Density::Comfortable,
-        }),
-        bars: table.bars.map(|bars| match bars {
-            Bars::Every => BarsMode::All,
-            Bars::Sorted => BarsMode::Sorted,
-            Bars::Off => BarsMode::Off,
-        }),
+        density: table.height.map(density),
+        bars: table.bars.map(mode),
         rank: table.rank,
         order: table.order.iter().map(|key| Arc::from(key.as_str())).collect(),
         columns: Arc::new(columns),
+        inherited: Inherited::default(),
     };
     let sort = table.sort.as_ref().map(|sort| (Arc::from(sort.column.as_str()), if sort.descending { Direction::Descending } else { Direction::Ascending }));
     Saved { choices: Arc::new(choices), sort }

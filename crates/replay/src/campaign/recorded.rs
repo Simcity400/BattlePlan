@@ -752,13 +752,6 @@ pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_f
     rebuild_opened(&src, dst_path, options)
 }
 
-#[cfg(feature = "recording")]
-pub fn convert_v18_to_v19(src_path: &Path, dst_path: &Path) -> io::Result<recorder_forms::rebuild::RebuildReport> {
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(file::reading(src_path)?);
-    let src = recording_format::RecordingFile::open_legacy_v18(read).map_err(io::Error::from)?;
-    rebuild_opened(&src, dst_path, &recorder_forms::rebuild::RebuildOptions::default())
-}
-
 #[cfg(test)]
 mod schema_tests {
     use std::collections::HashMap;

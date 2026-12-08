@@ -162,6 +162,7 @@ pub struct Shown<'a> {
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,
     pub full_screen: bool,
+    pub agent: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

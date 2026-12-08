@@ -290,6 +290,11 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     let model = program(&only, &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.rows().key(0).as_str(), "CCC#2", "a chosen country keeps its holder rows");
     assert_eq!(model.len(), 1);
+    let following = |tag: &str| view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let model = program(&following("CCC"), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    assert_eq!(model.spec().followed, Some(RowKey::from("CCC#2")), "Always Show follows the row that holds the country, so a Top N keeps it");
+    let model = program(&following("ZZZ"), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    assert_eq!(model.spec().followed, Some(RowKey::from("ZZZ")), "a country with no row follows its not-recorded row");
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
     assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no line battalion counts"));
@@ -2799,4 +2804,22 @@ fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals
     assert!(refused.contains("named fact enters"), "a newly named slot projects the chart again, so its fact keeps the projection's order: {refused}");
     let again = crate::series::chart(&LOOK, &lines(), &played.slice(12), 12).unwrap();
     assert_eq!(facts(&again, "KAA", 12), [("Country collaboration: Brell".to_owned(), share(3_000_000)), ("Country collaboration: Covet".to_owned(), share(500_000))]);
+}
+
+#[test]
+fn highlight_and_rank_changes_reach_a_views_options_beside_its_schema_and_its_bars_binding() {
+    let race = &crate::army_size::RACE;
+    let names: Vec<&str> = race.looks().iter().map(|spec| spec.name).collect();
+    assert_eq!(names, [crate::common::HIGHLIGHT.name, crate::common::RANK_CHANGES.name], "a Race with a followed row offers both");
+    let table: Vec<&str> = crate::army_size::TABLE.looks().iter().map(|spec| spec.name).collect();
+    assert_eq!(table, [crate::common::HIGHLIGHT.name], "a table offers the highlight; its rank changes are table choices");
+    assert!(crate::VIEWS.iter().chain(std::iter::once(&&crate::army_size::RACE)).all(|view| view.looks().is_empty() || matches!(view.family, crate::Family::Bars | crate::Family::Table | crate::Family::TimeChart)), "only families that draw a followed row offer the highlight");
+    let plain = race.options(Vec::new()).unwrap();
+    assert!(plain.emphasis() && plain.cues(), "both default on");
+    let off = race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Toggle(false)), (crate::common::RANK_CHANGES.name.to_owned(), OptionValue::Toggle(false))]).unwrap();
+    assert!(!off.emphasis() && !off.cues());
+    assert_ne!(off, plain, "flipping the highlight rebuilds the widget");
+    let bind = crate::common::countries(widget_models::bars::Bind::race("value"), &off);
+    assert!(!bind.emphasis && !bind.cues, "the Race's binding draws no band and no triangles");
+    assert!(matches!(race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Count(None))]), Err(ViewError::Option(_))), "a value of another kind is refused by name");
 }

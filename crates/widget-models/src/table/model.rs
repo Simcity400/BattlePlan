@@ -275,6 +275,7 @@ pub struct TableSpec {
     pub log: Option<LogLook>,
     pub gaps: Arc<[Gap]>,
     pub followed: Option<RowKey>,
+    pub emphasis: bool,
     pub warnings: Arc<[Arc<str>]>,
     pub empty: Option<Empty>,
     pub refused: Option<Arc<str>>,
@@ -311,6 +312,7 @@ impl Default for TableSpec {
             log: None,
             gaps: Arc::from([]),
             followed: None,
+            emphasis: true,
             warnings: Arc::from([]),
             empty: None,
             refused: None,
@@ -1211,6 +1213,7 @@ impl Codec for TableSpec {
         w.opt(&self.log, |w, l| w.bool(l.by_date));
         list(w, &self.gaps);
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.bool(self.emphasis);
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
         opt_str(w, &self.refused);
@@ -1246,6 +1249,7 @@ impl Codec for TableSpec {
             log: r.opt(|r| Ok(LogLook { by_date: r.bool()? }))?,
             gaps: arc_list(r)?,
             followed: r.opt(RowKey::decode)?,
+            emphasis: r.bool()?,
             warnings: r.list(Reader::str)?.into(),
             empty: r.opt(Empty::decode)?,
             refused: read_opt_str(r)?,

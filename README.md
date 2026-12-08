@@ -77,13 +77,34 @@ Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also 
 
 ### With the command line
 
-The command-line recorder, `battleplan-recorder-cli.exe`, isn't in the installer; [build it from source](#build-from-source).
+`battleplan-cli record start --confirm`, `record status` and `record stop --confirm` drive BattlePlan Recorder, so you and your tools share one recorder.
+
+For development, `battleplan-cli dev record` records standalone into one folder only:
 
 ```powershell
-battleplan-recorder-cli.exe record --once --out <capture folder> --user-dir <Paradox user folder>
+battleplan-cli dev record --once --out <capture folder> --user-dir <Paradox user folder> --confirm
 ```
 
-With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `battleplan-recorder-cli.exe detach --out <capture folder>` from another terminal. Use the command line or the tray app, not both.
+With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `battleplan-cli dev detach --out <capture folder>` from another terminal. It refuses to start while BattlePlan Recorder is recording.
+
+## Use BattlePlan from AI agents and scripts
+
+`battleplan-cli` (on your PATH after installing) reads recordings and their datasets, renders and exports, drives the app headless or in your open window, and records. Every command replies with one JSON line; values that weren't recorded say why instead of reading as zero. `battleplan-cli --help` lists the commands and `battleplan-cli schema COMMAND` gives one command's full contract. Commands that write a file, record, or change your window need `--confirm`, and an agent driving your window shows an **Agent · Stop** chip in the top bar.
+
+The same commands are MCP tools for agents such as Claude Code and Codex:
+
+```powershell
+claude mcp add --scope user battleplan -- battleplan-cli mcp
+```
+
+or, for Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.battleplan]
+command = "battleplan-cli"
+args = ["mcp"]
+tool_timeout_sec = 600
+```
 
 ## Watch a replay
 
@@ -124,22 +145,21 @@ Tooltips and drill-downs show the detail behind each value.
 ## Diagnostics and recovery
 
 - **Settings > Diagnostics** (or Ctrl+F3) shows map diagnostics.
-- The command-line recorder has offline tools:
+- `battleplan-cli dev` has offline developer tools (unstable output):
 
 ```powershell
-battleplan-recorder-cli.exe inspect <replay>                                     # identity, branches, hours, gaps, coverage
-battleplan-recorder-cli.exe metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
-battleplan-recorder-cli.exe sizes <replay> [--json]                              # size by table
-battleplan-recorder-cli.exe derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
+battleplan-cli dev inspect <replay>                                     # identity, branches, hours, gaps, coverage
+battleplan-cli dev metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
+battleplan-cli dev sizes <replay> [--json]                              # size by table
+battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
 ```
 
-- If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `battleplan-recorder-cli.exe finalize <session folder> --out <capture folder>` recovers the readable part.
+- If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `battleplan-cli dev finalize <session folder> --out <capture folder>` recovers the readable part.
 
 ## Build from source
 
 ```powershell
-cargo build --release -p app-shell              # desktop app
-cargo build --release -p recorder -p collector   # command-line recorder and collector.dll
+cargo build --release -p app-shell -p recorder-app -p collector   # battleplan.exe, battleplan-cli.exe, the tray app and collector.dll
 ```
 
 ## License

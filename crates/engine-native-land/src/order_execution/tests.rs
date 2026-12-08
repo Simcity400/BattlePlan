@@ -1121,9 +1121,8 @@ fn mid_read_panic_restores_buffers_and_same_capacity_next_pass_recovers() {
     );
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
-#[ignore = "run alone with alloc-fault-injection: allocation hooks are process-global"]
+#[ignore = "run alone: allocation hooks are process-global"]
 fn execution_advisory_denial_keeps_the_terminal_hook_installed_and_inactive() {
     use engine_allocation as allocation;
     use engine_native_parts::{
