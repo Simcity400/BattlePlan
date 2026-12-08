@@ -17,7 +17,7 @@ use viewer_playback::document::EarlyMap;
 use viewer_runtime::retirement::Dropper;
 use viewer_world::scene::{Overlay, Request, Scene, SceneInput};
 
-use super::{PRESENTATION_FILTER, Presented, Stamp};
+use super::{Drawer, PRESENTATION_FILTER, Presented, Stamp};
 
 #[derive(Default)]
 pub(super) struct EarlyState {
@@ -183,7 +183,7 @@ impl EarlyState {
         if rendered.is_err() {
             return false;
         }
-        if scene_target.stale(ready.scene.generation()) {
+        if scene_target.stale(Drawer::Early, ready.scene.generation()) {
             let Some(view) = ready.scene.view() else {
                 return false;
             };
@@ -214,7 +214,7 @@ impl EarlyState {
                     ));
                 }
             }
-            scene_target.generation = ready.scene.generation();
+            scene_target.bound = Some((Drawer::Early, ready.scene.generation()));
         }
         let Some(texture) = scene_target.texture else {
             return false;

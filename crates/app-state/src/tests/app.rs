@@ -1139,6 +1139,9 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    let live = app.map_options(crate::map::MapSurface::Page);
+    assert!(live.fog, "the live map draws its fog");
+    assert_eq!(job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
     assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");

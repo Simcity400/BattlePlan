@@ -1524,7 +1524,7 @@ impl Shell {
         }
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None };
+        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: self.app.map_options(MapSurface::Page) };
         let job = app_state::export::Job { recording: key.0.clone(), branch: key.1, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
             (Ok(inputs), Some(reader)) => (inputs, reader),
