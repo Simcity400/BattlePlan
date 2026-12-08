@@ -30,7 +30,6 @@ pub struct View {
     pub sound: bool,
     pub audio: dashboard_core::protocol::MapAudio,
     pub overlay: crate::scene_content::OverlayLayers,
-    pub counters: dashboard_core::protocol::CounterFilter,
     pub player_counters: bool,
     pub selected: Option<u32>,
 }
@@ -60,7 +59,6 @@ impl Default for View {
             sound: true,
             audio: Default::default(),
             overlay: Default::default(),
-            counters: Default::default(),
             player_counters: false,
             selected: None,
         }

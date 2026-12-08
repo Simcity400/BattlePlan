@@ -2,7 +2,9 @@ use crate::{
     flags::{BackgroundPriority, FlagContent, FlagImage},
     host::{AppEvent, Host},
     panel,
-    snapshot::{self, OmissionReason, OmittedLoads, Phase, Problem, Snapshot},
+    fault::Notice,
+    snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
+    words,
     targets, tray,
 };
 use recorder::controller::{
@@ -48,7 +50,7 @@ struct Inner {
     capturing: bool,
     unloading: bool,
     result: bool,
-    sticky: Option<Problem>,
+    sticky: Option<Notice>,
     panel_open: bool,
     seen: bool,
     hours: u64,
@@ -549,6 +551,7 @@ fn omitted_loads(omitted: &[Omission]) -> Option<OmittedLoads> {
         });
     Some(OmittedLoads {
         loads: shown.len(),
+        hours: shown.iter().map(|omission| omission.hours).sum(),
         reason,
     })
 }
@@ -887,10 +890,7 @@ impl Recorder {
                     &settings,
                     true,
                     None,
-                    Some(Problem::failure(
-                        controller::problem_text(&error, false),
-                        error,
-                    )),
+                    Some(words::trouble(controller::trouble(&error, false), &error)),
                 ),
                 Ok(Discovery::None) => self.idle(app, &settings, false, None, None),
                 Ok(Discovery::Several(several)) => self.idle(
@@ -898,7 +898,7 @@ impl Recorder {
                     &settings,
                     true,
                     None,
-                    Some(Problem::failure(several.to_string(), several.to_string())),
+                    Some(words::several_games(several.0.len(), &several.to_string())),
                 ),
                 Ok(Discovery::One(selected)) => {
                     let start = selected.start_time;
@@ -995,7 +995,7 @@ impl Recorder {
         settings: &RecorderSettings,
         game_running: bool,
         loaded: Option<&LoadedCampaign>,
-        problem: Option<Problem>,
+        problem: Option<Notice>,
     ) {
         let named = loaded.and_then(|loaded| {
             let root = save_root(settings).ok()?;
@@ -1282,7 +1282,7 @@ impl Recorder {
                 inner.set_aside = waiting.to_vec();
             }
             if let Some(error) = failure {
-                let problem = Problem::failure(controller::problem_text(&error, true), error);
+                let problem = words::trouble(controller::trouble(&error, true), &error);
                 inner.sticky = Some(problem.clone());
                 inner.snapshot.problem = Some(problem);
             }
@@ -1397,21 +1397,16 @@ impl Recorder {
             .as_ref()
             .is_some_and(|campaign| outcome.waiting.contains(campaign));
         let saved = saved.filter(|_| !unsaved);
-        let unrenamed = (!outcome.unrenamed.is_empty()).then(|| {
-            Problem::caveat(
-                "Saved, but the file kept its old name. It’s renamed at the next save.",
-                outcome.unrenamed.join("\n"),
-            )
-        });
+        let unrenamed = (!outcome.unrenamed.is_empty()).then(|| words::name_not_updated(&outcome.unrenamed));
         let kept = outcome.undiscarded.map(|undiscarded| {
-            Problem::failure(
-                format!("Nothing was discarded: {}.", undiscarded.reason()),
+            words::nothing_discarded(
+                undiscarded.reason(),
                 match undiscarded {
                     Undiscarded::Unread => {
-                        "Stop couldn’t read which campaign was loaded; every hour was kept."
+                        "Stop couldn’t read which campaign was loaded, so every hour was kept."
                     }
                     Undiscarded::Another => {
-                        "Discard named the campaign you saw, and the game had moved on to another one, so every hour was kept."
+                        "The game had moved on to another campaign, so every hour was kept."
                     }
                 },
             )
@@ -1489,7 +1484,7 @@ impl Recorder {
 
     fn fail(&self, app: &Host, error: String, started: bool) {
         eprintln!("Recording: {error}");
-        let problem = Problem::failure(controller::problem_text(&error, started), error);
+        let problem = words::trouble(controller::trouble(&error, started), &error);
         recordings_changed(app);
         self.update(app, |inner| {
             inner.capturing = false;
@@ -1505,14 +1500,8 @@ impl Recorder {
     }
 }
 
-fn discarded_failure(report: &Path) -> Problem {
-    Problem::caveat(
-        "Session discarded. The capture had failed, so a failure report was kept.",
-        format!(
-            "Nothing of the session was kept. The failure report holds only its diagnostics: {}",
-            report.display()
-        ),
-    )
+fn discarded_failure(report: &Path) -> Notice {
+    words::failure_report_kept(report)
 }
 
 fn accept_stop(inner: &mut Inner, control: &Control, discard: bool, session: u64) -> Result<bool, String> {
@@ -1607,16 +1596,13 @@ fn fold_live(
 fn unload_finished(inner: &mut Inner, result: Result<(), String>) {
     inner.unloading = false;
     if let Err(error) = result {
-        let mut problem = inner
+        let problem = inner
             .snapshot
             .problem
             .clone()
             .or_else(|| inner.sticky.clone())
-            .unwrap_or(Problem::caveat("Recording finished with a warning.", ""));
-        if !problem.detail.is_empty() {
-            problem.detail.push('\n');
-        }
-        problem.detail.push_str(&error);
+            .unwrap_or_else(words::finished_with_warning)
+            .with_details(&error);
         inner.snapshot.problem = Some(problem.clone());
         inner.sticky = Some(problem);
         inner.seen = false;
@@ -1734,10 +1720,7 @@ mod tests {
             inner.unloading = true;
             inner.record_requested = true;
             if warning {
-                inner.snapshot.problem = Some(Problem::failure(
-                    "Earlier capture failure",
-                    "synthetic drain failure",
-                ));
+                inner.snapshot.problem = Some(Notice::failed("Recording Stopped").details("synthetic drain failure"));
             }
             unload_finished(
                 &mut inner,
@@ -1752,10 +1735,11 @@ mod tests {
             assert_eq!(inner.snapshot.phase, Phase::Saved);
             if warning {
                 let problem = inner.snapshot.problem.unwrap();
-                assert_eq!(problem.text, "Earlier capture failure");
-                assert!(problem.detail.contains("synthetic drain failure"));
-                assert!(problem.detail.contains("collector remains loaded"));
-                assert_eq!(inner.sticky.unwrap().detail, problem.detail);
+                assert_eq!(problem.title, "Recording Stopped", "the earlier failure keeps its name");
+                let details = problem.details.clone().unwrap_or_default();
+                assert!(details.contains("synthetic drain failure"));
+                assert!(details.contains("collector remains loaded"));
+                assert_eq!(inner.sticky.unwrap().details, problem.details);
             } else {
                 assert!(inner.snapshot.problem.is_none());
             }
@@ -1768,7 +1752,7 @@ mod tests {
         let saving = inner.exit.0.admit(What::WaitingRecording).unwrap();
         assert!(!inner.quit(), "a recording is being saved without a capture, so Quit doesn’t end the process inside it");
         assert!(inner.exiting() && inner.saving_to_quit());
-        assert!(tray::tooltip_for(&inner.snapshot, inner.saving_to_quit()).contains("Saving a recording, then quitting"));
+        assert!(tray::tooltip_for(&inner.snapshot, inner.saving_to_quit()).contains("Saving, Then Quitting"));
         drop(saving);
         assert!(!inner.finishing(), "the Quit goes ahead once the save has published");
     }
@@ -2301,6 +2285,7 @@ mod tests {
             omitted_loads(&[omitted]),
             Some(OmittedLoads {
                 loads: 1,
+                hours: 2,
                 reason: Some(OmissionReason::Settings),
             })
         );
@@ -2477,6 +2462,7 @@ mod tests {
             omitted_loads(&[omission(3, Some(Refusal::Off)), omission(0, None)]),
             Some(OmittedLoads {
                 loads: 1,
+                hours: 3,
                 reason: Some(OmissionReason::Off),
             })
         );
@@ -2487,6 +2473,7 @@ mod tests {
             ]),
             Some(OmittedLoads {
                 loads: 2,
+                hours: 3,
                 reason: Some(OmissionReason::Elsewhere),
             })
         );
@@ -2494,6 +2481,7 @@ mod tests {
             omitted_loads(&[omission(2, Some(Refusal::Off)), omission(1, None)]),
             Some(OmittedLoads {
                 loads: 2,
+                hours: 3,
                 reason: None,
             })
         );

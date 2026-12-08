@@ -265,6 +265,7 @@ pub struct Produced {
     told_first: handover::Scalars,
     kept_cutoff: Option<i32>,
     point_last: BTreeSet<(i32, u64)>,
+    point_second: BTreeSet<(i32, u64)>,
     holder_from: BTreeSet<(i32, u32)>,
 }
 
@@ -297,6 +298,7 @@ impl Produced {
             told_first: handover::Scalars::default(),
             kept_cutoff: None,
             point_last: BTreeSet::new(),
+            point_second: BTreeSet::new(),
             holder_from: BTreeSet::new(),
         }
     }
@@ -324,9 +326,13 @@ impl Produced {
 
     fn rebuild_indexes(&mut self) {
         self.point_last.clear();
+        self.point_second.clear();
         for (&key, points) in self.points.iter() {
             if let Some(&(hour, _)) = points.last() {
                 self.point_last.insert((hour, key));
+            }
+            if points.len() > 1 {
+                self.point_second.insert((points[1].0, key));
             }
         }
         self.holder_from.clear();
@@ -411,6 +417,7 @@ impl Produced {
         if prev_last.as_ref().map(|(_, p)| p) == Some(&point) || prev_last.is_none() && point == Point::Absent {
             return;
         }
+        let old_second = self.points.get(&key).filter(|points| points.len() > 1).map(|points| points[1].0);
         if let Some((was_hour, _)) = prev_last {
             self.point_last.remove(&(was_hour, key));
         }
@@ -419,6 +426,15 @@ impl Produced {
             points.pop();
         }
         points.push((hour, point));
+        let new_second = (points.len() > 1).then(|| points[1].0);
+        if old_second != new_second {
+            if let Some(old) = old_second {
+                self.point_second.remove(&(old, key));
+            }
+            if let Some(new) = new_second {
+                self.point_second.insert((new, key));
+            }
+        }
         self.point_last.insert((hour, key));
     }
 
@@ -427,9 +443,12 @@ impl Produced {
         for read in old {
             self.reads.remove(&read);
         }
-        let keys: Vec<u64> = self.points.iter().filter(|(_, points)| points.len() > 1 && points[1].0 <= keep_from).map(|(key, _)| *key).collect();
+        let keys: Vec<u64> = self.point_second.range(..=(keep_from, u64::MAX)).map(|&(_, key)| key).collect();
         for key in keys {
             let Some(points) = self.points.get_mut(&key) else { continue };
+            if points.len() > 1 {
+                self.point_second.remove(&(points[1].0, key));
+            }
             let cut = points.partition_point(|(at, _)| *at <= keep_from).saturating_sub(1);
             points.drain(..cut);
             if matches!(points.as_slice(), [(_, Point::Absent)]) {
@@ -438,6 +457,8 @@ impl Produced {
                 {
                     self.point_last.remove(&(was_hour, key));
                 }
+            } else if points.len() > 1 {
+                self.point_second.insert((points[1].0, key));
             }
         }
     }
@@ -529,15 +550,18 @@ impl Stream for Produced {
                 }
             }
         }
-        let held_slots: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
-        let changed: BTreeSet<u32> = if listing { held_slots } else { ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect() };
+        let changed: BTreeSet<u32> = if listing {
+            self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect()
+        } else {
+            ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect()
+        };
         let rekeyed: BTreeSet<u32> = if listing { self.holding.slots().chain(self.holders.keys().copied()).collect() } else { rekeyed };
         if self.measure != Measure::Total {
             self.rekey(&rekeyed, at.hour);
         }
         let mut current: BTreeMap<u64, Point> = BTreeMap::new();
         for &slot in &changed {
-            let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys().filter(|key| (key >> 32) as u32 == slot).map(|key| key as u32)).collect();
+            let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
             for token in tokens {
                 current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
             }
@@ -579,7 +603,11 @@ impl Stream for Produced {
         let shown: BTreeSet<u64> = if fresh || listing {
             self.points.keys().copied().chain(self.out.keys()).collect()
         } else {
-            current.keys().copied().chain(self.out.keys().filter(|key| rekeyed.contains(&((key >> 32) as u32)))).collect()
+            let mut keys: BTreeSet<u64> = current.keys().copied().collect();
+            for &slot in &rekeyed {
+                keys.extend(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)));
+            }
+            keys
         };
         for key in shown {
             let slot = (key >> 32) as u32;
@@ -598,6 +626,7 @@ impl Stream for Produced {
         self.points.clear();
         self.holders.clear();
         self.point_last.clear();
+        self.point_second.clear();
         self.holder_from.clear();
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));

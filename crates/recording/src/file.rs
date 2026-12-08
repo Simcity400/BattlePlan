@@ -63,22 +63,31 @@ fn form(table: TableId, forms: &[FormDecl]) -> Option<&FormDecl> {
 
 fn changed(table: &TableDir) -> Option<Refused> {
     let recorded = table.spec.table.recorded()?;
-    let values = table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count();
-    let schema = recorded.schema().len();
-    (values != schema).then(|| Refused::new("changed table", format!("{recorded:?} was recorded with {values} columns; this build's schema has {schema}")))
+    let schema = recorded.schema();
+    for column in &table.spec.columns {
+        let Field::Value(index) = column.field else { continue };
+        let Some(&expected) = schema.get(usize::from(index)) else { continue };
+        let expected_kind = ColumnKind::of(expected);
+        if column.kind != expected_kind {
+            return Some(Refused::new(
+                "changed table",
+                format!("{recorded:?} column {index} was recorded as {:?}; this build's schema expects {expected_kind:?}", column.kind),
+            ));
+        }
+    }
+    None
 }
 
 fn kinds(table: &TableDir) -> Vec<Kind> {
-    let values: Vec<ColumnKind> = table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).map(|column| column.kind).collect();
     if let Some(recorded) = table.spec.table.recorded() {
-        let schema = recorded.schema();
-        if schema.len() == values.len() {
-            return schema.iter().map(|&kind| kind_of(kind)).collect();
-        }
+        return recorded.schema().iter().map(|&kind| kind_of(kind)).collect();
     }
-    values
+    table
+        .spec
+        .columns
         .iter()
-        .map(|kind| match kind {
+        .filter(|column| matches!(column.field, Field::Value(_)))
+        .map(|column| match column.kind {
             ColumnKind::Number => Kind::I64,
             ColumnKind::Bytes => Kind::Opaque,
         })
@@ -105,11 +114,25 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 Some(FormKind::Totals) => (0..kinds.len() as u16).filter(|column| column % 2 == 0).collect(),
                 _ => Vec::new(),
             };
+            let mut fields: Vec<Field> = table
+                .spec
+                .columns
+                .iter()
+                .map(|column| column.field)
+                .filter(|field| match field {
+                    Field::Value(index) => usize::from(*index) < kinds.len(),
+                    _ => true,
+                })
+                .collect();
+            if table.spec.table.recorded().is_some() {
+                let present = fields.iter().filter(|field| matches!(field, Field::Value(_))).count();
+                fields.extend((present..kinds.len()).map(|index| Field::Value(index as u16)));
+            }
             TableInfo {
                 table: table.spec.table,
                 title: title(table.spec.table, forms),
                 kinds,
-                fields: table.spec.columns.iter().map(|column| column.field).collect(),
+                fields,
                 owner: table.spec.owner,
                 log: table.spec.shape == Shape::Log,
                 truncatable: table.spec.truncatable,
@@ -685,6 +708,46 @@ impl Cursor for FileCursor {
     }
 }
 
+struct UnrecordedCursor {
+    first: Hour,
+    keys: usize,
+}
+
+fn fill_unrecorded(plane: &mut Plane, keys: usize) {
+    plane.clear();
+    plane.reserve(keys);
+    for _ in 0..keys {
+        plane.push_state(UNRECORDED, 0);
+    }
+}
+
+impl Cursor for UnrecordedCursor {
+    fn first(&self) -> Hour {
+        self.first
+    }
+
+    fn restart(&mut self, plane: &mut Plane) -> io::Result<()> {
+        fill_unrecorded(plane, self.keys);
+        Ok(())
+    }
+
+    fn advance(&mut self, _plane: &mut Plane, _undo: Option<&mut Undo>, _hour: Hour) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn done(&self) -> bool {
+        true
+    }
+
+    fn held(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+
+    fn recycle(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
+    }
+}
+
 impl Source for File {
     fn revision(&self) -> Revision {
         self.revision
@@ -700,7 +763,18 @@ impl Source for File {
 
     fn year(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<YearPage> {
         let (dir, table) = self.table(run, column.table)?;
-        let at = table.spec.column(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        let Some(at) = table.spec.column(column.field) else {
+            let info = self.info(run, column.table)?;
+            if info.kind(column.field).is_some() {
+                let epochs = if year == 0 {
+                    vec![EpochEntry { first: dir.start.first, last: dir.through.max(dir.start.first), closed: dir.finished, keys: table.keys, changes: 0, parts: Vec::new() }]
+                } else {
+                    Vec::new()
+                };
+                return Ok(YearPage { epochs });
+            }
+            return Err(io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)));
+        };
         let held = &table.columns[at];
         let mut epochs: Vec<EpochEntry> = match held.years.get(year as usize) {
             Some(Some(extent)) => self.file.year_page(extent)?.epochs,
@@ -715,6 +789,11 @@ impl Source for File {
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            let mut snapshot = Plane::new(kind);
+            fill_unrecorded(&mut snapshot, entry.keys as usize);
+            return Ok(Epoch { first: entry.first, last: entry.last, snapshot, changes: Changes::new(kind) });
+        }
         let run_first = self.dir(run)?.start.first;
         let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, epoch: None };
         match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
@@ -733,6 +812,9 @@ impl Source for File {
     fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            return Ok(wanted.iter().map(|&ordinal| if ordinal < entry.keys { Cell::Unrecorded } else { Cell::Absent }).collect());
+        }
         let run_first = self.dir(run)?.start.first;
         let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
         self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
@@ -742,6 +824,12 @@ impl Source for File {
     fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
         let info = self.info(run, column.table)?;
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            if !skip_snapshot {
+                fill_unrecorded(plane, entry.keys as usize);
+            }
+            return Ok(Box::new(UnrecordedCursor { first: entry.first, keys: entry.keys as usize }));
+        }
         let run_first = self.dir(run)?.start.first;
         let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
         let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
@@ -788,7 +876,8 @@ impl Source for File {
                 }
                 out.rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
                 for (field, &kind) in kinds.iter().enumerate() {
-                    out.cells.push(Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at, field))?);
+                    let cell = if field < decoded.fields.len() { decoded.cell(at, field) } else { recording_format::Cell::Unrecorded };
+                    out.cells.push(Convert { kind, alive: false, run_first: 0 }.owned(cell)?);
                 }
             }
         }
@@ -801,7 +890,7 @@ impl Source for File {
                     continue;
                 }
                 let field = decoded.fields[at];
-                let kind = kinds.get(usize::from(field)).copied().unwrap_or(Kind::I64);
+                let Some(&kind) = kinds.get(usize::from(field)) else { continue };
                 out.amendments.push(Amendment { hour: decoded.hours[at], row, column: field, cell: Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))? });
             }
         }
