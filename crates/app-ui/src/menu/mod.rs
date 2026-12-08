@@ -39,6 +39,7 @@ pub enum Look {
     Card { selected: bool },
     Tile { selected: bool, filled: bool },
     Search { holding: bool },
+    Nav { current: bool },
     Bare,
 }
 
@@ -76,7 +77,8 @@ pub enum Kind {
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
     Wire(Wire),
-    Dot { base: scene_marks::Color, accent: scene_marks::Color },
+    Mono { text: String, ink: ColourRole, wrap: bool },
+    Fade { role: ColourRole, radius: f32 },
     Spectrum { hue: Option<f32> },
     Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
     Thumb { at: f32 },

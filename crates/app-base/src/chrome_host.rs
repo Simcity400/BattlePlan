@@ -55,14 +55,14 @@ pub fn grid_width(view_width: f32, metrics: app_state::layout::GridMetrics) -> f
     (view_width - inset(metrics) - inset(metrics)).max(0.0).round()
 }
 
-pub fn encoders_note<M, F>(media_foundation: &Result<M, String>, ffmpeg: &Result<F, String>) -> String {
-    fn said<T>(name: &str, found: &Result<T, String>) -> String {
-        match found {
-            Ok(_) => format!("{name}: available."),
-            Err(why) => format!("{name}: {why}"),
-        }
-    }
-    format!("{} {}", said("Windows Media Foundation", media_foundation), said("FFmpeg", ffmpeg))
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Encoders {
+    pub media_foundation: Option<String>,
+    pub ffmpeg: Option<String>,
+}
+
+pub fn encoders<M, F>(media_foundation: &Result<M, String>, ffmpeg: &Result<F, String>) -> Encoders {
+    Encoders { media_foundation: media_foundation.as_ref().err().cloned(), ffmpeg: ffmpeg.as_ref().err().cloned() }
 }
 
 pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
@@ -145,7 +145,8 @@ pub struct Shown<'a> {
     pub detail: Option<&'a FailureDetail>,
     pub icon_menu: Option<&'a IconMenu>,
     pub fonts: Option<&'a [scene_text::InstalledFamily]>,
-    pub inks: &'a [(egui::Rect, Vec<scene_marks::Color>)],
+    pub uses: &'a [Use],
+    pub inspected: Option<&'a Inspected>,
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
@@ -154,10 +155,40 @@ pub struct Shown<'a> {
     pub recording: Option<RecordingMeta>,
     pub export: ExportShown<'a>,
     pub map_inputs: MapGearInputs<'a>,
-    pub encoders: Option<&'a str>,
+    pub encoders: Option<&'a Encoders>,
     pub text: &'a dyn scene_marks::TextMeasure,
     pub brand: Option<scene_marks::ArtId>,
     pub maximised: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Paint {
+    Role(scene_style::ColourRole),
+    Series(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageAsk {
+    pub paints: Vec<Paint>,
+    pub skip: Vec<egui::Rect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Use {
+    pub rect: egui::Rect,
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectAsk {
+    pub at: egui::Pos2,
+    pub skip: Vec<egui::Rect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inspected {
+    pub at: egui::Pos2,
+    pub found: Option<(scene_style::ColourRole, Use)>,
 }
 
 pub trait ChromeHost: PreparedPass {
@@ -187,6 +218,10 @@ pub trait ChromeHost: PreparedPass {
     fn build_frame(&mut self, cx: &widget_data::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn build_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
+    fn probe_frame(&self, cx: &widget_data::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;
+    fn probe_menus(&self, cx: &widget_data::Ctx<'_>, s: f32) -> scene_marks::Build;
+    fn usage_ask(&self) -> Option<UsageAsk>;
+    fn inspect_ask(&self) -> Option<InspectAsk>;
     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer>;
     fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView);
 }

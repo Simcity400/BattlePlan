@@ -134,7 +134,10 @@ pub struct Chrome {
     model: Option<crate::frame::Model>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
-    outlines: Vec<scene_marks::Rect>,
+    spotlight: crate::spotlight::Overlay,
+    usage: Option<app_base::chrome_host::UsageAsk>,
+    inspect: Option<app_base::chrome_host::InspectAsk>,
+    editor: Vec<egui::Rect>,
     previews: Vec<crate::add_widgets::Preview>,
     measure: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     pub causes: Vec<String>,
@@ -181,7 +184,10 @@ impl Chrome {
             model: None,
             playhead: crate::frame::input::Playhead::default(),
             menus: Vec::new(),
-            outlines: Vec::new(),
+            spotlight: crate::spotlight::Overlay::default(),
+            usage: None,
+            inspect: None,
+            editor: Vec::new(),
             previews: Vec::new(),
             measure: None,
             causes: Vec::new(),
@@ -228,8 +234,13 @@ impl Chrome {
         &self.menus
     }
 
-    pub fn outlines(&self) -> &[scene_marks::Rect] {
-        &self.outlines
+    fn screen(&self, s: f32) -> scene_marks::Rect {
+        let shown = self.ctx.content_rect();
+        scene_marks::Rect::new(shown.min.x * s, shown.min.y * s, shown.max.x * s, shown.max.y * s)
+    }
+
+    pub fn spotlight(&self) -> &crate::spotlight::Overlay {
+        &self.spotlight
     }
 
     pub fn frame(&self) -> (&crate::frame::Frame, Option<&crate::frame::Model>) {
@@ -527,15 +538,16 @@ impl Chrome {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
                     crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
                 }
-                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
+                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx, &kit),
             }
-            crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts, shown.inks), &mut acts);
+            crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
             crate::menu::host::cover(&ctx);
         });
         self.model = Some(model);
         self.menus = crate::menu::sheets(&self.ctx);
-        self.outlines = crate::menu::host::outlines(&self.ctx);
+        self.spotlight = crate::menu::host::spotted(&self.ctx);
+        (self.usage, self.inspect, self.editor) = crate::theme_editor::asks(&self.ctx);
         self.previews = crate::add_widgets::previews(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
@@ -856,26 +868,48 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         for &plane in Plane::ALL {
             let (build, art) = painter.build(plane);
             wants.extend(art);
-            let fp = match plane {
-                Plane::Side => app_base::chrome_host::FramePlane::Side,
-                Plane::SideGlass => app_base::chrome_host::FramePlane::SideGlass,
-                Plane::Bar => app_base::chrome_host::FramePlane::Bar,
-                Plane::BarGlass => app_base::chrome_host::FramePlane::BarGlass,
-                Plane::Top => app_base::chrome_host::FramePlane::Top,
-            };
-            planes.push((fp, plane.layer(peeking), build));
+            planes.push((frame_plane(plane), plane.layer(peeking), build));
         }
         Some(app_base::chrome_host::BuiltFrame { easing, peeking, planes, wants })
     }
 
     fn has_menus(&self) -> bool {
-        !self.menus.is_empty() || !self.outlines.is_empty()
+        !self.menus.is_empty() || !self.spotlight.is_empty()
     }
 
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>) {
         let c = self.kit.c;
         let painter = crate::menu::paint::Painter { cx, c: &c, s };
-        painter.build(&self.menus, &self.outlines)
+        painter.build(&self.menus, &self.spotlight, &[], self.screen(s))
+    }
+
+    fn probe_frame(&self, cx: &widget_core::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(app_base::chrome_host::FramePlane, scene_marks::Build)> {
+        use crate::frame::paint::{Painter, Plane};
+        let c = self.kit.c;
+        let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
+            return Vec::new();
+        };
+        let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
+        let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier };
+        Plane::ALL.iter().map(|&plane| (frame_plane(plane), painter.build(plane).0)).collect()
+    }
+
+    fn probe_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> scene_marks::Build {
+        let c = self.kit.c;
+        let painter = crate::menu::paint::Painter { cx, c: &c, s };
+        let skip: Vec<egui::Id> = self.menus.iter().filter(|sheet| {
+            let rect = crate::menu::egui_rect(sheet.rect());
+            sheet.id == crate::theme_editor::id() || self.editor.iter().any(|own| own.intersects(rect))
+        }).map(|sheet| sheet.id).collect();
+        painter.build(&self.menus, &crate::spotlight::Overlay::default(), &skip, self.screen(s)).0
+    }
+
+    fn usage_ask(&self) -> Option<app_base::chrome_host::UsageAsk> {
+        self.usage.clone()
+    }
+
+    fn inspect_ask(&self) -> Option<app_base::chrome_host::InspectAsk> {
+        self.inspect.clone()
     }
 
     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -888,6 +922,17 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 }
 
 pub use app_base::ui_types::WindowAsk;
+
+fn frame_plane(plane: crate::frame::paint::Plane) -> app_base::chrome_host::FramePlane {
+    use crate::frame::paint::Plane;
+    match plane {
+        Plane::Side => app_base::chrome_host::FramePlane::Side,
+        Plane::SideGlass => app_base::chrome_host::FramePlane::SideGlass,
+        Plane::Bar => app_base::chrome_host::FramePlane::Bar,
+        Plane::BarGlass => app_base::chrome_host::FramePlane::BarGlass,
+        Plane::Top => app_base::chrome_host::FramePlane::Top,
+    }
+}
 
 pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
@@ -2049,12 +2094,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
     let title = format!("{} · {FAILURE_DETAILS}", detail.title);
     let out = crate::menu::modal::dialog(ctx, kit, egui::Id::new("failure details"), &title, |m| {
-        let height = m.kit.c.picker_height;
-        m.slot(egui::Id::new("failure details text"), |ui| {
-            egui::ScrollArea::vertical().id_salt("failure details text").max_height(height).show(ui, |ui| {
-                crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));
-            });
-        });
+        crate::settings_page::report(m, egui::Id::new("failure details report"), wrap, &detail.detail);
         m.buttons(|m| {
             if m.button(Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
                 acts.push(Act::CloseDetail);
@@ -2127,7 +2167,8 @@ mod tests {
             detail: None,
             icon_menu: None,
             fonts: None,
-            inks: &[],
+            uses: &[],
+            inspected: None,
             pointer: None,
             announcement: None,
             map_access: None,

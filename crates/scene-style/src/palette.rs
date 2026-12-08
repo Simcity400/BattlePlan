@@ -65,6 +65,10 @@ impl Palette {
         &self.slots
     }
 
+    pub fn slot_mut(&mut self, index: usize) -> Option<&mut Colour> {
+        self.slots.get_mut(index)
+    }
+
     pub fn delta_e(&self, i: usize, j: usize, vision: Vision) -> f32 {
         self.distance(i, j, vision) as f32
     }

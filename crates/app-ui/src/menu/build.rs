@@ -11,6 +11,13 @@ use crate::icons::Icon;
 
 pub const CLEAR_SEARCH: &str = "Clear Search";
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Marks<'a> {
+    pub rules: &'a [usize],
+    pub warn: &'a [(usize, &'a str)],
+    pub find: Option<&'a str>,
+}
+
 pub struct Search {
     pub field: Response,
     pub cleared: bool,
@@ -340,6 +347,11 @@ impl<'u> Menu<'u> {
         self.speak(at, text);
         let key = self.nodes[at].key;
         self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
+    }
+
+    pub fn mono(&mut self, text: &str, ink: ColourRole, wrap: bool) {
+        let at = self.add(Style { min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Mono { text: text.to_owned(), ink, wrap });
+        self.speak(at, text);
     }
 
     pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
@@ -808,6 +820,10 @@ impl<'u> Menu<'u> {
     }
 
     pub fn select<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32) -> Option<T> {
+        self.select_marked(id, label, current, options, width, &Marks::default())
+    }
+
+    pub fn select_marked<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32, marks: &Marks<'_>) -> Option<T> {
         let c = self.kit.c;
         let shown = options.iter().find(|(value, _)| value == current).map_or("", |(_, name)| name.as_str());
         let trigger_id = id.with("trigger");
@@ -829,11 +845,24 @@ impl<'u> Menu<'u> {
             return None;
         }
         let mut chosen = None;
-        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width()).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width().max(c.widget_menu_min_width)).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
         let out = super::popover(&ctx, &self.kit, config, |m| {
+            let query_id = id.with("find");
+            let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+            if let Some(name) = marks.find {
+                let field = m.field(query_id.with("field"), &mut query, name, name, Some(Icon::Search));
+                m.scope.autofocus(&field);
+                ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+                m.space(c.menu_item_gap);
+            }
+            let wanted = query.trim().to_lowercase();
             let mut ids = Vec::new();
             for (at, (value, name)) in options.iter().enumerate() {
-                let response = m.choice(id.with(("option", at)), name, value == current);
+                if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
+                    continue;
+                }
+                let warn = marks.warn.iter().find(|(held, _)| *held == at).map(|(_, why)| *why);
+                let response = m.option_row(id.with(("option", at)), name, value == current, warn);
                 if value == current {
                     m.scope.autofocus(&response);
                 }
@@ -844,13 +873,50 @@ impl<'u> Menu<'u> {
                     }
                     m.scope.close();
                 }
+                if wanted.is_empty() && marks.rules.contains(&at) {
+                    m.rule();
+                }
             }
             kit_ui::menu_keys(&m.ctx(), &ids);
         });
         if out.closed {
+            ctx.data_mut(|data| data.remove::<String>(id.with("find")));
             kit_ui::popover_close(&ctx, id, true);
         }
         chosen
+    }
+
+    fn option_row(&mut self, id: Id, label: &str, checked: bool, warn: Option<&str>) -> Response {
+        let c = self.kit.c;
+        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+        let (response, ()) = self.hit(id, Look::Row { checked: false, danger: false }, Sense::click(), style, |m, _| {
+            m.label(label, TypeRole::Body, c.row_ink, false);
+            if warn.is_some() {
+                let dot = c.calendar_dot_size;
+                m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
+            }
+            if checked {
+                m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            } else {
+                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
+            }
+        });
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
+            info.selected = checked.then_some(true);
+            info
+        });
+        match warn {
+            Some(why) => {
+                self.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+                kit_ui::on_hover_tooltip(response, &self.kit, why, false)
+            }
+            None => response,
+        }
+    }
+
+    pub fn prev_scroll(&self, id: Id) -> Option<(f32, f32, f32)> {
+        self.prev.scroll(id).map(|scrolled| (scrolled.offset, scrolled.content, scrolled.view.height()))
     }
 
     pub fn buttons<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -864,7 +930,9 @@ impl<'u> Menu<'u> {
         let mut choice = ConfirmChoice::Pending;
         self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(c.popover_compact_pad) }, |m| {
             m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
-            m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
+            if !confirmation.detail.is_empty() {
+                m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
+            }
             m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
                 let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
                 if just_entered {
