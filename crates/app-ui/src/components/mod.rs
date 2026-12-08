@@ -1091,7 +1091,7 @@ pub fn loading_state(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::R
     loading_state_with(ctx, kit, id, area, title, loading.is_some(), None, loading)
 }
 
-#[allow(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
+#[expect(clippy::too_many_arguments, reason = "centred loading plate takes context, kit, identity, bounds, heading, visibility, optional quantity line, and optional hover detail")]
 pub fn loading_state_with(
     ctx: &egui::Context,
     kit: &Kit,
