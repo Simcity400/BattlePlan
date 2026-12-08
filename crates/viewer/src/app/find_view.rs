@@ -23,6 +23,8 @@ struct Key {
     labels: Result<usize, &'static str>,
 }
 
+const BATTLE_HEIGHT: f32 = 80.0;
+
 const LABELS_NOT_DRAWN: &str = "victory points are left out: the map's labels have not been laid \
      out for the viewing country";
 const LABELS_LOADING: &str = "victory points are loading: the map's labels have not been laid out \
@@ -57,6 +59,8 @@ pub struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
+    battle: Option<(u32, bool)>,
+    pending_battle: Option<(u32, bool)>,
     focused: Option<u32>,
     missed: Option<u32>,
 }
@@ -94,6 +98,27 @@ impl FindState {
             self.missed = None;
             self.pending = province.map(Target::Province).or(self.pending);
         }
+    }
+
+    pub fn focus_battle(&mut self, battle: Option<(u32, bool)>) {
+        if self.battle != battle {
+            self.battle = battle;
+            self.missed = None;
+            self.pending_battle = battle.or(self.pending_battle);
+        }
+    }
+
+    fn take_battle(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {
+        let (province, naval) = self.pending_battle.take()?;
+        let counters = &document.content.counters;
+        let anchor = if naval { counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL) } else { counters.anchor(province, viewer_foundation::unit_rules::DEFENDING).or_else(|| counters.anchor(province, viewer_foundation::unit_rules::STANDSTILL)) };
+        let Some(point) = anchor.map(|at| [at[0], at[2]]).or_else(|| document.province_geometry.centroid(province)) else {
+            self.missed = Some(province);
+            return None;
+        };
+        let width = document.map.width as f32;
+        let turns = ((camera_x - point[0]) / width).round();
+        Some([point[0] + turns * width, point[1]])
     }
 
     pub fn missed(&self) -> Option<String> {
@@ -336,6 +361,10 @@ impl Viewer {
     }
 
     pub(super) fn find_view_move(&mut self, document: &Document, camera: &mut Camera, floor: Floor<'_>) {
+        if let Some(center) = self.picker.find.take_battle(document, camera.center[0]) {
+            self.camera_manual = true;
+            self.zoom.place(camera, center, Some(BATTLE_HEIGHT), floor);
+        }
         if let Some(center) = self.picker.find.take_pending(document, camera.center[0]) {
             self.camera_manual = true;
             self.zoom.place(camera, center, Some(0.0), floor);

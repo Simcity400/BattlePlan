@@ -373,6 +373,12 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn focus_battle(&mut self, province: u32, naval: bool) {
+        let held = self.held();
+        held.viewer.focus_battle(Some((province, naval)));
+        held.ctx.request_repaint();
+    }
+
     pub fn fly_aircraft(&mut self, aircraft: Option<String>) {
         let held = self.held();
         held.viewer.choose_aircraft(aircraft);
