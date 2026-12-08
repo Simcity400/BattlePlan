@@ -41,6 +41,7 @@ fn synthetic_recording(id: &str, revision: &str) -> Recording {
         player_slot: None,
         branches: vec![Branch { id: 1, extent: Extent { first: 0, last: 240 }, main: true, fork: None, gaps: Vec::new(), joins: Vec::new() }],
         notices: Vec::new(),
+        map_levels: Default::default(),
     }
 }
 
