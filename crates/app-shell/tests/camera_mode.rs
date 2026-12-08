@@ -144,6 +144,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        version: "0.1.0",
         text: &text,
         brand: None,
         maximised: false,

@@ -21,10 +21,10 @@ pub enum Found {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Updating {
     Disabled { why: String },
-    Idle { due: f64 },
-    Checking { token: Token },
-    UpToDate { version: String, due: f64 },
-    CheckFailed { why: String, due: f64 },
+    Idle,
+    Checking { token: Token, asked: bool, kept: Option<Box<Updating>> },
+    UpToDate { version: String },
+    CheckFailed { why: String },
     Available { version: String, offer: Offer },
     Downloading { token: Token, version: String, offer: Offer, percent: u8 },
     DownloadFailed { version: String, offer: Offer, why: String },
@@ -34,9 +34,20 @@ pub enum Updating {
     InstallFailed { version: String, offer: Offer, why: String },
 }
 
+impl Updating {
+    fn holds_offer(&self) -> bool {
+        matches!(self, Updating::Available { .. } | Updating::DownloadFailed { .. })
+    }
+
+    fn rechecks(&self) -> bool {
+        matches!(self, Updating::Idle | Updating::UpToDate { .. } | Updating::CheckFailed { .. }) || self.holds_offer()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
     state: Updating,
+    due: f64,
     mint: Mint,
 }
 
@@ -109,13 +120,35 @@ impl Kind for UpdateEffect {
 pub const NOTHING_TO_INSTALL: &str = "No update has been downloaded.";
 pub const WAIT_TO_CHANGE: &str = "Wait for the update to finish before changing the channel.";
 
+pub const CHECK_FAILED_NOTICE: &str = "update check";
+pub const DOWNLOAD_FAILED_NOTICE: &str = "update download";
+pub const DOWNLOADED_NOTICE: &str = "update downloaded";
+
+pub enum Told {
+    CheckFailed(String),
+    DownloadFailed(String),
+    Downloaded(String),
+}
+
+impl Told {
+    pub fn notice(self) -> crate::notice::Notice {
+        use crate::notice::{About, Dismissal, Notice};
+        let (about, text) = match self {
+            Told::CheckFailed(why) => (CHECK_FAILED_NOTICE, why),
+            Told::DownloadFailed(why) => (DOWNLOAD_FAILED_NOTICE, why),
+            Told::Downloaded(version) => (DOWNLOADED_NOTICE, format!("BattlePlan {version} is ready. Restart from the update button to install it.")),
+        };
+        Notice { about: About::Fact(about.into()), text, dismissal: Dismissal::ByUserOrNext }
+    }
+}
+
 impl Update {
     pub fn new(disabled: Option<String>) -> Self {
         let state = match disabled {
             Some(why) => Updating::Disabled { why },
-            None => Updating::Idle { due: FIRST_CHECK_SECONDS },
+            None => Updating::Idle,
         };
-        Update { state, mint: Mint::default() }
+        Update { state, due: FIRST_CHECK_SECONDS, mint: Mint::default() }
     }
 
     pub fn state(&self) -> &Updating {
@@ -126,14 +159,44 @@ impl Update {
         matches!(self.state, Updating::Downloaded { .. } | Updating::InstallFailed { .. })
     }
 
+    pub fn install_refusal(&self) -> Option<&str> {
+        match &self.state {
+            Updating::Blocked { why, .. } => Some(why),
+            _ if self.installable() => None,
+            _ => Some(NOTHING_TO_INSTALL),
+        }
+    }
+
     pub fn channel_locked(&self) -> Option<&'static str> {
         matches!(self.state, Updating::Downloading { .. } | Updating::Installing { .. }).then_some(WAIT_TO_CHANGE)
     }
 
-    fn check(&mut self) -> Outcome<UpdateEffect> {
+    pub fn told(&self, event: &UpdateEvent) -> Option<Told> {
+        if event.reply().is_some_and(|token| !self.awaiting().contains(&token)) {
+            return None;
+        }
+        match (&self.state, event) {
+            (Updating::Checking { asked: true, .. }, UpdateEvent::NotChecked { why, .. }) => Some(Told::CheckFailed(why.clone())),
+            (Updating::Downloading { .. }, UpdateEvent::NotDownloaded { why, .. }) => Some(Told::DownloadFailed(why.clone())),
+            (Updating::Downloading { version, .. }, UpdateEvent::Downloaded { blocked: None, .. }) => Some(Told::Downloaded(version.clone())),
+            _ => None,
+        }
+    }
+
+    fn check(&mut self, asked: bool, kept: Option<Box<Updating>>) -> Outcome<UpdateEffect> {
         let token = self.mint.next();
-        self.state = Updating::Checking { token };
+        self.state = Updating::Checking { token, asked, kept };
+        self.due = CHECK_EVERY_SECONDS;
         Outcome::one(UpdateEffect::Check { token })
+    }
+
+    fn recheck(&mut self, asked: bool) -> Outcome<UpdateEffect> {
+        let kept = match &mut self.state {
+            Updating::Checking { kept, .. } => kept.take(),
+            state if state.holds_offer() => Some(Box::new(state.clone())),
+            _ => None,
+        };
+        self.check(asked, kept)
     }
 }
 
@@ -154,6 +217,10 @@ impl Machine for Update {
         "up-to-date", "tick" => "checking" ["check"];
         "check-failed", "tick" => "check-failed";
         "check-failed", "tick" => "checking" ["check"];
+        "available", "tick" => "available";
+        "available", "tick" => "checking" ["check"];
+        "download-failed", "tick" => "download-failed";
+        "download-failed", "tick" => "checking" ["check"];
         "idle", "channel-changed" => "checking" ["check"];
         "checking", "channel-changed" => "checking" ["check"];
         "up-to-date", "channel-changed" => "checking" ["check"];
@@ -167,6 +234,8 @@ impl Machine for Update {
         "checking", "checked" => "available";
         "checking", "checked" => "disabled";
         "checking", "not-checked" => "check-failed";
+        "checking", "not-checked" => "available";
+        "checking", "not-checked" => "download-failed";
         "available", "download" => "downloading" ["download"];
         "downloading", "download" => "downloading" ["download"];
         "download-failed", "download" => "downloading" ["download"];
@@ -200,24 +269,27 @@ impl Machine for Update {
             }
         }
         match (&mut self.state, event) {
-            (Updating::Idle { .. } | Updating::Checking { .. } | Updating::UpToDate { .. } | Updating::CheckFailed { .. } | Updating::Available { .. } | Updating::DownloadFailed { .. }, UpdateEvent::Check) => self.check(),
+            (state, UpdateEvent::Check) if state.rechecks() || matches!(state, Updating::Checking { .. }) => self.recheck(true),
             (_, UpdateEvent::Tick(seconds)) if !(seconds.is_finite() && seconds > 0.0) => Outcome::Ignored(Ignored::NotNow),
-            (Updating::Idle { due } | Updating::UpToDate { due, .. } | Updating::CheckFailed { due, .. }, UpdateEvent::Tick(seconds)) => {
-                *due -= seconds;
-                if *due > 0.0 { Outcome::none() } else { self.check() }
+            (state, UpdateEvent::Tick(seconds)) if state.rechecks() => {
+                self.due -= seconds;
+                if self.due > 0.0 { Outcome::none() } else { self.recheck(false) }
             }
             (Updating::Disabled { .. } | Updating::Downloading { .. } | Updating::Installing { .. }, UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
-            (_, UpdateEvent::ChannelChanged) => self.check(),
+            (_, UpdateEvent::ChannelChanged) => self.check(true, None),
             (Updating::Checking { .. }, UpdateEvent::Checked { found, .. }) => {
                 self.state = match found {
-                    Found::UpToDate { version } => Updating::UpToDate { version, due: CHECK_EVERY_SECONDS },
+                    Found::UpToDate { version } => Updating::UpToDate { version },
                     Found::Available { version, offer } => Updating::Available { version, offer },
                     Found::Disabled { why } => Updating::Disabled { why },
                 };
                 Outcome::none()
             }
-            (Updating::Checking { .. }, UpdateEvent::NotChecked { why, .. }) => {
-                self.state = Updating::CheckFailed { why, due: CHECK_EVERY_SECONDS };
+            (Updating::Checking { kept, .. }, UpdateEvent::NotChecked { why, .. }) => {
+                self.state = match kept.take() {
+                    Some(kept) => *kept,
+                    None => Updating::CheckFailed { why },
+                };
                 Outcome::none()
             }
             (Updating::Available { version, offer } | Updating::Downloading { version, offer, .. } | Updating::DownloadFailed { version, offer, .. }, UpdateEvent::Download) => {
@@ -264,7 +336,7 @@ impl Machine for Update {
     fn kind(&self) -> &'static str {
         match self.state {
             Updating::Disabled { .. } => "disabled",
-            Updating::Idle { .. } => "idle",
+            Updating::Idle => "idle",
             Updating::Checking { .. } => "checking",
             Updating::UpToDate { .. } => "up-to-date",
             Updating::CheckFailed { .. } => "check-failed",
@@ -280,7 +352,7 @@ impl Machine for Update {
 
     fn awaiting(&self) -> Vec<Token> {
         match &self.state {
-            Updating::Checking { token } | Updating::Downloading { token, .. } | Updating::Installing { token, .. } => vec![*token],
+            Updating::Checking { token, .. } | Updating::Downloading { token, .. } | Updating::Installing { token, .. } => vec![*token],
             _ => Vec::new(),
         }
     }

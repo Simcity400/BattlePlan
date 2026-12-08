@@ -248,6 +248,11 @@ mod tests {
         LinuxUpdateHost::with_updater(LinuxUpdater::new(build, Version::parse(current).unwrap(), releases, key, transport, target))
     }
 
+    fn confirmed_restart(app: &mut App) -> Vec<AppEffect> {
+        assert_eq!(app.step(AppEvent::Leave(Leave::Restart)).effects(), Vec::new(), "a restart asks first");
+        app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()
+    }
+
     fn update_effect(effects: Vec<AppEffect>) -> UpdateEffect {
         effects
             .into_iter()
@@ -280,7 +285,7 @@ mod tests {
         assert_eq!(app.update().state(), &Updating::Downloaded { version: OFFERED_VERSION.into(), offer: StateOffer::Update });
         assert_eq!(state.lock().unwrap().live, b"old-image");
 
-        let UpdateEffect::Install { token } = update_effect(app.step(AppEvent::Leave(Leave::Restart)).effects()) else { panic!("expected Install after leaving commit") };
+        let UpdateEffect::Install { token } = update_effect(confirmed_restart(&mut app)) else { panic!("expected Install after leaving commit") };
         let mut drained = false;
         let done = host.install(token, || drained = true).unwrap();
         assert!(drained);
@@ -307,7 +312,7 @@ mod tests {
         let downloaded = host.download(token, |_| {});
         app.step(AppEvent::Update(downloaded));
 
-        let UpdateEffect::Install { token } = update_effect(app.step(AppEvent::Leave(Leave::Restart)).effects()) else { panic!() };
+        let UpdateEffect::Install { token } = update_effect(confirmed_restart(&mut app)) else { panic!() };
         let mut drained = false;
         let failed = host.install(token, || drained = true).unwrap_err();
         assert!(!drained);

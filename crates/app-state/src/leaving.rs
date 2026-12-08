@@ -111,6 +111,9 @@ impl Unsaved {
     pub fn prompt(&self, kind: Leave) -> Prompt {
         let detail = self.detail();
         let export_only = self.items.iter().all(|item| *item == Item::Export { failed: false }) && self.exporting();
+        if kind == Leave::Restart && self.is_empty() {
+            return Prompt { title: RESTART_QUESTION, detail: RESTART_DETAIL.into(), discard: RESTART, keep: "Cancel", save: false };
+        }
         match (kind, export_only) {
             (Leave::Close, true) => Prompt { title: "Cancel video export and close?", detail, discard: "Cancel export and close", keep: "Keep exporting", save: false },
             (Leave::Restart, true) => Prompt { title: "Cancel video export and restart?", detail, discard: "Cancel export and restart", keep: "Keep exporting", save: false },
@@ -203,6 +206,9 @@ pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing firs
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const RESTARTING: &str = "Restarting BattlePlan to update…";
 pub const FINISH_SECONDS: f64 = 10.0;
+pub const RESTART_QUESTION: &str = "Restart to update?";
+pub const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
+pub const RESTART: &str = "Restart";
 
 impl Leaving {
     fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {
@@ -258,7 +264,6 @@ impl Machine for Leaving {
         "staying", "request" => "asking";
         "staying", "request" => "finishing";
         "staying", "request" => "going" ["exit"];
-        "staying", "request" => "going" ["restart"];
         "asking", "request" => "asking";
         "finishing", "request" => "asking";
         "finishing", "request" => "finishing";
@@ -288,6 +293,10 @@ impl Machine for Leaving {
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {
             (Leaving::Going { .. }, LeavingEvent::Request { .. }) => Outcome::Ignored(Ignored::Unchanged),
+            (Leaving::Staying, LeavingEvent::Request { kind: Leave::Restart, unsaved }) if unsaved.is_empty() => {
+                *self = Leaving::Asking { kind: Leave::Restart, unsaved };
+                Outcome::none()
+            }
             (Leaving::Asking { .. }, LeavingEvent::Request { kind, unsaved }) | (Leaving::Asking { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
                 let next = Leaving::Asking { kind, unsaved };
                 if *self == next {

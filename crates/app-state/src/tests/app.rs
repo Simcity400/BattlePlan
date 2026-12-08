@@ -1135,7 +1135,8 @@ fn restart_cannot_discard_edits_made_after_confirmation() {
     app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
     let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
     app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
-    assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::none());
+    assert!(matches!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
     let draft = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
     assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Dark })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
     assert_eq!(app.theme().kind(), "closed");
@@ -1326,7 +1327,9 @@ fn an_edit_to_a_dirty_draft_after_discarding_for_a_restart_is_refused() {
 fn stay_cannot_undo_a_restart_whose_install_is_running() {
     let mut app = start();
     downloaded(&mut app);
-    assert!(installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::none());
+    assert_eq!(app.prompt().map(|prompt| (prompt.title, prompt.discard)), Some((crate::leaving::RESTART_QUESTION, crate::leaving::RESTART)), "with nothing unsaved the restart still asks first");
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
     app.step(AppEvent::Leave(Leave::Close));
     app.step(AppEvent::Leaving(LeavingEvent::Stay));
     assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");

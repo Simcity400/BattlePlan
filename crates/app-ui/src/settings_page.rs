@@ -351,6 +351,7 @@ pub struct Inputs<'a> {
     pub diagnostics: Option<&'a str>,
     pub map: &'a crate::map_gear::Inputs<'a>,
     pub encoders: Option<&'a Encoders>,
+    pub version: &'a str,
 }
 
 pub fn closed(ctx: &egui::Context, kit: &Kit) {
@@ -838,7 +839,15 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
     use app_state::settings::{Channel, ExportBackend};
     let mut out = Vec::new();
     section(m, "Version And Channel", None, |_| {}, |m| {
-        row(m, "about.version", true, "Version", |m| status(m, env!("CARGO_PKG_VERSION")));
+        row(m, "about.version", true, "Version", |m| {
+            status(m, inputs.version);
+            if let Some((label, event)) = crate::update_entry::about(app.update().state())
+                && m.button_as(egui::Id::new("settings update"), Kind::Secondary, Size::Small, None, &label, event.is_some()).clicked()
+                && let Some(event) = event
+            {
+                acts.push(Act::app(event));
+            }
+        });
         row(m, "about.channel", false, "Channel", |m| {
             let options = [(Channel::Stable, "Stable".to_owned()), (Channel::Nightly, "Nightly".to_owned())];
             if let Some(channel) = select(m, egui::Id::new("settings channel"), "Channel", &settings.channel, &options) {
@@ -1158,7 +1167,7 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
                 let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
-                let inputs = Inputs { diagnostics: None, map: &map, encoders: None };
+                let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
                 let mut acts = Vec::new();
                 if let Location::Settings(at) = app.location() {
                     modal(ui.ctx(), &kit, app, at, &inputs, &mut BTreeMap::new(), &mut acts);
@@ -1258,7 +1267,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
             let map = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
-            let inputs = Inputs { diagnostics: None, map: &map, encoders: None };
+            let inputs = Inputs { diagnostics: None, map: &map, encoders: None, version: "0.1.0" };
             let mut acts = Vec::new();
             if let Location::Settings(at) = app.location() {
                 modal(ui.ctx(), kit, app, at, &inputs, &mut BTreeMap::new(), &mut acts);
