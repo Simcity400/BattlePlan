@@ -888,7 +888,7 @@ pub unsafe fn allocation_exercise(shared: &Shared, index: usize, hour: i32) -> b
         })
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct RefusalHour {
     pub terminal: bool,
@@ -897,7 +897,7 @@ pub struct RefusalHour {
     pub capitulation: engine_native_memory::walk::Outcome,
 }
 
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 /// # Safety
 /// Only an isolated collector test may run this fixture. The test must own the global capture,
 /// decode and allocation-failure state and supply the frame claimed by that fixture.

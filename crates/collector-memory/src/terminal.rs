@@ -1005,7 +1005,6 @@ pub fn io(error: io::Error) -> io::Error {
     observe(&error);
     error
 }
-#[cfg(feature = "alloc-fault-injection")]
 mod injection {
     use super::*;
     static PHASES: AtomicU32 = AtomicU32::new(0);
@@ -1058,36 +1057,29 @@ mod injection {
 }
 #[inline]
 pub fn should_fail() -> bool {
-    #[cfg(feature = "alloc-fault-injection")]
     {
         injection::should_fail()
     }
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    {
-        false
-    }
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn inject(phase: Phase, ordinal: u64) {
     injection::configure(&[phase], ordinal, 0);
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn inject_any(phases: &[Phase], ordinal: u64) {
     injection::configure(phases, ordinal, 0);
 }
-#[cfg(feature = "alloc-fault-injection")]
 pub fn inject_after(phase: Phase, ordinal: u64, after_hours: u64) {
     injection::configure(&[phase], ordinal, after_hours);
 }
-#[cfg(feature = "alloc-fault-injection")]
 pub fn committed_hour() {
     injection::committed_hour();
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn allocation_count() -> u64 {
     injection::count()
 }
-#[cfg(all(any(test, feature = "test-support"), feature = "alloc-fault-injection"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn observe_counted(observer: Option<fn()>) {
     injection::observe(observer);
 }
@@ -1503,7 +1495,6 @@ mod tests {
         engine_allocation::set_hooks(None, None);
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     fn an_injected_phase_counts_only_threads_that_entered_it() {
         static OBSERVED: AtomicUsize = AtomicUsize::new(0);

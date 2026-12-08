@@ -491,5 +491,5 @@ fn pool_identity(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "alloc-fault-injection"))]
+#[cfg(test)]
 mod allocation_tests;

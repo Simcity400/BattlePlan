@@ -137,7 +137,6 @@ pub(crate) fn configure_alloc_fault(fault: Option<&AllocFault>) -> Result<(), &'
     let Some(fault) = fault else {
         return Ok(());
     };
-    #[cfg(feature = "alloc-fault-injection")]
     {
         let phase = collector_memory::terminal::Phase::parse(&fault.phase)
             .ok_or("alloc_fault names an unsupported phase")?;
@@ -146,11 +145,6 @@ pub(crate) fn configure_alloc_fault(fault: Option<&AllocFault>) -> Result<(), &'
         }
         collector_memory::terminal::inject_after(phase, fault.ordinal, fault.after_hours);
         Ok(())
-    }
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    {
-        let _ = (&fault.phase, fault.ordinal, fault.after_hours);
-        Err("alloc_fault requires collector feature alloc-fault-injection")
     }
 }
 fn observer_default() -> bool {
@@ -8221,13 +8215,7 @@ mod tests {
         let config: Config = serde_json::from_value(requested).unwrap();
         assert_eq!(config.alloc_fault.as_ref().unwrap().after_hours, 0);
         let refused = configure_alloc_fault(config.alloc_fault.as_ref());
-        #[cfg(feature = "alloc-fault-injection")]
         assert_eq!(refused, Err("alloc_fault ordinal must be nonzero"));
-        #[cfg(not(feature = "alloc-fault-injection"))]
-        assert_eq!(
-            refused,
-            Err("alloc_fault requires collector feature alloc-fault-injection")
-        );
         let fault: AllocFault = serde_json::from_value(json!({
             "phase": "encode", "ordinal": 1, "after_hours": 3,
         }))
