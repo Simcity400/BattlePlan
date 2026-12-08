@@ -185,8 +185,8 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let heads: Vec<(Option<Head>, Option<String>)> = l.heads.iter().map(|h| (h.head, h.text.as_ref().map(glyph_string))).collect();
     assert_eq!(heads, [(Some(Head::Name), Some("Country".into())), (Some(Head::Left), Some("Industry Received".into())), (Some(Head::Right), Some("Industry Sent".into()))]);
     assert_eq!(l.heads[1].swatch.map(|(_, c)| c), Some(SWATCH_LEFT.resolve(cx.tokens)), "each side's head carries its colour");
-    let foot = l.foot.as_ref().expect("a footer");
-    assert_eq!((foot.left.as_deref(), foot.right.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
+    let foot = crate::layout::foot(&m);
+    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 10 By Industry Received"), "the ranking basis goes to the frame's foot; the side heads already name the unit");
     let x_of = |key: &str, said: &str| {
         l.placed(&RowKey::from(key)).unwrap().marks.iter().find_map(|m| match m {
             Mark::Text { origin, text, .. } if glyph_string(text) == said => Some(origin.from.x),
@@ -310,7 +310,7 @@ fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_
     assert_eq!(crate::tooltip(&m, &wide, &BarTarget::Head(Head::Left)), None, "a head drawn whole needs no hover");
     let tiny = layout_of(&kit, &m, None, 150.0, 200.0);
     assert!(tiny.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).all(|h| h.text.as_ref().is_none_or(|t| ["Taken", "Dealt", "Casualties Taken", "Casualties Dealt"].contains(&glyph_string(t).as_str()))), "a head too narrow for a whole word drops the word, never cuts it");
-    assert!(short.foot.as_ref().is_some_and(|f| f.left.is_some() && f.right.is_none()), "the unit leaves the footer when narrow");
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 10 By Casualties Taken"), "the foot keeps the ranking basis at every width");
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     let legend: Vec<String> = l.legend.as_ref().unwrap().1.iter().map(|e| e.label.clone()).collect();
     assert_eq!(legend, ["Part 0", "Part 1", "Part 2", "Part 3", "Part 4", "Part 5", "Part 6", "Other"], "the seven largest keep their colour, the rest are Other");
     assert!(l.legend.as_ref().unwrap().0.y1 <= l.rows_top, "the legend sits above the rows");
-    assert_eq!(l.foot.as_ref().and_then(|f| f.right.as_deref()), None, "no unit was given");
+    assert_eq!(crate::layout::foot(&shares).scope, None, "no unit was given");
     let texts = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyph_string(text)) } else { None }).collect::<Vec<_>>();
     assert!(texts(&l.visible[0]).contains(&"132".to_owned()), "the row ends with its total: {:?}", texts(&l.visible[0]));
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
@@ -418,11 +418,11 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     let l = layout_of(&kit, &counted, None, 640.0, 300.0);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
     assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
-    assert_eq!(l.foot.as_ref().and_then(|f| f.right.as_deref()), Some("Battalions"));
+    assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
     let shared = model(&|b| {
         b.unit("Battalions");
     });
-    assert_eq!(layout_of(&kit, &shared, None, 640.0, 300.0).foot.and_then(|f| f.right), Some("Share Of Battalions".to_owned()));
+    assert_eq!(crate::layout::foot(&shared).scope.map(|s| s.text).as_deref(), Some("Share Of Battalions"));
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
     b.share_row("huge", who("huge", 0), known(2_960_400), [(Arc::from("p0"), known(2_000_000)), (Arc::from("p1"), known(960_400))]);
     let huge = b.build().unwrap();
@@ -2762,7 +2762,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
     let nodes = d.scene.semantics();
-    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty top race states why: {nodes:?}");
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);

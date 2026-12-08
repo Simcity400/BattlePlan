@@ -19,7 +19,7 @@ pub const DETAIL: &str = "battle:naval";
 
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No recorded battles match these settings.";
+pub const EMPTY: &str = "No Matching Battles";
 pub const KIND_SPRITE: &str = "GFX_naval_combat_icon";
 pub const KIND_LABEL: &str = "Naval battle";
 pub const SIDES: [&str; 2] = ["Attacker", "Defender"];

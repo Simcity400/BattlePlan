@@ -224,10 +224,10 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
                 b.unavailable(why.as_str());
             }
             Value::Partial { reason: why, .. } => {
-                b.empty("No spending recorded at this date.", Some(why.as_str()));
+                b.empty("No Spending Recorded", Some(why.as_str()));
             }
             Value::Zero | Value::Known(_) => {
-                b.empty("Nothing spent yet at this date.", None);
+                b.empty("Nothing Spent Yet", None);
             }
         }
         return b.build().map_err(|e| e.to_string());

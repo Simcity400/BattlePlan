@@ -10,7 +10,7 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::peace_log::{self, PEACE_LOG};
 
-pub const EMPTY: &str = "No peace deals match these settings.";
+pub const EMPTY: &str = "No Matching Peace Deals";
 const NOT_TEXT: &str = "The log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {

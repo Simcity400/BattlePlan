@@ -12,7 +12,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, TARGET, TARGET_ART, WAR_GOALS};
 
 pub const CHOOSE: &str = "Choose a country to see its war goals.";
-pub const NONE: &str = "No war goals at this date.";
+pub const NONE: &str = "No War Goals";
 pub const WAR_UNREAD: &str = "Whether the two countries are at war was not recorded";
 pub const PAUSED_NO_DATE: &str = "A paused justification has no completion date";
 pub const COST_NOT_RECORDED: &str = "The justification cost was not recorded";

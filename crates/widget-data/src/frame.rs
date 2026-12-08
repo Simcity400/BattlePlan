@@ -51,12 +51,54 @@ impl crate::model::Codec for Total {
 
 fn lower_of(v: &crate::Value) -> Option<&str> {
     match v {
-        crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) => Some(reason.as_str()),
+        crate::Value::Partial { reason, .. } => Some(reason.as_str()),
         _ => None,
     }
 }
 
+fn reason_of(v: &crate::Value) -> Option<&str> {
+    match v {
+        crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) | crate::Value::NotApplicable(reason) | crate::Value::Pending(reason) => Some(reason.as_str()),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub text: String,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Foot {
+    pub scope: Option<Scope>,
+    pub total: Option<Total>,
+    pub share: Option<String>,
+}
+
+impl Foot {
+    pub fn total(total: Option<Total>) -> Self {
+        Self { total, ..Self::default() }
+    }
+
+    pub fn scoped(text: impl Into<String>) -> Self {
+        Self { scope: Some(Scope { text: text.into(), note: None }), ..Self::default() }
+    }
+
+    pub fn with_scope(self, scope: Option<Scope>) -> Self {
+        Self { scope, ..self }
+    }
+
+    pub fn with_total(self, total: Option<Total>) -> Self {
+        Self { total, ..self }
+    }
+}
+
 impl Total {
+    pub fn said(&self) -> String {
+        self.words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ")
+    }
+
     pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
         let mut out = vec![(TOTAL.to_owned(), false)];
         match &self.out {
@@ -96,6 +138,10 @@ impl Total {
     pub fn lower(&self) -> Option<&str> {
         lower_of(&self.value).or_else(|| self.out.as_ref().and_then(lower_of))
     }
+
+    pub fn reason(&self) -> Option<&str> {
+        reason_of(&self.value).or_else(|| self.out.as_ref().and_then(reason_of))
+    }
 }
 
 use crate::art::Art;
@@ -116,6 +162,7 @@ pub enum FrameControl {
     Expand,
     Crumb(u8),
     Total,
+    Scope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -25,6 +25,12 @@ tools/widget-literals-ratchet.json lists the files that still hold literals with
 it only falls. A file above its count, or unlisted with any, fails; a file below its count fails
 until `--write` lowers the entry. `--write` never raises an entry.
 
+The widget frame owns the foot under the picture: the scope or common unit, the drill path and the
+additive Total, measured by the panel before the family lays out (crates/widget-core/src/frame.rs).
+A family describes its foot through `Family::foot` and never paints one: a mark key whose part
+after the family name is `foot`, `crumb`, `end-note`, `scope` or `total` fails anywhere else in the
+checked widget code.
+
 `--colour-roles` reports, without failing, every `ColourRole::` path in the same checked code:
 a widget draws a colour by reading its family's binding (a field such as `st.rank_ink`), so each
 path is a colour the gate does not see. It is not enforced yet; the count falls to zero as the
@@ -229,6 +235,7 @@ def scan(root, problems=None):
         if not checked(relative):
             continue
         text = path.read_text(encoding="utf-8")
+        problems += foot_painters(relative.as_posix(), text)
         if exempt(relative.as_posix(), text, problems):
             continue
         found = findings(text)
@@ -239,6 +246,20 @@ def scan(root, problems=None):
     return counts, lines
 
 
+FOOT_OWNER = "crates/widget-core/src/frame.rs"
+FOOT_KEY = re.compile(r'Key::of\(\(\s*"[\w-]+"\s*,\s*"((?:foot|crumb|end-note|scope|total)(?:[ -][\w -]*)?)"')
+
+
+def foot_painters(name, text):
+    """Each mark the file paints under a foot key, which only the widget frame may paint."""
+    if name == FOOT_OWNER:
+        return []
+    skip = test_spans(text)
+    found = [m for m in FOOT_KEY.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
+    return [f"{name}:{text.count(LINE, 0, m.start()) + 1}: paints a foot {m[1]!r}; the widget frame owns the foot, so describe it in Family::foot" for m in found]
+
+
+LINE = "\n"
 ROLE_PATH = re.compile(r"\bColourRole::[A-Za-z_]+")
 
 

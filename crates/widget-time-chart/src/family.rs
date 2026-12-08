@@ -97,8 +97,12 @@ impl Family for TimeChart {
         })
     }
 
-    fn total(model: &TimeChartModel, state: &ChartState) -> Option<widget_core::frame::Total> {
-        months::total(model, state.drill, crate::layout::window_of(model, state.zoom))
+    fn foot(model: &TimeChartModel, state: &ChartState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        layout::foot(model, state)
+    }
+
+    fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
+        layout.panels.is_none() && layout.months.is_none() && layout.lines.is_empty() && layout.gaps.is_empty()
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
@@ -785,7 +789,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
             widget_core::missing::met(&g.reason, None, Some(g.first));
             let anchor = l.marker_gaps.iter().find(|p| &p.key == k).map_or(l.marker_lane, |p| Rect::new(l.to_px(p.x0), l.marker_lane.y0, l.to_px(p.x1), l.marker_lane.y1));
-            let title = format!("{} \u{b7} {}", widget_core::missing::NOT_RECORDED, widget_core::date::format_date_range(g.first, last));
+            let title = format!("{} \u{b7} {}", widget_core::body::STATE_NOT_RECORDED, widget_core::date::format_date_range(g.first, last));
             Some(Tooltip::new(title, Some(g.first), Vec::new(), anchor))
         }
         ChartTarget::Marker(k) => {

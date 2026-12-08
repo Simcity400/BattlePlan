@@ -131,6 +131,7 @@ pub enum Mark {
     Ramp { rect: Rect, ramp: Ramp, radius: f32 },
     Swatch { rect: Rect, look: Sample },
     Text { origin: Point, text: ShapedText, ink: Color },
+    Strike { from: (f32, f32), y: f32, ink: Color },
 }
 
 fn high_label(r: &RampKey, unit: Option<&str>) -> String {
@@ -280,6 +281,9 @@ impl Pen<'_, '_> {
                 let x = self.swatch(x, band, look);
                 let ink = if e.hidden { hidden } else { self.ink };
                 let end = self.text(x, band, &e.label, right - x, ink);
+                if e.hidden {
+                    self.marks.push(Mark::Strike { from: (x.round(), end.round()), y: (band.0 + f32::midpoint(band.1, 0.0)).round(), ink });
+                }
                 if let Some(id) = &e.id {
                     self.hits.push((Rect::new(start, band.0, end, band.0 + band.1), id.clone(), e.hidden));
                 }
@@ -422,6 +426,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                 Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
+            Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),
         }
     }
 }

@@ -13,7 +13,7 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::feed::{DIPLOMACY, FEED_LOG, WARS_PEACE, column};
 
-pub const NO_EVENTS: &str = "No events match these settings.";
+pub const NO_EVENTS: &str = "No Matching Events";
 const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 
