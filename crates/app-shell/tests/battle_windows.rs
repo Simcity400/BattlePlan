@@ -3,7 +3,7 @@ use std::sync::Arc;
 use app_shell::details::battle::{self, Battles, Country, Hit, Section, Side, SinkingResolution};
 use app_shell::details::battle_pane;
 use app_state::settings::BattleView;
-use app_shell::details::{land_battle, naval_battle};
+use app_shell::details::naval_battle;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Owner, Read, ReadKey, Reads, Shown};
 use app_state::layout::PlacementId;
 use app_state::session::RecordingId;
@@ -11,10 +11,10 @@ use app_state::Machine;
 use dataset::log::Occurrence;
 use dataset::log_read::{Ask, Page, Row};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, NavalBattleKey, OccurrenceId, Scope, encode_spans};
-use game_model::land_battle::{BattleResult, CourseRun, EquipmentEntry, LOSSES_SO_FAR, LandBattleCourse, LossRead};
-use app_shell::missing::{DASH, RESULT_UNKNOWN};
+use game_model::land_battle::{BattleResult, CourseRun, EquipmentEntry, LandBattleCourse, LossRead};
+use app_shell::missing::DASH;
 use game_model::naval_battle::{
-    CONVOYS_NOT_RECORDED, NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead, NavalFleetSide,
+    NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead, NavalFleetSide,
     NavalNamedShip, SinkingSummary, encode_sinking_subject,
 };
 use scene_marks::Rect;
@@ -244,7 +244,6 @@ fn nothing_of_ours_over_the_game(bench: &Bench, id: DetailId) {
     }
     let inside = [window.x + (game.x0 + game.x1) / 2.0, window.y + (game.y0 + game.y1) / 2.0];
     assert_eq!(bench.battles.at(&bench.details, inside).map(|(_, _, hit)| hit), Some(Hit::Game), "the game's window takes its own pointer");
-}
 }
 
 #[test]
