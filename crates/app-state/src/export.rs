@@ -28,7 +28,6 @@ pub const CORNER_SHARE: f32 = 0.3;
 pub const TALL_WIDGETS: &str = "A 9:16 frame holds three widgets";
 pub const SQUARE_WIDGETS: &str = "A 1:1 frame holds four widgets";
 pub const CHOOSE_A_UNIT: &str = "Choose a unit to follow";
-pub const WEBP_HELD: &str = "WebP loops aren't in this BattlePlan yet";
 pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25];
 pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
 pub const DEFAULT_LOOP_SECONDS: f64 = 6.0;
@@ -477,10 +476,6 @@ impl LoopFormat {
             LoopFormat::Webp => "WebP",
         }
     }
-
-    pub fn held(self) -> Option<&'static str> {
-        (self == LoopFormat::Webp).then_some(WEBP_HELD)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,13 +673,8 @@ impl ExportConfig {
         if self.size_limit.is_some_and(|megabytes| !(megabytes.is_finite() && megabytes > 0.0)) {
             return Err(Refusal::new(SIZE_LIMIT_INVALID));
         }
-        if let Output::Loop(format) = self.output {
-            if let Some(why) = format.held() {
-                return Err(Refusal::new(why));
-            }
-            if !LOOP_FPS.contains(&self.loop_fps) {
-                return Err(Refusal(format!("Choose {LOOP_FPS_CHOICES}.")));
-            }
+        if matches!(self.output, Output::Loop(_)) && !LOOP_FPS.contains(&self.loop_fps) {
+            return Err(Refusal(format!("Choose {LOOP_FPS_CHOICES}.")));
         }
         size_refusal(self.width, self.height).map_or(Ok(()), |why| Err(Refusal::new(why)))
     }
