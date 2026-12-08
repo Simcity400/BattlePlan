@@ -1654,8 +1654,8 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
-            map_loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::Page)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
-            map_tile: match crate::popout::busy_over(self.app.map_place(), self.map.loading()) {
+            map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            map_tile: match self.app.map_place() {
                 Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
                 _ => None,
             },
