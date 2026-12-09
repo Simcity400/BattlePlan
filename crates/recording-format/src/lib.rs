@@ -30,7 +30,7 @@ pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
 pub use codec::Codec;
 pub use directory::{
-    AmendEntry, Candidate, Capture, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, Evidence, FactRef, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
+    AmendEntry, Candidate, Capture, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, Evidence, FactRef, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
 pub use envelope::{Extent, SectionKind};
@@ -45,5 +45,5 @@ pub use log::{Amendments, LogRows};
 pub use read_at::{FileSink, ReadAt, Sink, SinkRead};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
-pub use header::{CUTOVER_FORMAT, FORMAT, LEGACY_CONVERT_FORMAT};
+pub use header::{CUTOVER_FORMAT, FORMAT};
 pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, StateTable};

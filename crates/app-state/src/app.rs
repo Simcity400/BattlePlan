@@ -36,44 +36,13 @@ pub enum MapPage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(from = "SectionWire")]
 pub enum Section {
     Folders,
     Appearance,
     Map(MapPage),
+    Widgets,
+    KeyBindings,
     About,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SectionWire {
-    Paged(PagedSection),
-    Plain(PlainSection),
-}
-
-#[derive(Deserialize)]
-enum PagedSection {
-    Folders,
-    Appearance,
-    Map(MapPage),
-    About,
-}
-
-#[derive(Deserialize)]
-enum PlainSection {
-    Map,
-}
-
-impl From<SectionWire> for Section {
-    fn from(wire: SectionWire) -> Self {
-        match wire {
-            SectionWire::Paged(PagedSection::Folders) => Section::Folders,
-            SectionWire::Paged(PagedSection::Appearance) => Section::Appearance,
-            SectionWire::Paged(PagedSection::Map(page)) => Section::Map(page),
-            SectionWire::Paged(PagedSection::About) => Section::About,
-            SectionWire::Plain(PlainSection::Map) => Section::Map(MapPage::Graphics),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +93,8 @@ pub enum AppEvent {
     Go(Location),
     Load(PathBuf),
     Open(PathBuf),
+    #[serde(skip)]
+    Launch(Box<Launch>),
     Show(Role),
     Campaign(Role, CampaignEvent),
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
@@ -157,6 +128,9 @@ pub enum AppEvent {
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
+    #[serde(skip)]
+    GameKeys(crate::keys::GameKeys),
+    RecordingKey(bool),
     Details(DetailsEvent),
     #[serde(skip)]
     MapBorrowed(bool),
@@ -190,7 +164,7 @@ impl AppEvent {
     pub fn while_leaving(&self) -> bool {
         use crate::machine::Event;
         match self {
-            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
+            AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
             AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
@@ -211,7 +185,7 @@ impl AppEvent {
     pub fn area(&self) -> &'static str {
         match self {
             AppEvent::Go(_) => "navigation",
-            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
+            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
@@ -225,7 +199,8 @@ impl AppEvent {
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
-            AppEvent::Input(_) => "input",
+            AppEvent::Input(_) | AppEvent::RecordingKey(_) => "input",
+            AppEvent::GameKeys(_) => "settings",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
@@ -267,6 +242,8 @@ pub struct App {
     session: Folders,
     theme: ThemeEditor,
     input: Input,
+    game_keys: crate::keys::GameKeys,
+    keys_from: crate::keys::Overrides,
     details: Details,
     width: u32,
     timeline_span: Option<playback_clock::Extent>,
@@ -312,8 +289,9 @@ type Shown = Option<(RecordingId, String, u64)>;
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
         let mut notices = Vec::new();
-        let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
         let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
+        let catalogue = crate::layout::Catalogue { widgets: settings.widgets.clone(), ..start.catalogue };
+        let pages = Pages::new(catalogue, restore(start.pages, &mut notices));
         let (folders, mut dropped) = settings.folders.kept(start.paths);
         settings.folders = folders;
         let (session, refused) = start.session.kept(start.paths);
@@ -346,6 +324,8 @@ impl App {
             session,
             theme: ThemeEditor::Closed,
             input: Input::default(),
+            game_keys: crate::keys::GameKeys::default(),
+            keys_from: crate::keys::Overrides::new(),
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             timeline_span: None,
@@ -370,6 +350,7 @@ impl App {
             mint: Mint::default(),
             changes: Changes::default(),
         };
+        app.sync_keys(true);
         let mut effects = Vec::new();
         if let Some(folder) = app.folders().recordings {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
@@ -545,6 +526,26 @@ impl App {
 
     pub fn input(&self) -> &Input {
         &self.input
+    }
+
+    pub fn keymap(&self) -> &crate::keys::Keymap {
+        self.input.keymap()
+    }
+
+    pub fn game_keys(&self) -> &crate::keys::GameDefaults {
+        &self.game_keys.defaults
+    }
+
+    pub fn slot_mode(&self, slot: u8) -> Option<&str> {
+        self.game_keys.modes.get(&slot).map(String::as_str)
+    }
+
+    fn sync_keys(&mut self, always: bool) {
+        let overrides = &self.settings.value().keys;
+        if always || *overrides != self.keys_from {
+            self.keys_from = overrides.clone();
+            self.input.set_keymap(crate::keys::Keymap::resolve(&self.keys_from, &self.game_keys.defaults));
+        }
     }
 
     pub fn details(&self) -> &Details {
@@ -734,6 +735,8 @@ impl App {
         let tick = matches!(event, AppEvent::Tick(_));
         self.changes.beside_clock = !tick;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
+        self.pages.follow_widgets(&self.settings.value().widgets);
+        self.sync_keys(false);
         let changed = if let Outcome::Refused(refusal) = &outcome {
             self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
             true
@@ -922,6 +925,22 @@ impl App {
                 match (loaded, shown) {
                     (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => Outcome::Refused(refusal),
                     (Outcome::Ignored(ignored), Outcome::Ignored(_)) => Outcome::Ignored(ignored),
+                    (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
+                }
+            }
+            AppEvent::Launch(launch) => {
+                let (role, loaded) = self.campaigns.load(launch.recording.clone());
+                let shown = self.campaigns.show(role);
+                self.launch = Some((role, *launch));
+                match (loaded, shown) {
+                    (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => {
+                        self.launch = None;
+                        Outcome::Refused(refusal)
+                    }
+                    (Outcome::Ignored(_), _) => {
+                        self.launched(role);
+                        Outcome::none()
+                    }
                     (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
                 }
             }
@@ -1196,7 +1215,11 @@ impl App {
             AppEvent::Update(UpdateEvent::Install | UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Update(event) => {
                 let failed = matches!(event, UpdateEvent::NotInstalled { .. });
+                let told = self.update.told(&event);
                 let outcome = self.update.step(event).map(AppEffect::Update);
+                if let Some(told) = told.filter(|_| outcome.applied()) {
+                    self.notices.step(NoticeEvent::Raise(told.notice()));
+                }
                 if failed && outcome.applied() {
                     let mut effects = outcome.effects();
                     effects.extend(self.left(LeavingEvent::RestartFailed));
@@ -1204,7 +1227,7 @@ impl App {
                 }
                 outcome
             }
-            AppEvent::Leave(Leave::Restart) if !self.update.installable() => Outcome::refuse(crate::update::NOTHING_TO_INSTALL),
+            AppEvent::Leave(Leave::Restart) if self.update.install_refusal().is_some() => Outcome::refuse(self.update.install_refusal().unwrap_or_default().to_owned()),
             AppEvent::Leave(kind) => {
                 let remembered = if self.leaving == Leaving::Staying { self.remember() } else { Vec::new() };
                 let unsaved = self.unsaved();
@@ -1293,6 +1316,18 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
+            AppEvent::GameKeys(game) => {
+                if self.game_keys == game {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.game_keys = game;
+                self.sync_keys(true);
+                Outcome::none()
+            }
+            AppEvent::RecordingKey(on) => {
+                self.input.set_recording(on);
+                Outcome::none()
+            }
             AppEvent::Input(InputEvent::Grab { on: true, surface }) if self.map_input() != Some(surface) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
@@ -1595,18 +1630,19 @@ impl App {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) -> Vec<AppEffect> {
+        use crate::keys::Action;
         let mut next = self.settings.value().clone();
         match shortcut {
-            Shortcut::SpeedLevel(n) => return self.speeds(SpeedEvent::Level(n)).effects(),
-            Shortcut::SpeedUp => return self.speeds(SpeedEvent::Up).effects(),
-            Shortcut::SpeedDown => return self.speeds(SpeedEvent::Down).effects(),
-            Shortcut::PlayPause => {
+            Action::Speed(n) => return self.speeds(SpeedEvent::Level(n)).effects(),
+            Action::SpeedUp => return self.speeds(SpeedEvent::Up).effects(),
+            Action::SpeedDown => return self.speeds(SpeedEvent::Down).effects(),
+            Action::Play => {
                 let _ = self.details.step(DetailsEvent::Transport);
                 return self.playback.step(PlaybackEvent::Toggle).map(|never| match never {}).effects();
             }
-            Shortcut::ToggleSidebar => next.sidebar.shown = !next.sidebar.shown,
-            Shortcut::ToggleDiagnostics => next.map.diagnostics = !next.map.diagnostics,
-            Shortcut::FindCampaign => return Vec::new(),
+            Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
+            Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
+            _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()
     }

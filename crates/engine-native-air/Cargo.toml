@@ -12,7 +12,6 @@ doctest = false
 [features]
 test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "engine-native-politics/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "layout-fixtures"]
 layout-fixtures = []
-alloc-fault-injection = ["engine-allocation/alloc-fault-injection"]
 
 [dependencies]
 engine-native-politics.workspace = true

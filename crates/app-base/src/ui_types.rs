@@ -281,14 +281,45 @@ pub struct ExportShown<'a> {
     pub counts: Option<(u64, f64)>,
     pub encoder: Option<&'a str>,
     pub summary: Option<&'a ScheduleSummary>,
+    pub units: Option<&'a [UnitChoice]>,
+    pub bands: &'a [Band],
+    pub need: Option<&'a Result<crate::export_plan::Need, String>>,
+    pub countries: &'a [crate::header::Country],
+    pub thumbs: &'a [(app_state::export::KeyFraming, egui::TextureId)],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnitChoice {
+    pub unit: app_state::export::UnitRef,
+    pub name: String,
+    pub commander: Option<String>,
+    pub group: bool,
+    pub ended: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandKind {
+    Front,
+    Held,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Band {
+    pub first: i32,
+    pub last: i32,
+    pub kind: BandKind,
+    pub said: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedWith {
     pub game_version: String,
-    pub format: u16,
+    pub format: Option<u32>,
+    pub cutover: u32,
+    pub recorder: Option<String>,
     pub mods: Vec<String>,
     pub dlc: Vec<String>,
+    pub histories: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,8 +339,21 @@ pub enum WindowAsk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PinCalendar {
+    pub id: app_state::details::DetailId,
+    pub chip: egui::Rect,
+    pub window: egui::Rect,
+    pub hour: i32,
+    pub first: i32,
+    pub last: i32,
+    pub gaps: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     App(Box<AppEvent>),
+    PinDossier { id: app_state::details::DetailId, hour: Option<i32> },
+    AgentStop,
     RetryMap,
     RetryCountries,
     PickFolder(Folder),

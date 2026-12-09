@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use scene_marks::{Fades, Key, Node, Patch, Rect, Scene};
 use views::{Options, Side, WindowSide};
@@ -19,12 +19,34 @@ pub type Detached<M> = Arc<dyn Fn(&Options, &Content, &views::Beside<'_>, i32) -
 pub const PENDING: &str = "A projection for this picture is being made off the frame thread";
 pub const UNSIDED: &str = "A read beside this view's first read has not answered yet.";
 
+static PROJECTORS: OnceLock<Mutex<Vec<Weak<rayon::ThreadPool>>>> = OnceLock::new();
+
+pub(crate) fn broadcast_projectors(work: &(dyn Fn() + Sync)) {
+    let Some(pools) = PROJECTORS.get() else {
+        return;
+    };
+    let live: Vec<Arc<rayon::ThreadPool>> = {
+        let mut guard = pools.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|weak| weak.strong_count() > 0);
+        guard.iter().filter_map(Weak::upgrade).collect()
+    };
+    for pool in live {
+        pool.broadcast(|_| work());
+    }
+}
+
 pub fn projector(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Spawn> {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).thread_name(|at| format!("projection {at}")).build().map_err(std::io::Error::other)?;
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).thread_name(|at| format!("projection {at}")).build().map_err(std::io::Error::other)?);
+    PROJECTORS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Arc::downgrade(&pool));
     Ok(Arc::new(move |job: Box<dyn FnOnce() + Send>| {
         let wake = Arc::clone(&wake);
         pool.spawn(move || {
             job();
+            engine_allocation::collect();
             wake();
         });
     }))
@@ -59,6 +81,7 @@ pub struct Presentation {
     pub table: Option<widget_models::table::Saved>,
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
+    pub expand_key: Option<String>,
     pub root: Vec<String>,
     pub drill: Vec<String>,
     pub folded: Vec<String>,
@@ -66,7 +89,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new() }
     }
 }
 

@@ -117,6 +117,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map: map.as_ref(),
         map_refused: None,
         map_loading,
+        pin_calendar: None,
         updating: None,
         map_tile: None,
         grid_height: 0.0,
@@ -144,10 +145,12 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        version: "0.1.0",
         text: &text,
         brand: None,
         maximised: false,
         full_screen,
+        agent: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }

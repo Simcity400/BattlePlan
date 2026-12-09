@@ -101,6 +101,11 @@ impl Folders {
         Self { config: at(config), data: at(local), cache: at(local) }
     }
 
+    pub fn with_cache(mut self, cache: &Path) -> Self {
+        self.cache = if cache.is_absolute() { Ok(cache.to_owned()) } else { Err(format!("{} is not an absolute folder", cache.display())) };
+        self
+    }
+
     pub fn get(&self, folder: Folder) -> io::Result<PathBuf> {
         let found = match folder {
             Folder::Config => &self.config,

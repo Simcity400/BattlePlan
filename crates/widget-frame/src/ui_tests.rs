@@ -37,6 +37,7 @@ fn content() -> FrameContent {
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
+        expand_key: None,
         measure: None,
         busy: false,
         window: None,

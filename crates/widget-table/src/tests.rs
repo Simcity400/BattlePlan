@@ -1163,6 +1163,7 @@ fn arb_choices() -> impl Strategy<Value = Choices> {
                 rank,
                 order: order.into(),
                 columns: std::sync::Arc::new(columns),
+                inherited: widget_models::table::Inherited::default(),
             }
         },
     )
@@ -1223,6 +1224,13 @@ fn row_height_bars_and_rank_follow_the_widgets_choices() {
     let unranked = tree();
     let ranked = draw(&kit, &unranked, None, &TableState { choices: std::sync::Arc::new(Choices { rank: Some(true), ..Choices::default() }), ..TableState::default() }, body(600.0, 400.0)).layout;
     assert_eq!(ranked.fit.rank_w, 0.0, "a table the view leaves unranked is never ranked by the rank changes switch");
+    let global = widget_models::table::Inherited { density: Some(scene_style::Density::Compact), bars: Some(BarsMode::Off), rank: Some(true) };
+    let follows = with(Choices { inherited: global, ..Choices::default() });
+    assert_eq!(follows.density, scene_style::Density::Compact, "a table with no choice of its own draws Settings › Widgets");
+    assert!(follows.fit.cols.iter().all(|c| !c.bars) && follows.fit.markers, "the global bars and rank changes reach it");
+    let own = with(Choices { inherited: global, density: Some(scene_style::Density::Comfortable), bars: Some(BarsMode::All), rank: Some(false), ..Choices::default() });
+    assert_eq!(own.density, scene_style::Density::Comfortable, "the widget's own choice wins over the global");
+    assert!(own.fit.cols.iter().filter(|c| c.bars).count() > 1 && !own.fit.markers);
 }
 
 #[test]
@@ -2710,15 +2718,28 @@ fn a_group_header_counts_its_own_members_and_speaks_its_label_plain() {
 #[test]
 fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_members() {
     let kit = Kit::new();
-    let mut t = TableBuilder::new(1);
-    let who = t.who("c", "Country").id();
-    let s = t.figure("s", "Score", Format::Integer).id();
-    t.sort(s, Direction::Descending).ranked().top(2).follow("d");
-    for (k, v) in [("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2)] {
-        t.row(k).who(who, Who::named(k)).value(s, known(v));
-    }
-    let m = t.build().unwrap().into_model();
+    let followed = |emphasis: bool| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked().top(2).follow("d").emphasis(emphasis);
+        for (k, v) in [("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2)] {
+            t.row(k).who(who, Who::named(k)).value(s, known(v));
+        }
+        t.build().unwrap().into_model()
+    };
+    let m = followed(true);
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let highlighted = |d: &Drawn| d.layout.placed.iter().filter(|p| p.selected.is_some() && !p.ghost).map(|p| p.key.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(highlighted(&d), ["d"], "the followed row is banded");
+    let plain = followed(false);
+    let quiet = draw(&kit, &plain, None, &TableState::default(), body(700.0, 400.0));
+    assert!(highlighted(&quiet).is_empty(), "with the highlight off no row is banded and no accent edge is drawn");
+    assert_eq!(nav_targets(&quiet.layout), nav_targets(&d.layout), "the followed row keeps its pin");
+    let rank_of = |d: &Drawn| d.layout.order.position(&LineId::Row(RowKey::from("d"))).map(|line| d.layout.order.lines[line].rank);
+    assert_eq!(rank_of(&quiet), rank_of(&d), "and its true rank");
+    let rebuilt = draw(&kit, &m, Some(&plain), &TableState::default(), body(700.0, 400.0));
+    assert!(highlighted(&rebuilt).len() <= 1, "turning the highlight off lays out as a change of the same rows");
     let row = |k: &str| TableTarget::Row(RowKey::from(k));
     let o = &d.layout.order;
     assert_eq!(nav_targets(&d.layout), [row("a"), row("b"), row("d")], "the followed row is kept");

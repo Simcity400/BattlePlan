@@ -21,6 +21,7 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-military.workspace = true
 content-reader-parser.workspace = true
+content-reader-settings.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true
@@ -65,7 +66,7 @@ wgpu = "30.0.1"
 widget-core.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

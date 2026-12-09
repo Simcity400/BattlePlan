@@ -113,6 +113,7 @@ pub enum Icon {
     Shrink,
     WidgetExpand,
     WidgetRestore,
+    Keyboard,
 }
 
 impl Icon {
@@ -223,6 +224,7 @@ impl Icon {
         Icon::Shrink,
         Icon::WidgetExpand,
         Icon::WidgetRestore,
+        Icon::Keyboard,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -333,6 +335,7 @@ impl Icon {
             Icon::Shrink => "shrink",
             Icon::WidgetExpand => "widget-expand",
             Icon::WidgetRestore => "widget-restore",
+            Icon::Keyboard => "keyboard",
         }
     }
 

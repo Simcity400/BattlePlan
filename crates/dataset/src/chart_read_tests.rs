@@ -116,9 +116,9 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16], a: u16, b: u16, shift: u32) -
     let read = chart_read::read(&mut source, None, from, to, shift).map_err(TestCaseError::fail)?;
     let window = i32::try_from(bucket_start(bucket_of(from, shift), shift)).unwrap_or(first).max(first);
     let (want, lines) = direct(&stream, window, to, shift);
-    for (i, got) in read.closed.iter().enumerate() {
+    for i in 0..read.closed.len() {
         let bucket = read.first + i as i64;
-        let got: BTreeMap<u64, Sum> = got.iter().filter(|(_, b)| b.sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).map(|(k, b)| (*k, b.sum)).collect();
+        let got: BTreeMap<u64, Sum> = read.closed.to_map(i).into_iter().filter(|(_, b)| b.sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).map(|(k, b)| (k, b.sum)).collect();
         let expected = want.get(&bucket).cloned().unwrap_or_default();
         prop_assert_eq!(&got, &expected, "window {}..{} at shift {}: bucket {} (chunks {:?})", from, to, shift, bucket, source.chunks.iter().map(|c| c.first()).collect::<Vec<_>>());
     }
@@ -478,15 +478,16 @@ fn a_lower_bound_is_stored_summarised_across_buckets_and_read_back_at_every_zoom
     assert_eq!(states[25].1.get(&1), Some(&bound(3)), "the hour stream stores the lower bound with its reason");
     assert_eq!(states[25].1.get(&2), Some(&Held::Value(3)), "beside an exact neighbour");
     let read = chart_read::read(&mut source, None, 0, 63, 4).unwrap();
-    let sum = |bucket: usize| read.closed[bucket][&1].sum;
+    let sum = |bucket: usize| read.closed.sum_at(bucket, 1).unwrap();
     assert!(sum(0).is_exact() && sum(0).is_partial(), "an exact hour then a bound: {:?}", sum(0));
     assert_eq!((sum(0).min, sum(0).max, sum(0).partial_min, sum(0).partial_max, sum(0).extent()), (4, 4, 2, 2, (2, 4)), "exact and bound extents are kept apart, and drawn together");
     assert!(sum(1).is_partial() && !sum(1).is_exact() && sum(1).flags & (flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER) == 0, "a bucket of bounds only is partial and unbroken: {:?}", sum(1));
     assert_eq!((sum(1).first, sum(1).last, sum(1).extent()), (2, 3, (2, 3)));
-    assert_eq!(read.closed[1][&1].reason, None, "a lower bound is a value, not a missing reading");
-    assert_eq!(read.closed[1][&1].end, bound(3), "the bucket ends on the bound");
+    let b1 = read.closed.bucket_at(1, 1).unwrap();
+    assert_eq!(b1.reason, None, "a lower bound is a value, not a missing reading");
+    assert_eq!(b1.end, bound(3), "the bucket ends on the bound");
     assert!(sum(2).is_exact() && sum(2).is_partial(), "a bound then an exact hour again: {:?}", sum(2));
-    assert!(!read.closed[0][&2].sum.is_partial(), "an exact neighbour is untouched");
+    assert!(!read.closed.sum_at(0, 2).unwrap().is_partial(), "an exact neighbour is untouched");
     let summary = sum(1).summary();
     assert!(summary.is_partial() && !summary.is_exact() && (summary.drawn_min(), summary.drawn_max()) == (2.0, 3.0), "the chart's summary carries the bound: {summary:?}");
     for shift in [0, 4, 8, 12] {

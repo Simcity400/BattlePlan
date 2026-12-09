@@ -444,6 +444,36 @@ impl Graph {
         self.prune();
     }
 
+    pub(super) fn release_all(&self) {
+        self.scoped.store(true, Ordering::Release);
+        let users = self.users.lock().unwrap_or_else(|error| error.into_inner());
+        if *users != 0 {
+            return;
+        }
+        self.loading.store(false, Ordering::Release);
+        self.snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        let entries: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .nodes
+            .values()
+            .filter_map(|node| {
+                node.result
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            })
+            .collect();
+        for entry in entries {
+            entry.release();
+        }
+        self.prune();
+    }
+
     pub(super) fn release_sources(&self) {
         self.release_parsers(&["source bytes", "resolved bytes"]);
     }

@@ -338,7 +338,7 @@ mod spill;
 pub mod sprites;
 mod windows;
 
-pub use windows::{kept_container_window, window_button_sprite, window_button_tooltip, window_icon_sprite, window_texts};
+pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_sprite, window_texts};
 
 use content_reader_script::native::Token;
 pub use reader::{
@@ -1947,6 +1947,66 @@ pub const LOAD_SCREEN: &str = "interface/load_screen.gui";
 
 pub fn read_layers(layers: &ResolvedLayers) -> io::Result<Guis> {
     read_layers_with(layers, None)
+}
+
+fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
+    let mut context = Context::new();
+    let mut files: Vec<(String, Gui)> = Vec::new();
+    let needle = window.as_bytes();
+    let listed = layers.listed_layer_paths(b"interface/")?;
+    let label = |path: &[u8]| String::from_utf8_lossy(path).into_owned();
+    if let Some(bytes) = content_reader_layers::content::open_request(layers, LOAD_SCREEN.as_bytes())?
+        && contains_ascii_icase(&bytes, needle)
+    {
+        files.push((LOAD_SCREEN.to_owned(), context.read(&bytes)));
+    }
+    let paths: Vec<Vec<u8>> =
+        content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
+            .into_iter()
+            .filter(|path| path != LOAD_SCREEN.as_bytes())
+            .collect();
+    let texts = layers
+        .read_paths(&paths)
+        .into_iter()
+        .collect::<io::Result<Vec<_>>>()?;
+    let (matched_paths, matched_texts): (Vec<_>, Vec<_>) = paths
+        .into_iter()
+        .zip(texts)
+        .filter(|(_, bytes)| contains_ascii_icase(bytes, needle))
+        .unzip();
+    if !matched_paths.is_empty() {
+        for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
+            files.push((label(path), gui));
+        }
+    }
+    let mut tested = inherit::Viewport::new(None);
+    if let Some((path, gui)) = files.first_mut()
+        && path == LOAD_SCREEN
+    {
+        inherit::pass(&mut [gui], &mut tested);
+    }
+    inherit::pass(
+        &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
+        &mut tested,
+    );
+    let mut guis = Guis::new(files);
+    guis.needs_viewport = tested.needed;
+    if !tested.needed {
+        guis.viewport = Some(tested.comparisons);
+    }
+    Ok(guis)
 }
 
 pub fn read_layers_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<std::sync::Arc<Guis>> {

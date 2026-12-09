@@ -82,13 +82,13 @@ fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
 }
 
 #[test]
-fn a_settings_location_keeps_its_map_page_and_an_older_map_location_opens_graphics() {
+fn a_settings_location_keeps_its_map_page() {
     use crate::app::{MapPage, Section};
     let layers = Location::Settings(Section::Map(MapPage::Layers));
     let written = serde_json::to_value(layers).unwrap();
     assert_eq!(written, serde_json::json!({ "Settings": { "Map": "Layers" } }));
     assert_eq!(serde_json::from_value::<Location>(written).unwrap(), layers);
-    assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Map" })).unwrap(), Location::Settings(Section::Map(MapPage::Graphics)));
+    assert!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Map" })).is_err(), "the Map section always names its page");
     assert_eq!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": "Folders" })).unwrap(), Location::Settings(Section::Folders));
     assert!(serde_json::from_value::<Location>(serde_json::json!({ "Settings": { "Map": "Charts" } })).is_err(), "an unknown page is refused, never guessed");
 }
@@ -667,8 +667,8 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
     let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
-    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
-    assert_eq!(app.notices().shown()[0].text, format!("Couldn’t restore your saved pages and layouts: the file is version {next}, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something."));
+    assert_eq!(named, ["settings", "pages and layouts", "campaign notes"].map(|name| crate::notice::About::Document(name.into())), "settings are read first: the pages follow its widget defaults");
+    assert_eq!(app.notices().shown()[1].text, format!("Couldn’t restore your saved pages and layouts: the file is version {next}, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something."));
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
@@ -1135,7 +1135,8 @@ fn restart_cannot_discard_edits_made_after_confirmation() {
     app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
     let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
     app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
-    assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::none());
+    assert!(matches!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
     let draft = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
     assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: crate::settings::Half::Dark })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
     assert_eq!(app.theme().kind(), "closed");
@@ -1326,7 +1327,9 @@ fn an_edit_to_a_dirty_draft_after_discarding_for_a_restart_is_refused() {
 fn stay_cannot_undo_a_restart_whose_install_is_running() {
     let mut app = start();
     downloaded(&mut app);
-    assert!(installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::none());
+    assert_eq!(app.prompt().map(|prompt| (prompt.title, prompt.discard)), Some((crate::leaving::RESTART_QUESTION, crate::leaving::RESTART)), "with nothing unsaved the restart still asks first");
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
     app.step(AppEvent::Leave(Leave::Close));
     app.step(AppEvent::Leaving(LeavingEvent::Stay));
     assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");

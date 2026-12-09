@@ -786,7 +786,7 @@ mod tests {
     }
 
     fn store_at(root: &Path) -> Store {
-        Store { path: root.join("folders.json"), battleplan: root.join("battleplan.json"), recorder: root.join("settings.json"), default_recordings: root.join("captures") }
+        Store { path: root.join("folders.json"), recorder: root.join("settings.json"), default_recordings: root.join("captures") }
     }
 
     fn shelves(recordings: PathBuf, earlier: Vec<PathBuf>) -> Shelves {

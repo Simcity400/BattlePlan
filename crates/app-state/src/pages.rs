@@ -49,6 +49,7 @@ pub enum PagesEvent {
     MovePage(PageId, Shift),
     DeletePage(PageId),
     ResetPages,
+    ResetOverrides(crate::widget_defaults::Key),
     Edit,
     Done,
     Discard,
@@ -86,6 +87,7 @@ impl Kind for PagesEvent {
             PagesEvent::MovePage(..) => "move-page",
             PagesEvent::DeletePage(_) => "delete-page",
             PagesEvent::ResetPages => "reset-pages",
+            PagesEvent::ResetOverrides(_) => "reset-overrides",
             PagesEvent::Edit => "edit",
             PagesEvent::Done => "done",
             PagesEvent::Discard => "discard",
@@ -155,6 +157,28 @@ impl Pages {
 
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue
+    }
+
+    pub fn follow_widgets(&mut self, widgets: &crate::widget_defaults::WidgetDefaults) -> bool {
+        if self.catalogue.widgets == *widgets {
+            return false;
+        }
+        self.catalogue.widgets = widgets.clone();
+        true
+    }
+
+    pub fn overriding(&self, key: crate::widget_defaults::Key) -> Vec<layout::Overriding> {
+        let mut out = self.catalogue.overriding(&self.doc, key);
+        for (page, edit) in &self.edits {
+            let Edit::Editing { draft, .. } = edit else { continue };
+            let Some(saved) = self.doc.page(page) else { continue };
+            let current = saved.current;
+            out.retain(|held| !(held.page == *page && held.layout == current));
+            let layout = Layout { id: current, name: String::new(), placements: draft.clone(), alignment: crate::compare::Alignment::Calendar };
+            let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone() };
+            out.extend(self.catalogue.overriding(&drafted, key));
+        }
+        out
     }
 
     pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) -> bool {
@@ -333,6 +357,23 @@ impl Pages {
                 }
                 self.task = PageTask::Deleting { page };
                 Outcome::none()
+            }
+            PagesEvent::ResetOverrides(key) => {
+                let mut edits = self.edits.clone();
+                for edit in edits.values_mut() {
+                    if let Edit::Editing { draft, .. } = edit {
+                        *draft = draft.iter().map(|placement| self.catalogue.without_overrides(placement, key)).collect();
+                    }
+                }
+                let placements = doc.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+                for placement in placements {
+                    *placement = self.catalogue.without_overrides(placement, key);
+                }
+                if doc == self.doc && edits == self.edits {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.edits = edits;
+                self.save(doc)
             }
             PagesEvent::ResetPages => {
                 let fresh = self.catalogue.document();
@@ -565,6 +606,7 @@ impl Pages {
                 | PagesEvent::MovePage(..)
                 | PagesEvent::DeletePage(_)
                 | PagesEvent::ResetPages
+                | PagesEvent::ResetOverrides(_)
                 | PagesEvent::Change(..)
                 | PagesEvent::AddRooted { .. }
         );
@@ -572,7 +614,7 @@ impl Pages {
             return Outcome::Ignored(Ignored::NotNow);
         }
         match (edit, event) {
-            (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
+            (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ResetOverrides(_))) => self.page_event(event),
             (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
@@ -683,6 +725,10 @@ const PAGES_TABLE: &[Transition] = table! {
     "viewing", "picker" => "picking";
     "viewing", "move-page" => "viewing" ["save"];
     "viewing", "reset-pages" => "viewing" ["save"];
+    "viewing", "reset-overrides" => "viewing" ["save"];
+    "viewing", "reset-overrides" => "viewing";
+    "editing", "reset-overrides" => "editing" ["save"];
+    "editing", "reset-overrides" => "editing";
     "viewing", "show" => "editing" ["save"];
     "viewing", "show" => "viewing" ["save"];
 };

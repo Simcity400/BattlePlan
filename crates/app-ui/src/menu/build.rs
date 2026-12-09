@@ -350,6 +350,10 @@ impl<'u> Menu<'u> {
         self.add(fixed(size, size), Kind::Icon { icon, ink, dim });
     }
 
+    pub fn ring(&mut self, size: f32, left: f32, role: ColourRole) {
+        self.add(fixed(size, size), Kind::Ring { left, role });
+    }
+
     pub fn art(&mut self, art: Art, w: f32, h: f32, radius: f32) {
         self.add(fixed(w, h), Kind::Art { art, radius });
     }
@@ -596,9 +600,6 @@ impl<'u> Menu<'u> {
         let mut choice = ConfirmChoice::Pending;
         self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(spacing.compact_pad) }, |m| {
             m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
-            if !confirmation.detail.is_empty() {
-                m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
-            }
             m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(spacing.compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
                 let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
                 if just_entered {

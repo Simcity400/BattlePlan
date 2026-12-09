@@ -55,7 +55,6 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 New-Item -ItemType Directory -Force -Path $legacyDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $legacyDir 'LICENSES') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $legacyDir 'captures') | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $legacyDir 'EBWebView') | Out-Null
 New-Item -ItemType Directory -Force -Path $roamingDir | Out-Null
 
 Set-Content -LiteralPath (Join-Path $legacyDir 'replay-desktop.exe') -Value 'legacy-replay'
@@ -65,7 +64,6 @@ Set-Content -LiteralPath (Join-Path $legacyDir 'LICENSES\SDL-LICENSE.txt') -Valu
 Set-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Value 'user-recording'
 Set-Content -LiteralPath (Join-Path $legacyDir 'updates.json') -Value '{"channel":"nightly"}'
 Set-Content -LiteralPath (Join-Path $legacyDir 'recorder.json') -Value '{"startWithReplay":true}'
-Set-Content -LiteralPath (Join-Path $legacyDir 'EBWebView\profile.sentinel') -Value 'keep-webview-data'
 Set-Content -LiteralPath (Join-Path $roamingDir 'settings.json') -Value '{"channel":"Nightly"}'
 
 New-Item -Path $uninstKey -Force | Out-Null
@@ -102,7 +100,6 @@ Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $legacyDir 'LICENSES')
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Raw).Trim() -eq 'user-recording') "User recording lost"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'updates.json') -Raw).Trim() -eq '{"channel":"nightly"}') "Shared updates.json lost"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'recorder.json') -Raw).Trim() -eq '{"startWithReplay":true}') "Tray prefs lost"
-Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'EBWebView\profile.sentinel') -Raw).Trim() -eq 'keep-webview-data') "EBWebView data lost"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $roamingDir 'settings.json') -Raw).Trim() -eq '{"channel":"Nightly"}') "Roaming settings lost"
 
 $migratedLink = Join-Path $desktop "BattlePlan ($label).lnk"

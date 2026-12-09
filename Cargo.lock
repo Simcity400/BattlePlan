@@ -3,22 +3,6 @@
 version = 4
 
 [[package]]
-name = "ab_glyph"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
-dependencies = [
- "ab_glyph_rasterizer",
- "owned_ttf_parser",
-]
-
-[[package]]
-name = "ab_glyph_rasterizer"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
-
-[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -213,6 +197,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-agent"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "platform",
+ "serde",
+ "serde_json",
+ "test-unify",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "app-base"
 version = "0.1.0"
 dependencies = [
@@ -235,6 +232,7 @@ dependencies = [
  "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
+ "content-reader-settings",
  "content-reader-sound",
  "content-reader-weather",
  "dashboard-base",
@@ -435,6 +433,7 @@ dependencies = [
  "app-base",
  "app-details",
  "app-state",
+ "chrome-controls",
  "content-reader-abilities",
  "content-reader-focus",
  "content-reader-gui",
@@ -453,6 +452,9 @@ dependencies = [
  "game-model",
  "getrandom 0.4.3",
  "mio",
+ "native-land",
+ "native-naval",
+ "native-world",
  "once_cell",
  "recorder-derive-framework",
  "replay",
@@ -468,6 +470,8 @@ dependencies = [
  "viewer",
  "viewer-playback",
  "viewer-scene-base",
+ "views",
+ "widget-core",
  "widget-data",
  "widget-models",
  "windows",
@@ -588,6 +592,7 @@ dependencies = [
 name = "app-runtime"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-base",
  "app-capture",
  "app-details",
@@ -678,6 +683,7 @@ dependencies = [
 name = "app-shell"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-base",
  "app-capture",
  "app-details",
@@ -739,9 +745,11 @@ dependencies = [
  "playback-clock",
  "png",
  "pollster 1.0.1",
+ "recorder",
  "recorder-derive",
  "recorder-derive-framework",
  "recorder-forms",
+ "recorder-oracle-support",
  "recording",
  "recording-facts",
  "recording-format",
@@ -5395,6 +5403,7 @@ dependencies = [
  "dataset",
  "either",
  "engagement-fold",
+ "engine-allocation",
  "engine-executable",
  "engine-native-land",
  "getrandom 0.4.3",
@@ -5638,6 +5647,7 @@ dependencies = [
  "game-base",
  "game-model",
  "proptest",
+ "rayon",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -7713,6 +7723,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwebp-sys2"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4790186411a6843ecc0a141c8948c8e623a0bb5e886834b1b6c90f3dfa85bb99"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9120,15 +9143,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "owned_ttf_parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
-dependencies = [
- "ttf-parser",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9645,6 +9659,7 @@ dependencies = [
 name = "recorder-app"
 version = "0.1.0"
 dependencies = [
+ "app-agent",
  "app-state",
  "app-update",
  "chrome-controls",
@@ -9679,6 +9694,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "game-base",
+ "game-model",
  "getrandom 0.4.3",
  "mio",
  "naga",
@@ -13294,9 +13310,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
 dependencies = [
- "ab_glyph",
  "log",
- "memmap2",
  "smithay-client-toolkit 0.19.2",
  "tiny-skia",
 ]
@@ -14183,12 +14197,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ttf-parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-
-[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14337,6 +14345,7 @@ dependencies = [
  "engine-executable",
  "gif",
  "libc",
+ "log",
  "playback-clock",
  "recorder-derive-framework",
  "recording",
@@ -14347,6 +14356,7 @@ dependencies = [
  "serde",
  "smallvec",
  "test-unify",
+ "webp-animation",
  "windows",
  "windows-core",
 ]
@@ -15880,6 +15890,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-text",
  "egui",
+ "engine-allocation",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -16541,6 +16552,16 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webp-animation"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a656b424e13a9e8b35f2cb7f96ff81c9d796b7ce3b6966cd4f8fd4a15feba4"
+dependencies = [
+ "libwebp-sys2",
+ "log",
 ]
 
 [[package]]

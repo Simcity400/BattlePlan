@@ -264,13 +264,25 @@ pub fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
 
+static UPDATE_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+
 fn update_pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
-        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("page-update {at}")).build().ok()
-    })
-    .as_ref()
+    UPDATE_POOL
+        .get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|at| format!("page-update {at}"))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+pub fn broadcast_workers(work: impl Fn() + Sync) {
+    crate::hosted::broadcast_projectors(&work);
+    if let Some(Some(pool)) = UPDATE_POOL.get() {
+        pool.broadcast(|_| work());
+    }
 }
 
 impl Page {
@@ -700,17 +712,20 @@ impl Page {
         let Ctx { tokens, styles, revision, withheld, family, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
-        let workers = update_pool();
         self.update_with(motion, dt, admit, out, |tasks, due, _| {
             let run_one = |task: Task<'_>| {
                 let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
                 task.widget.set_room(u64::MAX);
-                if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
+                let out = if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) };
+                engine_allocation::collect();
+                out
             };
-            let run_all = || tasks.into_par_iter().map(run_one).collect();
-            match workers {
-                Some(pool) => pool.install(run_all),
-                None => run_all(),
+            if tasks.len() <= 1 {
+                return tasks.into_iter().map(run_one).collect();
+            }
+            match update_pool() {
+                Some(pool) => pool.install(|| tasks.into_par_iter().map(run_one).collect()),
+                None => tasks.into_iter().map(run_one).collect(),
             }
         })
     }

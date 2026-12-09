@@ -243,7 +243,7 @@ pub struct Recorded {
     pub sessions: Vec<SessionStart>,
     pub branches: Vec<BranchStart>,
     pub gaps: Vec<Gap>,
-    pub controls: Vec<ControlRecord>,
+    pub controls: Arc<[ControlRecord]>,
     pub recovery_notes: Vec<RecoveryNote>,
     pub cursors: Vec<Cursor>,
     pub stops: Vec<CaptureStop>,
@@ -420,7 +420,7 @@ impl Recorded {
             sessions,
             branches,
             gaps,
-            controls,
+            controls: Arc::from(controls),
             recovery_notes: notes,
             cursors,
             stops,
@@ -430,6 +430,10 @@ impl Recorded {
             revision,
             saved,
         })
+    }
+
+    pub fn declared_format(&self) -> Option<u32> {
+        self.reader.file().map(recording::RecordingFile::format)
     }
 
     pub fn reader(&self) -> &Reader {
@@ -746,13 +750,6 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
 pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
     let src = file::open_reading(src_path)?;
     rebuild_opened(&src, dst_path, options)
-}
-
-#[cfg(feature = "recording")]
-pub fn convert_v18_to_v19(src_path: &Path, dst_path: &Path) -> io::Result<recorder_forms::rebuild::RebuildReport> {
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(file::reading(src_path)?);
-    let src = recording_format::RecordingFile::open_legacy_v18(read).map_err(io::Error::from)?;
-    rebuild_opened(&src, dst_path, &recorder_forms::rebuild::RebuildOptions::default())
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ pub const VBV_SECONDS: f64 = 1.0;
 pub const PROBE_SAMPLES: usize = 3;
 pub const PROBE_SECONDS: f64 = 2.0;
 pub const PROBE_FPS: u32 = 30;
+pub const PROBE_SHORT: u32 = 1080;
 pub const PROBE_QUALITY: Quality = Quality::Standard;
 pub const SMALLEST_PALETTE: u32 = 16;
 
@@ -195,14 +196,6 @@ pub fn palette(quality: Quality) -> u32 {
     }
 }
 
-pub fn webp_bits_per_pixel(quality: Quality) -> f64 {
-    match quality {
-        Quality::Standard => 0.3,
-        Quality::High => 0.5,
-        Quality::Maximum => 0.8,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoopAsk {
     pub limit_mb: f64,
@@ -242,9 +235,8 @@ pub fn loop_plan(ask: &LoopAsk) -> Option<LoopPlan> {
             let level = Level::of(room / wanted.max(f64::MIN_POSITIVE));
             match ask.format {
                 LoopFormat::Webp => {
-                    let uncapped = webp_bits_per_pixel(ask.quality) * pixels(size) * f64::from(ask.frames) / 8.0;
-                    let bytes = uncapped.min(room);
-                    LoopPlan { size, palette: None, dither: false, frame_bytes: Some(bytes / f64::from(ask.frames.max(1))), bytes, level, too_long: false }
+                    let budget = (wanted > room).then(|| room / f64::from(ask.frames.max(1)));
+                    LoopPlan { size, palette: None, dither: false, frame_bytes: budget, bytes: wanted.min(room), level, too_long: false }
                 }
                 LoopFormat::Gif => {
                     let full = palette(ask.quality);
@@ -383,7 +375,9 @@ mod tests {
         let webp = LoopAsk { format: LoopFormat::Webp, need: 0.4, ..gif.clone() };
         let fits = loop_plan(&webp).unwrap();
         assert_eq!((fits.size, fits.level), ([540, 960], Level::Good), "WebP fits at the largest size");
-        assert!(fits.frame_bytes.unwrap() * f64::from(frames) <= 20.0 * MB * HEADROOM, "WebP keeps its per-frame budget");
+        assert_eq!(fits.frame_bytes, None, "a WebP that fits keeps its Quality's level");
+        let tight = loop_plan(&LoopAsk { limit_mb: 2.0, ..webp }).unwrap();
+        assert!(tight.frame_bytes.unwrap() * f64::from(frames) <= 2.0 * MB * HEADROOM, "a WebP over the limit takes a per-frame budget that fits");
         let hopeless = LoopAsk { limit_mb: 1.0, ..gif.clone() };
         assert!(loop_plan(&hopeless).unwrap().too_long, "a GIF over the limit at the last size and smallest palette is Too Long");
         let larger = LoopPlan { size: [540, 960], palette: Some(128), ..plan };

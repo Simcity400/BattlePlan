@@ -25,8 +25,9 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 512 << 20;
-const FORMED_KEPT: usize = 128;
+const FOLLOWED_BYTES: usize = 3 << 20;
+const FORMED_KEPT: usize = 16;
+const FORMED_BYTES: usize = 2 << 20;
 
 struct KeptForm {
     instance: Instance,
@@ -37,6 +38,13 @@ struct KeptForm {
     standing: crate::live::Standing,
     countries: Option<Arc<State>>,
     tick: u64,
+    bytes: usize,
+}
+
+fn state_bytes(state: &State) -> usize {
+    let rows = state.table.rows().len();
+    let cells: usize = state.table.rows().iter().map(|r| r.cells.len()).sum();
+    rows * 96 + cells * std::mem::size_of::<widget_data::model::Cell>()
 }
 
 #[derive(Default)]
@@ -150,6 +158,23 @@ impl OnReader {
 
     pub fn kept_bytes(&self) -> usize {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>()
+    }
+
+    pub fn formed_stats(&self) -> (usize, usize) {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes: usize = kept.formed.iter().map(|entry| entry.bytes).sum();
+        (kept.formed.len(), bytes)
+    }
+
+    pub fn release_inactive_caches(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.followed.clear();
+        kept.formed.clear();
+    }
+
+    pub fn standings_bytes(&self) -> usize {
+        let cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.iter().map(|(_, s)| s.runs.capacity() * std::mem::size_of::<recording::StandingRun>()).sum()
     }
 
     fn take_kept(&self, asked: &[(Registration, &Instance)]) -> Vec<Option<Followed>> {
@@ -481,6 +506,7 @@ impl OnReader {
             for (position, instance, needs, res) in results {
                 if let Ok((ref state, ref standing)) = res {
                     let cached_countries = needs.then(|| countries_state.clone()).flatten();
+                    let bytes = state_bytes(state);
                     if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
                         entry.revision = reading.revision;
                         entry.run = run;
@@ -489,12 +515,8 @@ impl OnReader {
                         entry.standing = standing.clone();
                         entry.countries = cached_countries;
                         entry.tick = tick;
+                        entry.bytes = bytes;
                     } else {
-                        if kept.formed.len() >= FORMED_KEPT
-                            && let Some(oldest) = kept.formed.iter().enumerate().min_by_key(|(_, entry)| entry.tick).map(|(idx, _)| idx)
-                        {
-                            kept.formed.swap_remove(oldest);
-                        }
                         kept.formed.push(KeptForm {
                             instance,
                             revision: reading.revision,
@@ -504,7 +526,13 @@ impl OnReader {
                             standing: standing.clone(),
                             countries: cached_countries,
                             tick,
+                            bytes,
                         });
+                    }
+                    let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
+                    while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
+                        let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
+                        total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
                     }
                 }
                 out[position] = res;

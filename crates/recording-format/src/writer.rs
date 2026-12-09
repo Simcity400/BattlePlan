@@ -6,7 +6,7 @@ use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value, reason_of, r
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::{CHOSEN, Codec};
 use crate::directory::{
-    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, FactRef, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape,
+    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, FactRef, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape,
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
@@ -1284,7 +1284,7 @@ impl RunWriter {
         match pending {
             Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
                 let part = EpochPart { after: first, through, changes, extent };
-                let entry = EpochEntry { first, last: through, closed, keys, changes, parts: vec![part] };
+                let entry = EpochEntry { first, last: through, closed, keys, changes, parts: EpochParts::from_one(part) };
                 self.dir.tables[table as usize].columns[column as usize].recent.push(entry.clone());
                 self.delta(table).epochs.push((column, entry));
             }

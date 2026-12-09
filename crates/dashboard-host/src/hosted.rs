@@ -120,7 +120,7 @@ pub fn window_rows(slice: &Slice, hour: i32) -> u64 {
     let gains = slice.window.gains(None, through, gain_rows);
     match &slice.window.base {
         views::Base::Series(read) => {
-            let closed: u64 = read.closed.iter().map(|b| b.len() as u64).sum();
+            let closed = read.closed.total_entries();
             closed + read.entered.len() as u64 + gains
         }
         views::Base::History { .. } => gains,
@@ -363,6 +363,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         back: None,
         exported,
         expand: presentation.expand.filter(|_| exported.is_none() && !presentation.editing),
+        expand_key: presentation.expand_key.clone(),
     }
 }
 

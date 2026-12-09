@@ -1427,6 +1427,7 @@ pub struct PrebuiltTerrain(viewer_terrain::terrain_shader::Terrain);
 impl PrebuiltTerrain {
     pub fn build(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         graphics: dashboard_core::protocol::MapGraphics,
         workers: &viewer_runtime::parallel::Workers,
         terrain_shader: &Arc<shader_pipeline::library::Effect>,
@@ -1438,6 +1439,7 @@ impl PrebuiltTerrain {
         let _t = viewer_runtime::load_record::stage("scene.pre_terrain");
         let mut terrain = viewer_terrain::terrain_shader::Terrain::new(
             device,
+            queue,
             terrain_shader,
             heightmap,
             map_size,
@@ -1573,6 +1575,7 @@ impl PrebuiltBaseScene {
                     let _t = viewer_runtime::load_record::stage("scene.pre_terrain");
                     let mut terrain = viewer_terrain::terrain_shader::Terrain::new(
                         device,
+                        queue,
                         &assets.terrain_shader,
                         &assets.heightmap.indices,
                         [assets.map.width, assets.map.height],
@@ -2216,6 +2219,7 @@ impl Scene {
             let h_terrain = content_reader_layers::parallel::spawn(scope, move || {
                 viewer_terrain::terrain_shader::Terrain::new(
                     device,
+                    queue,
                     &assets.terrain_shader,
                     &assets.heightmap.indices,
                     [assets.map.width, assets.map.height],

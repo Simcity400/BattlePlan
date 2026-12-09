@@ -678,6 +678,26 @@ impl PlannedBuffer {
 static PLANNED: std::sync::LazyLock<std::sync::Mutex<PlannedBuffers>> =
     std::sync::LazyLock::new(Default::default);
 
+pub fn prune_planned() {
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    planned.since_sweep = 0;
+    planned.lists.retain(|_, entries| {
+        entries.retain(PlannedBuffer::live);
+        !entries.is_empty()
+    });
+    planned.lists.shrink_to_fit();
+}
+
+pub fn drop_device(device: &wgpu::Device) {
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    planned.since_sweep = 0;
+    planned.lists.retain(|_, entries| {
+        entries.retain(|entry| entry.device != *device && entry.live());
+        !entries.is_empty()
+    });
+    planned.lists.shrink_to_fit();
+}
+
 fn lookup_planned(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> Option<(Arc<wgpu::Buffer>, u32)> {
     let key = Arc::as_ptr(indices) as usize;
     let planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());

@@ -18,7 +18,7 @@ class Refusals(unittest.TestCase):
     def test_killing_by_name_is_refused_and_by_captured_pid_is_not(self):
         self.assertEqual(rules("Stop-Process -Name hoi4"), ["kill-by-name"])
         self.assertEqual(rules("Get-Process recorder | Stop-Process -Force"), ["kill-by-name"])
-        self.assertEqual(rules("taskkill /F /IM battleplan-recorder-cli.exe"), ["kill-by-name"])
+        self.assertEqual(rules("taskkill /F /IM battleplan-cli.exe"), ["kill-by-name"])
         self.assertEqual(rules("pkill -f battleplan"), ["kill-by-name"])
         self.assertEqual(rules("Stop-Process -Id $pid"), [])
         self.assertEqual(rules("kill 4242"), [])
@@ -72,16 +72,17 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("python tools/boat.py build --release -p app-shell"), [])
 
     def test_the_recorder_cli_needs_its_own_out(self):
-        self.assertEqual(rules("target/release/battleplan-recorder-cli.exe record --once"), ["recorder-out"])
-        self.assertEqual(rules(r"& .\target\release\battleplan-recorder-cli.exe --once --user-dir D:/u"), ["recorder-out"])
-        self.assertEqual(rules("battleplan-recorder-cli"), ["recorder-out"])
-        self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-out"])
-        self.assertEqual(rules("recorder --once"), ["recorder-out"])
+        self.assertEqual(rules("target/release/battleplan-cli.exe dev record --once --confirm"), ["recorder-out"])
+        self.assertEqual(rules(r"& .\target\release\battleplan-cli.exe dev record --once --user-dir D:/u"), ["recorder-out"])
+        self.assertEqual(rules("battleplan-recorder-cli inspect a.battleplan"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder.exe record --out D:/scratch/cap"), ["recorder-cli-gone"])
+        self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-cli-gone"])
+        self.assertEqual(rules("recorder --once"), ["recorder-cli-gone"])
         self.assertEqual(rules("battleplan-recorder.exe record"), ["recorder-out"])
-        self.assertEqual(rules("battleplan-recorder-cli.exe record --once --out D:/scratch/cap"), [])
-        self.assertEqual(rules("battleplan-recorder-cli.exe --once --out D:/scratch/cap"), [])
-        self.assertEqual(rules("battleplan-recorder-cli.exe --help"), [])
-        self.assertEqual(rules("battleplan-recorder-cli.exe inspect D:/scratch/cap/a.battleplan"), [])
+        self.assertEqual(rules("battleplan-cli.exe dev record --once --out D:/scratch/cap --confirm"), [])
+        self.assertEqual(rules("battleplan-cli.exe dev record --help"), [])
+        self.assertEqual(rules("battleplan-cli.exe record start --confirm"), [], "the tray app's recording is the user's own")
+        self.assertEqual(rules("battleplan-cli.exe dev inspect D:/scratch/cap/a.battleplan"), [])
         self.assertEqual(rules("battleplan-recorder.exe"), [])
 
     def test_user_data_is_read_but_never_written(self):

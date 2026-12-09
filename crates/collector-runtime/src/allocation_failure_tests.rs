@@ -13,7 +13,6 @@ use std::{
 
 const CHILD: &str = "allocation_failure_tests::allocation_safety_child";
 const CAMPAIGN: &[u8; 36] = b"01234567-89ab-cdef-0123-456789abcdef";
-#[cfg(feature = "alloc-fault-injection")]
 const PHASES: [(Phase, &str); 11] = [
     (Phase::Bootstrap, "bootstrap"),
     (Phase::Callback, "callback"),
@@ -83,7 +82,6 @@ fn successful(output: &Output, mode: &str, phase: &str, ordinal: usize) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-#[cfg(feature = "alloc-fault-injection")]
 fn allocation_sites(output: &Output) -> Vec<u64> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -98,9 +96,7 @@ fn allocation_sites(output: &Output) -> Vec<u64> {
         })
         .expect("child allocation site marker")
 }
-#[cfg(feature = "alloc-fault-injection")]
 static SITES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
-#[cfg(feature = "alloc-fault-injection")]
 fn record_site() {
     use windows_sys::Win32::System::{
         Diagnostics::Debug::RtlCaptureStackBackTrace,
@@ -211,7 +207,6 @@ fn every_refused_allocation_of_the_payload_pools_is_named_and_never_aborts() {
     );
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 fn a_refused_decode_allocation_costs_its_tables_for_the_hour_and_capture_goes_on() {
     let baseline = child("decode-refused", "decode", usize::MAX);
@@ -232,7 +227,6 @@ fn a_refused_decode_allocation_costs_its_tables_for_the_hour_and_capture_goes_on
     assert!(contained > 0, "no refused decode allocation was contained");
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn decode_refused(ordinal: usize) {
     use engine_native_memory::walk::Outcome;
     let by_name = Outcome::Unavailable {
@@ -678,7 +672,6 @@ fn fuel_history_growth_writes_the_terminal_witness() {
     assert_eq!(observed_allocations(&output), 1);
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 fn allocation_fault_waits_for_committed_hours() {
     let output = child("deferred", "encode", 1);
@@ -691,7 +684,6 @@ fn concurrent_commits_preserve_one_correlated_failure_snapshot() {
     successful(&output, "concurrent-watermark", "status", 1);
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 fn checked_allocation_sweep_stops_once_and_preserves_prefix() {
     let mut cases = Vec::new();
@@ -738,7 +730,6 @@ fn checked_allocation_sweep_stops_once_and_preserves_prefix() {
     println!("collector-checked-sweep-total={}", cases.len());
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 #[test]
 fn the_spool_sweep_counts_the_same_allocations_in_the_same_order_every_run() {
     for mode in ["sites", "sites-load"] {
@@ -764,9 +755,6 @@ fn the_spool_sweep_counts_the_same_allocations_in_the_same_order_every_run() {
 #[test]
 fn a_refused_allocation_on_a_collector_thread_names_its_own_phase() {
     for phase in ["spool-helper", "spool", "journal", "hook"] {
-        if phase == "journal" && !cfg!(feature = "alloc-fault-injection") {
-            continue;
-        }
         let output = child("thread-label", phase, 1);
         successful(&output, "thread-label", phase, 1);
     }
@@ -822,7 +810,6 @@ fn allocation_safety_child() {
         "frame-build-refused" => frame_build_refused(),
         "attach-refused" => attach_refused(),
         "payload-pools-refused" => payload_pools_refused(),
-        #[cfg(feature = "alloc-fault-injection")]
         "decode-refused" => decode_refused(ordinal),
         "batch-drain-terminal" => {
             // SAFETY: This test fixture runs in isolation and owns the process-wide failure state.
@@ -836,13 +823,11 @@ fn allocation_safety_child() {
         "concurrent-watermark" => {
             crate::allocation_tests_support::concurrent_watermark_exercise().unwrap()
         }
-        #[cfg(feature = "alloc-fault-injection")]
         "deferred" => deferred_failure().unwrap(),
         "pre-publication" => validate(
             &exercise_pipeline(phase, ordinal, false, true).unwrap(),
             true,
         ),
-        #[cfg(feature = "alloc-fault-injection")]
         "sites" | "sites-load" => {
             collector_memory::terminal::observe_counted(Some(record_site));
             let outcome = exercise_pipeline(phase, ordinal, mode == "sites-load", false).unwrap();
@@ -856,7 +841,6 @@ fn allocation_safety_child() {
                 sites.collect::<Vec<_>>().join(",")
             );
         }
-        #[cfg(feature = "alloc-fault-injection")]
         "checked" | "checked-load" => {
             let outcome = exercise_pipeline(phase, ordinal, mode == "checked-load", false).unwrap();
             validate(&outcome, ordinal != usize::MAX);
@@ -866,7 +850,6 @@ fn allocation_safety_child() {
     }
 }
 
-#[cfg(feature = "alloc-fault-injection")]
 fn deferred_failure() -> io::Result<()> {
     collector_memory::terminal::reset();
     collector_memory::terminal::install_hooks();
@@ -929,7 +912,6 @@ fn thread_label(phase: Phase) -> io::Result<()> {
         Phase::Spool =>
         // SAFETY: This allocation-failure exercise runs in its own fixture process.
         unsafe { collector_spool::spooling::write_behind_tests::idle_sync_refused() },
-        #[cfg(feature = "alloc-fault-injection")]
         Phase::Journal => {
             collector_memory::terminal::inject(Phase::Journal, 1);
             let mut processor =
@@ -1198,7 +1180,6 @@ fn prepared_null(
         .open(root.join(replay_data::witness::WITNESS_FILE_NAME))?;
     collector_memory::terminal::prepare(&witness_file, 1, 1000);
     context((phase != Phase::Status).then_some(21));
-    #[cfg(feature = "alloc-fault-injection")]
     collector_memory::terminal::inject(phase, u64::MAX);
     let guard = NullGuard::new(ordinal);
     let scope = collector_memory::terminal::enter(phase);
@@ -1284,7 +1265,6 @@ struct Exercise {
     witness: Option<replay_data::witness::TerminalWitness>,
     disk_witness: Option<replay_data::witness::TerminalWitness>,
     phase: Phase,
-    #[cfg(feature = "alloc-fault-injection")]
     checked: u64,
     original_calls: usize,
     callback_calls: usize,
@@ -1485,7 +1465,6 @@ fn exercise_pipeline(
     collector_memory::terminal::prepare(&witness_file, 1, 1000);
     let idle = matches!(phase, Phase::Bootstrap | Phase::Status | Phase::Teardown);
     context((!idle).then_some(21));
-    #[cfg(feature = "alloc-fault-injection")]
     collector_memory::terminal::inject(phase, ordinal as u64);
     TARGET_PHASE.store(phase as u8, Ordering::Relaxed);
     REACHED.store(false, Ordering::Relaxed);
@@ -1725,7 +1704,6 @@ fn exercise_pipeline(
             },
         );
     }
-    #[cfg(feature = "alloc-fault-injection")]
     let allocations_before_cleanup = collector_memory::terminal::allocation_count();
     if failed {
         let _scope = collector_memory::terminal::enter(Phase::Teardown);
@@ -1746,7 +1724,6 @@ fn exercise_pipeline(
         drop(front);
         drop(front_expected);
     }
-    #[cfg(feature = "alloc-fault-injection")]
     let allocations = if failed {
         allocations_before_cleanup
     } else {
@@ -1756,7 +1733,6 @@ fn exercise_pipeline(
     let reached = REACHED.load(Ordering::Relaxed);
     let disk_witness = read_witness(&witness_file)?;
     collector_memory::terminal::clear_handle();
-    #[cfg(feature = "alloc-fault-injection")]
     collector_memory::terminal::inject(Phase::Bootstrap, u64::MAX);
     collector_memory::terminal::reset();
     let (prefix_hours, attempted_hour_committed) =
@@ -1766,7 +1742,6 @@ fn exercise_pipeline(
         witness: first,
         disk_witness,
         phase,
-        #[cfg(feature = "alloc-fault-injection")]
         checked: allocations,
         original_calls,
         callback_calls,

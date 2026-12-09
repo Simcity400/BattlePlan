@@ -306,7 +306,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
     let reason = held_reason(label);
     m.scroll(open_key(key).with("clip"), full * shown, |m| {
         for part in parts {
-            settings_row_in(m, target, false, Height::Tight, Some(c.row_hover_band), |m| {
+            settings_row_in(m, target, false, Height::Tight, Some((c.row_hover_band, 1.0)), |m| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.settings_parts_inset - m.kit.row().pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::column(0.0) }, |m| {
                     m.labelled_part(&scoped.label(part.label, Choice::Switch(part.switch)), |m| {
                         gear::switch_control(m, scoped, part.switch, part.label, part.held.then_some(reason.as_str()), acts);
@@ -360,7 +360,7 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
             let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
             settings_row(m, "map.visual_mods", true, Height::Row, |m| {
                 m.row(c.button_gap, |m| {
-                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, ""));
+                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, None));
                     if search.field.changed() || search.cleared {
                         ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
                     }

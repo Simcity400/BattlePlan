@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use crate::args::{self, Args, Asked};
 use crate::console::{self, Stream};
@@ -30,7 +29,7 @@ fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(Vec<std::path::P
     Ok((roots, set_aside))
 }
 
-fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
+pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
     let (roots, set_aside) = disjoint(args, &chosen)?;
     if args.headless {
         crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
@@ -55,7 +54,7 @@ fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
 
-fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
+pub(crate) fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
     let launch = args.recording.clone().map(|recording| app_state::app::Launch {
         recording,
         branch: args.branch,
@@ -65,7 +64,32 @@ fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides 
     Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, diagnostics: args.diagnostics, set_aside, dev_styles: args.dev_styles.clone(), dev_theme: args.dev_theme.clone(), dev_session: args.dev_session.clone() }
 }
 
-fn hand_off(running: crate::instance::Running, args: &Args) -> Result<(), String> {
+pub fn launch_request(args: &Args) -> Result<Option<serde_json::Value>, String> {
+    let Some(recording) = args.recording.as_ref().filter(|_| args.branch.is_some() || args.hour.is_some() || args.camera.is_some()) else { return Ok(None) };
+    let mut launch = serde_json::Map::new();
+    launch.insert("recording".into(), serde_json::json!(args::resolved(recording)?));
+    if let Some(branch) = args.branch {
+        launch.insert("branch".into(), serde_json::json!(branch));
+    }
+    if let Some(hour) = args.hour {
+        launch.insert("hour".into(), serde_json::json!(hour.to_string()));
+    }
+    if let Some([x, z, height]) = args.camera {
+        launch.insert("camera".into(), serde_json::json!(format!("{x},{z},{height}")));
+    }
+    Ok(Some(serde_json::json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "command": "app open", "args": launch, "handoff": true })))
+}
+
+fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::Path) -> Result<(), String> {
+    if let Some(asked) = launch_request(args)? {
+        let name = crate::instance::control_name(config)?;
+        let reply = app_agent::channel::ask(&name, &asked, crate::instance::ACKNOWLEDGE_WITHIN).map_err(|error| format!("{}: {error}", crate::instance::NOT_ACKNOWLEDGED))?;
+        return match app_agent::Reply::from_envelope(&reply).map(|reply| reply.result) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(failure)) => Err(failure.message),
+            None => Err(crate::instance::NOT_ACKNOWLEDGED.to_owned()),
+        };
+    }
     let arrival = match &args.recording {
         Some(path) => crate::instance::Arrival::Open(args::resolved(path)?),
         None => crate::instance::Arrival::Activate,
@@ -81,6 +105,11 @@ fn start_recorder(chosen: &platform::Folders) {
     }
 }
 
+fn reached(stage: &str) {
+    dashboard_base::stamps::mark(stage);
+    eprintln!("battleplan: {stage}");
+}
+
 fn run(args: Args) -> Result<(), String> {
     #[cfg(windows)]
     if !args.headless && app_update::refused_during_setup(app_update::app_name()) {
@@ -91,28 +120,38 @@ fn run(args: Args) -> Result<(), String> {
         None
     } else {
         match crate::instance::claim(&chosen.config().map_err(|error| error.to_string())?)? {
-            crate::instance::Claimed::Running(running) => return hand_off(running, &args),
+            crate::instance::Claimed::Running(running) => return hand_off(running, &args, &chosen.config().map_err(|error| error.to_string())?),
             crate::instance::Claimed::Owner(owner) => Some(owner),
         }
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
-    let (folders, set_aside) = folders(&args, chosen)?;
+    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    let prepared_gpu = dashboard_base::stamps::span("gpu: startup prep", || crate::gpu_startup::prepare_single_threaded(&folders.data));
     let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
-    viewer_runtime::parallel::name_shared_pool();
     if args.headless {
         if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
             viewer_runtime::load_record::begin(dashboard_base::stamps::start());
         }
         let headless = move || {
-            let instance = viewer::embed::instance();
-            let gpu = Gpu::new(&instance, None, None)?;
-            dashboard_base::stamps::mark("device ready");
             let scale = args.scale.unwrap_or(1.0);
             let woken = crate::headless::Woken::default();
-            let shell = Shell::new(gpu, folders, &overrides, size, scale, woken.wake())?;
+            let prep_wake = woken.wake();
+            let prep_overrides = overrides.clone();
+            let prep = std::thread::Builder::new()
+                .name("battleplan prep".into())
+                .stack_size(crate::window::FRAME_STACK)
+                .spawn(move || Shell::prepare(folders, &prep_overrides, scale, prep_wake))
+                .map_err(|error| error.to_string())?;
+            let gpu = Gpu::open_headless()?;
+            dashboard_base::stamps::mark("device ready");
+            reached("device ready");
+            let prepared = prep.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+            let instance = gpu.instance().clone();
+            let shell = Shell::assemble(prepared, gpu, Some(prepared_gpu), size, scale)?;
             dashboard_base::stamps::mark("shell ready");
+            reached("shell ready");
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
             let run = crate::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
             crate::headless::run(shell, &run, &instance)
@@ -122,8 +161,18 @@ fn run(args: Args) -> Result<(), String> {
     }
     let arrivals = owner.map(crate::instance::Owner::serve);
     #[cfg(windows)]
-    start_recorder(&recorder_folders);
-    let build: crate::window::Build = Box::new(move |gpu, size, scale, wake: Arc<dyn Fn() + Send + Sync>| Shell::new(gpu, folders, &overrides, size, scale, wake));
+    let _ = std::thread::Builder::new().name("battleplan recorder".into()).spawn(move || start_recorder(&recorder_folders));
+    let wake = crate::window::DeferredWake::new();
+    let prep_wake = wake.wake();
+    let prep = std::thread::Builder::new()
+        .name("battleplan prep".into())
+        .stack_size(crate::window::FRAME_STACK)
+        .spawn(move || Shell::prepare(folders, &overrides, 1.0, prep_wake))
+        .map_err(|error| error.to_string())?;
+    let build: crate::window::Build = Box::new(move |gpu, prepared_gpu, size, scale| {
+        let prepared = prep.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+        Shell::assemble(prepared, gpu, Some(prepared_gpu), size, scale)
+    });
     let script = match &args.script {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -131,64 +180,27 @@ fn run(args: Args) -> Result<(), String> {
         }
         None => Vec::new(),
     };
-    crate::window::run(crate::chrome::app_name().to_owned(), size, build, script, arrivals)
+    crate::window::run(crate::chrome::app_name().to_owned(), size, prepared_gpu, wake, build, script, arrivals)
 }
 
 type Command = fn(Vec<OsString>) -> u8;
-
-fn data(args: Vec<OsString>) -> u8 {
-    match args.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, OsString>>() {
-        Ok(args) => u8::try_from(crate::data::run(args)).unwrap_or(1),
-        Err(unread) => {
-            eprintln!("battleplan {}: every argument must be Unicode text, and {} is not", crate::data::COMMAND, unread.to_string_lossy());
-            2
-        }
-    }
-}
-
-fn exported(name: &'static str, args: Vec<OsString>) -> u8 {
-    let parsed = match args::parse_export(name, args) {
-        Ok(parsed) => parsed,
-        Err(why) => {
-            eprintln!("battleplan {name}: {why}");
-            return 2;
-        }
-    };
-    let job = move || crate::export::command(&parsed, &mut crate::export::Machine::new(), &mut crate::export::Told);
-    let ran = std::thread::Builder::new().name("battleplan export".into()).stack_size(crate::window::FRAME_STACK).spawn(job).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "The export stopped unexpectedly.".to_owned())).and_then(|done| done);
-    match ran {
-        Ok(finished) => {
-            for warning in &finished.warnings {
-                eprintln!("battleplan {name}: {warning}");
-            }
-            println!("{}", finished.path.display());
-            0
-        }
-        Err(why) => {
-            eprintln!("battleplan {name}: {why}");
-            1
-        }
-    }
-}
-
-fn render(args: Vec<OsString>) -> u8 {
-    exported(args::RENDER, args)
-}
-
-fn export_video(args: Vec<OsString>) -> u8 {
-    exported(args::EXPORT_VIDEO, args)
-}
 
 fn encoder_worker(_: Vec<OsString>) -> u8 {
     u8::try_from(video_export::mf_worker::run_worker()).unwrap_or(1)
 }
 
-const COMMANDS: [(&str, bool, Command); 4] = [
-    (video_export::mf_worker::WORKER_ARG, false, encoder_worker),
-    (crate::data::COMMAND, true, data),
-    (args::RENDER, true, render),
-    (args::EXPORT_VIDEO, true, export_video),
-];
+const COMMANDS: [(&str, bool, Command); 1] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker)];
+
+pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
+    let Some(first) = first.to_str() else { return false };
+    matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
+}
+
+pub fn cli() -> ExitCode {
+    dashboard_base::stamps::start();
+    platform::meter::anchor();
+    ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
+}
 
 pub fn main() -> ExitCode {
     dashboard_base::stamps::start();
@@ -200,6 +212,10 @@ pub fn main() -> ExitCode {
             console::attach();
         }
         return ExitCode::from(command(raw.collect()));
+    }
+    if raw.peek().is_some_and(|first| is_agent_command(first)) {
+        console::attach();
+        return ExitCode::from(crate::agent::cli(raw.collect()));
     }
     engine_heap::return_freed_memory_promptly();
     let parsed = match args::parse(raw) {
@@ -215,6 +231,7 @@ pub fn main() -> ExitCode {
     };
     if parsed.headless {
         console::attach();
+        reached("headless run started");
     }
     match run(parsed) {
         Ok(()) => ExitCode::SUCCESS,
@@ -222,5 +239,21 @@ pub fn main() -> ExitCode {
             console::show(Stream::Err, &format!("battleplan: {why}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_second_launch_hands_over_its_history_hour_and_camera() {
+        let recording = std::env::temp_dir().join("handed.battleplan");
+        let args = crate::args::Args { recording: Some(recording.clone()), branch: Some(3), hour: Some(1200), camera: Some([2100.5, 900.0, 450.0]), ..crate::args::Args::default() };
+        let asked = super::launch_request(&args).unwrap().expect("launch options are handed over, not dropped");
+        let request = app_agent::Request::from_wire(&asked).unwrap();
+        assert_eq!(request.command.name, "app open");
+        assert_eq!((request.int("branch"), request.str("hour"), request.str("camera")), (Some(3), Some("1200"), Some("2100.5,900,450")));
+        assert_eq!(request.path("recording"), Some(recording.clone()));
+        let plain = crate::args::Args { recording: Some(recording), ..crate::args::Args::default() };
+        assert!(super::launch_request(&plain).unwrap().is_none(), "a plain open keeps the old hand-off");
     }
 }

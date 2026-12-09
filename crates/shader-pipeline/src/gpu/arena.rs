@@ -10,6 +10,7 @@ pub struct Arena {
     device: wgpu::Device,
     alignment: u64,
     storage_limit: u64,
+    chunk_size: u64,
     inner: RefCell<Inner>,
     packed: RefCell<Vec<f32>>,
     belt: RefCell<Option<wgpu::util::StagingBelt>>,
@@ -93,11 +94,16 @@ impl Arena {
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_chunk(device, CHUNK)
+    }
+
+    pub fn with_chunk(device: &wgpu::Device, chunk_size: u64) -> Self {
         Self {
             watch_motion: Default::default(),
             device: device.clone(),
             alignment: u64::from(device.limits().min_uniform_buffer_offset_alignment),
             storage_limit: u64::from(device.limits().max_storage_buffer_binding_size),
+            chunk_size: chunk_size.max(4096),
             inner: RefCell::default(),
             packed: RefCell::default(),
             belt: RefCell::default(),
@@ -212,7 +218,7 @@ impl Arena {
             .sum::<usize>();
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
-        if inner.room(&self.device, total + alignment, 1, u64::MAX)? {
+        if inner.room(&self.device, self.chunk_size, total + alignment, 1, u64::MAX)? {
             inner.recent.clear();
             inner.last.fill(None);
             inner.vertices.clear();
@@ -267,7 +273,7 @@ impl Arena {
         let size = align(bytes.len().max(4), 4);
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
-        if inner.room(&self.device, size, alignment, self.storage_limit)? {
+        if inner.room(&self.device, self.chunk_size, size, alignment, self.storage_limit)? {
             inner.recent.clear();
             inner.last.fill(None);
             inner.vertices.clear();
@@ -301,7 +307,7 @@ impl Arena {
                 size: size as u64,
             });
         }
-        if inner.room(&self.device, size, 4, u64::MAX)? {
+        if inner.room(&self.device, self.chunk_size, size, 4, u64::MAX)? {
             inner.recent.clear();
             inner.last.fill(None);
             inner.vertices.clear();
@@ -332,6 +338,7 @@ impl Inner {
     fn room(
         &mut self,
         device: &wgpu::Device,
+        chunk_size: u64,
         size: usize,
         alignment: usize,
         limit: u64,
@@ -353,7 +360,7 @@ impl Inner {
                 }
                 found => found.is_some(),
             };
-            let bytes = CHUNK.min(limit).max(size as u64);
+            let bytes = chunk_size.min(limit).max(size as u64);
             if bytes > device.limits().max_buffer_size.min(limit) {
                 self.current = original;
                 return Err(format!(
@@ -371,7 +378,7 @@ impl Inner {
                         | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
-                staged: Vec::with_capacity(bytes as usize),
+                staged: Vec::new(),
                 flushed: 0,
                 held: Vec::new(),
             };

@@ -47,6 +47,7 @@ pub struct Localisation {
 enum Entries {
     Read(BTreeMap<String, String>),
     Kept(content_reader_layers::kept::Table),
+    Compressed(content_reader_layers::kept::CompressedTable),
 }
 
 impl Default for Entries {
@@ -83,6 +84,9 @@ impl Entries {
                 .find(key.as_bytes())
                 .and_then(|index| table.value(index))
                 .and_then(|value| std::str::from_utf8(value).ok()),
+            Self::Compressed(table) => table
+                .get(key.as_bytes())
+                .and_then(|value| std::str::from_utf8(value).ok()),
         }
     }
 
@@ -90,6 +94,7 @@ impl Entries {
         match self {
             Self::Read(entries) => entries.len(),
             Self::Kept(table) => table.len(),
+            Self::Compressed(table) => table.len(),
         }
     }
 
@@ -106,11 +111,17 @@ impl Entries {
                     std::str::from_utf8(table.value(index)?).ok()?,
                 ))
             })),
+            Self::Compressed(table) => Box::new(table.iter().filter_map(|(key, value)| {
+                Some((
+                    std::str::from_utf8(key).ok()?,
+                    std::str::from_utf8(value).ok()?,
+                ))
+            })),
         }
     }
 
     fn insert(&mut self, key: String, value: String) {
-        if let Self::Kept(_) = self {
+        if matches!(self, Self::Kept(_) | Self::Compressed(_)) {
             *self = self
                 .iter()
                 .map(|(key, value)| (key.to_owned(), value.to_owned()))
@@ -127,9 +138,8 @@ impl Localisation {
         let Entries::Read(entries) = self.entries else {
             return Ok(self);
         };
-        let payload = entries.iter().map(|(key, value)| key.len() + value.len()).sum();
-        self.entries = Entries::Kept(content_reader_layers::kept::Table::pack(
-            entries.into_iter(), payload,
+        self.entries = Entries::Compressed(content_reader_layers::kept::CompressedTable::pack(
+            entries.into_iter(),
         )?);
         Ok(self)
     }

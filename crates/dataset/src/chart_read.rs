@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use timeline::Span;
 
+use crate::closed::{ClosedBuckets, ClosedChunk};
 use crate::level::{Bucket, Held, LEVELS, LevelReader, Population, RECORDED, Sum, bucket_of, bucket_start, level_span};
 use crate::stream::{Decoder, Record, SEGMENT_SHIFT, segment_starts};
 
@@ -38,7 +39,7 @@ pub struct Edge {
 pub struct Read {
     pub shift: u32,
     pub first: i64,
-    pub closed: Vec<Arc<BTreeMap<u64, Bucket>>>,
+    pub closed: ClosedBuckets,
     pub entered: BTreeMap<u64, Held>,
     pub edge: Edge,
     pub gains: Vec<Gain>,
@@ -59,7 +60,7 @@ pub enum Gain {
 }
 
 impl Read {
-    pub fn assembled(shift: u32, first: i64, closed: Vec<Arc<BTreeMap<u64, Bucket>>>, entered: BTreeMap<u64, Held>, from: i32, through: i32) -> Read {
+    pub fn assembled(shift: u32, first: i64, closed: ClosedBuckets, entered: BTreeMap<u64, Held>, from: i32, through: i32) -> Read {
         let edge = Edge { from, through: Some(through), shift, decoder: Decoder::default(), population: Population::default(), keys: None };
         Read { shift, first, closed, entered, edge, gains: Vec::new(), cost: Cost::default() }
     }
@@ -70,7 +71,8 @@ impl Read {
         }
         let mut out: BTreeMap<u64, Vec<(i32, Held)>> = BTreeMap::new();
         let mut was: BTreeMap<u64, Held> = BTreeMap::new();
-        for (i, hour) in self.closed.iter().enumerate() {
+        for i in 0..self.closed.len() {
+            let hour = self.closed.to_map(i);
             let at = i32::try_from(self.first + i as i64).ok()?;
             let keys: BTreeSet<u64> = hour.keys().chain(was.keys()).copied().collect();
             for key in keys {
@@ -289,7 +291,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
         }
     };
     let entered: BTreeMap<u64, Held> = population.state.iter().filter(|(k, h)| wanted(keys, **k) && **h != Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
-    let closed = window.finish().into_iter().map(Arc::new).collect();
+    let closed = ClosedBuckets::from_maps(window.finish());
     let mut edge = Edge { from: edge_from, through: None, shift, decoder, population, keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;
@@ -385,6 +387,10 @@ impl<'a> Running<'a> {
 pub fn chunk_first(branch: Span, hour: i32) -> Option<i32> {
     let chunks = crate::chunks(branch);
     crate::chunk_of(&chunks, hour).map(|chunk| chunks[chunk].first())
+}
+
+pub fn closed_chunks_of(branch: Span, from: i32, changes: &Changes, shift: u32, buckets: std::ops::Range<i64>, shown_only: bool) -> Result<Vec<(i64, Arc<ClosedChunk>)>, String> {
+    ClosedChunk::from_changes(branch, from, changes, shift, buckets, shown_only)
 }
 
 pub fn closed_of(branch: Span, from: i32, changes: &Changes, shift: u32, buckets: std::ops::Range<i64>) -> Result<Vec<BTreeMap<u64, Bucket>>, String> {

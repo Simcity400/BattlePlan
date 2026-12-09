@@ -24,6 +24,7 @@ pub enum WheelUnit {
 pub enum Step {
     App(Box<AppEvent>),
     Frames { count: u32, dt: f64 },
+    Wait(u64),
     Settle,
     Shot(PathBuf),
     PopoutShot(PathBuf),
@@ -74,6 +75,7 @@ pub enum Step {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    StartupReport { name: String },
     Catalogue(PathBuf),
 }
 
@@ -99,6 +101,7 @@ pub enum Action {
     A11yClick(String),
     RetryWidget(usize),
     Frames { count: u32, dt: f64 },
+    Wait(u64),
     Settle,
     Visible(bool),
     Scheme(Scheme),
@@ -132,6 +135,7 @@ pub enum Measure {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    StartupReport { name: String },
     Catalogue(PathBuf),
 }
 
@@ -164,6 +168,7 @@ impl Action {
             | Action::A11yClick(_)
             | Action::RetryWidget(_)
             | Action::Frames { .. }
+            | Action::Wait(_)
             | Action::Settle
             | Action::Visible(_)
             | Action::Scheme(_)
@@ -206,6 +211,7 @@ pub fn action(step: Step) -> Result<Action, String> {
     Ok(match step {
         Step::App(event) => Action::App(event),
         Step::Frames { count, dt } => Action::Frames { count, dt },
+        Step::Wait(millis) => Action::Wait(millis),
         Step::Settle => Action::Settle,
         Step::Shot(path) => Action::Shot(path),
         Step::PopoutShot(path) => Action::PopoutShot(path),
@@ -266,6 +272,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
         Step::Play { name, speeds, from, seconds } => Action::Measure(Measure::Play { name, speeds, from, seconds }),
+        Step::StartupReport { name } => Action::Measure(Measure::StartupReport { name }),
         Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {

@@ -185,7 +185,7 @@ impl TableSpec {
         write_extensions(out, &[]);
     }
 
-    fn read(bytes: &mut Bytes<'_>, legacy_v18: bool) -> Result<TableSpec, Refused> {
+    fn read(bytes: &mut Bytes<'_>) -> Result<TableSpec, Refused> {
         let bad = |detail: &'static str| Refused::damaged("a table's declaration", detail);
         let tag = bytes.u8()?;
         let id = u16::try_from(bytes.varint()?).map_err(|_| bad("names a table out of range"))?;
@@ -231,9 +231,7 @@ impl TableSpec {
             let class = Class::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column class"))?;
             columns.push(ColumnSpec { field, kind, class });
         }
-        if !legacy_v18 {
-            skip_extensions(bytes)?;
-        }
+        skip_extensions(bytes)?;
         Ok(TableSpec { table, shape, order, refresh, truncatable, capture, owner, columns })
     }
 }
@@ -246,6 +244,112 @@ pub struct EpochPart {
     pub extent: Extent,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EpochParts {
+    #[default]
+    Empty,
+    One(EpochPart),
+    Many(Vec<EpochPart>),
+}
+
+impl EpochParts {
+    pub fn empty() -> Self {
+        Self::Empty
+    }
+
+    pub fn from_one(part: EpochPart) -> Self {
+        Self::One(part)
+    }
+
+    pub fn from_vec(mut parts: Vec<EpochPart>) -> Self {
+        match parts.len() {
+            0 => Self::Empty,
+            1 => Self::One(parts.pop().unwrap()),
+            _ => Self::Many(parts),
+        }
+    }
+
+    pub fn push(&mut self, part: EpochPart) {
+        match std::mem::take(self) {
+            Self::Empty => *self = Self::One(part),
+            Self::One(first) => *self = Self::Many(vec![first, part]),
+            Self::Many(mut list) => {
+                list.push(part);
+                *self = Self::Many(list);
+            }
+        }
+    }
+
+    pub fn split_off(&mut self, at: usize) -> Vec<EpochPart> {
+        match std::mem::take(self) {
+            Self::Empty => {
+                assert_eq!(at, 0);
+                Vec::new()
+            }
+            Self::One(first) => match at {
+                0 => vec![first],
+                1 => {
+                    *self = Self::One(first);
+                    Vec::new()
+                }
+                _ => panic!("split_off index {at} out of bounds for len 1"),
+            },
+            Self::Many(mut list) => {
+                let tail = list.split_off(at);
+                *self = Self::from_vec(list);
+                tail
+            }
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        match self {
+            Self::Empty | Self::One(_) => 0,
+            Self::Many(list) => list.capacity(),
+        }
+    }
+}
+
+impl std::ops::Deref for EpochParts {
+    type Target = [EpochPart];
+
+    fn deref(&self) -> &[EpochPart] {
+        match self {
+            Self::Empty => &[],
+            Self::One(part) => std::slice::from_ref(part),
+            Self::Many(list) => list,
+        }
+    }
+}
+
+impl std::ops::DerefMut for EpochParts {
+    fn deref_mut(&mut self) -> &mut [EpochPart] {
+        match self {
+            Self::Empty => &mut [],
+            Self::One(part) => std::slice::from_mut(part),
+            Self::Many(list) => list,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a EpochParts {
+    type Item = &'a EpochPart;
+    type IntoIter = std::slice::Iter<'a, EpochPart>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut EpochParts {
+    type Item = &'a mut EpochPart;
+    type IntoIter = std::slice::IterMut<'a, EpochPart>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EpochEntry {
     pub first: Hour,
@@ -253,7 +357,7 @@ pub struct EpochEntry {
     pub closed: bool,
     pub keys: u32,
     pub changes: u32,
-    pub parts: Vec<EpochPart>,
+    pub parts: EpochParts,
 }
 
 impl EpochEntry {
@@ -296,10 +400,15 @@ impl EpochEntry {
         if count == 0 {
             return Err(Refused::damaged("an epoch entry", "names no parts"));
         }
-        let mut parts = Vec::with_capacity(count.min(bytes.remaining()));
-        for _ in 0..count {
-            parts.push(read_part(bytes, first)?);
-        }
+        let parts = if count == 1 {
+            EpochParts::One(read_part(bytes, first)?)
+        } else {
+            let mut parts = Vec::with_capacity(count.min(bytes.remaining()));
+            for _ in 0..count {
+                parts.push(read_part(bytes, first)?);
+            }
+            EpochParts::from_vec(parts)
+        };
         Ok(EpochEntry { first, last, closed, keys, changes, parts })
     }
 }
@@ -609,14 +718,6 @@ impl RunDir {
     }
 
     pub fn decode(raw: &[u8]) -> Result<RunDir, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<RunDir, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<RunDir, Refused> {
         let mut bytes = open_section(SectionKind::RunDirectory, raw)?;
         let run = RunId(bytes.varint_u32()?);
         let start = RunStart::read(&mut bytes)?;
@@ -630,16 +731,18 @@ impl RunDir {
         let count = bytes.count()?;
         let mut tables = Vec::with_capacity(count.min(bytes.remaining()));
         for _ in 0..count {
-            let spec = TableSpec::read(&mut bytes, legacy_v18)?;
+            let spec = TableSpec::read(&mut bytes)?;
             let mut table = TableDir::new(spec);
             table.keys = bytes.varint_u32()?;
             let blocks = bytes.count()?;
+            table.key_blocks.reserve_exact(blocks.min(bytes.remaining()));
             for _ in 0..blocks {
                 table.key_blocks.push(read_key_block(&mut bytes)?);
             }
             table.standings = Standings::read(&mut bytes)?;
             for column in &mut table.columns {
                 let years = bytes.count()?;
+                column.years.reserve_exact(years.min(bytes.remaining()));
                 for _ in 0..years {
                     column.years.push(match bytes.u8()? {
                         0 => None,
@@ -649,18 +752,18 @@ impl RunDir {
                 column.recent = read_epochs(&mut bytes)?;
             }
             let blocks = bytes.count()?;
+            table.log_blocks.reserve_exact(blocks.min(bytes.remaining()));
             for _ in 0..blocks {
                 table.log_blocks.push(read_log_block(&mut bytes)?);
             }
             let amends = bytes.count()?;
+            table.amendments.reserve_exact(amends.min(bytes.remaining()));
             for _ in 0..amends {
                 table.amendments.push(read_amend(&mut bytes)?);
             }
             tables.push(table);
         }
-        if !legacy_v18 {
-            skip_extensions(&mut bytes)?;
-        }
+        skip_extensions(&mut bytes)?;
         bytes.finish("a run directory")?;
         Ok(RunDir { run, start, through, finished, lexicon, tables })
     }
@@ -808,14 +911,6 @@ impl DirectoryPage {
     }
 
     pub fn decode(raw: &[u8]) -> Result<DirectoryPage, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<DirectoryPage, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<DirectoryPage, Refused> {
         let mut bytes = open_section(SectionKind::DirectoryPage, raw)?;
         let previous = read_optional(&mut bytes)?;
         let through = bytes.hour()?;
@@ -827,7 +922,7 @@ impl DirectoryPage {
             let table = bytes.varint_u32()?;
             let spec = match bytes.u8()? {
                 0 => None,
-                _ => Some(TableSpec::read(&mut bytes, legacy_v18)?),
+                _ => Some(TableSpec::read(&mut bytes)?),
             };
             let keys = bytes.varint_u32()?;
             let blocks = bytes.count()?;
@@ -999,14 +1094,6 @@ impl Root {
     }
 
     pub fn decode(raw: &[u8]) -> Result<Root, Refused> {
-        Self::decode_with(raw, false)
-    }
-
-    pub(crate) fn decode_v18(raw: &[u8]) -> Result<Root, Refused> {
-        Self::decode_with(raw, true)
-    }
-
-    fn decode_with(raw: &[u8], legacy_v18: bool) -> Result<Root, Refused> {
         let mut bytes = open_section(SectionKind::Root, raw)?;
         let revision = bytes.varint()?;
         let count = bytes.count()?;
@@ -1018,7 +1105,7 @@ impl Root {
         let count = bytes.count()?;
         let mut forms = Vec::with_capacity(count.min(bytes.remaining()));
         for _ in 0..count {
-            forms.push(if legacy_v18 { FormDecl::read_v18(&mut bytes)? } else { FormDecl::read(&mut bytes)? });
+            forms.push(FormDecl::read(&mut bytes)?);
         }
         let finished = read_optional(&mut bytes)?;
         let count = bytes.count()?;
@@ -1032,9 +1119,7 @@ impl Root {
             let name = String::from_utf8(bytes.blob()?.to_vec()).map_err(|_| Refused::damaged("the root", "names a section in text that is not UTF-8"))?;
             named.push((name, Extent::read(&mut bytes)?));
         }
-        if !legacy_v18 {
-            skip_extensions(&mut bytes)?;
-        }
+        skip_extensions(&mut bytes)?;
         bytes.finish("the root")?;
         Ok(Root { revision, facts, forms, finished, open, named })
     }
@@ -1130,4 +1215,48 @@ fn read_amend(bytes: &mut Bytes<'_>) -> Result<AmendEntry, Refused> {
         count: bytes.varint_u32()?,
         extent: Extent::read(bytes)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::Codec;
+
+    fn part(after: Hour) -> EpochPart {
+        EpochPart {
+            after,
+            through: after + 10,
+            changes: 1,
+            extent: Extent { offset: u64::try_from(after).unwrap_or(0), stored: 8, raw: 16, codec: Codec::Packed, check: 0 },
+        }
+    }
+
+    #[test]
+    fn epoch_parts_handles_empty_single_and_many_entries() {
+        let mut parts = EpochParts::empty();
+        assert!(parts.is_empty());
+        assert_eq!(parts.len(), 0);
+
+        parts.push(part(1));
+        assert!(matches!(parts, EpochParts::One(_)));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].after, 1);
+
+        parts.push(part(2));
+        parts.push(part(3));
+        assert!(matches!(parts, EpochParts::Many(_)));
+        assert_eq!(parts.len(), 3);
+
+        let tail = parts.split_off(1);
+        assert!(matches!(parts, EpochParts::One(_)));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].after, 2);
+        assert_eq!(tail[1].after, 3);
+
+        let moved = parts.split_off(0);
+        assert!(parts.is_empty());
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].after, 1);
+    }
 }

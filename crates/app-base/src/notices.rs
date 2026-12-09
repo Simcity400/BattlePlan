@@ -37,6 +37,9 @@ pub const PAGES_NOT_RESTORED: &str = "Pages Not Restored";
 pub const NOTES_NOT_RESTORED: &str = "Notes Not Restored";
 pub const FILE_NOT_RESTORED: &str = "Saved File Not Restored";
 pub const NOT_BUILT: &str = "Not Built Yet";
+pub const UPDATE_CHECK_FAILED: &str = "Update Check Failed";
+pub const UPDATE_NOT_DOWNLOADED: &str = "Update Not Downloaded";
+pub const UPDATE_DOWNLOADED: &str = "Update Downloaded";
 
 pub fn title(about: &About) -> &'static str {
     match about {
@@ -54,6 +57,9 @@ pub fn title(about: &About) -> &'static str {
             THEME => THEME_UNAVAILABLE,
             EXPORT => EXPORT_FAILED,
             crate::header::HEADER => COUNTRY_UNAVAILABLE,
+            app_state::update::CHECK_FAILED_NOTICE => UPDATE_CHECK_FAILED,
+            app_state::update::DOWNLOAD_FAILED_NOTICE => UPDATE_NOT_DOWNLOADED,
+            app_state::update::DOWNLOADED_NOTICE => UPDATE_DOWNLOADED,
             crate::dev_styles::NOTICE | crate::dev_session::NOTICE => STYLES_NOT_RELOADED,
             other if other.starts_with(UNCONFIRMED) => SAVE_UNCONFIRMED,
             other if other.ends_with(JOB) => TASK_FAILED,
@@ -76,7 +82,7 @@ mod tests {
 
     #[test]
     fn every_notice_the_app_posts_has_a_title_case_name_and_unknown_ones_fall_back_to_notice() {
-        let facts = [DEVICE, DASHBOARD, WATCHER, REFUSED, FRAME, DETAIL, FLAGS, crate::library_ops::FLAGS, DETECT, BACKDROP_IMAGE, BACKDROP_CLEAR, THEME, EXPORT, crate::header::HEADER, crate::dev_styles::NOTICE, crate::dev_session::NOTICE];
+        let facts = [DEVICE, DASHBOARD, WATCHER, REFUSED, FRAME, DETAIL, FLAGS, crate::library_ops::FLAGS, DETECT, BACKDROP_IMAGE, BACKDROP_CLEAR, THEME, EXPORT, crate::header::HEADER, crate::dev_styles::NOTICE, crate::dev_session::NOTICE, app_state::update::CHECK_FAILED_NOTICE, app_state::update::DOWNLOAD_FAILED_NOTICE, app_state::update::DOWNLOADED_NOTICE];
         for fact in facts {
             assert_ne!(title(&About::Fact(fact.into())), NOTICE, "{fact} has its own name");
         }

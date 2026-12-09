@@ -7,11 +7,11 @@ Run ONLY on a disposable Windows x64 VM or test account (NEVER on a developer or
 Verifies against windows-package-manifest.json:
 1. Optional missing VC++ x64 runtime refusal (-ExpectMissingVcRuntime): confirms setup stops before touching
    install files, Start Menu shortcuts or registry keys.
-2. Fresh silent install: verifies exact W1-W8 files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
+2. Fresh silent install: verifies exact W1-W8 and W11 files in %LOCALAPPDATA%\Programs\BattlePlan (path, size, SHA-256),
    exact W9-W10 Start Menu shortcuts, zero Desktop shortcut, With Windows Run value absent, and owned HKCU
    Uninstall, ProgID, OpenWithProgids, Capabilities and RegisteredApplications keys.
 3. Clean silent uninstall: seeds user-data sentinels in %APPDATA%\BattlePlan and %LOCALAPPDATA%\BattlePlan,
-   runs uninstall.exe /S, confirms W1-W10 and owned registry keys are removed, install directory is removed,
+   runs uninstall.exe /S, confirms W1-W11 and owned registry keys are removed, install directory is removed,
    and all seeded user data survives untouched.
 #>
 [CmdletBinding()]

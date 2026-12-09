@@ -69,17 +69,17 @@ impl Frames {
 
 fn icons(catalogue: &Catalogue) -> io::Result<(ResourceIcons, Vec<String>)> {
     let mut warnings = Vec::new();
-    let guis = catalogue
-        .guis()
-        .map_err(|error| crate::invalid(error.to_string()))?;
-    let name = content_reader_gui::gui::native::window_button_sprite(
-        guis,
-        RESOURCE_ROW,
-        RESOURCE_ICON,
-        &mut warnings,
-    )?;
+    let name = catalogue.content.layers.artwork("interface windows", |stack| {
+        content_reader_gui::gui::native::window_button_sprite_in_layers(
+            stack,
+            RESOURCE_ROW,
+            RESOURCE_ICON,
+            &mut warnings,
+        )
+    })?;
     let sprite = catalogue::created_gui_sprite(&catalogue.sprites, &name)?.clone();
     let (resources, notes) = content_reader_key_names::resources::read(&catalogue.content.layers)?;
+    catalogue.content.layers.release_caches();
     warnings.extend(notes.into_iter().map(|(_, message)| message));
     Ok((
         ResourceIcons {

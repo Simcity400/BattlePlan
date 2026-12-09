@@ -124,7 +124,7 @@ impl Bound {
     }
 
     pub fn write(&self, queue: &wgpu::Queue, size: [u32; 2], bytes_per_texel: u32, data: &[u8]) {
-        write_texels(queue, &self.texture, size, bytes_per_texel, data);
+        write_texels(None, queue, &self.texture, size, bytes_per_texel, self.texture.format(), data);
         self.written();
     }
 }
@@ -555,8 +555,9 @@ fn upload_unpacking(
             let row_blocks = mip.width.div_ceil(block);
             let bytes_per_row = row_blocks * unit_bytes;
             let expanded = sixteen_bit_texels(texture.format, &mip.data);
-            shader_pipeline::gpu::stats::write_texture(
-                &queue,
+            write_texture_bounded(
+                device,
+                queue,
                 wgpu::TexelCopyTextureInfo {
                     texture: &gpu,
                     mip_level: level as u32,
@@ -568,17 +569,14 @@ fn upload_unpacking(
                     aspect: wgpu::TextureAspect::All,
                 },
                 expanded.as_deref().unwrap_or(&mip.data),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(mip.height.div_ceil(block)),
-                },
+                bytes_per_row,
                 wgpu::Extent3d {
                     width: mip.width,
                     height: mip.height,
                     depth_or_array_layers: 1,
                 }
                 .physical_size(format),
+                format,
             );
         }
     }
@@ -665,18 +663,14 @@ fn upload_unaligned_bc(
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            shader_pipeline::gpu::stats::write_texture(
-                &queue,
+            write_texture_bounded(
+                device,
+                queue,
                 source.as_image_copy(),
                 &mip.data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(
-                        size.width / 4 * texture.format.block_bytes().unwrap() as u32,
-                    ),
-                    rows_per_image: Some(size.height / 4),
-                },
+                size.width / 4 * texture.format.block_bytes().unwrap() as u32,
                 size,
+                format.remove_srgb_suffix(),
             );
             let source = source.create_view(&Default::default());
             let destination = gpu.create_view(&wgpu::TextureViewDescriptor {
@@ -913,32 +907,128 @@ pub fn data_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    write_texels(queue, &texture, size, bytes_per_texel, data);
+    write_texels(Some(device), queue, &texture, size, bytes_per_texel, format, data);
     Ok(Bound::new(texture, &Default::default()))
 }
 
+const UPLOAD_STRIP_BYTES: usize = 4 << 20;
+static PENDING_TEXTURE_UPLOAD_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn flush_texture_upload(device: &wgpu::Device, queue: &wgpu::Queue, bytes: usize) {
+    let total = PENDING_TEXTURE_UPLOAD_BYTES
+        .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed)
+        + bytes;
+    if total >= UPLOAD_STRIP_BYTES {
+        PENDING_TEXTURE_UPLOAD_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        queue.submit(std::iter::empty());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+fn write_texture_bounded(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    dst: wgpu::TexelCopyTextureInfo<'_>,
+    data: &[u8],
+    bytes_per_row: u32,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+) {
+    let (_, block_h) = format.block_dimensions();
+    let row_blocks_total = size.height.div_ceil(block_h);
+    let bpr = usize::try_from(bytes_per_row).unwrap_or(0);
+    if data.len() <= UPLOAD_STRIP_BYTES
+        || size.depth_or_array_layers != 1
+        || bpr == 0
+        || row_blocks_total <= 1
+    {
+        shader_pipeline::gpu::stats::write_texture(
+            queue,
+            dst,
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(row_blocks_total),
+            },
+            size,
+        );
+        flush_texture_upload(device, queue, data.len());
+        return;
+    }
+    let strip_blocks = (UPLOAD_STRIP_BYTES / bpr).max(1) as u32;
+    let mut block_y = 0u32;
+    while block_y < row_blocks_total {
+        let take_blocks = (row_blocks_total - block_y).min(strip_blocks);
+        let y_px = block_y * block_h;
+        let h_px = (size.height - y_px).min(take_blocks * block_h);
+        let start = block_y as usize * bpr;
+        let end = ((block_y + take_blocks) as usize * bpr).min(data.len());
+        let mut strip_dst = dst;
+        strip_dst.origin.y += y_px;
+        shader_pipeline::gpu::stats::write_texture(
+            queue,
+            strip_dst,
+            &data[start..end],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(take_blocks),
+            },
+            wgpu::Extent3d {
+                width: size.width,
+                height: h_px,
+                depth_or_array_layers: 1,
+            },
+        );
+        PENDING_TEXTURE_UPLOAD_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
+        queue.submit(std::iter::empty());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        block_y += take_blocks;
+    }
+}
+
 fn write_texels(
+    device: Option<&wgpu::Device>,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     size: [u32; 2],
     bytes_per_texel: u32,
+    format: wgpu::TextureFormat,
     data: &[u8],
 ) {
-    shader_pipeline::gpu::stats::write_texture(
-        &queue,
-        texture.as_image_copy(),
-        data,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size[0] * bytes_per_texel),
-            rows_per_image: Some(size[1]),
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
+    if let Some(device) = device {
+        write_texture_bounded(
+            device,
+            queue,
+            texture.as_image_copy(),
+            data,
+            size[0] * bytes_per_texel,
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            format,
+        );
+    } else {
+        shader_pipeline::gpu::stats::write_texture(
+            queue,
+            texture.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0] * bytes_per_texel),
+                rows_per_image: Some(size[1]),
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
 pub fn terrain_flag_mask(

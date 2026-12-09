@@ -14,6 +14,8 @@ path = "src/main.rs"
 embed-resource = "3"
 
 [dependencies]
+app-agent.workspace = true
+game-model.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-layers.workspace = true
@@ -37,7 +39,7 @@ scene-style.workspace = true
 scene-text.workspace = true
 widget-core.workspace = true
 wgpu.workspace = true
-winit = "=0.30.13"
+winit.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 rfd.workspace = true

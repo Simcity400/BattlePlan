@@ -1230,29 +1230,52 @@ impl From<Icon> for dataset::definitions::Picture {
     }
 }
 
+const MAX_CHOSEN_PICTURES: usize = 1_024;
+
 fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
     recording_facts::definitions::registries()?;
     let layers = &stack.content.layers;
     let units = Database::shared_complete(layers).map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
     let scripted = crate::catalogue::read_scripted_content(Arc::clone(&stack.content), stack.language.clone());
     let registry = content_reader_gui::gui::native::resources::Registry::load(layers.presentation()).map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))?;
-    IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"))
+    let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+    drop(scripted);
+    drop(registry);
+    layers.release_caches();
+    built
 }
 
 pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     use dataset::definitions::{Picture, VariantIconQuery};
-    let Some(stack) = recording_facts::RecordedStack::of(&facts.definitions) else { return facts };
-    let icons = std::sync::OnceLock::<Result<IconContent, String>>::new();
+    if !facts.definitions.has_source() {
+        return facts;
+    }
+    let base = Arc::clone(&facts.definitions);
+    let icons = std::sync::OnceLock::<Option<Result<(Arc<recording_facts::RecordedStack>, IconContent), String>>>::new();
     let chosen = std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new());
     let choose = move |query: &VariantIconQuery| {
         if let Some(known) = chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
             return known.clone();
         }
-        let shown = engine_executable::executable_tables::scope(stack.tables, || {
-            let icons = icons.get_or_init(|| recorded_content(&stack)).as_ref().map_err(Clone::clone)?;
-            query_icon(icons, query).map(|icon| icon.map(Picture::from))
+        let resolved = icons.get_or_init(|| {
+            let stack = recording_facts::RecordedStack::of(&base)?;
+            Some(
+                engine_executable::executable_tables::scope(stack.tables, || recorded_content(&stack))
+                    .map(|content| (stack, content)),
+            )
         });
-        chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.clone(), shown.clone());
+        let shown = match resolved {
+            None => base.variant_icon(query),
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok((stack, content))) => engine_executable::executable_tables::scope(stack.tables, || {
+                query_icon(content, query).map(|icon| icon.map(Picture::from))
+            }),
+        };
+        let mut cache = chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAX_CHOSEN_PICTURES {
+            cache.clear();
+        }
+        cache.insert(query.clone(), shown.clone());
         shown
     };
     dataset::Facts { definitions: Arc::new(facts.definitions.choosing_pictures(Arc::new(choose))), ..facts }

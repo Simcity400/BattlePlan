@@ -12,6 +12,7 @@ pub mod dev_session;
 pub mod dev_styles;
 pub mod draw_pass;
 pub mod export_meta;
+pub mod export_plan;
 pub mod groups;
 pub mod header;
 pub mod input;

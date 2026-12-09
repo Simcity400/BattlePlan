@@ -139,24 +139,37 @@ unsafe fn move_block(
     moved
 }
 
-const PURGE_DELAY_MS: c_long = 10;
+const PURGE_DELAY_MS: c_long = 0;
 
 const ARENA_EAGER_COMMIT: c_int = 4;
 const PURGE_DECOMMITS: c_int = 5;
 const PURGE_DELAY: c_int = 15;
 const ARENA_RESERVE: c_int = 23;
 const ARENA_PURGE_MULT: c_int = 24;
+const GENERIC_COLLECT: c_int = 34;
 const PAGE_RECLAIM_ON_FREE: c_int = 35;
 const PAGE_FULL_RETAIN: c_int = 36;
 const PAGE_COMMIT_ON_DEMAND: c_int = 40;
+const PAGE_CROSS_THREAD_MAX_RECLAIM: c_int = 42;
+const ALLOW_THP: c_int = 43;
+const MINIMAL_PURGE_SIZE: c_int = 44;
 
-const SET: [(c_int, c_long); 3] = [
+const SET: [(c_int, c_long); 12] = [
     (PURGE_DELAY, PURGE_DELAY_MS),
     (ARENA_PURGE_MULT, 1),
+    (PURGE_DECOMMITS, 1),
     (PAGE_COMMIT_ON_DEMAND, 1),
+    (PAGE_FULL_RETAIN, 0),
+    (PAGE_RECLAIM_ON_FREE, 1),
+    (ARENA_EAGER_COMMIT, 0),
+    (ARENA_RESERVE, 16 * 1024),
+    (GENERIC_COLLECT, 1000),
+    (PAGE_CROSS_THREAD_MAX_RECLAIM, 4),
+    (ALLOW_THP, 0),
+    (MINIMAL_PURGE_SIZE, 64),
 ];
 
-const RETENTION: [(&str, c_int); 8] = [
+const RETENTION: [(&str, c_int); 12] = [
     ("purge_delay", PURGE_DELAY),
     ("arena_purge_mult", ARENA_PURGE_MULT),
     ("purge_decommits", PURGE_DECOMMITS),
@@ -165,6 +178,10 @@ const RETENTION: [(&str, c_int); 8] = [
     ("page_reclaim_on_free", PAGE_RECLAIM_ON_FREE),
     ("arena_eager_commit", ARENA_EAGER_COMMIT),
     ("arena_reserve_kib", ARENA_RESERVE),
+    ("generic_collect", GENERIC_COLLECT),
+    ("page_cross_thread_max_reclaim", PAGE_CROSS_THREAD_MAX_RECLAIM),
+    ("allow_thp", ALLOW_THP),
+    ("minimal_purge_size", MINIMAL_PURGE_SIZE),
 ];
 
 const STATS_WORDS: usize = 546;
@@ -189,7 +206,7 @@ pub fn return_freed_memory_promptly() {
         // SAFETY: SET carries option IDs and values for the pinned mimalloc version.
         unsafe { mi_option_set(option, value) };
     }
-    engine_allocation::set_collect(Some(return_freed));
+    engine_allocation::set_collect(Some(collect_gentle));
 }
 
 pub fn retention() -> (i32, Vec<(&'static str, i64)>) {
@@ -205,19 +222,41 @@ pub fn retention() -> (i32, Vec<(&'static str, i64)>) {
     (version, options)
 }
 
-pub fn committed() -> Option<usize> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapStats {
+    pub mimalloc_committed: usize,
+    pub pages_committed: usize,
+    pub pages_kept: usize,
+    pub windows_heap_committed: usize,
+}
+
+impl HeapStats {
+    pub fn total_committed(self) -> usize {
+        self.mimalloc_committed + self.pages_committed + self.windows_heap_committed
+    }
+}
+
+pub fn stats() -> Option<HeapStats> {
     let mut stats = [0u64; STATS_WORDS];
     stats[0] = (STATS_WORDS * 8) as u64;
     stats[1] = STATS_VERSION;
     // SAFETY: stats supplies the size and version of the pinned mimalloc stats structure.
     let read = unsafe { mi_stats_get(stats.as_mut_ptr()) };
     #[cfg(windows)]
-    let private = windows_heap::committed();
+    let windows_heap_committed = windows_heap::committed().unwrap_or(0);
     #[cfg(not(windows))]
-    let private = Some(0);
-    read.then_some(stats[COMMITTED] as usize + pages::committed())
-        .zip(private)
-        .map(|(mimalloc_and_pages, private)| mimalloc_and_pages + private)
+    let windows_heap_committed = 0;
+    read.then_some(stats[COMMITTED] as usize)
+        .map(|mimalloc_committed| HeapStats {
+            mimalloc_committed,
+            pages_committed: pages::committed(),
+            pages_kept: pages::kept_bytes(),
+            windows_heap_committed,
+        })
+}
+
+pub fn committed() -> Option<usize> {
+    stats().map(HeapStats::total_committed)
 }
 
 pub fn large_blocks() -> (u64, u64, u64) {
@@ -232,10 +271,26 @@ pub fn size_class(size: usize) -> usize {
     unsafe { mi_good_size(size) }
 }
 
+pub fn collect_gentle() {
+    // SAFETY: mimalloc allows non-forced per-thread collection on the current thread.
+    unsafe { mi_collect(false) };
+    pages::release_expired();
+}
+
 pub fn return_freed() {
     // SAFETY: mimalloc allows its collection routine to be called on the current thread.
     unsafe { mi_collect(true) };
     pages::release_expired();
+}
+
+pub fn collect_periodic() {
+    engine_allocation::collect();
+}
+
+pub fn purge_all() {
+    // SAFETY: mimalloc allows its collection routine to be called on the current thread.
+    unsafe { mi_collect(true) };
+    pages::release_all();
 }
 
 pub struct ReturnFreed;

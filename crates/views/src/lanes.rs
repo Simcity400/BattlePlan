@@ -192,9 +192,7 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     let (gains, bands) = slice.window.gains(None, hour, |g| (g.to_vec(), series::gaps(read, first, g)));
     let mut lanes: BTreeMap<u64, Lane> = BTreeMap::new();
     let mut keys: BTreeSet<u64> = read.entered.keys().copied().collect();
-    for bucket in &read.closed {
-        keys.extend(bucket.keys().copied());
-    }
+    read.closed.keys_in(&mut keys);
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { changes, .. }) = gain {
             keys.extend(changes.iter().map(|(key, _)| *key));
@@ -210,9 +208,9 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
     }
     for &key in &keys {
         let lane = lanes.entry(key).or_default();
-        for (i, bucket) in read.closed.iter().enumerate() {
+        for i in 0..read.closed.len() {
             let start = i32::try_from(bucket_start(read.first + i as i64, shift)).unwrap_or(i32::MIN).max(first);
-            lane.at(start, bucket.get(&key).and_then(|b| summarised(look, b)));
+            lane.at(start, read.closed.bucket_at(i, key).as_ref().and_then(|b| summarised(look, b)));
         }
         let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
         lane.at(edge, read.entered.get(&key).and_then(|held| tile(look, held)));
@@ -296,12 +294,12 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
         let held = &segs[&id].1;
         let mut lane = Lane::default();
         let within = |at: i32| held.iter().find(|(_, a, z)| *a <= at && at <= *z).map(|(key, ..)| *key);
-        for (i, bucket) in read.closed.iter().enumerate() {
+        for i in 0..read.closed.len() {
             let at = read.first + i as i64;
             let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
             let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
             let tile = match held.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((key, ..)) => bucket.get(key).and_then(|b| summarised(look, b)),
+                Some((key, ..)) => read.closed.bucket_at(i, *key).as_ref().and_then(|b| summarised(look, b)),
                 None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("A slot changed holder within these hours; a finer zoom shows whose each reading is.")))),
                 None => None,
             };

@@ -69,6 +69,8 @@ pub struct BarsSpec {
     pub ranks: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
+    pub emphasis: bool,
+    pub cues: bool,
     pub unranked: Option<Arc<str>>,
     pub unsplit: Option<Arc<str>>,
     pub empty: Option<Arc<str>>,
@@ -524,6 +526,8 @@ impl BarsBuilder {
                 ranks: false,
                 top: None,
                 followed: None,
+                emphasis: true,
+                cues: true,
                 unranked: None,
                 unsplit: None,
                 empty: None,
@@ -936,6 +940,16 @@ impl BarsBuilder {
         self
     }
 
+    pub fn emphasis(&mut self, on: bool) -> &mut Self {
+        self.spec.emphasis = on;
+        self
+    }
+
+    pub fn cues(&mut self, on: bool) -> &mut Self {
+        self.spec.cues = on;
+        self
+    }
+
     pub fn sorted(&mut self, direction: Direction) -> &mut Self {
         self.sort = Some(direction);
         self
@@ -1051,6 +1065,8 @@ impl Codec for BarsSpec {
         w.bool(self.ranks);
         w.opt(&self.top, |w, t| w.u64(u64::from(*t)));
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.bool(self.emphasis);
+        w.bool(self.cues);
         w.opt(&self.unranked, |w, s| w.str(s));
         w.opt(&self.unsplit, |w, s| w.str(s));
         w.opt(&self.empty, |w, s| w.str(s));
@@ -1106,6 +1122,8 @@ impl Codec for BarsSpec {
         let ranks = r.bool()?;
         let top = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
         let followed = r.opt(RowKey::decode)?;
+        let emphasis = r.bool()?;
+        let cues = r.bool()?;
         let unranked = r.opt(Reader::str)?;
         let unsplit = r.opt(Reader::str)?;
         let empty = r.opt(Reader::str)?;
@@ -1142,6 +1160,8 @@ impl Codec for BarsSpec {
             ranks,
             top,
             followed,
+            emphasis,
+            cues,
             unranked,
             unsplit,
             empty,

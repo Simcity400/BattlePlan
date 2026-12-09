@@ -25,7 +25,7 @@ thread_local! {
 }
 
 static COLLECT: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
-const COLLECT_EVERY: std::time::Duration = std::time::Duration::from_millis(25);
+const COLLECT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub fn set_collect(collect: Option<fn()>) {
     COLLECT.store(
@@ -103,17 +103,13 @@ fn finishing_active() -> bool {
 
 static FAILED: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 static STOPPED: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
-#[cfg(feature = "alloc-fault-injection")]
 static BEFORE: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
 pub fn set_hooks(before: Option<fn() -> bool>, failed: Option<fn()>) {
-    #[cfg(feature = "alloc-fault-injection")]
     BEFORE.store(
         before.map_or(std::ptr::null_mut(), |f| f as *mut ()),
         Ordering::Release,
     );
-    #[cfg(not(feature = "alloc-fault-injection"))]
-    let _ = before;
     FAILED.store(
         failed.map_or(std::ptr::null_mut(), |f| f as *mut ()),
         Ordering::Release,
@@ -156,7 +152,6 @@ pub fn allocation_attempt() -> io::Result<()> {
     if capture_stopped() && !finishing_active() {
         return Err(io::Error::from(io::ErrorKind::OutOfMemory));
     }
-    #[cfg(feature = "alloc-fault-injection")]
     {
         let callback = BEFORE.load(Ordering::Acquire);
         if !advisory_active() && !callback.is_null()
@@ -428,10 +423,8 @@ pub(crate) mod tests {
     #[global_allocator]
     static ALLOCATOR: super::test_support::DeniedAllocator = super::test_support::DeniedAllocator;
 
-    #[cfg(feature = "alloc-fault-injection")]
     use super::test_support::with_allocations_denied;
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     #[ignore = "run alone: allocation hooks are process-global"]
     fn advisory_owned_constructor_denial_does_not_require_terminal_state() {
@@ -489,7 +482,6 @@ pub(crate) mod tests {
         assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 1);
     }
 
-    #[cfg(feature = "alloc-fault-injection")]
     #[test]
     fn real_allocator_denial_preserves_retained_storage_and_advisory_owned_fallback() {
         let mut retained = vec::<u64>(2).unwrap();

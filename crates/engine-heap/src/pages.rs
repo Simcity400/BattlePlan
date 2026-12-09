@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-pub(crate) const LARGE: usize = 64 << 10;
+pub(crate) const LARGE: usize = 8 << 10;
 const PAGE: usize = 4 << 10;
 
 static COMMITTED: AtomicUsize = AtomicUsize::new(0);
+static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 static REFUSED_TRIM: AtomicBool = AtomicBool::new(false);
@@ -61,6 +62,10 @@ pub(crate) fn committed() -> usize {
     COMMITTED.load(Relaxed)
 }
 
+pub(crate) fn kept_bytes() -> usize {
+    KEPT_BYTES.load(Relaxed)
+}
+
 pub(crate) fn contention() -> (u64, u64, u64) {
     (
         CALLS.load(Relaxed),
@@ -87,7 +92,8 @@ impl Drop for InFlight {
     }
 }
 
-const DELAY: Duration = Duration::from_millis(crate::PURGE_DELAY_MS as u64);
+const DELAY: Duration = Duration::from_millis(10);
+const MAX_KEPT_BYTES: usize = 4 << 20;
 
 #[repr(C)]
 struct Node {
@@ -133,6 +139,7 @@ impl Kept {
             tail => unsafe { (*node(tail)).next = base },
         }
         self.tail = base;
+        KEPT_BYTES.fetch_add(bytes, Relaxed);
     }
 
     fn expire(&mut self, now: Instant) -> usize {
@@ -180,6 +187,7 @@ impl Kept {
         if self.tail == best {
             self.tail = best_before;
         }
+        KEPT_BYTES.fetch_sub(best_bytes, Relaxed);
         Some((best, best_bytes))
     }
 
@@ -194,6 +202,7 @@ impl Kept {
         if next == 0 {
             self.tail = 0;
         }
+        KEPT_BYTES.fetch_sub(bytes, Relaxed);
         Some((base, bytes))
     }
 
@@ -206,6 +215,7 @@ fn release_chain(mut at: usize) {
     while at != 0 {
         // SAFETY: a header [`Kept::push`] wrote, read before its block goes.
         let Node { next, bytes, .. } = unsafe { node(at).read() };
+        KEPT_BYTES.fetch_sub(bytes, Relaxed);
         release(at as *mut u8, bytes);
         at = next;
     }
@@ -326,6 +336,10 @@ pub(crate) unsafe fn free(pointer: *mut u8, size: usize) {
 unsafe fn free_at(pointer: *mut u8, size: usize, now: Instant) {
     let _call = InFlight::enter();
     let bytes = rounded(size);
+    if bytes > MAX_KEPT_BYTES || KEPT_BYTES.load(Relaxed).saturating_add(bytes) > MAX_KEPT_BYTES {
+        release(pointer, bytes);
+        return;
+    }
     let class = class_of(bytes);
     let expired = match kept(class) {
         Some(mut kept) => {
@@ -369,6 +383,32 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
 
 pub(crate) fn release_expired() {
     release_expired_at(Instant::now());
+}
+
+pub(crate) fn release_all() {
+    for class in 0..CLASSES {
+        if FILLED.load(Relaxed) & (1 << class) == 0 {
+            continue;
+        }
+        let chain = match KEPT[class].lock() {
+            Ok(mut kept) => {
+                let head = kept.head;
+                kept.head = 0;
+                kept.tail = 0;
+                filled(class, &kept);
+                head
+            }
+            Err(poisoned) => {
+                let mut kept = poisoned.into_inner();
+                let head = kept.head;
+                kept.head = 0;
+                kept.tail = 0;
+                filled(class, &kept);
+                head
+            }
+        };
+        release_chain(chain);
+    }
 }
 
 fn release_expired_at(now: Instant) {
@@ -515,5 +555,22 @@ mod tests {
         release_expired_at(started + DELAY);
         REFUSED_UNMAP.store(false, Relaxed);
         assert_eq!(committed(), before + 2 * LARGE, "pages the system kept are still counted");
+
+        let before = committed();
+        let block_size = 1 << 20;
+        let count = (MAX_KEPT_BYTES / block_size) + 3;
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let ptr = unsafe { alloc_at(block_size, false, started) };
+            assert!(!ptr.is_null());
+            blocks.push(ptr);
+        }
+        for ptr in blocks {
+            unsafe { free_at(ptr, block_size, started) };
+        }
+        assert!(kept_bytes() <= MAX_KEPT_BYTES, "kept_bytes {} exceeded MAX_KEPT_BYTES {}", kept_bytes(), MAX_KEPT_BYTES);
+        release_all();
+        assert_eq!(kept_bytes(), 0);
+        assert_eq!(committed(), before);
     }
 }

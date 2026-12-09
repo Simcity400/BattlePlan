@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::script::{self, Action};
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
+const WAIT_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
 pub const NO_POPOUT_TO_SHOOT: &str = "No pop-out window is open to shoot";
 
 pub struct Offscreen {
@@ -136,52 +138,69 @@ fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(
 
 pub const POPOUT_SIZE: [u32; 2] = [640, 360];
 
-pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
-    shell.enable_trace();
-    let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
-    let steps = script::parse(&text)?;
-    let mut target = Offscreen::new(shell.gpu(), run.size);
-    let mut window = Window { minimised: false, occluded: false, size: run.size };
-    let (mut app, mut events) = (Vec::new(), Vec::new());
-    let failing = std::cell::Cell::new(0u32);
-    let drawing = std::cell::Cell::new(true);
-    let mut pointer = egui::Pos2::ZERO;
-    let popout: std::cell::RefCell<Option<(app_state::Token, Offscreen)>> = std::cell::RefCell::new(None);
-    let mut measured = crate::measure::Session::default();
-    let peak = measured.peak();
-    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
+pub struct Driver {
+    pub target: Offscreen,
+    pub window: Window,
+    pub popout: Option<(app_state::Token, Offscreen)>,
+    pub woken: Woken,
+    pub instance: wgpu::Instance,
+    pub pixels_per_point: f32,
+    pub failing: u32,
+    pub drawing: bool,
+}
+
+impl Driver {
+    pub fn new(shell: &Shell, size: [u32; 2], pixels_per_point: f32, woken: Woken, instance: wgpu::Instance) -> Self {
+        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing: true }
+    }
+
+    pub fn resize(&mut self, shell: &Shell, size: [u32; 2]) {
+        self.window.size = size;
+        self.target = Offscreen::new(shell.gpu(), size);
+    }
+
+    fn install_gpu(&mut self, shell: &mut Shell, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(), String> {
+        let (old, prev_shared) = shell.replace_gpu(gpu, pipeline_cache_bytes)?;
+        self.target = Offscreen::new(shell.gpu(), self.window.size);
+        if let Some((_, held)) = self.popout.as_mut() {
+            *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
+        }
+        let old_instance = std::mem::replace(&mut self.instance, shell.gpu().instance().clone());
+        shell.retire_gpu_async(old, Some(old_instance), prev_shared);
+        Ok(())
+    }
+
+    pub fn turn(&mut self, shell: &mut Shell, dt: f64, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         let mut dt = dt;
         loop {
             let end = crate::input::turn_end(events);
-            let input = FrameInput { dt, redraw: run.woken.take(), pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
-            let turned = if failing.get() > 0 {
-                failing.set(failing.get() - 1);
-                shell.turn(input, window, |_| None).0
-            } else if !drawing.get() {
-                shell.turn(input, window, |_| None).0
+            let input = FrameInput { dt, redraw: self.woken.take(), pixels_per_point: self.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let turned = if self.failing > 0 {
+                self.failing -= 1;
+                shell.turn(input, &self.window, |_| None).0
+            } else if !self.drawing {
+                shell.turn(input, &self.window, |_| None).0
             } else {
-                shell.turn_offscreen(input, window, &target.texture).0
+                shell.turn_offscreen(input, &self.window, &self.target.texture).0
             };
             if turned == Turn::DeviceLost {
-                let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
-                shell.replace_gpu(gpu)?;
-                *target = Offscreen::new(shell.gpu(), window.size);
-                if let Some((_, held)) = popout.borrow_mut().as_mut() {
-                    *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
-                }
+                let gpu = Gpu::open_recycled(shell.gpu().format)?;
+                self.install_gpu(shell, gpu, None)?;
+            } else if let Some((gpu, cache)) = shell.take_recycled_gpu() {
+                self.install_gpu(shell, gpu, cache.as_deref())?;
             }
             for ask in shell.take_popout() {
                 match ask {
                     app_state::map::PopOutEffect::Make { token } => {
-                        *popout.borrow_mut() = Some((token, Offscreen::new(shell.gpu(), POPOUT_SIZE)));
+                        self.popout = Some((token, Offscreen::new(shell.gpu(), POPOUT_SIZE)));
                         app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
                     }
                     app_state::map::PopOutEffect::NextMonitor { token } => app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why: crate::popout::ONE_MONITOR.into() })),
-                    app_state::map::PopOutEffect::Drop { .. } => *popout.borrow_mut() = None,
+                    app_state::map::PopOutEffect::Drop { .. } => self.popout = None,
                 }
             }
-            if let Some((_, held)) = popout.borrow().as_ref() {
-                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: run.pixels_per_point, focused: false, visible: drawing.get(), maximised: false, events: Vec::new() };
+            if let Some((_, held)) = self.popout.as_ref() {
+                let frame = crate::popout::PopOutFrame { size: POPOUT_SIZE, pixels_per_point: self.pixels_per_point, focused: false, visible: self.drawing, maximised: false, events: Vec::new() };
                 if shell.popout_turn(frame, Some(&held.texture)).drawn {
                     shell.popout_drawn += 1;
                 }
@@ -195,7 +214,26 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             dt = 0.0;
         }
-    };
+    }
+
+    pub fn shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
+        self.target.shot(shell.gpu())
+    }
+
+    pub fn popout_shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
+        self.popout.as_ref().map(|(_, held)| held.shot(shell.gpu())).ok_or_else(|| NO_POPOUT_TO_SHOOT.to_owned())?
+    }
+}
+
+pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
+    shell.enable_trace();
+    let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
+    let steps = script::parse(&text)?;
+    let mut driver = Driver::new(&shell, run.size, run.pixels_per_point, run.woken.clone(), instance.clone());
+    let (mut app, mut events) = (Vec::new(), Vec::new());
+    let mut pointer = egui::Pos2::ZERO;
+    let mut measured = crate::measure::Session::default();
+    let peak = measured.peak();
     let play = || -> Result<(), String> {
     for step in steps {
         let action = script::action(step)?;
@@ -215,7 +253,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Press(label) => {
                 let mut at = shell.find(&label);
                 for _ in 0..PRESS_FRAMES {
-                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
                     let now = shell.find(&label);
                     if now.is_some() && now == at {
                         break;
@@ -231,7 +269,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     if id.is_some() {
                         break;
                     }
-                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
                     id = shell.find_node_id(&label);
                 }
                 let target_node = id.ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
@@ -256,8 +294,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
-            Action::Timeout(turns) => failing.set(turns),
-            Action::Draw(on) => drawing.set(on),
+            Action::Timeout(turns) => driver.failing = turns,
+            Action::Draw(on) => driver.drawing = on,
             Action::FullScreen(on) => shell.set_full_screen(on.then_some(crate::shell::FullScreen::Main)),
             Action::Until { label, frames } => {
                 let mut left = frames;
@@ -267,45 +305,59 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     }
                     left -= 1;
                     app.push(app_state::app::AppEvent::Tick(0.0));
-                    turn(&mut shell, &mut target, &window, 1.0 / 60.0, &mut app, &mut events)?;
+                    driver.turn(&mut shell, 1.0 / 60.0, &mut app, &mut events)?;
                 }
             }
-            Action::Resize(size) => {
-                window.size = size;
-                target = Offscreen::new(shell.gpu(), size);
-            }
+            Action::Resize(size) => driver.resize(&shell, size),
             Action::Input(more) => events.extend(more),
             Action::RetryWidget(index) => {
                 shell.retry_widget(index);
             }
             Action::Frames { count, dt } => {
                 for _ in 0..count {
-                    turn(&mut shell, &mut target, &window, dt, &mut app, &mut events)?;
+                    driver.turn(&mut shell, dt, &mut app, &mut events)?;
+                }
+            }
+            Action::Wait(millis) => {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+                let mut last = std::time::Instant::now();
+                while std::time::Instant::now() < until {
+                    std::thread::sleep(WAIT_FRAME);
+                    let now = std::time::Instant::now();
+                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
+                    last = now;
                 }
             }
             Action::Settle => {
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
                 shell.settle();
-                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                if let Some((gpu, cache)) = shell.wait_recycled_gpu() {
+                    driver.install_gpu(&mut shell, gpu, cache.as_deref())?;
+                }
+                shell.wait_gpu_retire();
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
+                driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }
-            Action::Visible(on) => window.minimised = !on,
+            Action::Visible(on) => driver.window.minimised = !on,
             Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
             Action::PopOutLost => {
-                if let Some((token, _)) = popout.borrow().as_ref() {
+                if let Some((token, _)) = driver.popout.as_ref() {
                     app.push(app_state::app::AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: *token, why: crate::map::POPOUT_STOPPED.into() }));
                 }
             }
-            Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
+            Action::Shot(path) => write_shot(&shell, &driver.shot(&shell)?, &path)?,
             Action::PopoutShot(path) => {
-                let shot = popout.borrow().as_ref().map(|(_, held)| held.shot(shell.gpu())).ok_or_else(|| NO_POPOUT_TO_SHOOT.to_owned())??;
+                let shot = driver.popout_shot(&shell)?;
                 write_shot(&shell, &shot, &path)?;
             }
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
             Action::Measure(step) => {
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
                     app.extend(more);
-                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    let turned = driver.turn(shell, dt, &mut app, &mut events);
                     crate::measure::sample_memory(&peak, shell);
                     turned
                 };
@@ -315,6 +367,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
                     script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::StartupReport { name } => measured.startup_report(&shell, name)?,
                     script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }
@@ -324,20 +377,20 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         }
     }
     if !app.is_empty() || !events.is_empty() {
-        turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+        driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
     }
     Ok(())
     };
     let played = play().and_then(|()| measured.print());
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
-    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
+    let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
     shell.shutdown();
     let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Woken(Arc<std::sync::atomic::AtomicBool>);
 
 impl Woken {
@@ -346,7 +399,7 @@ impl Woken {
         Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
     }
 
-    fn take(&self) -> bool {
+    pub fn take(&self) -> bool {
         self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 }

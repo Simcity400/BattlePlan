@@ -56,10 +56,15 @@ impl<F: Family> Measure<F> {
         };
         let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
         let foot = F::foot(model, &self.state, &body_cx);
-        let content = frame::FootContent { title: &self.frame.title, path: self.frame.back.as_ref(), share: foot.share.as_deref(), scope: foot.scope.as_ref(), total: foot.total.as_ref() };
+        let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
+        let content = foot_content(&self.frame, &foot, share, true, cx);
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - frame::foot_height(&content, cx).min(full.height()));
         let layout = F::layout(model, None, &self.state, body, &body_cx);
-        F::marks(model, &layout, &self.state, &body_cx, &mut Out::new());
+        let mut out = Out::new();
+        F::marks(model, &layout, &self.state, &body_cx, &mut out);
+        if !F::empty(model, &layout) {
+            frame::foot(&mut out, &content, full, None, cx);
+        }
     }
 }
 
@@ -467,15 +472,8 @@ impl<F: Family> Panel<F> {
             (Some(model), true) => F::foot(model, &self.state, &body_cx),
             _ => frame::Foot::default(),
         };
-        let path = presented.back.as_ref().filter(|_| shows && cx.offers(frame::FOOT_PATH));
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
-        let content = frame::FootContent {
-            title: &presented.title,
-            path,
-            share: share.as_deref(),
-            scope: self.foot.scope.as_ref(),
-            total: self.foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
-        };
+        let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
         let foot_h = frame::foot_height(&content, cx).min(body.height());
         let full = body;
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
@@ -772,7 +770,7 @@ impl<F: Family> Panel<F> {
             && let Some(expand) = self.frame.expand
         {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.controls.iter().find(|p| p.control == FrameControl::Expand)).map(|p| p.rect)?;
-            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).sub(Some(expand.key().to_owned())));
+            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).keys(self.frame.expand_key.clone()));
         }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()
@@ -994,6 +992,16 @@ fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held
     let steady = steady.unwrap_or(TimeChip::Live { playing });
     let time = if chip.is_static() { steady.as_static() } else { steady };
     std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
+}
+
+fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Option<&'a str>, shows: bool, cx: &Ctx<'_>) -> frame::FootContent<'a> {
+    frame::FootContent {
+        title: &frame.title,
+        path: frame.back.as_ref().filter(|_| shows && cx.offers(frame::FOOT_PATH)),
+        share,
+        scope: foot.scope.as_ref(),
+        total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
+    }
 }
 
 fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::frame::Drill>) -> std::borrow::Cow<'_, FrameContent> {

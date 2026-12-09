@@ -14,8 +14,25 @@ pub struct Toast<'a> {
     pub tone: ColourRole,
     pub text: &'a str,
     pub action: Option<&'a str>,
-    pub countdown: Option<u32>,
+    pub countdown: Option<Countdown>,
     pub lasts: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Countdown {
+    pub left: f64,
+    pub total: f64,
+}
+
+impl Countdown {
+    pub fn seconds(self) -> u32 {
+        self.left.ceil().max(0.0) as u32
+    }
+
+    pub fn share(self, reduced: bool) -> f32 {
+        let left = if reduced { self.left.ceil() } else { self.left };
+        if self.total > 0.0 { (left / self.total).clamp(0.0, 1.0) as f32 } else { 0.0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,17 +56,20 @@ pub fn body(m: &mut Menu<'_>, toast: &Toast<'_>) -> Outcome {
         m.icon(toast.icon, m.kit.menu.icon, toast.tone, false);
         m.said(toast.text, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Status);
         if let Some(action) = toast.action {
-            let shown = toast.countdown.map_or_else(|| action.to_owned(), |left| format!("{action} ({left})"));
-            let response = m.button_as(toast.id.with("action"), ButtonKind::Quiet, ButtonSize::Small, None, &shown, true);
-            if let Some(left) = toast.countdown {
+            let response = m.button_as(toast.id.with("action"), ButtonKind::Quiet, ButtonSize::Small, None, action, true);
+            if let Some(countdown) = toast.countdown {
                 m.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_label(action);
-                    node.set_description(format!("{left} seconds left"));
+                    node.set_description(format!("{} seconds left", countdown.seconds()));
                 });
             }
             if response.clicked() {
                 outcome = Outcome::Action;
             }
+        }
+        if let Some(countdown) = toast.countdown {
+            let reduced = m.kit.reduced;
+            m.ring(c.menu_icon_size, countdown.share(reduced), c.overlay_ink);
         }
         if toast.lasts && m.icon_button(toast.id.with("close"), Icon::Close, CLOSE, false, crate::components::Availability::Open).clicked() {
             outcome = Outcome::Closed;

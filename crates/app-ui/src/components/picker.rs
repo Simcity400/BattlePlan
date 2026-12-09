@@ -27,6 +27,7 @@ pub struct PickerEntry<'a> {
     pub note: Option<&'a str>,
     pub selected: bool,
     pub is_unset: bool,
+    pub ruled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,7 +150,7 @@ fn search_row(m: &mut Menu<'_>, query: &mut String, placeholder: &str, label: &s
     let mut cleared = false;
     let mut field = None;
     m.boxed(Style { padding: taffy::Rect { left: length(c.picker_search_inset), right: length(c.picker_search_inset), top: length(c.picker_search_inset), bottom: length(c.picker_search_margin_bottom) }, ..build::column(0.0) }, |m| {
-        let search = m.search(id, query, label, placeholder, "");
+        let search = m.search(id, query, label, placeholder, None);
         cleared = search.cleared;
         field = Some(search.field);
     });
@@ -245,7 +246,8 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
 
     let needle = state.query.trim().to_lowercase();
     let filtered: Vec<&PickerEntry<'_>> = if needle.is_empty() { entries.iter().collect() } else { entries.iter().filter(|entry| !entry.is_unset && entry.search.contains(&needle)).collect() };
-    let lead = if config.head.is_some() { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
+    let ruled = filtered.iter().take_while(|entry| entry.is_unset).any(|entry| entry.ruled);
+    let lead = if config.head.is_some() || ruled { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
     let listed = filtered.len() - lead;
 
     if state.reveal_selected && needle.is_empty() && !filtered.is_empty() {
@@ -349,6 +351,12 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
                 if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
                     picked = Some(action_of(entry));
                 }
+                if entry.ruled {
+                    m.separator();
+                }
+            }
+            if ruled && config.head.is_none() && lead < filtered.len() {
+                m.separator();
             }
             if let Some(head) = config.head {
                 m.space(c.menu_separator_pad_y);
@@ -434,6 +442,7 @@ pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) ->
         note: None,
         selected,
         is_unset: false,
+        ruled: false,
     }
 }
 
@@ -456,6 +465,7 @@ pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool
         note: None,
         selected,
         is_unset: true,
+        ruled: false,
     }
 }
 
