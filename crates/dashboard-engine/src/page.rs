@@ -1317,7 +1317,6 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
                 out.push(defer(task));
             } else {
                 room(&mut task);
-                ran += 1;
                 out.push(run(task));
             }
             continue;
