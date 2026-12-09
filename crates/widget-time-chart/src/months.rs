@@ -6,6 +6,10 @@ use widget_core::{Ctx, Fixed};
 use crate::model::{Answer, TimeChartModel};
 
 pub const SO_FAR: &str = "So Far";
+
+pub fn from_text(hour: i32) -> String {
+    widget_core::date::game_date(hour).map_or_else(String::new, |d| format!("From {} {}", d.day, widget_core::date::short_month(d.month)))
+}
 pub const IN: &str = "In";
 pub const YEAR: &str = "y:";
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
@@ -49,6 +53,7 @@ pub struct MonthCol {
     pub missing: Vec<RowKey>,
     pub unread: Vec<RowKey>,
     pub outside: bool,
+    pub from: Option<i32>,
     pub stamp: Stamp,
 }
 
@@ -62,7 +67,7 @@ impl MonthCol {
     }
 
     fn same(&self, other: &MonthCol) -> bool {
-        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing && self.unread == other.unread && self.outside == other.outside
+        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing && self.unread == other.unread && self.outside == other.outside && self.from == other.from
     }
 
     pub fn extent(&self) -> (f32, f32) {
@@ -124,6 +129,7 @@ pub struct MonthsPlace {
     pub colours: Vec<(Color, f32)>,
     pub labels: Stamp,
     pub so_far: Option<SoFar>,
+    pub from_note: Option<SoFar>,
     pub rows: u8,
 }
 
@@ -167,6 +173,10 @@ pub fn title(col: &MonthCol, columns: Columns) -> String {
         Columns::Years => format!("{year}, From {}", month_name(month)),
         Columns::Months | Columns::Year(_) => format!("{} {year}", month_name(month)),
     };
+    let name = match col.from {
+        Some(from) => format!("{name} \u{b7} {}", from_text(from)),
+        None => name,
+    };
     if col.open { format!("{name} \u{b7} {SO_FAR}") } else { name }
 }
 
@@ -207,12 +217,13 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     let hour = last.min(model.hour());
     let open = model.hour() < last;
     if let Some(key) = gap_key(model, hour) {
-        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), unread: keys.to_vec(), outside: false, stamp: Stamp::fresh() };
+        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), unread: keys.to_vec(), outside: false, from: None, stamp: Stamp::fresh() };
     }
     let mut parts = Vec::new();
     let mut missing = Vec::new();
     let mut unread = Vec::new();
     let mut outside = true;
+    let mut partial = false;
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
         match model.answer(key, hour) {
             None | Some(Answer::Absent { .. }) => {}
@@ -222,6 +233,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
             }
             Some(Answer::At { value, .. }) if value.measured().is_some() => {
                 outside = false;
+                partial |= matches!(value, widget_core::Value::Partial { .. });
                 let value = value.measured().unwrap_or(Fixed::ZERO);
                 parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity });
             }
@@ -232,7 +244,9 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
         }
     }
     stacked(&mut parts);
-    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, stamp: Stamp::fresh() }
+    let first = model.first();
+    let from = (partial && month_index(first) == month && first > month_first_hour(month)).then_some(first);
+    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, from, stamp: Stamp::fresh() }
 }
 
 pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
@@ -271,7 +285,7 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
             continue;
         }
         read |= col.read;
-        short |= col.dark.is_some() || !col.missing.is_empty() || !col.unread.is_empty();
+        short |= col.dark.is_some() || !col.missing.is_empty() || !col.unread.is_empty() || col.from.is_some();
         for part in &col.parts {
             match sum.checked_add(part.value) {
                 Ok(next) => sum = next,
@@ -347,7 +361,7 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     }
     stacked(&mut parts);
     let read = dark.is_none() && !parts.is_empty();
-    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, stamp: Stamp::fresh() }
+    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, from: first.from, stamp: Stamp::fresh() }
 }
 
 pub fn years(model: &TimeChartModel, months: &[MonthCol], colours: &[(Color, f32)], before: &[MonthCol]) -> Vec<MonthCol> {
@@ -501,7 +515,11 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         let shaped = before_so_far.as_ref().map_or_else(|| cx.shape(SO_FAR, st.month_so_far_font, None), |b| b.shaped.clone());
         SoFar { shaped, centre: f32::midpoint(s.x0, s.x1), value }
     });
+    let from_note = slots.iter().find(|s| cols[s.cols.0].from.is_some() && cols[s.cols.0].drawn() && !cols[s.cols.0].open && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
+        let col = &cols[s.cols.0];
+        SoFar { shaped: cx.shape(&col.from.map(from_text).unwrap_or_default(), st.month_so_far_font, None), centre: f32::midpoint(s.x0, s.x1), value: col.extent().1 }
+    });
     let now_said: Vec<Vec<(String, f32, u8)>> = slots.iter().map(said).collect();
     let labels = if before_said == now_said { before_labels } else { Stamp::fresh() };
-    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, rows }
+    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, from_note, rows }
 }
