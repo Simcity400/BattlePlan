@@ -175,6 +175,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "production-lines",
             "equipment-stockpile",
             "equipment-designs",
+            "design-comparison",
             "resource-balance",
             "trade-flows",
             "fuel",
@@ -211,6 +212,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "training-queue",
             "division-equipment",
             "division-template",
+            "template-comparison",
             "most-decorated-divisions",
             "division-service-record",
         ],
@@ -326,6 +328,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("production-lines", Icon::Grid),
     ("equipment-stockpile", Icon::Grid),
     ("equipment-designs", Icon::Layers),
+    ("design-comparison", Icon::Table),
     ("resource-balance", Icon::Layers),
     ("trade-flows", Icon::Flows),
     ("fuel", Icon::ChartLine),
@@ -361,6 +364,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("training-queue", Icon::Person),
     ("division-equipment", Icon::Cube),
     ("division-template", Icon::Grid),
+    ("template-comparison", Icon::Table),
     ("most-decorated-divisions", Icon::Star),
     ("division-service-record", Icon::Medal),
     ("air-force-size", Icon::Layers),
@@ -594,9 +598,9 @@ const RANGED: &[&str] = &[
 ];
 
 const FOLLOW_AND_PIN: &[&str] = &[
-    "agency-comparison", "agency-upgrades", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "agency-comparison", "agency-upgrades", "air-missions", "air-superiority-region", "command-power-spending", "design-comparison", "diplomatic-relations", "equipment-designs", "faction-goals",
     "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
-    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
+    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "template-comparison", "territory-transfers", "war-goals",
 ];
 
 fn old_kind(view: &views::View) -> &str {

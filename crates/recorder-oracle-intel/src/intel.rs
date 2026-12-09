@@ -4747,7 +4747,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(report.differences.len(), 3, "{:?}", report.differences);
+        assert_eq!(report.differences.len(), 4, "{:?}", report.differences);
         assert!(
             report
                 .differences

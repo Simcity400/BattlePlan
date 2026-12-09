@@ -304,10 +304,15 @@ fn slice_reads_allocation_failures_preserve_held_and_committed_provenance() {
     let mut held = ReadHours::new();
     held.0[table.index()] = vec![(1, 0), (2, 0)];
     let selection = SliceSelection::for_test(1, false, &[1]).with_census(&[1, 2]);
+    collector_test_support::with_allocations_denied(|| held.merge(table, &[1], &selection, 1))
+        .unwrap();
+    assert_eq!(held.0[table.index()], [(1, 1), (2, 0)], "held owners are dated in place");
+    held.0[table.index()] = vec![(2, 0)];
     let failed =
         collector_test_support::with_allocations_denied(|| held.merge(table, &[1], &selection, 1));
     assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
-    assert_eq!(held.0[table.index()], [(1, 0), (2, 0)]);
+    assert_eq!(held.0[table.index()], [(2, 0)]);
+    held.0[table.index()] = vec![(1, 0), (2, 0)];
     for ordinal in [1, 2] {
         let failed = {
             let _denied = collector_test_support::NullGuard::new(ordinal);

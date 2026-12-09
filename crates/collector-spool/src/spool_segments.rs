@@ -153,7 +153,7 @@ mod tests {
                         .collect(),
                 ),
                 TableId::Provinces => TableRows::Provinces(
-                    (0..500)
+                    (0..2000)
                         .map(|id| replay_data::rows::ProvinceRow {
                             id,
                             owner: owner + id % 7,

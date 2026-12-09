@@ -42,7 +42,7 @@ mod tests {
     use timeline::Span;
     use views::{OptionValue, Side};
     use widget_data::model::RowKey;
-    use widget_data::{Fixed, TextValue, Value};
+    use widget_data::{Fixed, TextValue};
 
     use super::*;
     use crate::autonomy_series::DATASET;
@@ -161,8 +161,15 @@ mod tests {
         let chunk = Span::new(0, 8).unwrap();
         let levels = dataset::level::build(chunk, &hours).unwrap();
         let mut source = Hours { chunks: vec![chunk], hours, levels };
-        let read = dataset::chart_read::read(&mut source, None, 0, 3, 0).unwrap();
-        let slice = Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, 3, Vec::new()), through: 3 };
+        let mut read = dataset::chart_read::read(&mut source, None, 0, 3, 0).unwrap();
+        let gains = std::mem::take(&mut read.gains)
+            .into_iter()
+            .map(|gain| match gain {
+                dataset::chart_read::Gain::Hour { hour, .. } => (hour, Gain::Series(gain)),
+                dataset::chart_read::Gain::Closed { .. } => panic!("an hourly read closes no bucket"),
+            })
+            .collect();
+        let slice = Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, 3, gains), through: 3 };
         let holders = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
         let named = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::holders::DATASET), &holders);
         let sides = [Side::Read(Arc::new(named[&3].clone()))];
@@ -177,7 +184,7 @@ mod tests {
             other => panic!("no reading for {key} at the playhead: {other:?}"),
         };
         assert_eq!(at("KQB").measured(), Some(Fixed::new(20_000, 3).unwrap()), "the stored progress is read at the dataset's scale");
-        assert!(matches!(at("KQD"), Value::NotRecorded(_)), "a subject whose autonomy has no range shows as not recorded, never zero");
+        assert_eq!(at("KQD").measured(), Some(Fixed::new(0, 3).unwrap()), "no room between the bounds and a score below them is an empty bar, as the game reads it");
 
         let chosen = LINES.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KQD")]))]).unwrap();
         let model = project(&chosen, &slice, &beside, 3).unwrap();

@@ -170,7 +170,7 @@ pub(super) fn read_design(
     .map(|(state, _, _)| state)
 }
 
-pub(super) const DESIGN_FIELDS: [RecordField; 7] = [
+pub(super) const DESIGN_FIELDS: [RecordField; 8] = [
     RecordField {
         source_offset: BONUS_SOURCES,
         destination_offset: 0,
@@ -206,8 +206,13 @@ pub(super) const DESIGN_FIELDS: [RecordField; 7] = [
         destination_offset: 194,
         len: 52,
     },
+    RecordField {
+        source_offset: STATS,
+        destination_offset: 250,
+        len: STAT_COUNT * 8,
+    },
 ];
-pub(super) const DESIGN_WIDTH: usize = 250;
+pub(super) const DESIGN_WIDTH: usize = 250 + STAT_COUNT * 8;
 
 pub(super) fn read_design_prefetched(
     memory: &impl Memory,

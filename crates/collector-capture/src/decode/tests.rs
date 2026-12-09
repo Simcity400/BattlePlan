@@ -4148,6 +4148,7 @@ fn payload_pools_keep_a_payload_for_every_frame_a_backlog_holds_and_trim_back() 
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame(index) };
     }
+    shared.idle_until_steady();
     assert_eq!(shared.frames.live(), crate::frame_pool::STEADY);
     release_capitulation_job(sized());
     let trimmed = CAPITULATION_JOB_POOL.lock().unwrap().len();

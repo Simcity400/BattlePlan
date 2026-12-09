@@ -42,14 +42,17 @@ pub fn size(bytes: u64) -> String {
         return format!("{} MB", bytes.div_ceil(MIB));
     }
     let gigabytes = bytes as f64 / GIB as f64;
-    let decimals = if gigabytes < 10.0 {
-        2
+    let (decimals, band) = if gigabytes < 10.0 {
+        (2, 10.0)
     } else if gigabytes < 100.0 {
-        1
+        (1, 100.0)
     } else {
-        0
+        (0, f64::INFINITY)
     };
-    format!("{gigabytes:.decimals$} GB")
+    let scale = 10_f64.powi(decimals as i32);
+    let rounded = (gigabytes * scale).round() / scale;
+    let shown = if rounded < band { rounded } else { (gigabytes * scale).floor() / scale };
+    format!("{shown:.decimals$} GB")
 }
 
 pub fn hours_text(hours: u64) -> String {
@@ -696,7 +699,8 @@ pub(crate) mod tests {
         assert_eq!(name_parts("New Recording"), ("New Recording", ""));
         let fits = |room: usize| move |text: &str| text.chars().count() <= room;
         assert_eq!(fitted_name("Nationalist Spain 1943 (Recording)", fits(40)), "Nationalist Spain 1943 (Recording)");
-        assert_eq!(fitted_name("Nationalist Spain 1943 (Recording)", fits(28)), "Nationalist\u{2026} 1943 (Recording)");
+        assert_eq!(fitted_name("Nationalist Spain 1943 (Recording)", fits(29)), "Nationalist\u{2026} 1943 (Recording)");
+        assert_eq!(fitted_name("Nationalist Spain 1943 (Recording)", fits(28)), "Nationalis\u{2026} 1943 (Recording)");
         assert_eq!(fitted_name("Nationalist Spain 1943 (Recording)", fits(10)), "\u{2026} 1943 (Recording)", "the year and tail always stay");
         assert!(temporary("Nationalist Spain 1943 (Recording)") && !temporary("Spain 1936\u{2013}1943 (Multiplayer)"));
     }

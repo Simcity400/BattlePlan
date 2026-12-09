@@ -365,6 +365,10 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
                 assert_eq!(before, Some(hour), "only the hour shown is the same hour");
                 sames += 1;
             }
+            super::Moved::Step { step, reset, widened, .. } if before == Some(hour) => {
+                assert!(step.tables().is_empty(), "a step at the hour shown steps no table");
+                assert!(!reset.is_empty() || !widened.is_empty(), "a step at the hour shown reads only the tables declared since it was shown");
+            }
             super::Moved::Step { step, reset, visited: seen, .. } => {
                 let from = before.expect("a step moves from the hour shown");
                 assert!(from < hour, "a step only moves forward: {from} to {hour}");

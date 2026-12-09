@@ -286,7 +286,11 @@ fn initial_flag_warm_matches_cold_acquisition_across_changing_hours() {
                         a.warm_flags(old.assets);
                         b.warm_flags(new.assets);
                         if step == 0 {
-                            assert_eq!(warm.trace(), initial_reads);
+                            let small = initial_reads[0].0;
+                            assert!(initial_reads.iter().all(|(size, _)| *size == small), "the map opens with the small flags only");
+                            let mut read = warm.trace();
+                            read.retain(|(size, _)| *size == small);
+                            assert_eq!(read, initial_reads, "the first hour's small flags are the ones read at open");
                         }
                         let mut batches = [Batch::default(), Batch::default()];
                         for size in 0..3 {

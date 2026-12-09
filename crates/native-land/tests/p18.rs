@@ -118,7 +118,7 @@ fn army_campaign() -> Campaign {
         snapshot(synthetic, TableId::ArmyMix, &mix);
         let counts = [0, 1].map(|slot| DivisionEquipmentCountRow { slot, side: 0, divisions: Recorded::Value(2), unpooled: Recorded::Value(0), ..Default::default() });
         snapshot(synthetic, TableId::DivisionEquipmentCounts, &counts);
-        let design = |slot: u32, archetype: u32, variant: u32, held: i64| DivisionEquipmentDesignRow { slot, side: 0, archetype: Some(archetype), variant: Some(variant), held: Recorded::Value(held) };
+        let design = |slot: u32, archetype: u32, variant: u32, items: i64| DivisionEquipmentDesignRow { slot, side: 0, archetype: Some(archetype), variant: Some(variant), held: Recorded::Value(items * 100_000) };
         snapshot(synthetic, TableId::DivisionEquipmentByDesign, &[design(0, 30, 5, 100), design(0, 31, 6, 10), design(1, 30, 5, 20)]);
         let cost = |variant: u32, raw: i64| {
             let mut values = [None; 10];

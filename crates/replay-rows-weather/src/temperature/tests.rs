@@ -304,7 +304,7 @@ fn passes_without_a_witness_refuse_by_name() {
         .states(1, hour, &frame, Ok(&content))
         .unwrap_err();
     assert!(
-        reason.contains("predates the province temperature witness"),
+        reason.contains("carries no witness"),
         "{reason}"
     );
 }

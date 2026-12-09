@@ -934,7 +934,11 @@ fn eta_roster_record_pages_keep_serial_terms_and_exact_guarded_cost() {
         let serial = capture(true);
         let batched = capture(false);
         assert_eq!((batched.0, batched.1), (serial.0, serial.1), "{count}");
-        assert_eq!((batched.3, batched.4), (serial.3, serial.4), "{count}");
+        assert_eq!(
+            (batched.3 + count, batched.4 + count * ROSTER_SHIP[3].1),
+            (serial.3, serial.4),
+            "{count}: the ETA walk reads every ship field but the handle only risk loans need"
+        );
         assert_eq!(serial.2 - batched.2, count - count.div_ceil(64), "{count}");
     }
 }

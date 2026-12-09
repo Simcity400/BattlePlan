@@ -266,17 +266,20 @@ impl Cycles {
         self.install_pending(writer, reader)?;
         self.stop();
         self.taken_up(writer)?;
-        let settled = writer.file().settled()?;
-        if settled.moving.is_none() && settled.revision == writer.file().revision() {
-            return Ok(());
+        for _ in 0..2 {
+            let settled = writer.file().settled()?;
+            if settled.moving.is_none() && settled.revision == writer.file().revision() {
+                return Ok(());
+            }
+            let length = writer.sink().len();
+            let from = settled.from(true).max(self.floor);
+            if from >= length {
+                return Ok(());
+            }
+            let image = self.inline(reader(writer.sink())?, length, from, self.threads)?;
+            self.install(writer, image)?;
         }
-        let length = writer.sink().len();
-        let from = settled.from(true).max(self.floor);
-        if from >= length {
-            return Ok(());
-        }
-        let image = self.inline(reader(writer.sink())?, length, from, self.threads)?;
-        self.install(writer, image)
+        Ok(())
     }
 }
 

@@ -84,6 +84,7 @@ fn daily_status_owned_ranges_carry_footer_and_xp_but_keep_ratio_hourly() {
                 engine_mutations::army_stat_mutations::EXPERIENCE_FIRST,
             ));
             row.counter_supply_status = Some(i64::from(hour) * 10_000);
+            row.experience = Some(i64::from(hour));
         }
         let context = CaptureContext {
             hour,

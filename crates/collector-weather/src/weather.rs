@@ -1675,14 +1675,8 @@ impl Captured {
                     if clocks.count != array.count {
                         return Err("weather clock array differs from the province array");
                     }
-                    if clocks_updated {
-                        let first = len.min(1);
-                        job.clocks
-                            .fill_clocks(first as u32, &mut self.provinces.rows[..first])
-                    } else {
-                        job.clocks
-                            .fill_clocks(array.count, &mut self.provinces.rows[..len])
-                    }
+                    job.clocks
+                        .fill_clocks(array.count, &mut self.provinces.rows[..len])
                 }) {
                     Ok(()) => outcome,
                     Err(reason) => Outcome::Unavailable { reason },

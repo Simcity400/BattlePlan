@@ -42,7 +42,7 @@ struct Trace<'a> {
 impl Memory for Trace<'_> {
     fn copy(&self, at: usize, out: &mut [u8]) -> bool {
         self.reads.borrow_mut().push(at);
-        self.deny != Some(at) && self.memory.copy(at, out)
+        self.deny.is_none_or(|deny| !(at..at + out.len()).contains(&deny)) && self.memory.copy(at, out)
     }
 }
 #[test]
@@ -68,9 +68,15 @@ fn null_target_does_not_reach_progress_chance_or_resolver() {
             ..Default::default()
         }
     );
-    let reads = memory.reads.borrow();
-    assert!(!reads.contains(&(TASK + ctask_force::NAVAL_MISSION + PROGRESS)));
-    assert!(!reads.contains(&(TASK + ctask_force::NAVAL_MISSION + CHANCE)));
+    let mission = TASK + ctask_force::NAVAL_MISSION;
+    let tail: Vec<_> = memory
+        .reads
+        .borrow()
+        .iter()
+        .copied()
+        .filter(|at| (mission + CHANCE..mission + TARGET + 8).contains(at))
+        .collect();
+    assert_eq!(tail, [mission + CHANCE], "chance, progress and target are one read");
 }
 #[test]
 fn independent_leaf_refusal_keeps_target_chance_and_carrier_stat() {

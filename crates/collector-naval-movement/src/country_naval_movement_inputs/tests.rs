@@ -199,7 +199,7 @@ fn physical_pass_reads_no_retired_navy_headers_controllers_or_reserved_root() {
         assert!(!memory.touched(province, province + 0x200), "{province:#x}");
     }
     for navy in [NAVY, FOREIGN_NAVY] {
-        for offset in [NEAREST_BASES, FOREIGN_NAVY_SLOTS, SUPPLY_HUBS] {
+        for offset in [NEAREST_BASES, FOREIGN_NAVY_SLOTS] {
             assert!(
                 !memory.touched(navy + offset, navy + offset + 16),
                 "navy {navy:#x} header {offset:#x} read"

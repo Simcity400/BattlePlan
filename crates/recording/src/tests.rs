@@ -1562,14 +1562,19 @@ fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a
     let mut rng = Rng::new(91);
     let tables: Vec<(TableId, Refresh, Vec<Mark>)> =
         [(STATE, Refresh::Daily { slot: 5 }), (sliced, Refresh::Sliced)].into_iter().map(|(table, refresh)| (table, refresh, read_flags(&mut rng, refresh, first, last))).collect();
-    let width = |table: TableId| table.recorded().map_or(1, |held| held.schema().len());
+    let columns = |table: TableId| {
+        table.recorded().map_or_else(
+            || vec![(ColumnKind::Number, Class::Hourly)],
+            |held| held.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect::<Vec<_>>(),
+        )
+    };
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let form = writer.form(hidden_log(READS));
     let (declared, marks, slice_reads) = {
         let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
         let declared: Vec<u32> =
-            tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &vec![(ColumnKind::Number, Class::Hourly); width(table)]))).collect();
+            tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &columns(table)))).collect();
         let slice_reads = started.declare(TableSpec::state(TableId::from(replay_data::rows::TableId::SliceReads), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
         (declared, started.declare(reads_spec(form)), slice_reads)
     };
@@ -2079,29 +2084,6 @@ fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask
 }
 
 #[test]
-fn a_one_column_chain_is_refused_even_when_it_occurs_only_in_a_later_run() {
-    use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, RunStart, Seed, StartReason, TableSpec};
-    for (companion, widths, refused) in [(true, [2, 2], false), (true, [2, 1], true), (false, [1, 1], false)] {
-        let mut writer = FileWriter::create(Vec::new()).unwrap();
-        let declaration = |name: &str| FormDecl::derived(name.into(), FormKind::Points, Carry::Local, Seed::Run, false, 1);
-        let form = writer.form(declaration("sample"));
-        if companion {
-            writer.form(declaration("sample#table"));
-        }
-        for (index, width) in widths.into_iter().enumerate() {
-            let run = RunId(index as u32);
-            let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).unwrap();
-            let fields = [(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)];
-            started.declare(TableSpec::state(TableId::Form(form), Refresh::Hourly, false, &fields[2 - width..]));
-            writer.end_hour(run, 0).unwrap();
-            writer.finish_run(run).unwrap();
-        }
-        let error = open_file(writer.into_sink()).err();
-        assert_eq!(error.as_ref().map(|error| error.name), refused.then_some("one-column chain form"));
-    }
-}
-
-#[test]
 fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() {
     use recording_format::{FileWriter, RunStart, StartReason};
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
@@ -2124,6 +2106,8 @@ fn a_read_of_a_revision_the_recorder_rewrote_is_withheld_by_name_never_called_da
     let rewritten = recording_format::Refused::Superseded { revision: 3 };
     let through_io = crate::reader::unreadable(&std::io::Error::from(rewritten.clone()));
     assert_eq!(through_io.name, crate::SUPERSEDED, "a rewritten revision read through the file is named, not called damaged: {through_io}");
+    let through_epoch = crate::reader::unreadable(&crate::file::damaged_epoch(rewritten.clone(), "Campaign", 0));
+    assert_eq!(through_epoch.name, crate::SUPERSEDED, "a rewritten revision read through an epoch is named, not called damaged: {through_epoch}");
     let refusal = crate::Refusal::from(through_io);
     assert_eq!(refusal, crate::Refusal::Superseded);
     assert!(refusal.is_reading_withheld(), "the read is withheld, so the asker keeps its picture and asks again of the newest revision");

@@ -170,6 +170,9 @@ impl Mirror {
             keep[col] = true;
         }
         self.columns.retain(|col| keep.get(col.index).copied().unwrap_or(false));
+        if self.columns.is_empty() {
+            self.status.1 = None;
+        }
         self.position.fill(ABSENT);
         for (pos, col) in self.columns.iter().enumerate() {
             self.position[col.index] = pos as u16;
