@@ -143,6 +143,95 @@ def summarize_timings(target: Path, top: int = 12) -> list[str]:
     return lines
 
 
+def _copy_tree_filtered(src: Path, dst: Path, *, skip_suffixes: tuple[str, ...] = ()) -> int:
+    count = 0
+    for root, _, files in os.walk(src):
+        rel = Path(root).relative_to(src)
+        target_dir = dst / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            if skip_suffixes and name.lower().endswith(skip_suffixes):
+                continue
+            shutil.copy2(Path(root) / name, target_dir / name)
+            count += 1
+    return count
+
+
+def _version_key(path: Path) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", path.name))
+
+
+def locate_windows_sdk() -> tuple[Path, Path, Path]:
+    """Find the newest local MSVC toolset and Windows 10 SDK Include/Lib folders."""
+    vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
+    installs: list[Path] = []
+    if vswhere.is_file():
+        found = subprocess.run(
+            [str(vswhere), "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+            capture_output=True, text=True,
+        )
+        if found.returncode == 0 and found.stdout.strip():
+            installs.append(Path(found.stdout.strip()))
+    for base in (Path(r"C:\Program Files\Microsoft Visual Studio"), Path(r"C:\Program Files (x86)\Microsoft Visual Studio")):
+        if base.is_dir():
+            installs.extend(sorted(base.glob("*/*")))
+    msvc_dirs = [d for inst in installs for d in (inst / "VC" / "Tools" / "MSVC").glob("*") if d.is_dir()]
+    if not msvc_dirs:
+        raise FileNotFoundError("MSVC toolset not found under Visual Studio installation")
+    msvc = max(msvc_dirs, key=_version_key)
+    kits = Path(r"C:\Program Files (x86)\Windows Kits\10")
+    inc_dirs = [d for d in (kits / "Include").glob("10.*") if (d / "ucrt").is_dir() and (d / "um").is_dir()]
+    lib_dirs = [d for d in (kits / "Lib").glob("10.*") if (d / "ucrt" / "x64").is_dir() and (d / "um" / "x64").is_dir()]
+    if not inc_dirs or not lib_dirs:
+        raise FileNotFoundError(f"Windows 10 SDK Include/Lib not found under {kits}")
+    return msvc, max(inc_dirs, key=_version_key), max(lib_dirs, key=_version_key)
+
+
+def stage_xwin(out_dir: Path, msvc: Path | None = None, sdk_include: Path | None = None, sdk_lib: Path | None = None) -> int:
+    """Copy x86_64 MSVC CRT and Windows SDK into `cargo-xwin`'s `<out>/xwin` layout."""
+    if msvc is None or sdk_include is None or sdk_lib is None:
+        msvc, sdk_include, sdk_lib = locate_windows_sdk()
+    xwin = out_dir / "xwin"
+    if xwin.exists():
+        shutil.rmtree(xwin)
+    copied = 0
+    copied += _copy_tree_filtered(msvc / "include", xwin / "crt" / "include")
+    copied += _copy_tree_filtered(msvc / "lib" / "x64", xwin / "crt" / "lib" / "x86_64", skip_suffixes=(".pdb",))
+    for sub in ("ucrt", "um", "shared"):
+        src = sdk_include / sub
+        if src.is_dir():
+            copied += _copy_tree_filtered(src, xwin / "sdk" / "include" / sub)
+    for sub in ("ucrt", "um"):
+        copied += _copy_tree_filtered(sdk_lib / sub / "x64", xwin / "sdk" / "lib" / sub / "x86_64", skip_suffixes=(".pdb",))
+    (xwin / "DONE").write_text("x86_64\n", encoding="utf-8")
+    return copied
+
+
+def lowercase_xwin(root_dir: Path) -> int:
+    """Create lowercase symlinks in `xwin/{crt,sdk}` for case-sensitive Linux builds."""
+    xwin = root_dir / "xwin"
+    linked = 0
+    for tree in (xwin / "crt", xwin / "sdk"):
+        if not tree.is_dir():
+            continue
+        for current, _, files in os.walk(tree):
+            folder = Path(current)
+            for name in files:
+                lower = name.lower()
+                if lower != name:
+                    alias = folder / lower
+                    if not alias.exists() and not alias.is_symlink():
+                        os.symlink(name, alias)
+                        linked += 1
+    for lib_parent in (xwin / "crt" / "lib", xwin / "sdk" / "lib" / "ucrt", xwin / "sdk" / "lib" / "um"):
+        if (lib_parent / "x86_64").is_dir():
+            alias = lib_parent / "x64"
+            if not alias.exists() and not alias.is_symlink():
+                os.symlink("x86_64", alias)
+                linked += 1
+    return linked
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -152,6 +241,10 @@ def main(argv=None) -> int:
     prune_cmd.add_argument("--commit")
     timings_cmd = commands.add_parser("timings", help="print slowest units and aws-lc timings from cargo-timings")
     timings_cmd.add_argument("--target", required=True, type=Path)
+    stage_cmd = commands.add_parser("stage-xwin", help="stage local Windows MSVC CRT and SDK into cargo-xwin layout")
+    stage_cmd.add_argument("--out", required=True, type=Path)
+    lower_cmd = commands.add_parser("lowercase-xwin", help="add lowercase symlinks to a staged cargo-xwin directory")
+    lower_cmd.add_argument("--dir", required=True, type=Path)
     args = parser.parse_args(argv)
     if args.command == "prune":
         live_count, removed = prune_target(args.target, args.messages, args.commit)
@@ -159,6 +252,12 @@ def main(argv=None) -> int:
     elif args.command == "timings":
         for line in summarize_timings(args.target):
             print(line, flush=True)
+    elif args.command == "stage-xwin":
+        copied = stage_xwin(args.out)
+        print(f"xwin sdk: staged {copied} files into {args.out / 'xwin'}", flush=True)
+    elif args.command == "lowercase-xwin":
+        linked = lowercase_xwin(args.dir)
+        print(f"xwin sdk: created {linked} case-insensitivity symlinks in {args.dir / 'xwin'}", flush=True)
     return 0
 
 

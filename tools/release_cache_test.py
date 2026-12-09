@@ -70,6 +70,33 @@ class ReleaseCacheTests(unittest.TestCase):
             self.assertFalse((cross_prof / "incremental").exists())
             self.assertEqual((target / rc.BUILT_FROM).read_text(encoding="utf-8").strip(), "a" * 40)
 
+    def test_stage_xwin_copies_crt_and_sdk_without_pdbs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            msvc = root / "msvc"
+            inc = root / "sdk_inc"
+            lib = root / "sdk_lib"
+            (msvc / "include").mkdir(parents=True)
+            (msvc / "include" / "stdio.h").write_text("/* h */", encoding="utf-8")
+            (msvc / "lib" / "x64").mkdir(parents=True)
+            (msvc / "lib" / "x64" / "msvcrt.lib").write_bytes(b"lib")
+            (msvc / "lib" / "x64" / "msvcrt.pdb").write_bytes(b"pdb")
+            for sub in ("ucrt", "um", "shared"):
+                (inc / sub).mkdir(parents=True)
+                (inc / sub / f"{sub.title()}.h").write_text("/* h */", encoding="utf-8")
+            for sub in ("ucrt", "um"):
+                (lib / sub / "x64").mkdir(parents=True)
+                (lib / sub / "x64" / "Kernel32.Lib").write_bytes(b"lib")
+                (lib / sub / "x64" / "Kernel32.pdb").write_bytes(b"pdb")
+            out = root / "out"
+            copied = rc.stage_xwin(out, msvc=msvc, sdk_include=inc, sdk_lib=lib)
+            self.assertEqual(copied, 7)
+            self.assertTrue((out / "xwin" / "crt" / "include" / "stdio.h").is_file())
+            self.assertTrue((out / "xwin" / "crt" / "lib" / "x86_64" / "msvcrt.lib").is_file())
+            self.assertFalse((out / "xwin" / "crt" / "lib" / "x86_64" / "msvcrt.pdb").exists())
+            self.assertTrue((out / "xwin" / "sdk" / "lib" / "um" / "x86_64" / "Kernel32.Lib").is_file())
+            self.assertEqual((out / "xwin" / "DONE").read_text(encoding="utf-8").strip(), "x86_64")
+
 
 if __name__ == "__main__":
     unittest.main()

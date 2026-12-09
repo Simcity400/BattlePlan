@@ -149,7 +149,7 @@ def write_tar(path, directories, members, epoch):
     if xz is not None:
         with open(path, "wb") as out:
             proc = subprocess.Popen(
-                [xz, "-T0", "-2", f"--block-size={XZ_BLOCK_SIZE}", "-c"],
+                [xz, "-T0", "-1", f"--block-size={XZ_BLOCK_SIZE}", "-c"],
                 stdin=subprocess.PIPE, stdout=out, stderr=subprocess.PIPE,
             )
             try:
@@ -165,7 +165,7 @@ def write_tar(path, directories, members, epoch):
         if code != 0:
             raise rl.PackError(f"xz failed compressing {Path(path).name} (exit {code}): {stderr.strip()}")
         return
-    with tarfile.open(path, "w:xz", format=tarfile.GNU_FORMAT, preset=2) as tar:
+    with tarfile.open(path, "w:xz", format=tarfile.GNU_FORMAT, preset=1) as tar:
         _write_tar_entries(tar, rows, epoch)
 
 
