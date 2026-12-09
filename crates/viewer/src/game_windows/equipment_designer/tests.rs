@@ -657,19 +657,18 @@ fn unresolved_modules_upgrades_and_manufacturers_stay_visible_as_unknown() {
 }
 
 #[test]
-fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
+fn every_designs_recorded_stat_cache_is_shown_and_an_unrecorded_one_is_not_recorded() {
     content_reader_script::test_game::enter();
     let attack = stat_index(b"lg_attack").unwrap();
     let state = VariantDesignState {
-        named_bonuses: vec![1],
-        unresolved_stats: vec![VariantStatEntry {
+        stat_cache: vec![VariantStatEntry {
             index: attack as u32,
             value: 2_850_000,
         }],
         ..VariantDesignState::default()
     };
     let mut warnings = Vec::new();
-    let residuals = extract_unresolved_residuals(Some(&state), &mut warnings);
+    let residuals = extract_stat_cache(Some(&state), &mut warnings);
     assert_eq!(residuals.get(&attack), Some(&2_850_000));
     let stats = RecordedStats::Available {
         values: [None; 10],
@@ -678,11 +677,13 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
     let ship = build_stat_columns(DesignerKind::Ship, &stats, None, None);
     assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
 
-    let plain = VariantDesignState {
-        unresolved_stats: state.unresolved_stats.clone(),
-        ..VariantDesignState::default()
+    let unrecorded = RecordedStats::Available {
+        values: [None; 10],
+        residuals: extract_stat_cache(Some(&VariantDesignState::default()), &mut warnings),
     };
-    assert!(extract_unresolved_residuals(Some(&plain), &mut warnings).is_empty());
+    let ship = build_stat_columns(DesignerKind::Ship, &unrecorded, None, None);
+    assert_eq!(ship.combat[0].value, None);
+    assert!(ship.combat[0].detail.as_deref().is_some_and(|why| why.starts_with("Not recorded")));
 }
 
 #[test]

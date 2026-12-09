@@ -419,11 +419,27 @@ fn design_state_preserves_ancestry_attribution_role_and_raw_flags() {
     bytes[IS_FRAME] = 0xff;
     bytes[AUTO_UPGRADED] = 0x80;
     bytes[MANPOWER..MANPOWER + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+    for index in 0..STAT_COUNT {
+        let at = STATS + index * 8;
+        bytes[at..at + 8].copy_from_slice(&(index as i64 * 100_000 - 7).to_le_bytes());
+    }
     let memory = StaleReference(SliceMemory {
         base: 0x1000,
         bytes: &bytes,
     });
     let state = read_design(&memory, 0, 0x1000).unwrap();
+    assert!(state.named_bonuses.is_empty());
+    let lanes: Vec<usize> = STAT_LANES.iter().map(|lane| lane.stat_index).collect();
+    assert_eq!(
+        state.stat_cache,
+        (0..STAT_COUNT)
+            .filter(|index| !lanes.contains(index))
+            .map(|index| VariantStatEntry {
+                index: index as u32,
+                value: index as i64 * 100_000 - 7,
+            })
+            .collect::<Vec<_>>()
+    );
     assert_eq!(state.parent, Some(source(&bytes).id));
     assert_eq!(state.design_team, 0xffff_ffff_0000_0001);
     assert!(!state.design_team_serialized);

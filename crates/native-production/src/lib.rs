@@ -6,6 +6,7 @@ mod tree;
 mod rework;
 pub mod spending_views;
 pub mod designs;
+pub mod design_stats;
 pub mod designs_view;
 pub mod lines;
 pub mod lines_view;
@@ -35,6 +36,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&lines::DATASET),
     dataset::Registration::Chain(&conversions::DATASET),
     dataset::Registration::Chain(&designs::DATASET),
+    dataset::Registration::Chain(&design_stats::DATASET),
     dataset::Registration::Chain(&organisations::DATASET),
     dataset::Registration::Stream(&produced::DATASET),
     dataset::Registration::Chain(&produced_types::DATASET),

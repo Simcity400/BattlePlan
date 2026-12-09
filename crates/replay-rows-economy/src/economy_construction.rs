@@ -576,20 +576,8 @@ fn check_design_state(value: &Recorded<VariantDesignState>) -> io::Result<()> {
             return Err(invalid("design stat index outside native metadata"));
         }
     }
-    let expected = (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32).filter(|index| {
-        ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
-    });
-    if (state.named_bonuses.is_empty() && !state.unresolved_stats.is_empty())
-        || (!state.named_bonuses.is_empty()
-            && !state
-                .unresolved_stats
-                .iter()
-                .map(|entry| entry.index)
-                .eq(expected))
-    {
-        return Err(invalid(
-            "named bonus stat residuals are incomplete or unordered",
-        ));
+    if !state.stat_cache.is_empty() && !state.stat_cache.iter().map(|entry| entry.index).eq(VariantStatsRow::cache_stats()) {
+        return Err(invalid("design stat cache is incomplete or unordered"));
     }
     Ok(())
 }
@@ -1135,7 +1123,7 @@ mod design_contract_tests {
     }
 
     #[test]
-    fn variant_design_contract_refuses_bad_stat_residuals_and_null_live_team() {
+    fn variant_design_contract_refuses_a_partial_stat_cache_and_null_live_team() {
         let mut row = VariantDefinitionRow {
             id: 70,
             design: Recorded::Value(VariantDesignState::default()),
@@ -1150,20 +1138,17 @@ mod design_contract_tests {
         let state = row.design.require_mut("design").unwrap();
         state.design_team_serialized = false;
         state.design_team = u64::MAX;
-        state.named_bonuses.push(9);
+        state.stat_cache.push(VariantStatEntry { index: 0, value: 1 });
         assert!(row.check_key_fields().is_err());
         let state = row.design.require_mut("design").unwrap();
-        state.unresolved_stats = (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32)
-            .filter(|index| {
-                ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
-            })
+        state.stat_cache = VariantStatsRow::cache_stats()
             .map(|index| VariantStatEntry {
                 index,
                 value: i64::MIN,
             })
             .collect();
         row.check_key_fields().unwrap();
-        row.design.require_mut("design").unwrap().unresolved_stats[0].index = 1;
+        row.design.require_mut("design").unwrap().stat_cache[0].index = 1;
         assert!(row.check_key_fields().is_err());
     }
 }

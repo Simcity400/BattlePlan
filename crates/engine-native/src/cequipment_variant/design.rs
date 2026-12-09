@@ -84,7 +84,7 @@ fn entries(
     entries_with_layout(memory, object, offset, false)
 }
 
-const RESOLVED_STAT: [bool; STAT_COUNT] = {
+const LANE_STAT: [bool; STAT_COUNT] = {
     let mut table = [false; STAT_COUNT];
     let mut i = 0;
     while i < STAT_LANES.len() {
@@ -326,20 +326,18 @@ fn read_design_fields(
             ordinal += take as u32;
         }
     }
-    if !result.named_bonuses.is_empty() {
-        let cache = word::<[u8; STAT_COUNT * 8]>(memory, object, STATS)?;
-        engine_allocation::reserve(&mut result.unresolved_stats, STAT_COUNT - STAT_LANES.len())
-            .map_err(|_| "variant design allocation failed")?;
-        for (index, &resolved) in RESOLVED_STAT.iter().enumerate() {
-            if resolved {
-                continue;
-            }
-            let value = i64::from_le_bytes(cache[index * 8..index * 8 + 8].try_into().unwrap());
-            result.unresolved_stats.push(VariantStatEntry {
-                index: index as u32,
-                value,
-            });
+    let cache = word::<[u8; STAT_COUNT * 8]>(memory, object, STATS)?;
+    engine_allocation::reserve(&mut result.stat_cache, STAT_COUNT - STAT_LANES.len())
+        .map_err(|_| "variant design allocation failed")?;
+    for (index, &lane) in LANE_STAT.iter().enumerate() {
+        if lane {
+            continue;
         }
+        let value = i64::from_le_bytes(cache[index * 8..index * 8 + 8].try_into().unwrap());
+        result.stat_cache.push(VariantStatEntry {
+            index: index as u32,
+            value,
+        });
     }
     let mut source_links = Vec::new();
     let sources = array(memory, object, BONUS_SOURCES, 8)?;
