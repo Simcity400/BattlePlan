@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,7 +151,7 @@ def _copy_tree_filtered(
     skip_suffixes: tuple[str, ...] = (),
     top_level_only: bool = False,
 ) -> int:
-    count = 0
+    pairs: list[tuple[Path, Path]] = []
     for root, dirs, files in os.walk(src):
         if top_level_only:
             dirs.clear()
@@ -160,9 +161,10 @@ def _copy_tree_filtered(
         for name in files:
             if skip_suffixes and name.lower().endswith(skip_suffixes):
                 continue
-            shutil.copy2(Path(root) / name, target_dir / name)
-            count += 1
-    return count
+            pairs.append((Path(root) / name, target_dir / name))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda pair: shutil.copyfile(pair[0], pair[1]), pairs))
+    return len(pairs)
 
 
 def _version_key(path: Path) -> tuple[int, ...]:

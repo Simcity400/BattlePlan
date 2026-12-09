@@ -120,8 +120,16 @@ jobs:
 
       - name: Stage Windows CRT and SDK
         if: steps.xwin-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: python tools/release_cache.py stage-xwin --out "$GITHUB_WORKSPACE/.xwin-sdk"
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+          python tools/release_cache.py stage-xwin --out (Join-Path $env:GITHUB_WORKSPACE '.xwin-sdk')
+          if ($LASTEXITCODE -ne 0) { throw "stage-xwin failed (exit $LASTEXITCODE)" }
 
       - name: Save Windows SDK cache
         if: steps.xwin-cache.outputs.cache-hit != 'true'
@@ -204,7 +212,7 @@ jobs:
           import os, sys
           args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
           vfs = os.path.join(os.environ.get('XWIN_CACHE_DIR', ''), 'xwin', 'vfs.yaml')
-          extra = ['-Xclang', '-ivfsoverlay', '-Xclang', vfs] if os.path.isfile(vfs) and not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
+          extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-Xclang', '-ivfsoverlay', '-Xclang', vfs] if os.path.isfile(vfs) and not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
           os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
           EOF
           chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
@@ -402,12 +410,24 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Rust and the build and packing tools
+      - name: Install Rust, packing tools, and pinned runtime inputs
         run: |
+          mkdir -p "$RUNNER_TEMP/inputs"
           rustup toolchain install &
           pid_rust=$!
-          tools/linux-setup.sh --release
+          (
+            url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
+            release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
+              "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
+          ) &
+          pid_fetch=$!
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+            libasound2-dev dpkg-dev squashfs-tools
           wait "$pid_rust"
+          wait "$pid_fetch"
 
       - name: Restore Cargo cache
         id: cargo-cache
@@ -432,7 +452,7 @@ jobs:
           export BATTLEPLAN_VERSION="$VERSION"
           maps=("$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
                 "$GITHUB_WORKSPACE=/battleplan" "$GITHUB_WORKSPACE/target=/target")
-          flags=()
+          flags=("-Cstrip=symbols")
           for map in "${maps[@]}"; do flags+=("--remap-path-prefix=$map"); done
           if [[ "$PROFILE" == release-lto ]]; then
             flags+=("-Cllvm-args=-import-instr-limit=10")
@@ -460,15 +480,6 @@ jobs:
             target
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
-      - name: Fetch the pinned shader compiler and AppImage runtime
-        run: |
-          mkdir -p "$RUNNER_TEMP/inputs"
-          url=$(python -c "import sys; sys.path.insert(0, 'tools'); import ci; print(ci.LINUX_SHADER_COMPILER[0])")
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.tar.gz" "$url"
-          release=$(python -c "import json; print(json.load(open('packaging/linux/appimage/shipped.json'))['runtime']['release'])")
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/runtime-x86_64" \
-            "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
-
       - name: Pack the Debian package and the AppImage
         env:
           MAINTAINER: ${{ vars.BATTLEPLAN_DEB_MAINTAINER }}
@@ -482,9 +493,13 @@ jobs:
           common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
                   --app "$RUNNER_TEMP/bin/battleplan" --commit "$COMMIT" --source-date "$date")
           python tools/package_release.py pack --platform linux-deb-amd64 "${common[@]}" --out "$RUNNER_TEMP/deb" \
-            --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY"
+            --maintainer "$MAINTAINER" --homepage "https://github.com/$REPOSITORY" &
+          pid_deb=$!
           python tools/package_release.py pack --platform linux-appimage-x86_64 "${common[@]}" --out "$RUNNER_TEMP/appimage" \
-            --runtime "$RUNNER_TEMP/inputs/runtime-x86_64"
+            --runtime "$RUNNER_TEMP/inputs/runtime-x86_64" &
+          pid_app=$!
+          wait "$pid_deb"
+          wait "$pid_app"
 
       - name: Smoke both packages
         run: |
