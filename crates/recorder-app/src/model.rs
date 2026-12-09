@@ -217,8 +217,8 @@ pub fn panel_name(instance: u64) -> String {
 
 fn update_work(updates: &Arc<app_update::Updates>, work: UpdateWork) -> Result<Option<UpdateState>, String> {
     match work {
-        UpdateWork::Check => updates.check_now().map(Some),
-        UpdateWork::Download { .. } => updates.download_now().map(Some),
+        UpdateWork::Check => updates.check().map(Some),
+        UpdateWork::Download { .. } => updates.download().map(Some),
         UpdateWork::Install => updates.install().map(|()| None),
     }
 }

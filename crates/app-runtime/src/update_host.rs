@@ -8,9 +8,7 @@ use std::time::Duration;
 use app_state::app::{App, AppEvent};
 use app_state::leaving::{Leave, Leaving, LeavingEvent};
 use app_state::settings::Channel as SettingsChannel;
-use app_state::update::{Found, UpdateEffect, UpdateEvent};
-#[cfg(windows)]
-use app_state::update::Offer;
+use app_state::update::{Found, Offer, UpdateEffect, UpdateEvent};
 use replay_settings::exit::{Exit, What};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -335,10 +333,8 @@ fn evaluate_close(app: &mut App, exit: &'static Exit, committed: &AtomicBool, sh
     }
 }
 
-#[cfg(windows)]
 pub struct PipeHost(pub Arc<CloseCoordinator>);
 
-#[cfg(windows)]
 impl app_update::Host for PipeHost {
     fn busy(&self) -> Option<String> {
         self.0.query()
@@ -413,37 +409,6 @@ pub trait UpdateBackend: Send + Sync + 'static {
     fn install(&self) -> Result<(), String>;
 }
 
-#[cfg(not(windows))]
-struct DisabledBackend(String);
-
-#[cfg(not(windows))]
-impl UpdateBackend for DisabledBackend {
-    fn disabled(&self) -> Option<String> {
-        Some(self.0.clone())
-    }
-
-    fn load_channel(&self) -> Result<Option<SettingsChannel>, String> {
-        Ok(None)
-    }
-
-    fn save_channel(&self, _channel: SettingsChannel) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-
-    fn check(&self, _channel: SettingsChannel) -> Result<Found, String> {
-        Ok(Found::Disabled { why: self.0.clone() })
-    }
-
-    fn download(&self, _progress: Box<dyn Fn(u8) + Send + Sync>) -> Result<Option<String>, String> {
-        Err(self.0.clone())
-    }
-
-    fn install(&self) -> Result<(), String> {
-        Err(self.0.clone())
-    }
-}
-
-#[cfg(windows)]
 fn to_update_channel(channel: SettingsChannel) -> app_update::Channel {
     match channel {
         SettingsChannel::Stable => app_update::Channel::Stable,
@@ -451,7 +416,6 @@ fn to_update_channel(channel: SettingsChannel) -> app_update::Channel {
     }
 }
 
-#[cfg(windows)]
 fn from_update_channel(channel: app_update::Channel) -> SettingsChannel {
     match channel {
         app_update::Channel::Stable => SettingsChannel::Stable,
@@ -459,28 +423,29 @@ fn from_update_channel(channel: app_update::Channel) -> SettingsChannel {
     }
 }
 
-#[cfg(windows)]
-struct WindowsBackend {
+type ProgressSink = Arc<Mutex<Option<Box<dyn Fn(u8) + Send + Sync>>>>;
+
+struct ServiceBackend {
     data_dir: PathBuf,
     coordinator: Arc<CloseCoordinator>,
     updates: Option<Arc<app_update::Updates>>,
-    progress_sink: Arc<Mutex<Option<Box<dyn Fn(u8) + Send + Sync>>>>,
+    progress_sink: ProgressSink,
     disabled_reason: Option<String>,
 }
 
-#[cfg(windows)]
-impl WindowsBackend {
+impl ServiceBackend {
     fn new(data_dir: PathBuf, coordinator: Arc<CloseCoordinator>, serve_pipe: bool) -> Self {
-        let disabled_reason = app_update::Build::current().disabled().map(str::to_owned);
-        let progress_sink: Arc<Mutex<Option<Box<dyn Fn(u8) + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        let disabled_reason = app_update::disabled();
+        let progress_sink: ProgressSink = Arc::new(Mutex::new(None));
         let host: Arc<dyn app_update::Host> = Arc::new(PipeHost(Arc::clone(&coordinator)));
         let service = if serve_pipe {
+            #[cfg(windows)]
             coordinator.mark_global_pipe();
             Some(app_update::prepare_in(app_update::Role::Dashboard, host, data_dir.clone()))
         } else {
             app_update::test_feed_active().then(|| app_update::prepare_unserved(app_update::Role::Dashboard, host, data_dir.clone()))
         };
-        let updates = if let Some(service) = service {
+        let updates = service.and_then(|service| {
             let sink = Arc::clone(&progress_sink);
             service
                 .start_manual(move |state| {
@@ -492,15 +457,19 @@ impl WindowsBackend {
                     }
                 })
                 .ok()
-        } else {
-            None
-        };
+        });
         Self { data_dir, coordinator, updates, progress_sink, disabled_reason }
+    }
+
+    fn running(&self) -> Result<&Arc<app_update::Updates>, String> {
+        if let Some(why) = &self.disabled_reason {
+            return Err(why.clone());
+        }
+        self.updates.as_ref().ok_or_else(|| "The update service didn’t start.".to_owned())
     }
 }
 
-#[cfg(windows)]
-impl UpdateBackend for WindowsBackend {
+impl UpdateBackend for ServiceBackend {
     fn disabled(&self) -> Option<String> {
         self.disabled_reason.clone()
     }
@@ -524,14 +493,12 @@ impl UpdateBackend for WindowsBackend {
         if let Some(why) = &self.disabled_reason {
             return Ok(Found::Disabled { why: why.clone() });
         }
-        let Some(updates) = &self.updates else {
-            return Err("The update service didn’t start.".to_owned());
-        };
+        let updates = self.running()?;
         let target = to_update_channel(channel);
         if updates.state().channel != target {
             updates.set_channel(target)?;
         }
-        let state = updates.check_now()?;
+        let state = updates.check()?;
         match state.status {
             app_update::Status::Disabled => Ok(Found::Disabled {
                 why: state.message.unwrap_or_else(|| "Updates are disabled in this build.".to_owned()),
@@ -546,50 +513,24 @@ impl UpdateBackend for WindowsBackend {
     }
 
     fn download(&self, progress: Box<dyn Fn(u8) + Send + Sync>) -> Result<Option<String>, String> {
-        if let Some(why) = &self.disabled_reason {
-            return Err(why.clone());
-        }
-        let Some(updates) = &self.updates else {
-            return Err("The update service didn’t start.".to_owned());
-        };
+        let updates = self.running()?;
         *self.progress_sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
-        let result = updates.download_now();
+        let result = updates.download();
         *self.progress_sink.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        result.map(|_| None)
+        result.map(|state| state.manual)
     }
 
     fn install(&self) -> Result<(), String> {
-        if let Some(why) = &self.disabled_reason {
-            return Err(why.clone());
-        }
-        let Some(updates) = &self.updates else {
-            return Err("The update service didn’t start.".to_owned());
-        };
-        updates.install()
+        self.running()?.install()
     }
 }
 
 pub fn initial_disabled() -> Option<String> {
-    #[cfg(windows)]
-    {
-        app_update::Build::current().disabled().map(str::to_owned)
-    }
-    #[cfg(not(windows))]
-    {
-        Some(crate::shell::UPDATES_NOT_BUILT.to_owned())
-    }
+    app_update::disabled()
 }
 
 pub fn load_shared_channel(data_dir: &Path) -> Option<SettingsChannel> {
-    #[cfg(windows)]
-    {
-        app_update::load_in(data_dir).ok().flatten().map(from_update_channel)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = data_dir;
-        None
-    }
+    app_update::load_in(data_dir).ok().flatten().map(from_update_channel)
 }
 
 pub struct UpdateHost {
@@ -604,10 +545,7 @@ impl UpdateHost {
     pub fn headless(data_dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let coordinator = Arc::new(CloseCoordinator::headless());
         coordinator.set_wake(Arc::clone(&wake));
-        #[cfg(windows)]
-        let backend: Arc<dyn UpdateBackend> = Arc::new(WindowsBackend::new(data_dir.clone(), Arc::clone(&coordinator), false));
-        #[cfg(not(windows))]
-        let backend: Arc<dyn UpdateBackend> = Arc::new(DisabledBackend(crate::shell::UPDATES_NOT_BUILT.to_owned()));
+        let backend: Arc<dyn UpdateBackend> = Arc::new(ServiceBackend::new(data_dir.clone(), Arc::clone(&coordinator), false));
         Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())) }
     }
 
@@ -624,15 +562,7 @@ impl UpdateHost {
     pub fn bind_interactive(&mut self, coordinator: Arc<CloseCoordinator>) {
         coordinator.set_wake(Arc::clone(&self.wake));
         self.coordinator = Arc::clone(&coordinator);
-        #[cfg(windows)]
-        {
-            self.backend = Arc::new(WindowsBackend::new(self.data_dir.clone(), coordinator, true));
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = &self.data_dir;
-            self.backend = Arc::new(DisabledBackend(crate::shell::UPDATES_NOT_BUILT.to_owned()));
-        }
+        self.backend = Arc::new(ServiceBackend::new(self.data_dir.clone(), coordinator, true));
     }
 
     pub fn disabled(&self) -> Option<String> {

@@ -30,7 +30,6 @@ use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
-pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
@@ -2258,7 +2257,7 @@ impl Shell {
                 thumbs: &self.export_thumb_ids,
             },
             encoders: encoders.as_ref(),
-            version: app_update_linux::current_version(),
+            version: app_update::current_version(),
             grid_height,
             semantics: self.seen.frames(),
             app: &self.app,
@@ -2572,7 +2571,7 @@ impl Shell {
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();
         let report = serde_json::json!({
-            "versions": { "battleplan": app_update_linux::current_version() },
+            "versions": { "battleplan": app_update::current_version() },
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
             "cache": match &self.cache {

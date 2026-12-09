@@ -276,6 +276,7 @@ fn update(status: Status, available: Option<&str>, downloaded: Option<&str>) -> 
         message: None,
         error_context: None,
         install_blocked: None,
+        manual: None,
         channel_warning: None,
         downgrade: false,
         revision: 1,
