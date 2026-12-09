@@ -452,6 +452,8 @@ fn log_standing(first: Hour, last: Hour) -> Vec<(Hour, Standing)> {
     }
     let quarter = first + (last - first) / 4;
     vec![
+        (first, Standing::Unavailable(Arc::from("the first read's interval began before it"))),
+        (first + 1, Standing::Complete),
         (quarter, Standing::NotRecorded(Arc::from("not recorded in this stretch"))),
         (quarter + 25, Standing::Unavailable(Arc::from("the game had no such list"))),
         (quarter + 50, Standing::Truncated { missing: 1 }),
