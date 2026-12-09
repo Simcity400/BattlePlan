@@ -408,6 +408,7 @@ pub struct Carried {
     open_rows: BTreeMap<Id, KeptRow>,
     refused: bool,
     kept_open: bool,
+    published: Option<i32>,
 }
 
 impl Carried {
@@ -422,7 +423,13 @@ impl Carried {
             open_rows: BTreeMap::new(),
             refused: false,
             kept_open: false,
+            published: None,
         }
+    }
+
+    pub fn due(&self, hour: i32) -> bool {
+        let current = month_index(hour);
+        self.published != Some(current) || month_last_hour(current) == hour
     }
 
     pub fn is_frozen(&self, group: Group) -> bool {
@@ -446,6 +453,7 @@ impl Carried {
 
     pub fn publish(&mut self, hour: i32, rows: Rows) {
         let current = month_index(hour);
+        self.published = Some(current);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
@@ -773,8 +781,7 @@ impl Fold for MonthTotals {
             self.carried.refuse(None);
             dirty = true;
         }
-        let closing = month_last_hour(month_index(at.hour)) == at.hour;
-        if dirty || closing || self.manpower.rows.values().any(|row| row.date.is_none()) {
+        if dirty || self.carried.due(at.hour) || self.manpower.rows.values().any(|row| row.date.is_none()) {
             self.rebuild(held.holding(), at.hour);
         }
     }

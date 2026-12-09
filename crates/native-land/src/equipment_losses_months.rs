@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In
 use dataset::keyed::{Keyed, NameKey};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
-use game_model::calendar::{month_index, month_last_hour};
+use game_model::calendar::month_index;
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_data::{Fixed, Value};
 
@@ -482,7 +482,7 @@ impl Fold for EquipmentMonths {
             self.carried.refuse(None);
             dirty = true;
         }
-        if dirty || month_last_hour(month_index(at.hour)) == at.hour {
+        if dirty || self.carried.due(at.hour) {
             self.rebuild(held.holding(), &variants, &lexical, at.hour);
         }
     }
