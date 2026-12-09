@@ -311,7 +311,7 @@ fn expected_pixels(frame: usize) -> Vec<u8> {
                     pixel = colour;
                 }
                 if (middle..split).contains(&x) && y >= middle {
-                    pixel = [0; 4];
+                    pixel = [0, 0, 0, pixel[3]];
                 }
                 if x >= repair && y >= middle {
                     pixel = [255, 0, 0, 255];
