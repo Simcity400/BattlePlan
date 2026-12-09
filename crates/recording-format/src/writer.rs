@@ -1485,6 +1485,7 @@ impl<S: Sink> FileWriter<S> {
             return Err(io::Error::other("a new recording is written to an empty file"));
         }
         sink.append(&header())?;
+        sink.sync()?;
         Ok(FileWriter {
             sink,
             codec: CHOSEN,
