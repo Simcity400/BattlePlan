@@ -81,18 +81,15 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
-viewer-borders = { workspace = true, features = ["test-support"] }
-viewer-counter-products = { path = "../viewer-counter-products", features = ["test-support"] }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
 viewer-map-modes = { workspace = true, features = ["test-support"] }
 viewer-map-text = { workspace = true, features = ["test-support"] }
 viewer-native-gui = { workspace = true, features = ["test-support"] }
 viewer-rail = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
-viewer-terrain = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-abilities = { workspace = true, features = ["test-support"] }
@@ -111,15 +108,13 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
-viewer-borders = { workspace = true, features = ["test-support"] }
-viewer-counter-products = { path = "../viewer-counter-products", features = ["test-support"] }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
 viewer-map-modes = { workspace = true, features = ["test-support"] }
 viewer-map-text = { workspace = true, features = ["test-support"] }
 viewer-native-gui = { workspace = true, features = ["test-support"] }
 viewer-rail = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
-viewer-terrain = { workspace = true, features = ["test-support"] }

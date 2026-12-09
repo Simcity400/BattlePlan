@@ -52,7 +52,7 @@ viewer-unit-reads = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
 synthetic-game.workspace = true
 content-reader-abilities = { workspace = true, features = ["test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-image = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
@@ -74,8 +74,8 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 viewer-counter-kit = { workspace = true, features = ["test-support"] }
@@ -91,6 +91,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

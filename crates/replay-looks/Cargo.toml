@@ -20,7 +20,6 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -29,7 +28,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }

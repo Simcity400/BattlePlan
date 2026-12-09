@@ -55,7 +55,6 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-winapi-util = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -68,5 +67,4 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-windows-link = { workspace = true }
 uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }

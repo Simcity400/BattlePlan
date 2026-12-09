@@ -70,7 +70,6 @@ content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-state-categories = { workspace = true, features = ["test-support"] }
@@ -87,12 +86,11 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
-viewer-terrain = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }
 
@@ -102,7 +100,6 @@ content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-state-categories = { workspace = true, features = ["test-support"] }
@@ -119,11 +116,11 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
-viewer-terrain = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }

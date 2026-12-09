@@ -62,7 +62,7 @@ viewer-unit-reads = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
 synthetic-game.workspace = true
 content-reader-abilities = { workspace = true, features = ["test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-image = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
@@ -78,7 +78,6 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
@@ -89,15 +88,14 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 viewer-counters = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
@@ -108,6 +106,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

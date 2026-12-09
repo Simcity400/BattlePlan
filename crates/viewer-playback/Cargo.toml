@@ -12,7 +12,6 @@ doctest = false
 [features]
 test-support = [
     "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support",
-    "content-reader-country-names/test-support",
     "content-reader-gfx/test-support",
     "content-reader-image/test-support",
     "content-reader-localisation/test-support",
@@ -30,11 +29,8 @@ test-support = [
     "replay-data/test-support",
     "replay-frame/test-support",
     "shader-pipeline/test-support",
-    "viewer-aircraft/test-support",
-    "viewer-borders/test-support",
     "viewer-buildings/test-support",
     "viewer-combat/test-support",
-    "viewer-counter-products/test-support",
     "viewer-counters/test-support",
     "viewer-counter-kit/test-support",
     "viewer-counters-land/test-support",
@@ -55,7 +51,6 @@ test-support = [
     "viewer-raids/test-support",
     "viewer-rail/test-support",
     "viewer-runtime/test-support",
-    "viewer-terrain/test-support",
     "viewer-unit-history/test-support",
     "viewer-unit-models/test-support",
     "viewer-unit-reads/test-support",
@@ -167,7 +162,6 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
@@ -180,7 +174,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 unify-winit = { workspace = true }
@@ -194,7 +187,6 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }

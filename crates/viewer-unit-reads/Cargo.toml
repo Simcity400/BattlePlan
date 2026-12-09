@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-unit-path/test-support", "dashboard-text/test-support", "engine-executable/test-support", "replay-data/test-support", "replay-frame/test-support", "viewer-foundation/test-support"]
+test-support = ["content-reader-layers/test-support", "content-reader-script/test-support", "dashboard-text/test-support", "engine-executable/test-support", "replay-data/test-support", "replay-frame/test-support", "viewer-foundation/test-support"]
 
 [dependencies]
 engine-native-parts.workspace = true
@@ -38,7 +38,7 @@ viewer-runtime.workspace = true
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
-content-reader-unit-path = { workspace = true, features = ["test-support"] }
+content-reader-unit-path = { workspace = true }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
 replay-data = { workspace = true, features = ["test-support"] }
@@ -64,8 +64,8 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }
@@ -80,6 +80,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

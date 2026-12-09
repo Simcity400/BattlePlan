@@ -37,7 +37,7 @@ viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-gpu = { workspace = true, features = ["test-support"] }
 viewer-native-gui = { workspace = true, features = ["test-support"] }
 viewer-runtime = { workspace = true, features = ["test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 engine-heap.workspace = true
 map-snow.workspace = true
 replay-data = { workspace = true, features = ["test-support"] }
@@ -62,8 +62,8 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
@@ -82,6 +82,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

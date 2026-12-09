@@ -11,10 +11,9 @@ doctest = false
 
 [features]
 test-support = ["collector-extended-support/test-support", "collector-observers/test-support"]
-default = ["advisor_changes", "character_changes", "party_leader_changes", "party_changes"]
-advisor_changes = []
+default = ["character_changes", "party_leader_changes", "party_changes"]
 breakdown_witness = []
-character_changes = ["advisor_changes"]
+character_changes = []
 party_changes = []
 party_leader_changes = ["character_changes"]
 
@@ -68,7 +67,7 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-collector-governance = { workspace = true, features = ["advisor_changes", "character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
+collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -80,7 +79,7 @@ unify-crossbeam-utils = { workspace = true }
 unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-features = false, features = ["Win32", "Win32_Devices", "Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_Security", "Win32_System", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Input_Touch", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging", "default"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-collector-governance = { workspace = true, features = ["advisor_changes", "character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
+collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

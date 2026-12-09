@@ -11,9 +11,8 @@ doctest = false
 
 [features]
 test-support = ["collector-extended-support/test-support", "collector-observers/test-support"]
-default = ["naval_tree_changes", "raid_intel_changes"]
-naval_tree_changes = []
-raid_intel_changes = ["naval_tree_changes"]
+default = ["raid_intel_changes"]
+raid_intel_changes = []
 
 [dependencies]
 engine-native-intelligence.workspace = true
@@ -63,7 +62,7 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
-collector-projects = { workspace = true, features = ["default", "naval_tree_changes", "raid_intel_changes", "test-support"] }
+collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -76,7 +75,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
-collector-projects = { workspace = true, features = ["default", "naval_tree_changes", "raid_intel_changes", "test-support"] }
+collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
