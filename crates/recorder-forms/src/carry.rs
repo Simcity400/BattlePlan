@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
-use std::hash::{BuildHasher, Hasher};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use recording_format::scan::{column_at, spans_at};
-use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, TableId};
+use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, StateTable, TableId};
 use recording_writer::FormTables;
 
 use crate::chain::FastHash;
@@ -13,20 +12,17 @@ pub const NOT_CARRIED: &str = "This session's value is its own: the session that
 const KEPT: u128 = u128::MAX;
 const KEPT_LAW: u8 = 2;
 
-fn digest(record: &[u8]) -> u64 {
-    let mut hasher = FastHash.build_hasher();
-    hasher.write_usize(record.len());
-    hasher.write(record);
-    let mut h = hasher.finish();
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    h ^= h >> 33;
-    h
+fn write_record(table: &mut StateTable, key: u128, record: &[u8]) {
+    let ordinal = table.born(key);
+    let cell = FileCell::bytes(record);
+    if table.current(ordinal, RECORD) != Some(cell) {
+        table.set(ordinal, RECORD, cell);
+    }
 }
 
 pub(crate) struct CarryWriter {
     table: u32,
-    held: HashMap<u128, u64, FastHash>,
+    held: HashSet<u128, FastHash>,
     blind: bool,
     reach: Option<u32>,
     scratch_bytes: Vec<u8>,
@@ -35,7 +31,7 @@ pub(crate) struct CarryWriter {
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, held: HashMap::with_hasher(FastHash), blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
+        CarryWriter { table, held: HashSet::with_hasher(FastHash), blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
     }
 
     pub(crate) fn reaches(&mut self, reach: Option<u32>) {
@@ -68,16 +64,12 @@ impl CarryWriter {
         }
         records.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
-        let mut now: HashMap<u128, u64, FastHash> = HashMap::with_capacity_and_hasher(records.len(), FastHash);
+        let mut now: HashSet<u128, FastHash> = HashSet::with_capacity_and_hasher(records.len(), FastHash);
         for (key, record) in &records {
-            let sum = digest(record);
-            now.insert(*key, sum);
-            if self.held.get(key) != Some(&sum) {
-                let ordinal = table.born(*key);
-                table.set(ordinal, RECORD, FileCell::bytes(record));
-            }
+            now.insert(*key);
+            write_record(table, *key, record);
         }
-        for key in self.held.keys().filter(|key| !now.contains_key(key)) {
+        for key in self.held.iter().filter(|key| !now.contains(key)) {
             if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
                 table.died(ordinal);
             }
@@ -108,13 +100,8 @@ impl CarryWriter {
         for &(key, span) in &self.scratch_entries {
             match span {
                 Some((start, end)) => {
-                    let record = &self.scratch_bytes[start..end];
-                    let sum = digest(record);
-                    if self.held.insert(key, sum) == Some(sum) {
-                        continue;
-                    }
-                    let ordinal = table.born(key);
-                    table.set(ordinal, RECORD, FileCell::bytes(record));
+                    self.held.insert(key);
+                    write_record(table, key, &self.scratch_bytes[start..end]);
                 }
                 None => {
                     self.held.remove(&key);
@@ -128,16 +115,7 @@ impl CarryWriter {
     }
 
     pub(crate) fn resume(&mut self, records: Option<&[(u128, Vec<u8>)]>) {
-        self.held = match records {
-            Some(records) => {
-                let mut held = HashMap::with_capacity_and_hasher(records.len(), FastHash);
-                for (key, record) in records {
-                    held.insert(*key, digest(record));
-                }
-                held
-            }
-            None => HashMap::with_hasher(FastHash),
-        };
+        self.held = records.into_iter().flatten().map(|&(key, _)| key).collect();
         self.blind = records.is_none();
     }
 

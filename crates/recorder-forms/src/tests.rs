@@ -1021,6 +1021,12 @@ fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisati
 }
 
 #[test]
+fn leader_commands_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_15608454950881493505() {
+    let plan = Plan { start: 8, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(17, &[0]) }] };
+    stopped_and_loaded(&plan, 15_608_454_950_881_493_505, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
