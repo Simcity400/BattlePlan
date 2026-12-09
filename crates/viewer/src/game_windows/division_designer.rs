@@ -8,6 +8,7 @@ use super::{
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_localisation::localisation::Localisation;
 use dashboard_text::{catalogue::CachedResult, subunit_requirements::Content as SubUnitSheets};
+use game_base::designer_panels::{DIVISION, DivisionSource, DivisionStat, Panel};
 use replay_data::rows::{LexicalTokenRow, Recorded, TableId, TemplateGrid, TemplateLayout, TemplateSettings, tables};
 use std::{
     collections::BTreeMap,
@@ -60,36 +61,7 @@ const HQ_HIDDEN: [&str; 10] = ["division_title", "division_composition_label", "
 const PRIORITY_BUTTONS: [&str; 4] = ["division_priority_bg", "priority_button_1", "priority_button_2", "priority_button_3"];
 const HEADLINE: [(&str, &str); 4] = [("hardness_stat/stat_text", "hardness"), ("org_stat/stat_text", "organisation"), ("strength_stat/stat_text", "hp"), ("speed_stat/stat_text", "speed")];
 
-#[derive(Clone, Copy)]
-enum Source {
-    Shown(&'static str),
-    Manpower,
-    Training,
-    Width,
-}
-
-const BASE_STATS: [(&str, Source); 9] = [
-    ("STAT_COMMON_MAX_STRENGTH", Source::Shown("hp")),
-    ("STAT_COMMON_MAX_ORG", Source::Shown("organisation")),
-    ("STAT_ARMY_RECON", Source::Shown("reconnaissance")),
-    ("STAT_COMMON_MAXIMUM_SPEED", Source::Shown("speed")),
-    ("STAT_COMMON_RELIABILITY", Source::Shown("reliability")),
-    ("STAT_COMMON_WEIGHT", Source::Shown("weight")),
-    ("STAT_ARMY_FUEL_CONSUMPTION", Source::Shown("fuel-usage")),
-    ("DESIGNER_MANPOWER", Source::Manpower),
-    ("DESIGNER_TRAINING_TIME", Source::Training),
-];
-const COMBAT_STATS: [(&str, Source); 8] = [
-    ("STAT_ARMY_SOFT_ATTACK", Source::Shown("soft-attack")),
-    ("STAT_ARMY_HARD_ATTACK", Source::Shown("hard-attack")),
-    ("STAT_ARMY_DEFENSE", Source::Shown("defense")),
-    ("STAT_ARMY_BREAKTHROUGH", Source::Shown("breakthrough")),
-    ("STAT_COMMON_ARMOR", Source::Shown("armor")),
-    ("STAT_COMMON_PIERCING", Source::Shown("piercing")),
-    ("STAT_ARMY_HARDNESS", Source::Shown("hardness")),
-    ("DESIGNER_COMBATWIDTH", Source::Width),
-];
-const COST: &str = "production-cost";
+const COST: &str = DIVISION[0].key;
 const OTHER_HOUR: &str = "The table showed this template's designer stats at another date; open the template from the table again to read them at this date";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -228,12 +200,12 @@ fn stat<'a>(shown: &'a Shown, hour: i32, key: &str) -> Result<&'a str, String> {
     }
 }
 
-fn value(source: Source, template: &Template, shown: &Shown, hour: i32) -> Result<String, String> {
-    match source {
-        Source::Shown(key) => stat(shown, hour, key).map(str::to_owned),
-        Source::Manpower => template.manpower.clone(),
-        Source::Training => template.training.clone(),
-        Source::Width => template.width.clone(),
+fn value(line: &DivisionStat, template: &Template, shown: &Shown, hour: i32) -> Result<String, String> {
+    match line.source {
+        DivisionSource::Designer => stat(shown, hour, line.key).map(str::to_owned),
+        DivisionSource::Manpower => template.manpower.clone(),
+        DivisionSource::Training => template.training.clone(),
+        DivisionSource::Width => template.width.clone(),
     }
 }
 
@@ -308,8 +280,9 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
                 Err(why) => plan.text(if template.hq { "subunits_hq" } else { "subunits" }, "Composition", Err(why.clone())),
             }
-            for (panel, lines) in [("info/base_stats", &BASE_STATS[..]), ("info/combat_stats", &COMBAT_STATS[..])] {
-                stats(plan, layout, root, guis, resources, localisation, panel, lines, &template, shown, hour)?;
+            for (path, panel) in [("info/base_stats", Panel::Base), ("info/combat_stats", Panel::Combat)] {
+                let lines: Vec<DivisionStat> = DIVISION.into_iter().filter(|line| line.panel == panel).collect();
+                stats(plan, layout, root, guis, resources, localisation, path, &lines, &template, shown, hour)?;
             }
             Ok(())
         },
@@ -480,7 +453,7 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
 }
 
 #[expect(clippy::too_many_arguments, reason = "one stats panel of the window and every fact it shows")]
-fn stats(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, localisation: &Localisation, panel: &str, lines: &[(&str, Source)], template: &Template, shown: &Shown, hour: i32) -> Result<(), GameWindowError> {
+fn stats(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, localisation: &Localisation, panel: &str, lines: &[DivisionStat], template: &Template, shown: &Shown, hour: i32) -> Result<(), GameWindowError> {
     let path = format!("{panel}/stats_grid");
     let grid = find_direct(root, &path).ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW}' has no '{path}'.")))?;
     let Some(holder) = layout.holders.iter().find(|holder| holder.path == grid.path) else {
@@ -494,9 +467,9 @@ fn stats(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
         .map(|laid| laid.places())
         .map_err(|refusal| GameWindowError::failed(refusal.to_string()))?;
     let no_stat = loc_or(localisation, NO_STAT);
-    for (index, ((key, source), place)) in lines.iter().zip(places).enumerate() {
-        let name = label(localisation, key);
-        let shown_value = value(*source, template, shown, hour);
+    for (index, (line, place)) in lines.iter().zip(places).enumerate() {
+        let name = label(localisation, line.label_key);
+        let shown_value = value(line, template, shown, hour);
         let item = format!("{panel}:{index}");
         let layout = layout_window(entry, resources, viewport, |instance| {
             set_text_by_name(instance, entry, "label", name.clone());

@@ -11,12 +11,19 @@ pub struct Ctx<'a> {
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
+    pub collected: &'a [std::sync::Arc<str>],
     pub family: Option<TypeFamily>,
+}
+
+pub const COLLECTED: char = '\u{1f}';
+
+pub fn collected_key(into: &str, option: &str, key: &str) -> String {
+    format!("{into}{COLLECTED}{option}{COLLECTED}{key}")
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[], family: None }
+        Self { tokens, styles, text, art: &NoArt, revision, withheld: &[], collected: &[], family: None }
     }
 
     pub fn in_family(self, family: TypeFamily) -> Self {
@@ -33,6 +40,15 @@ impl<'a> Ctx<'a> {
 
     pub fn offers(&self, detail: &str) -> bool {
         !self.withheld.contains(&detail)
+    }
+
+    pub fn collecting(self, collected: &'a [std::sync::Arc<str>]) -> Self {
+        Self { collected, ..self }
+    }
+
+    pub fn collects(&self, into: &str, option: &str, key: &str) -> bool {
+        let wanted = collected_key(into, option, key);
+        self.collected.iter().any(|held| **held == *wanted)
     }
 
     pub fn ink(&self, role: ColourRole) -> Color {

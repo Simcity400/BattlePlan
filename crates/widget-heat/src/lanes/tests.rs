@@ -1110,7 +1110,7 @@ fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens
     assert_eq!(lifted.layout.order, [1, 2, 0], "the others make room");
     let (s, intents) = HeatLanes::reduce(&m, &lifted.layout, &s, &Input::Release { at: to, over: None, button: Button::Primary }, &cx);
     let keys = |k: &[&str]| k.iter().map(|k| Arc::from(*k)).collect::<Vec<Arc<str>>>();
-    assert_eq!(intents, [Intent::Rows { option: crate::ORDER, keys: keys(&["2", "3", "1"]) }], "the drop saves the order by region id");
+    assert_eq!(intents, [Intent::Rows { option: crate::ORDER.into(), keys: keys(&["2", "3", "1"]) }], "the drop saves the order by region id");
     assert_eq!(draw::<HeatLanes>(&kit, &m, None, &s, body(640.0, 260.0)).layout.order, [1, 2, 0], "and the lanes stay where they were dropped until the saved order comes back");
 
     let p = l.placed(&RowKey::from("2")).unwrap();
@@ -1120,7 +1120,7 @@ fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens
         let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
         state = next;
         if matches!(input, Input::Release { .. }) {
-            assert_eq!(intents, [Intent::Rows { option: crate::PICKS, keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
+            assert_eq!(intents, [Intent::Rows { option: crate::PICKS.into(), keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
         }
     }
     let (top, text) = l.add.as_ref().expect("+ Add Region ends the lanes");
@@ -1180,7 +1180,7 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
         let (st, _) = HeatLanes::reduce(m, &d.layout, &LanesState::default(), &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
         HeatLanes::reduce(m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx).1
     };
-    assert_eq!(click(&model(&[]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("snow")] }], "hiding saves the entry's id");
+    assert_eq!(click(&model(&[]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION.into(), keys: vec![Arc::from("snow")] }], "hiding saves the entry's id");
     let hidden = model(&["snow"]);
     let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
     let lane = d.layout.placed(&RowKey::from("a")).unwrap();
@@ -1188,7 +1188,7 @@ fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
     assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
     assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
     assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
-    assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
+    assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION.into(), keys: Vec::new() }], "clicking it again shows it");
 }
 
 #[test]

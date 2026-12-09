@@ -9,7 +9,7 @@ pub use crate::facts::{date_of, name_of, text_of};
 use crate::facts::{self, CellFacts, Field, Figured, Item, Listed, Shape};
 use crate::fit::Col;
 use crate::layout::{Mark, Spoken};
-use crate::model::{Kind, Mark as MarkCell, Segment, StatusMark, TableModel, Tone};
+use crate::model::{Band, BandPart, Kind, Mark as MarkCell, Segment, StatusMark, TableModel, Tone};
 use crate::order;
 
 const ARROW: &str = "\u{2192}";
@@ -317,8 +317,14 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.text_at(right_edge, slash, ink);
         tail = format!("/{}", o.drawn);
     }
+    if let Some(band) = f.band {
+        return banded(cc, f, band);
+    }
     if let Some(note) = &f.note {
-        let ink = cc.secondary();
+        let ink = match f.note_tone {
+            Tone::Plain => cc.secondary(),
+            tone => cc.tone(tone),
+        };
         let t = cc.shape(&format!(" {}", note.text().drawn), st.note_font, None);
         if t.width + st.bar_gap < room {
             right_edge -= t.width;
@@ -392,7 +398,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     }
     if st.show_behind_bars
         && cc.col.bars
-        && !cc.strong
+        && (!cc.strong || f.mark.is_some())
         && measured.is_some_and(|m| !m.is_zero())
         && let Some(n) = now
     {
@@ -400,7 +406,11 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let figure_h = cc.cx.ty(cc.figure_font()).line_height;
         let y = (cc.mid() + f32::midpoint(figure_h, 0.0)).round().min(cc.height - h);
         let later = cc.later(n, f.bar.is_some());
-        let colour = cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity);
+        let colour = match f.mark {
+            Some(Tone::Accent) => cc.ink(st.accent_mark),
+            Some(tone) => cc.fill_tone(tone),
+            None => cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity),
+        };
         let span = (right - left).clamp(0.0, st.behind_bar_max_width);
         let r = |f: f32| Rect::new(right - span * f, y, right, y + h);
         cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0), eased: true });
@@ -416,6 +426,28 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         v.drawn.clone()
     };
     format!("{head}{value}{tail}")
+}
+
+fn banded(cc: &mut CellCx<'_, '_>, f: &Figured<'_>, band: Band) -> String {
+    let st = &cc.cx.styles.table;
+    let inset = f32::midpoint(st.cell_pad_x, 0.0);
+    let edge = cc.cx.hairline() + cc.cx.hairline();
+    let (top, bottom) = match band.part {
+        BandPart::Single => (edge, cc.height - edge),
+        BandPart::First => (edge, cc.height),
+        BandPart::Middle => (0.0, cc.height),
+        BandPart::Last => (0.0, cc.height - edge),
+    };
+    cc.marks.push(Mark::Patch { rect: Rect::new(cc.cell_x0 + inset, top, cc.cell_x1 - inset, bottom) });
+    let v = f.value.text();
+    cc.shown(Field::Value, facts::shown(v));
+    if band.label {
+        let text = cc.cx.fit_whole(widget_core::missing::NOT_RECORDED, st.missing_font, (cc.cell_x1 - cc.cell_x0 - st.cell_pad_x - st.cell_pad_x).max(0.0));
+        let x = f32::midpoint(cc.cell_x0 + cc.cell_x1, -text.width).round();
+        let ink = cc.ink(st.missing_ink);
+        cc.text_at(x, text, ink);
+    }
+    v.drawn.clone()
 }
 
 fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: Option<&Item<'_>>, who: Option<&crate::model::Who>, status: Option<&crate::model::Status>) -> String {

@@ -9,7 +9,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use super::model::{Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Who};
+use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
@@ -215,6 +215,9 @@ pub struct Figured<'a> {
     pub art: Option<&'a Art>,
     pub alert: bool,
     pub strong: bool,
+    pub note_tone: CellTone,
+    pub mark: Option<CellTone>,
+    pub band: Option<Band>,
 }
 
 pub struct Listed<'a> {
@@ -250,6 +253,8 @@ pub struct CellFacts<'a> {
 
 pub type Unshown<'u> = Option<&'u dyn Fn(&Art) -> Option<Arc<str>>>;
 
+pub const DIFFERENCE: &str = "Difference";
+
 fn note_label(label: &str) -> String {
     if label.is_empty() { "Note".to_owned() } else { format!("{label} note") }
 }
@@ -284,6 +289,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         TableCell::Figure(f) => {
             let f: &'a Figure = f;
             tips = &f.tips;
+            let format = f.format.as_ref().unwrap_or(format);
             let mut value = Item::figure(Field::Value, label, &f.value, format);
             value.signed = matches!(look.kind, Kind::TwoWay | Kind::Shaded);
             let skill = (look.kind == Kind::Skill).then(|| f.art.as_ref().or(look.icon.as_ref())).flatten();
@@ -292,13 +298,16 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                 value,
                 of: f.of.as_ref().map(|o| Item::figure(Field::Of, format!("{label} (of)"), o, format)),
                 prefix: f.prefix.as_ref().map(|p| Item::word(Field::Prefix, format!("{label} prefix"), p.as_str())),
-                note: f.note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())),
+                note: f.note.as_ref().map(|n| Item::word(Field::Note, if f.note_tone == CellTone::Plain { note_label(label) } else { format!("{label} {DIFFERENCE}") }, n.as_str())),
                 bar: f.bar.as_ref(),
                 paint: f.paint,
                 split: &f.split,
                 art: skill,
                 alert: f.alert,
                 strong: f.strong,
+                note_tone: f.note_tone,
+                mark: f.mark,
+                band: f.band,
             }))
         }
         TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)), note: note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: None, status: None },

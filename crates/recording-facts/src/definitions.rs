@@ -1214,7 +1214,7 @@ impl Decoded {
     pub fn equipment_stat(&self, from: &dyn Holder, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
         scoped(from, || {
             let table = executable_tables::auxiliary_part(|tables| &tables.stat_metadata).map_err(|withheld| format!("The recording's equipment stat names are unavailable: {withheld}"))?;
-            Ok(table.get(index as usize).map(|&(keyword, label_key, _)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned() }))
+            Ok(table.get(index as usize).map(|&(keyword, label_key, higher_is_better)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned(), higher_is_better }))
         })
     }
 

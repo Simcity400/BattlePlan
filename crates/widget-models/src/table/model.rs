@@ -150,6 +150,16 @@ pub struct Look {
     pub missing: Option<Reason>,
     pub partial: Option<Reason>,
     pub sort_by: Option<u16>,
+    pub subject: Option<Subject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Subject {
+    pub art: Option<Art>,
+    pub flag: Option<Art>,
+    pub sub: Option<Arc<str>>,
+    pub short: Option<Arc<str>>,
+    pub mark: Option<Arc<str>>,
 }
 
 impl Look {
@@ -178,6 +188,7 @@ impl Look {
             missing: None,
             partial: None,
             sort_by: None,
+            subject: None,
         }
     }
 }
@@ -296,6 +307,7 @@ pub struct TableSpec {
     pub drill: Option<widget_data::Drillable>,
     pub total: Option<widget_data::frame::Total>,
     pub counts: Arc<[(Arc<str>, u64)]>,
+    pub picks: Option<Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -334,6 +346,7 @@ impl Default for TableSpec {
             drill: None,
             total: None,
             counts: Arc::from([]),
+            picks: None,
         }
     }
 }
@@ -416,6 +429,14 @@ pub struct RowInfo {
     pub tip_note: Option<Arc<str>>,
     pub tip_action: Option<Arc<str>>,
     pub tips: Arc<[TipLine]>,
+    pub band: Option<Arc<str>>,
+    pub collect: Option<Collect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Collect {
+    pub into: Arc<str>,
+    pub option: Arc<str>,
 }
 
 impl RowInfo {
@@ -439,6 +460,8 @@ impl RowInfo {
             tip_note: None,
             tip_action: None,
             tips: Arc::from([]),
+            band: None,
+            collect: None,
         }
     }
 }
@@ -501,11 +524,81 @@ pub struct Figure {
     pub tips: Arc<[TipLine]>,
     pub alert: bool,
     pub strong: bool,
+    pub note_tone: Tone,
+    pub mark: Option<Tone>,
+    pub band: Option<Band>,
+    pub format: Option<Format>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BandPart {
+    Single,
+    First,
+    Middle,
+    Last,
+}
+
+const BAND_PARTS: &[BandPart] = &[BandPart::Single, BandPart::First, BandPart::Middle, BandPart::Last];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Band {
+    pub part: BandPart,
+    pub label: bool,
+}
+
+impl Band {
+    pub fn run(rows: usize) -> Vec<Band> {
+        let label = usize::midpoint(0, rows.saturating_sub(1));
+        (0..rows)
+            .map(|at| {
+                let part = match (rows, at) {
+                    (1, _) => BandPart::Single,
+                    (_, 0) => BandPart::First,
+                    (n, at) if at + 1 == n => BandPart::Last,
+                    _ => BandPart::Middle,
+                };
+                Band { part, label: at == label }
+            })
+            .collect()
+    }
 }
 
 impl Figure {
     pub fn of(value: Value) -> Self {
-        Self { value, of: None, bar: None, sort: None, paint: None, note: None, prefix: None, art: None, split: Arc::from([]), tips: Arc::from([]), alert: false, strong: false }
+        Self {
+            value,
+            of: None,
+            bar: None,
+            sort: None,
+            paint: None,
+            note: None,
+            prefix: None,
+            art: None,
+            split: Arc::from([]),
+            tips: Arc::from([]),
+            alert: false,
+            strong: false,
+            note_tone: Tone::Plain,
+            mark: None,
+            band: None,
+            format: None,
+        }
+    }
+
+    pub fn formatted(self, format: Format) -> Self {
+        Self { format: Some(format), ..self }
+    }
+
+    pub fn toned_note(self, note: &str, tone: Tone) -> Self {
+        Self { note: Text::new(note).ok(), note_tone: tone, ..self }
+    }
+
+    pub fn marked(self, tone: Tone) -> Self {
+        Self { mark: Some(tone), ..self }
+    }
+
+    pub fn banded(self, band: Band) -> Self {
+        Self { band: Some(band), ..self }
     }
 
     pub fn paint(self, paint: Paint) -> Self {
@@ -1120,6 +1213,7 @@ impl Codec for Look {
         w.opt(&self.missing, |w, m| m.encode(w));
         w.opt(&self.partial, |w, m| m.encode(w));
         w.opt(&self.sort_by, |w, c| put_u16(w, *c));
+        w.opt(&self.subject, |w, s| s.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1152,7 +1246,22 @@ impl Codec for Look {
             missing: r.opt(Reason::decode)?,
             partial: r.opt(Reason::decode)?,
             sort_by: r.opt(u16_of)?,
+            subject: r.opt(Subject::decode)?,
         })
+    }
+}
+
+impl Codec for Subject {
+    fn encode(&self, w: &mut Writer) {
+        w.opt(&self.art, |w, a| a.encode(w));
+        w.opt(&self.flag, |w, a| a.encode(w));
+        opt_str(w, &self.sub);
+        opt_str(w, &self.short);
+        opt_str(w, &self.mark);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Subject { art: r.opt(Art::decode)?, flag: r.opt(Art::decode)?, sub: read_opt_str(r)?, short: read_opt_str(r)?, mark: read_opt_str(r)? })
     }
 }
 
@@ -1248,6 +1357,7 @@ impl Codec for TableSpec {
             w.str(key);
             w.u64(*n);
         });
+        opt_str(w, &self.picks);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1279,6 +1389,7 @@ impl Codec for TableSpec {
             drill: r.opt(widget_data::Drillable::decode)?,
             total: r.opt(widget_data::frame::Total::decode)?,
             counts: r.list(|r| Ok((r.str()?, r.u64()?)))?.into(),
+            picks: read_opt_str(r)?,
         })
     }
 }
@@ -1339,6 +1450,11 @@ impl Codec for RowInfo {
         opt_str(w, &self.tip_note);
         opt_str(w, &self.tip_action);
         list(w, &self.tips);
+        opt_str(w, &self.band);
+        w.opt(&self.collect, |w, c| {
+            w.str(&c.into);
+            w.str(&c.option);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1364,6 +1480,8 @@ impl Codec for RowInfo {
             tip_note: read_opt_str(r)?,
             tip_action: read_opt_str(r)?,
             tips: arc_list(r)?,
+            band: read_opt_str(r)?,
+            collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
         })
     }
 }
@@ -1408,6 +1526,13 @@ impl Codec for Figure {
         list(w, &self.tips);
         w.bool(self.alert);
         w.bool(self.strong);
+        put_tag(w, TONES, &self.note_tone);
+        w.opt(&self.mark, |w, t| put_tag(w, TONES, t));
+        w.opt(&self.band, |w, b| {
+            put_tag(w, BAND_PARTS, &b.part);
+            w.bool(b.label);
+        });
+        w.opt(&self.format, |w, f| f.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1424,6 +1549,10 @@ impl Codec for Figure {
             tips: arc_list(r)?,
             alert: r.bool()?,
             strong: r.bool()?,
+            note_tone: read_tag(r, TONES)?,
+            mark: r.opt(|r| read_tag(r, TONES))?,
+            band: r.opt(|r| Ok(Band { part: read_tag(r, BAND_PARTS)?, label: r.bool()? }))?,
+            format: r.opt(Format::decode)?,
         })
     }
 }

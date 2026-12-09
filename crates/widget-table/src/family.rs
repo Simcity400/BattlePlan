@@ -94,7 +94,7 @@ impl Family for TableFamily {
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let anchor = posed.map(|r| match target {
-            TableTarget::Head(_) => r,
+            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) => r,
             _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
         });
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
@@ -208,6 +208,12 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             }
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
+        TableTarget::HeadTool(column, tool) => intents.extend(picked(model, column, *tool)),
+        TableTarget::Collect(k) => {
+            if let Some(collect) = model.rows.position(k).and_then(|row| model.rows.info(row).collect.clone()) {
+                intents.push(Intent::Collect { into: collect.into, option: collect.option, key: k.0.clone() });
+            }
+        }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
         TableTarget::Fresh => {
             s.list.scroll.glide(0.0);
@@ -366,6 +372,16 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     (s, intents)
 }
 
+fn picked(model: &TableModel, column: &Arc<str>, tool: crate::layout::HeadTool) -> Option<Intent> {
+    let option = model.spec().picks.clone()?;
+    let keys: Vec<Arc<str>> = model.columns().iter().zip(model.spec().looks.iter()).filter(|(_, look)| look.subject.is_some()).map(|(c, _)| c.key.clone()).collect();
+    let keys = match tool {
+        crate::layout::HeadTool::Baseline => std::iter::once(column.clone()).chain(keys.into_iter().filter(|key| key != column)).collect(),
+        crate::layout::HeadTool::Remove => keys.into_iter().filter(|key| key != column).collect(),
+    };
+    Some(Intent::Rows { option, keys })
+}
+
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
@@ -380,6 +396,15 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     match target {
         TableTarget::Head(c) => return head_tip(model, l, model.column(c)?),
+        TableTarget::HeadTool(c, tool) => {
+            let column = model.column(c)?;
+            let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
+            return Some(Tooltip::new(tool.label(), None, Vec::new(), anchor));
+        }
+        TableTarget::Collect(k) => {
+            let (anchor, on) = l.placed(k).and_then(|p| p.collect)?;
+            return Some(Tooltip::new(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }, None, Vec::new(), anchor));
+        }
         TableTarget::Edge(_) => return None,
         _ => {}
     }

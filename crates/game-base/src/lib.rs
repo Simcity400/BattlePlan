@@ -6,6 +6,7 @@ pub mod air_superiority;
 pub mod building_damage;
 pub mod calendar;
 pub mod country_keys;
+pub mod designer_panels;
 pub mod equipment;
 pub mod equipment_destruction;
 pub mod equipment_names;

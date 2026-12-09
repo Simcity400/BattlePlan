@@ -163,7 +163,7 @@ impl Family for HeatMatrix {
                 if let Some(d) = s.drag.take().filter(|d| d.drag.moved) {
                     let after = layout::layout(model, None, &MatrixState { drag: Some(d), ..state.clone() }, layout.geo.body, cx);
                     let order = after.shown_keys().to_vec();
-                    intents.push(Intent::Rows { option: ORDER, keys: order.iter().map(|k| k.0.clone()).collect() });
+                    intents.push(Intent::Rows { option: ORDER.into(), keys: order.iter().map(|k| k.0.clone()).collect() });
                     s.order = Some(order);
                     dropped = true;
                 }
@@ -198,7 +198,7 @@ impl Family for HeatMatrix {
                             tags.push(t);
                         }
                     }
-                    intents.push(Intent::Rows { option: SHOWN, keys: tags });
+                    intents.push(Intent::Rows { option: SHOWN.into(), keys: tags });
                 }
                 ListEvent::Activate(MatrixTarget::Add) => intents.push(Intent::Control(FrameControl::Country)),
                 ListEvent::Activate(MatrixTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => s.legend_open = !s.legend_open,

@@ -244,7 +244,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         if let Some(parent) = parent {
             r = r.parent(parent);
         }
-        r.country(tag);
+        r.collect(crate::template_comparison::KIND, crate::template_comparison::TEMPLATES_OPTION.name).country(tag);
     };
     for &row in &current {
         template(&mut b, row, None);

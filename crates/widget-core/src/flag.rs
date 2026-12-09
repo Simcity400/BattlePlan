@@ -23,7 +23,7 @@ pub fn missing(what: &str) -> Art {
     Art::missing(what, NOT_RECORDED)
 }
 
-fn panel_luminance(tokens: &Tokens) -> f32 {
+pub fn panel_luminance(tokens: &Tokens) -> f32 {
     let panel = tokens.colour(ColourRole::GlassPanel).over(tokens.colour(ColourRole::SurfaceCanvas));
     scene_style::relative_luminance(panel.srgb)
 }

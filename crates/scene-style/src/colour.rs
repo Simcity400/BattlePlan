@@ -172,6 +172,24 @@ pub fn art_opaque(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).all(|px| px[3] == u8::MAX)
 }
 
+const CONTENT_ALPHA: u8 = 8;
+
+pub type ArtContent = [u32; 4];
+
+pub fn art_content([width, height]: [u32; 2], rgba: &[u8]) -> ArtContent {
+    let mut bounds: Option<ArtContent> = None;
+    let row = (width as usize * 4).max(4);
+    for (y, line) in rgba.chunks_exact(row).enumerate().take(height as usize) {
+        for (x, px) in line.chunks_exact(4).enumerate() {
+            if px[3] > CONTENT_ALPHA {
+                let (x, y) = (x as u32, y as u32);
+                bounds = Some(bounds.map_or([x, y, x + 1, y + 1], |[x0, y0, x1, y1]| [x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)]));
+            }
+        }
+    }
+    bounds.unwrap_or([0, 0, width, height])
+}
+
 pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
     let (art, panel, floor) = (f64::from(art), f64::from(panel), f64::from(floor));
     let ratio = (art.max(panel) + 0.05) / (art.min(panel) + 0.05);

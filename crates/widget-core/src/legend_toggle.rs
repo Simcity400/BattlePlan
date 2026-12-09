@@ -13,7 +13,7 @@ pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent>
     if id == MORE_ID {
         return None;
     }
-    toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION, keys })
+    toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION.into(), keys })
 }
 
 pub fn node(key: Key, rect: Rect, label: &str, hidden: bool) -> Node {

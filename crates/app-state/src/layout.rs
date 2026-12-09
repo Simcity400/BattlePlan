@@ -996,6 +996,20 @@ pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Plac
     placements
 }
 
+pub fn beside(placements: &[Placement], source: Cell, w: u16, h: u16) -> Cell {
+    let (w, h) = (w.clamp(1, COLUMNS), h.max(1));
+    let free = |cell: Cell| cell.x + cell.w <= COLUMNS && placements.iter().all(|placed| !overlaps(placed.cell, cell));
+    let right = Cell { x: source.x + source.w, y: source.y, w, h };
+    let below = Cell { x: source.x.min(COLUMNS - w), y: bottom(source), w, h };
+    [right, below].into_iter().find(|&cell| free(cell)).unwrap_or_else(|| first_free(placements, w, h))
+}
+
+pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, source: Cell) -> Vec<Placement> {
+    placement.cell = beside(&placements, source, placement.cell.w, placement.cell.h);
+    placements.push(placement);
+    placements
+}
+
 pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {
     let mut placements = placements;
     let placement = placements.iter_mut().find(|placement| placement.id == id)?;

@@ -13,8 +13,8 @@ pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilde
 pub use choices::{Arranged, Choices, ColumnChoice, Inherited, Menu, Saved, country_column, country_tag};
 pub use facts::{CellFacts, Field, compose, name_of};
 pub use model::{
-    BarsMode, Detail, Empty, Feed, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, LogLook, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, Status,
-    StatusMark, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
+    Band, BandPart, BarsMode, Collect, Detail, Empty, Feed, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, LogLook, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, Status,
+    StatusMark, Store, StoreDelta, Subject, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
 };
 pub use order::{Line, LineId, LineKind, Ordered, Scale};
 
