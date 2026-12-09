@@ -55,6 +55,12 @@ pub struct LanesState {
     pub legend_open: bool,
 }
 
+impl LanesState {
+    fn draws_as(&self, other: &Self) -> bool {
+        self.list.draws_as(&other.list) && self.at == other.at && self.drag == other.drag && self.order == other.order && self.legend_open == other.legend_open
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
     Tiny,
@@ -823,7 +829,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         if same_ctx && pl.legend_marks == legend_marks && pl.ticks == ticks && pl.playhead_chip == playhead_chip {
             chrome = pl.chrome;
         }
-        if p.state == state && same_ctx && p.model == model && p.next == next && pl.tops == tops {
+        if p.state.draws_as(state) && same_ctx && p.model == model && p.next == next && pl.tops == tops {
             overlay = pl.overlay;
         }
         old = pl.visible.into_iter().map(|l| (l.key.clone(), l)).collect();

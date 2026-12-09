@@ -480,6 +480,12 @@ impl<T> Default for ListState<T> {
     }
 }
 
+impl<T: PartialEq> ListState<T> {
+    pub fn draws_as(&self, other: &Self) -> bool {
+        self.hover == other.hover && self.focus == other.focus && self.pinned == other.pinned && self.scroll.at == other.scroll.at && self.keyboard == other.keyboard && self.focused == other.focused && self.press == other.press
+    }
+}
+
 impl<T: Clone + PartialEq> ListState<T> {
     pub fn pointed(&self, rows: &impl Rows<T>) -> Option<T> {
         let held = |t: &Option<T>| t.clone().filter(|t| rows.position(t).is_some());
