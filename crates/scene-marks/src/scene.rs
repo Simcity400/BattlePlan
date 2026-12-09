@@ -1762,7 +1762,8 @@ impl Scene {
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
         self.order.iter().filter(|&&i| i != BLANK).map(|&i| {
             let r = self.pool[i as usize];
-            (r, self.slot_record(usize::from(r.slot)))
+            let slot = self.slot_record(usize::from(r.slot));
+            (r, if slot.parent == 0 { slot } else { slot.riding(&self.slot_record(slot.parent as usize)) })
         }).collect()
     }
 }
@@ -2089,7 +2090,10 @@ impl Presented {
             .filter(|&&i| i != BLANK)
             .map(|&i| {
                 let r = self.pool[i as usize];
-                (r, self.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY))
+                let held = |i: usize| self.slots.get(i).copied().unwrap_or(SlotRecord::IDENTITY);
+                let slot = held(usize::from(r.slot));
+                let parent = slot.parent as usize;
+                (r, if parent == 0 || parent >= self.slots.len() { SlotRecord { parent: 0, ..slot } } else { slot.riding(&held(parent)) })
             })
             .collect()
     }
