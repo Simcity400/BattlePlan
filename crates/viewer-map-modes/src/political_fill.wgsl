@@ -91,32 +91,100 @@ fn bucket_distance(x: u32, y: u32, column: u32, row: u32) -> u32 {
     if y < y0 || y > y1 { dy = min(u32(abs(i32(y) - i32(y0))), u32(abs(i32(y) - i32(y1)))); }
     return dx * dx + dy * dy;
 }
-fn nearest(x: u32, y: u32, radius: u32) -> u32 {
+fn scan_cell(x: u32, y: u32, column: u32, row: u32, best_in: u32) -> u32 {
+    let cell = row * p.columns + column;
+    if distance_at(cell) != 0u { return best_in; }
+    var best = best_in;
+    let x0 = column * 16u;
+    let x1 = min((column + 1u) * 16u, p.width) - 1u;
+    var dx_min = 0u;
+    if x < x0 || x > x1 { dx_min = min(wrapped(x, x0), wrapped(x, x1)); }
+    let dx_sq = dx_min * dx_min;
+    if best != 0xffffffffu {
+        let y0 = row * 16u;
+        let y1 = y0 + 15u;
+        var dy_min = 0u;
+        if y < y0 { dy_min = y0 - y; }
+        else if y > y1 { dy_min = y - y1; }
+        if dx_sq + dy_min * dy_min >= best { return best; }
+    }
+    for (var word = 0u; word < 8u; word++) {
+        let wy0 = row * 16u + word * 2u;
+        if best != 0xffffffffu {
+            var dy_w = 0u;
+            if y < wy0 { dy_w = wy0 - y; }
+            else if y > wy0 + 1u { dy_w = y - (wy0 + 1u); }
+            if dx_sq + dy_w * dy_w >= best { continue; }
+        }
+        var bits = cells[cell].bits[word];
+        while bits != 0u {
+            let bit = firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let index = word * 32u + bit;
+            let dx = wrapped(x, x0 + index % 16u);
+            let dy = u32(abs(i32(y) - i32(row * 16u + index / 16u)));
+            let d = dx * dx + dy * dy;
+            if d < best { best = d; if best == 0u { return 0u; } }
+        }
+    }
+    return best;
+}
+fn nearest(x: u32, y: u32, radius: u32, limit: u32) -> u32 {
     let cx = i32(x / 16u); let cy = i32(y / 16u); let r = i32(radius);
-    if distance_at(u32(cy) * p.columns + u32(cx)) > radius { return 0xffffffffu; }
-    var first = cx - r; var last = cx + r;
-    if 2u * radius + 1u >= p.columns { first = 0; last = i32(p.columns) - 1; }
-    var best = 0xffffffffu;
-    for (var row = max(cy - r, 0); row <= min(cy + r, i32(p.rows) - 1); row++) {
-        for (var col = first; col <= last; col++) {
-            let column = u32((col + i32(p.columns)) % i32(p.columns));
-            let cell = u32(row) * p.columns + column;
-            if best != 0xffffffffu && bucket_distance(x, y, column, u32(row)) >= best { continue; }
-            var stop = false;
-            for (var word = 0u; word < 8u; word++) {
-                var bits = cells[cell].bits[word];
-                while bits != 0u {
-                    let bit = firstTrailingBit(bits);
-                    bits &= bits - 1u;
-                    let index = word * 32u + bit;
-                    let dx = wrapped(x, column * 16u + index % 16u);
-                    let dy = u32(abs(i32(y) - (row * 16 + i32(index / 16u))));
-                    let d = dx * dx + dy * dy;
-                    if d < best { best = d; if best == 0u { return 0u; } }
-                    else if best + 512u < d { stop = true; break; }
-                }
-                if stop { break; }
+    let cell_dist = distance_at(u32(cy) * p.columns + u32(cx));
+    if cell_dist > radius { return limit; }
+    let aligned = (p.width % 16u) == 0u;
+    if aligned && cell_dist >= 2u {
+        let min_edge = (cell_dist - 1u) * 16u + 1u;
+        if min_edge * min_edge >= limit { return limit; }
+    }
+    if 2u * radius + 1u >= p.columns {
+        var best = limit;
+        for (var row = max(cy - r, 0); row <= min(cy + r, i32(p.rows) - 1); row++) {
+            for (var col = 0; col < i32(p.columns); col++) {
+                best = scan_cell(x, y, u32(col), u32(row), best);
+                if best == 0u { return 0u; }
             }
+        }
+        return best;
+    }
+    var best = limit;
+    var start_ring = i32(cell_dist);
+    if cell_dist == 0u {
+        best = scan_cell(x, y, u32(cx), u32(cy), best);
+        if best == 0u { return 0u; }
+        start_ring = 1;
+    }
+    let cols = i32(p.columns);
+    let rows = i32(p.rows);
+    for (var ring = start_ring; ring <= r; ring++) {
+        if aligned && best != 0xffffffffu {
+            let min_edge = u32(ring - 1) * 16u + 1u;
+            if best <= min_edge * min_edge { break; }
+        }
+        let top = cy - ring;
+        if top >= 0 {
+            for (var col = cx - ring; col <= cx + ring; col++) {
+                best = scan_cell(x, y, u32((col + cols) % cols), u32(top), best);
+                if best == 0u { return 0u; }
+            }
+        }
+        let bot = cy + ring;
+        if bot < rows {
+            for (var col = cx - ring; col <= cx + ring; col++) {
+                best = scan_cell(x, y, u32((col + cols) % cols), u32(bot), best);
+                if best == 0u { return 0u; }
+            }
+        }
+        let r0 = max(top + 1, 0);
+        let r1 = min(bot - 1, rows - 1);
+        let left = u32((cx - ring + cols) % cols);
+        let right = u32((cx + ring + cols) % cols);
+        for (var row = r0; row <= r1; row++) {
+            best = scan_cell(x, y, left, u32(row), best);
+            if best == 0u { return 0u; }
+            best = scan_cell(x, y, right, u32(row), best);
+            if best == 0u { return 0u; }
         }
     }
     return best;
@@ -150,12 +218,15 @@ fn sample_pixel(x: u32, y: u32) -> Sample {
         return Sample(vec4<u32>(rgb(p.no_color), 255u), vec4<u32>(0u));
     }
     let region = regions[key];
-    let squared = nearest(x, y, region.radius);
     var a = 0u;
-    if squared < region.alpha_count {
-        a = (alpha[region.alpha_offset + squared / 4u] >> ((squared & 3u) * 8u)) & 255u;
+    if (region.attributes & (1u << 24u)) != 0u {
+        a = (region.attributes >> 16u) & 255u;
+    } else if region.alpha_count != 0u {
+        let squared = nearest(x, y, region.radius, region.alpha_count);
+        if squared < region.alpha_count {
+            a = (alpha[region.alpha_offset + squared / 4u] >> ((squared & 3u) * 8u)) & 255u;
+        }
     }
-    if (region.attributes & (1u << 24u)) != 0u { a = (region.attributes >> 16u) & 255u; }
     if a < 239u {
         let band = i32(f32(255u - a) * (1.0 - bitcast<f32>(region.fill)));
         a = u32(clamp(i32(a) - band, 0, 255));
@@ -255,4 +326,93 @@ fn restore_seed(@builtin(global_invocation_id) id: vec3<u32>) {
     let alpha = (word >> ((xy.x % 4u) * 8u)) & 255u;
     textureStore(colors_out, vec2<i32>(xy), unpack4x8unorm(p.no_color | (alpha << 24u)));
     textureStore(effects_out, vec2<i32>(xy), vec4<f32>(0.0));
+}
+
+struct SeededPx { effects: vec4<u32>, grad: u32, has_grad: bool }
+
+fn seeded_pixel(x: u32, y: u32) -> SeededPx {
+    let key = region_at(x, y);
+    if key == 0u {
+        var count = 0u;
+        var fx = vec2<u32>(0u);
+        var gradient = 0u;
+        var has_gradient = false;
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let nx = i32(x) + dx;
+                let ny = i32(y) + dy;
+                if (dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= i32(p.width) || ny >= i32(p.height) { continue; }
+                let neighbour = region_at(u32(nx), u32(ny));
+                if neighbour != 0u {
+                    count++;
+                    let attr = regions[neighbour].attributes;
+                    fx = (fx + vec2<u32>(attr & 255u, (attr >> 8u) & 255u)) & vec2<u32>(255u);
+                    if (attr & (1u << 24u)) != 0u {
+                        gradient += (attr >> 16u) & 255u;
+                        has_gradient = true;
+                    }
+                }
+            }
+        }
+        if count != 0u {
+            return SeededPx(vec4<u32>(fx.x / count, 0u, 0u, fx.y / count), select(255u, gradient / count, has_gradient), has_gradient);
+        }
+        return SeededPx(vec4<u32>(0u), 255u, false);
+    }
+    let attr = regions[key].attributes;
+    let has_grad = (attr & (1u << 24u)) != 0u;
+    return SeededPx(vec4<u32>(attr & 255u, 0u, 0u, (attr >> 8u) & 255u), (attr >> 16u) & 255u, has_grad);
+}
+
+fn store_field_seeded(group: vec3<u32>, local: vec3<u32>, top: bool, bottom: bool) {
+    let xy = field_position(group, local);
+    if xy.x >= p.width / 2u || xy.y >= p.height / 2u { return; }
+    let a0 = seeded_pixel(xy.x * 2u, xy.y * 2u);
+    let b0 = seeded_pixel(xy.x * 2u, xy.y * 2u + 1u);
+    let a1 = seeded_pixel(xy.x * 2u + 1u, xy.y * 2u);
+    let b1 = seeded_pixel(xy.x * 2u + 1u, xy.y * 2u + 1u);
+    let any_grad = a0.has_grad || b0.has_grad || a1.has_grad || b1.has_grad;
+    let all_grad = a0.has_grad && b0.has_grad && a1.has_grad && b1.has_grad;
+    var color: vec4<f32>;
+    var effects: vec4<f32>;
+    if any_grad && !all_grad {
+        let result = field_sample(xy);
+        color = unpack4x8unorm(pack(result.color));
+        effects = unpack4x8unorm(pack(result.effects));
+    } else {
+        var alpha_v: u32;
+        if all_grad {
+            alpha_v = ((a0.grad + b0.grad) / 2u + (a1.grad + b1.grad) / 2u) / 2u;
+        } else {
+            let word = output[xy.y * seed_stride() + xy.x / 4u];
+            alpha_v = (word >> ((xy.x % 4u) * 8u)) & 255u;
+        }
+        let eff = ((a0.effects + b0.effects) / 2u + (a1.effects + b1.effects) / 2u) / 2u;
+        color = unpack4x8unorm(p.no_color | (alpha_v << 24u));
+        effects = unpack4x8unorm(pack(eff));
+    }
+    if top {
+        textureStore(colors_out, vec2<i32>(xy), color);
+        textureStore(effects_out, vec2<i32>(xy), effects);
+    }
+    if bottom {
+        let lower = vec2<i32>(xy + vec2<u32>(0u, textureDimensions(colors_out).y / 2u));
+        textureStore(colors_out, lower, color);
+        textureStore(effects_out, lower, effects);
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn field_top_seeded(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    store_field_seeded(group, local, true, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn field_bottom_seeded(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    store_field_seeded(group, local, false, true);
+}
+
+@compute @workgroup_size(8, 8)
+fn field_both_seeded(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    store_field_seeded(group, local, true, true);
 }

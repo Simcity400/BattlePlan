@@ -322,8 +322,9 @@ impl super::Viewer {
             })
             .flatten();
         let (eye, ray) = (view.camera.eye(), view.camera.ray(screen, view.viewport));
-        let Some(side) = self.playhead_map.as_ref().filter(|side| side.on_screen().is_some()) else { return Ok(None) };
-        let (divisions, ours) = (&side.products().pick_divisions, side.products().ours);
+        let Some(side) = self.playhead_map.as_mut().filter(|side| side.on_screen().is_some()) else { return Ok(None) };
+        let ours = side.products().ours;
+        let divisions = side.pick_divisions().clone();
         let library = document.content.unit_models.library();
         let pass = scene.unit_pass();
         let units = self.unit_selection.units();
@@ -333,7 +334,7 @@ impl super::Viewer {
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
         let (list, client) = self.head_rows.unit_order(head).unwrap_or((Err(unit_pick::ORDER_LOADING), None));
         let order = unit_pick::order_for(list.as_deref().map_err(|why| *why), client, ours);
-        self.selection_input.pick(&scene.unit_history, divisions, &library, pass, eye, ray, document.map.width as f32, fallback, order, ours, after)
+        self.selection_input.pick(&scene.unit_history, &divisions, &library, pass, eye, ray, document.map.width as f32, fallback, order, ours, after)
     }
 
     #[expect(clippy::too_many_arguments, reason = "a click's whole context, as its siblings take it")]

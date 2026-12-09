@@ -482,6 +482,19 @@ impl Map {
         self.held().viewer.document.as_ref().map(|document| document.content.game_keybinds.clone())
     }
 
+    pub fn keys_signature(&self) -> (Option<usize>, Option<bool>, usize) {
+        let Some(held) = self.0.as_ref() else {
+            return (None, None, 0);
+        };
+        let doc = held.viewer.document.as_ref().map(|document| std::sync::Arc::as_ptr(&document.content) as usize);
+        let (buttons_ok, buttons_len) = match &held.viewer.game_buttons {
+            None => (None, 0),
+            Some(Ok(list)) => (Some(true), list.len()),
+            Some(Err(err)) => (Some(false), err.len()),
+        };
+        (doc, buttons_ok, buttons_len)
+    }
+
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
         held.viewer.host_diagnostics(shown);
@@ -648,6 +661,7 @@ impl Map {
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
         let held = self.held();
+        held.viewer.flush_pending_submit();
         let state = &held.state;
         let mut renderer = state.renderer.write();
         for (id, deltas) in held.textures.0.set.drain() {
@@ -668,6 +682,10 @@ impl Map {
 
     pub fn canvas(&mut self, colour: egui::Color32) {
         self.held().canvas = Some(colour);
+    }
+
+    pub fn set_tile(&mut self, tile: bool) {
+        self.held().viewer.set_tile(tile);
     }
 
     pub fn has_apart(&self) -> bool {
@@ -751,6 +769,11 @@ impl Map {
 
     pub fn sound(&mut self, on: bool) {
         self.held().viewer.audio_focus = on;
+    }
+
+    pub fn take_gpu_ms(&mut self) -> Option<f64> {
+        let held = self.0.as_mut()?;
+        held.viewer.take_gpu_frame_ms(&held.state.device)
     }
 }
 

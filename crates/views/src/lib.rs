@@ -99,6 +99,14 @@ impl Side {
             _ => false,
         }
     }
+
+    pub fn same_ptr(&self, other: &Side) -> bool {
+        match (self, other) {
+            (Side::Read(a), Side::Read(b)) => Arc::ptr_eq(a, b),
+            (Side::Without(a), Side::Without(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

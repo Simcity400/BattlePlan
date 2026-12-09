@@ -318,6 +318,18 @@ const MAX_RESOLVED_PER_DATASET: usize = 4_096;
 #[derive(Debug, Default)]
 pub struct Resolved {
     held: RwLock<HashMap<&'static str, HashMap<NameKey, Option<Arc<[Cell]>>>>>,
+    raw: RwLock<HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
+}
+
+pub struct RawResolved<'a> {
+    guard: std::sync::RwLockReadGuard<'a, HashMap<&'static str, HashMap<Box<[u8]>, Option<Arc<[Cell]>>>>>,
+    dataset: &'static str,
+}
+
+impl RawResolved<'_> {
+    pub fn get(&self, bytes: &[u8]) -> Option<Option<&Arc<[Cell]>>> {
+        self.guard.get(self.dataset)?.get(bytes).map(Option::as_ref)
+    }
 }
 
 impl Resolved {
@@ -335,8 +347,22 @@ impl Resolved {
         made
     }
 
+    pub fn raw_reader(&self, dataset: &'static str) -> RawResolved<'_> {
+        RawResolved { guard: self.raw.read().unwrap_or_else(PoisonError::into_inner), dataset }
+    }
+
+    pub fn insert_raw(&self, dataset: &'static str, bytes: &[u8], value: Option<Arc<[Cell]>>) {
+        let mut raw = self.raw.write().unwrap_or_else(PoisonError::into_inner);
+        let entries = raw.entry(dataset).or_default();
+        if entries.len() >= MAX_RESOLVED_PER_DATASET {
+            entries.clear();
+        }
+        entries.insert(bytes.into(), value);
+    }
+
     pub fn clear(&self) {
         self.held.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.raw.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 

@@ -148,3 +148,8 @@ fn blit(v: V) -> @location(0) vec4f {
     let cover = pattern_cover(v.pos.xy) * lights.ink.a;
     return vec4f(mix(base.rgb, lights.ink.rgb, cover), base.a);
 }
+
+@fragment
+fn copy(v: V) -> @location(0) vec4f {
+    return textureSampleLevel(src, lin, v.uv, 0.0);
+}

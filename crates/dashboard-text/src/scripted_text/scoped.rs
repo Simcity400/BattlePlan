@@ -4,7 +4,10 @@ use content_reader_localisation::localisation::{Localisation, plain_text};
 use replay_data::rows::TableId;
 use replay_frame::frame::{DecodedFrame, Metrics, not_selected};
 
-use super::{EventObject, EventScope, EventScopes, Link, ScriptedContent, ScriptedText, TABLES, probe_unselected_tables};
+use super::{
+    EventObject, EventScope, EventScopes, Link, ScriptedContent, ScriptedText, TABLES,
+    probe_unselected_tables, probe_unselected_tables_with_inputs,
+};
 
 const UNRECORDED_RANDOM_SEED: &str = "random seed is not recorded for this text";
 
@@ -75,6 +78,24 @@ pub struct Evaluation<'a> {
     pub text: &'a str,
 }
 
+fn run_in(frame: &DecodedFrame, localisation: &Localisation, content: &ScriptedContent, scope: Scope<'_>, text: &str) -> Result<String, String> {
+    let base = crate::triggers::inputs::unrecorded(|| ScriptedText::new(frame, localisation, content, 0));
+    let scope = match scope {
+        Scope::Faction(faction) => return base.expand_faction(text, faction),
+        Scope::Tag(tag) => match base.recorded().country(tag) {
+            Some(slot) => Scope::Country(slot),
+            None => return Err(format!("no country holds the tag {tag} at this hour")),
+        },
+        scope => scope,
+    };
+    let (root, scopes) = scope.root_and_scopes();
+    if root == 0 {
+        base.expand_in(text, &scopes)
+    } else {
+        base.for_root(root).expand_in(text, &scopes)
+    }
+}
+
 pub fn expand(frame: &mut DecodedFrame, evaluation: Evaluation<'_>, probe: &mut Probe<'_>, read: &mut Read<'_>) -> io::Result<Result<String, String>> {
     let Evaluation { localisation, content, scope, key, text } = evaluation;
     if let Some(plain) = unscripted(key, text) {
@@ -83,19 +104,7 @@ pub fn expand(frame: &mut DecodedFrame, evaluation: Evaluation<'_>, probe: &mut 
     let mut last: Result<String, String> = Err("scripted localisation did not resolve".to_owned());
     for _ in 0..=TABLES.len() {
         let needed = {
-            let held = |root: u32| crate::triggers::inputs::unrecorded(|| ScriptedText::new(&*frame, localisation, content, root));
-            let (needed, result) = probe(frame, &mut || {
-                let scope = match scope {
-                    Scope::Faction(faction) => return held(0).expand_faction(text, faction),
-                    Scope::Tag(tag) => match held(0).recorded().country(tag) {
-                        Some(slot) => Scope::Country(slot),
-                        None => return Err(format!("no country holds the tag {tag} at this hour")),
-                    },
-                    scope => scope,
-                };
-                let (root, scopes) = scope.root_and_scopes();
-                held(root).expand_in(text, &scopes)
-            });
+            let (needed, result) = probe(frame, &mut || run_in(frame, localisation, content, scope, text));
             last = result;
             needed
         };
@@ -109,4 +118,35 @@ pub fn expand(frame: &mut DecodedFrame, evaluation: Evaluation<'_>, probe: &mut 
         Err(why) => return Ok(Err(format!("localisation {key} holds {why}"))),
     };
     Ok(plain_text(&expanded).map_err(|reason| format!("localisation {key}: its name holds {reason}")))
+}
+
+pub fn expand_captured(
+    frame: &mut DecodedFrame,
+    evaluation: Evaluation<'_>,
+    read: &mut Read<'_>,
+) -> io::Result<(Result<String, String>, Option<crate::triggers::inputs::Inputs>)> {
+    let Evaluation { localisation, content, scope, key, text } = evaluation;
+    if let Some(plain) = unscripted(key, text) {
+        return Ok((plain, None));
+    }
+    let mut last: Result<String, String> = Err("scripted localisation did not resolve".to_owned());
+    let mut captured: Option<crate::triggers::inputs::Inputs> = None;
+    for _ in 0..=TABLES.len() {
+        let mut result = None;
+        let (needed, inputs) = probe_unselected_tables_with_inputs(frame, || {
+            result = Some(run_in(frame, localisation, content, scope, text));
+        });
+        last = result.expect("probe ran expansion");
+        if needed.is_empty() {
+            captured = inputs.footprint().is_some().then_some(inputs);
+            break;
+        }
+        read(&needed, frame)?;
+    }
+    let expanded = match last {
+        Ok(expanded) => expanded,
+        Err(why) => return Ok((Err(format!("localisation {key} holds {why}")), captured)),
+    };
+    let final_result = plain_text(&expanded).map_err(|reason| format!("localisation {key}: its name holds {reason}"));
+    Ok((final_result, captured))
 }

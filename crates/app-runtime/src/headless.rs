@@ -23,7 +23,7 @@ impl Offscreen {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: gpu.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         Self { texture }
@@ -355,8 +355,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
             Action::Measure(step) => {
-                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
+                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>, more_events: Vec<egui::Event>| {
                     app.extend(more);
+                    events.extend(more_events);
                     let turned = driver.turn(shell, dt, &mut app, &mut events);
                     crate::measure::sample_memory(&peak, shell);
                     turned
@@ -366,7 +367,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
                     script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
-                    script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
                     script::Measure::StartupReport { name } => measured.startup_report(&shell, name)?,
                     script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
@@ -381,7 +382,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     Ok(())
     };
-    let played = play().and_then(|()| measured.print());
+    let played = play().and_then(|()| measured.print(&shell));
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));

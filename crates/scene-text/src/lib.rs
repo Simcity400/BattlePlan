@@ -18,10 +18,10 @@ use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 pub type Families = [Option<String>; TypeFamily::COUNT];
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use vello_cpu::kurbo::{self, Shape};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -96,7 +96,7 @@ pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
 pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
 static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
 
-pub struct GlyphIds<'a>(std::sync::MutexGuard<'a, Inner>);
+pub struct GlyphIds<'a>(std::sync::RwLockReadGuard<'a, Inner>);
 
 impl GlyphIds<'_> {
     pub fn contains(&self, id: GlyphId) -> bool {
@@ -130,18 +130,40 @@ struct Numerals {
 struct Inner {
     fonts: Fonts,
     numerals: HashMap<(u32, u16), Box<Numerals>>,
-    stats: TextStats,
     glyphs: HashMap<GlyphKey, GlyphId>,
     keys: HashMap<u32, GlyphKey>,
     instances: HashMap<(u16, u16), ShaperInstance>,
-    cache: HashMap<u64, (CacheKey, ShapedText, u64)>,
+    cache: HashMap<u64, (CacheKey, ShapedText, AtomicU64)>,
     tabular: HashMap<(char, u16), Option<(u32, f32)>>,
-    tick: u64,
+    tick: AtomicU64,
     buffer: Option<UnicodeBuffer>,
 }
 
+struct AtomicStats {
+    calls: AtomicU64,
+    composed: AtomicU64,
+    cached: AtomicU64,
+    shaped: AtomicU64,
+}
+
+impl AtomicStats {
+    fn new() -> Self {
+        Self { calls: AtomicU64::new(0), composed: AtomicU64::new(0), cached: AtomicU64::new(0), shaped: AtomicU64::new(0) }
+    }
+
+    fn snapshot(&self) -> TextStats {
+        TextStats {
+            calls: self.calls.load(Ordering::Relaxed),
+            composed: self.composed.load(Ordering::Relaxed),
+            cached: self.cached.load(Ordering::Relaxed),
+            shaped: self.shaped.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct TextSystem {
-    inner: Mutex<Inner>,
+    inner: RwLock<Inner>,
+    stats: AtomicStats,
     darkening: [f32; 2],
 }
 
@@ -164,18 +186,18 @@ impl TextSystem {
 
     fn with_fonts(fonts: Fonts) -> Self {
         TextSystem {
-            inner: Mutex::new(Inner {
+            inner: RwLock::new(Inner {
                 fonts,
                 numerals: HashMap::new(),
-                stats: TextStats::default(),
                 glyphs: HashMap::new(),
                 keys: HashMap::new(),
                 instances: HashMap::new(),
                 cache: HashMap::new(),
                 tabular: HashMap::new(),
-                tick: 0,
+                tick: AtomicU64::new(0),
                 buffer: Some(UnicodeBuffer::new()),
             }),
+            stats: AtomicStats::new(),
             darkening: STEM_DARKENING,
         }
     }
@@ -185,7 +207,7 @@ impl TextSystem {
     }
 
     pub fn choose(&self, families: Families) -> bool {
-        let mut inner = self.lock();
+        let mut inner = self.write();
         if !inner.fonts.choose(families) {
             return false;
         }
@@ -194,15 +216,15 @@ impl TextSystem {
     }
 
     pub fn glyph_count(&self) -> usize {
-        self.lock().keys.len()
+        self.read().keys.len()
     }
 
     pub fn glyphs(&self) -> GlyphIds<'_> {
-        GlyphIds(self.lock())
+        GlyphIds(self.read())
     }
 
     pub fn missing_box(&self, id: GlyphId) -> Option<MissingBox> {
-        let inner = self.lock();
+        let inner = self.read();
         let key = inner.keys.get(&id.0).copied()?;
         let face = &inner.fonts.faces[usize::from(key.face)];
         let size = key.size_q as f32 / 64.0;
@@ -215,19 +237,28 @@ impl TextSystem {
     }
 
     pub fn stats(&self) -> TextStats {
-        self.lock().stats
+        self.stats.snapshot()
     }
 
     pub fn face_names(&self) -> Vec<String> {
-        self.lock().fonts.faces.iter().map(|f| f.name.clone()).collect()
+        self.read().fonts.faces.iter().map(|f| f.name.clone()).collect()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn lock(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.write()
     }
 
     pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
-        let inner = self.lock();
+        let inner = self.read();
         let Some(key) = inner.keys.get(&id.0).copied() else { return GlyphBitmap::default() };
         let face = &inner.fonts.faces[usize::from(key.face)];
         let font = face.font();
@@ -263,30 +294,60 @@ impl TextSystem {
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
         let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
-        let mut inner = self.lock();
-        inner.stats.calls += 1;
+        self.stats.calls.fetch_add(1, Ordering::Relaxed);
+        {
+            let inner = self.read();
+            if let Some(first) = inner.fonts.first_cached(style.family, style.weight) {
+                if first.is_none()
+                    && let Some(composed) = inner.compose_cached(text, style, max_width, first)
+                {
+                    self.stats.composed.fetch_add(1, Ordering::Relaxed);
+                    return composed;
+                }
+                if let Some(hit) = inner.lookup_cached(text, style, max_width, first, ShapedText::clone) {
+                    self.stats.cached.fetch_add(1, Ordering::Relaxed);
+                    return hit;
+                }
+            }
+        }
+        let mut inner = self.write();
         let first = inner.fonts.first(style.family, style.weight);
         if first.is_none()
             && let Some(composed) = inner.compose(text, style, max_width)
         {
-            inner.stats.composed += 1;
+            self.stats.composed.fetch_add(1, Ordering::Relaxed);
             return composed;
         }
-        inner.cached(text, style, max_width, first, ShapedText::clone)
+        inner.cached(text, style, max_width, first, &self.stats, ShapedText::clone)
     }
 
     fn width_style(&self, text: &str, style: &Style) -> f32 {
         let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
-        let mut inner = self.lock();
-        inner.stats.calls += 1;
+        self.stats.calls.fetch_add(1, Ordering::Relaxed);
+        {
+            let inner = self.read();
+            if let Some(first) = inner.fonts.first_cached(style.family, style.weight) {
+                if first.is_none()
+                    && let Some(w) = inner.numeral_width_cached(text, style, first)
+                {
+                    self.stats.composed.fetch_add(1, Ordering::Relaxed);
+                    return w;
+                }
+                if let Some(hit) = inner.lookup_cached(text, style, None, first, |s| s.width) {
+                    self.stats.cached.fetch_add(1, Ordering::Relaxed);
+                    return hit;
+                }
+            }
+        }
+        let mut inner = self.write();
         let first = inner.fonts.first(style.family, style.weight);
         if first.is_none()
             && let Some(w) = inner.numeral_width(text, style)
         {
-            inner.stats.composed += 1;
+            self.stats.composed.fetch_add(1, Ordering::Relaxed);
             return w;
         }
-        inner.cached(text, style, None, first, |s| s.width)
+        inner.cached(text, style, None, first, &self.stats, |s| s.width)
     }
 }
 
@@ -349,7 +410,7 @@ struct Laid {
 }
 
 impl Inner {
-    fn cached<R>(&mut self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, read: impl FnOnce(&ShapedText) -> R) -> R {
+    fn cache_hash(text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> (u64, [u32; 4], u32) {
         let first_bits = first.map_or(u32::MAX, u32::from);
         let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
         let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
@@ -362,30 +423,84 @@ impl Inner {
         if first.is_some() {
             hash = (hash ^ u64::from(first_bits)).wrapping_mul(0x0100_0000_01b3);
         }
-        self.tick += 1;
-        let tick = self.tick;
-        if let Some((key, shaped, used)) = self.cache.get_mut(&hash)
+        (hash, bits, first_bits)
+    }
+
+    fn lookup_cached<R>(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, read: impl FnOnce(&ShapedText) -> R) -> Option<R> {
+        let (hash, bits, first_bits) = Self::cache_hash(text, style, max_width, first);
+        let (key, shaped, used) = self.cache.get(&hash)?;
+        if key.text == text && [key.size, key.weight, key.tracking, key.max_width] == bits && key.tabular == style.tabular && key.first == first_bits {
+            let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+            used.store(tick, Ordering::Relaxed);
+            return Some(read(shaped));
+        }
+        None
+    }
+
+    fn cached<R>(&mut self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, stats: &AtomicStats, read: impl FnOnce(&ShapedText) -> R) -> R {
+        let (hash, bits, first_bits) = Self::cache_hash(text, style, max_width, first);
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some((key, shaped, used)) = self.cache.get(&hash)
             && key.text == text
             && [key.size, key.weight, key.tracking, key.max_width] == bits
             && key.tabular == style.tabular
             && key.first == first_bits
         {
-            *used = tick;
-            self.stats.cached += 1;
+            used.store(tick, Ordering::Relaxed);
+            stats.cached.fetch_add(1, Ordering::Relaxed);
             return read(shaped);
         }
-        self.stats.shaped += 1;
+        stats.shaped.fetch_add(1, Ordering::Relaxed);
         let shaped = self.shape(text, style, max_width, first);
         let out = read(&shaped);
         if self.cache.len() >= SHAPE_CACHE_ENTRIES {
-            let mut ages: Vec<u64> = self.cache.values().map(|(_, _, t)| *t).collect();
+            let mut ages: Vec<u64> = self.cache.values().map(|(_, _, t)| t.load(Ordering::Relaxed)).collect();
             ages.sort_unstable();
             let cut = ages[ages.len() / 2];
-            self.cache.retain(|_, (_, _, t)| *t > cut);
+            self.cache.retain(|_, (_, _, t)| t.load(Ordering::Relaxed) > cut);
         }
         let key = CacheKey { text: text.to_owned(), size: bits[0], weight: bits[1], tracking: bits[2], tabular: style.tabular, max_width: bits[3], first: first_bits };
-        self.cache.insert(hash, (key, shaped, tick));
+        self.cache.insert(hash, (key, shaped, AtomicU64::new(tick)));
         out
+    }
+
+    fn numeral_cached(&self, c: char, style: &Style) -> Option<Option<(GlyphId, f32)>> {
+        let key = (style.size.to_bits(), style.weight.round() as u16);
+        let table = self.numerals.get(&key)?;
+        match c {
+            c if c.is_ascii() => table.ascii[c as usize],
+            c => table.other.iter().find(|(o, _)| *o == c).map(|(_, v)| *v),
+        }
+    }
+
+    fn numeral_width_cached(&self, text: &str, style: &Style, first: Option<u16>) -> Option<f32> {
+        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) || first.is_some() {
+            return None;
+        }
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (_, adv) = self.numeral_cached(c, style)??;
+            pen += adv * style.size;
+        }
+        Some(pen)
+    }
+
+    fn compose_cached(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> Option<ShapedText> {
+        let width = self.numeral_width_cached(text, style, first)?;
+        if max_width.is_some_and(|m| width > m + 0.01) {
+            return None;
+        }
+        let mut glyphs = Vec::with_capacity(text.len());
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (id, adv) = self.numeral_cached(c, style)??;
+            glyphs.push(PlacedGlyph { id, x: pen.round() as i32, y: 0 });
+            pen += adv * style.size;
+        }
+        let primary = self.fonts.primary();
+        let ascent = primary.ascent * style.size / primary.upem;
+        let descent = primary.descent * style.size / primary.upem;
+        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false })
     }
 
     fn numeral(&mut self, c: char, style: &Style) -> Option<(GlyphId, f32)> {

@@ -30,6 +30,7 @@ link = [
 ]
 
 [dependencies]
+app-update = { workspace = true, optional = true }
 dev-dylib-base = { path = "../dev-dylib-base", optional = true }
 content-reader-naval-combat-defines = { workspace = true, optional = true }
 content-reader-naval-path = { workspace = true, optional = true }
@@ -44,9 +45,6 @@ map-snow = { workspace = true, optional = true }
 recorder-derive = { workspace = true, optional = true }
 replay-journal = { workspace = true, optional = true }
 scene-render = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dependencies]
-app-update = { workspace = true, optional = true }
 
 [lints]
 workspace = true

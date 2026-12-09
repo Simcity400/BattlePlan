@@ -285,6 +285,8 @@ struct Widget {
     drawn: Vec<u32>,
     held: Vec<Option<InkedGlyph>>,
     waves: u64,
+    wave_rects: Vec<Rect>,
+    wave_slots: Vec<u16>,
     fade: f32,
 }
 
@@ -339,15 +341,40 @@ pub struct Renderer {
     page_uniform: wgpu::Buffer,
     bands: [Band; 3],
     gens: [u64; BANDS],
+    backdrop_gen: u64,
     waves: [u64; BANDS],
     clock: f64,
     external_still: bool,
+    backdrop_drawn: bool,
+    external_dirty: Option<[u32; 4]>,
     last_size: (u32, u32),
     tier: GlassTier,
     text_gamma: [f32; 2],
     writes: QueueWrites,
     shadow: Shadow,
     sent_uniforms: Option<UniformGpu>,
+    page_cache: Option<PageCache>,
+    page_cache_enabled: bool,
+    page_full_dirty: bool,
+    page_dirty_rects: Vec<[u32; 4]>,
+}
+
+struct PageCache {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    copy_bind: wgpu::BindGroup,
+    size: (u32, u32),
+    scissor: [u32; 4],
+    backdrop_gen: u64,
+    clock_bits: u64,
+    valid: bool,
+}
+
+impl PageCache {
+    fn bytes(&self) -> u64 {
+        let texel = self.texture.format().block_copy_size(None).map_or(4, u64::from);
+        u64::from(self.size.0) * u64::from(self.size.1) * texel
+    }
 }
 
 struct Band {
@@ -355,7 +382,7 @@ struct Band {
     uniform: wgpu::Buffer,
     sent: Option<BandGpu>,
     bind: Option<wgpu::BindGroup>,
-    seen: Option<(u64, Vec<([u32; 4], BlurShape)>)>,
+    seen: Vec<Option<(u64, bool, [u32; 4], BlurShape)>>,
 }
 
 #[derive(Default)]
@@ -610,7 +637,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: None });
+        let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: Vec::new() });
         let page_uniform = band_uniform();
         Ok(Renderer {
             id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
@@ -631,9 +658,12 @@ impl Renderer {
             page_uniform,
             bands,
             gens: [0; BANDS],
+            backdrop_gen: 0,
             waves: [0; BANDS],
             clock: 0.0,
             external_still: false,
+            backdrop_drawn: false,
+            external_dirty: None,
             last_size: (0, 0),
             marks,
             layout,
@@ -666,6 +696,10 @@ impl Renderer {
             writes: QueueWrites::default(),
             shadow: Shadow::default(),
             sent_uniforms: None,
+            page_cache: None,
+            page_cache_enabled: true,
+            page_full_dirty: true,
+            page_dirty_rects: Vec::new(),
         })
     }
 
@@ -690,6 +724,8 @@ impl Renderer {
             drawn: Vec::new(),
             held: Vec::new(),
             waves: 0,
+            wave_rects: Vec::new(),
+            wave_slots: Vec::new(),
             fade: 1.0,
         };
         let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
@@ -709,6 +745,9 @@ impl Renderer {
         self.table_dirty = true;
         self.paint.push(index as u32);
         self.gens[placement.layer.band()] += 1;
+        if placement.layer == Layer::Page {
+            self.mark_page_dirty(placement.rect);
+        }
         Ok(WidgetId { renderer: self.id, index: index as u32, generation: self.widgets[index].generation })
     }
 
@@ -728,13 +767,26 @@ impl Renderer {
             self.paint.remove(k);
             self.paint.push(id.index);
         }
-        let band = self.widgets[i].widget.as_ref().expect("live widget").placement.layer.band();
-        self.gens[band] += 1;
+        let placement = self.widgets[i].widget.as_ref().expect("live widget").placement;
+        self.gens[placement.layer.band()] += 1;
+        if placement.layer == Layer::Page {
+            self.mark_page_dirty(placement.rect);
+        }
         Ok(())
     }
 
     pub fn beneath_unchanged(&mut self) {
         self.external_still = true;
+    }
+
+    pub fn mark_external_dirty(&mut self, rect: [u32; 4]) {
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return;
+        }
+        self.external_dirty = Some(match self.external_dirty {
+            Some(prev) => [prev[0].min(rect[0]), prev[1].min(rect[1]), prev[2].max(rect[2]), prev[3].max(rect[3])],
+            None => rect,
+        });
     }
 
     pub fn set_clock(&mut self, seconds: f64) {
@@ -759,26 +811,43 @@ impl Renderer {
 
     pub fn set_placement(&mut self, id: WidgetId, placement: Placement) -> Result<(), RenderError> {
         let i = self.live(id)?;
-        let w = self.widgets[i].widget.as_mut().expect("live widget");
-        if w.placement != placement {
-            self.gens[w.placement.layer.band()] += 1;
+        let old = self.widgets[i].widget.as_ref().expect("live widget").placement;
+        if old != placement {
+            let w = self.widgets[i].widget.as_mut().expect("live widget");
+            self.gens[old.layer.band()] += 1;
             self.gens[placement.layer.band()] += 1;
-            self.waves[w.placement.layer.band()] -= w.waves;
+            self.waves[old.layer.band()] -= w.waves;
             self.waves[placement.layer.band()] += w.waves;
             w.placement = placement;
             self.table_dirty = true;
+            if old.layer == Layer::Page {
+                self.mark_page_dirty(old.rect);
+            }
+            if placement.layer == Layer::Page {
+                self.mark_page_dirty(placement.rect);
+            }
         }
         Ok(())
     }
 
     pub fn set_fade(&mut self, id: WidgetId, fade: f32) -> Result<(), RenderError> {
         let i = self.live(id)?;
-        let w = self.widgets[i].widget.as_mut().expect("live widget");
         let fade = fade.clamp(0.0, 1.0);
-        if w.fade.to_bits() != fade.to_bits() {
-            w.fade = fade;
-            self.table_dirty = true;
-            self.gens[w.placement.layer.band()] += 1;
+        let changed = {
+            let w = self.widgets[i].widget.as_mut().expect("live widget");
+            if w.fade.to_bits() != fade.to_bits() {
+                w.fade = fade;
+                self.table_dirty = true;
+                self.gens[w.placement.layer.band()] += 1;
+                Some(w.placement)
+            } else {
+                None
+            }
+        };
+        if let Some(placement) = changed
+            && placement.layer == Layer::Page
+        {
+            self.mark_page_dirty(placement.rect);
         }
         Ok(())
     }
@@ -802,13 +871,16 @@ impl Renderer {
         self.table_dirty = true;
         self.gens[w.placement.layer.band()] += 1;
         self.waves[w.placement.layer.band()] -= w.waves;
+        if w.placement.layer == Layer::Page {
+            self.mark_page_dirty(w.placement.rect);
+        }
         Ok(())
     }
 
     pub fn set_tier(&mut self, tier: GlassTier) {
         if self.tier != tier {
             self.tier = tier;
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
@@ -819,13 +891,13 @@ impl Renderer {
     pub fn set_text_gamma(&mut self, dark_ink: f32, light_ink: f32) {
         if self.text_gamma != [dark_ink, light_ink] {
             self.text_gamma = [dark_ink, light_ink];
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
     pub fn set_backdrop(&mut self, spec: BackdropSpec) {
         if self.backdrop.set(spec) {
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
     }
 
@@ -840,7 +912,7 @@ impl Renderer {
         }
         self.ramps_dirty = true;
         self.ramps_known[usize::from(id.0)] = true;
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
     }
 
     pub fn set_lens(&mut self, id: LensId, lens: &Lens) {
@@ -852,7 +924,7 @@ impl Renderer {
         *slot = gpu;
         self.lenses_dirty = true;
         self.lenses_known[usize::from(id.0)] = true;
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
     }
 
     pub fn set_faces(&mut self, glass: &scene_style::LiquidGlass) {
@@ -866,7 +938,7 @@ impl Renderer {
         if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {
             return Err(ArtError::IdBeyondTable { id: id.0, limit });
         }
-        self.gens[0] += 1;
+        self.backdrop_gen += 1;
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
     }
 
@@ -883,7 +955,7 @@ impl Renderer {
             self.art.release(id.0);
         }
         if !released.is_empty() {
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
         released
     }
@@ -973,14 +1045,50 @@ impl Renderer {
         if !patch.record_runs.is_empty() || patch.pool_len.is_some() {
             w.glass = glass_use(&w.mirror);
         }
+        if w.waves == 0 {
+            w.wave_rects.clear();
+            w.wave_slots.clear();
+        } else if !patch.is_empty() {
+            let needs_wave = lens.waved != 0
+                || !patch.record_runs.is_empty()
+                || !patch.order_runs.is_empty()
+                || patch.pool_len.is_some()
+                || patch.order_len.is_some()
+                || patch.clips.is_some()
+                || w.wave_slots.is_empty()
+                || patch.slot_runs.iter().any(|r| {
+                    w.wave_slots.iter().any(|&slot| {
+                        let slot = u32::from(slot);
+                        slot >= r.first && slot - r.first < r.count
+                    })
+                });
+            if needs_wave {
+                (w.wave_rects, w.wave_slots) = wave_rects(&w.mirror);
+            }
+        }
         if !patch.is_empty() {
-            self.gens[w.placement.layer.band()] += 1;
+            let placement = w.placement;
+            self.gens[placement.layer.band()] += 1;
+            if placement.layer == Layer::Page {
+                self.mark_page_dirty(placement.rect);
+            }
         }
         Ok(())
     }
 
     fn live_widgets(&self) -> impl Iterator<Item = &Widget> {
         self.widgets.iter().filter_map(|e| e.widget.as_ref())
+    }
+
+    pub fn release_page_cache(&mut self) {
+        self.page_cache = None;
+    }
+
+    pub fn set_page_cache_enabled(&mut self, enabled: bool) {
+        self.page_cache_enabled = enabled;
+        if !enabled {
+            self.page_cache = None;
+        }
     }
 
     pub fn atlas_stats(&self) -> scene_text::AtlasStats {
@@ -1027,7 +1135,7 @@ impl Renderer {
                 uniforms: self.uniforms.size(),
                 glyph_atlas: u64::from(self.glyph_layers) * s.page_bytes as u64,
                 art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers),
-                backdrop: self.backdrop.bytes(),
+                backdrop: self.backdrop.bytes() + self.page_cache.as_ref().map_or(0, PageCache::bytes),
                 live_blur: self.bands.iter().map(|b| b.live.bytes()).sum(),
             },
             cpu: CpuMemory {
@@ -1312,9 +1420,36 @@ impl Renderer {
         })
     }
 
+    fn mark_page_dirty(&mut self, rect: Rect) {
+        if self.page_full_dirty {
+            return;
+        }
+        if let Some(px) = rect_to_px(rect) {
+            self.page_dirty_rects.push(px);
+            if self.page_dirty_rects.len() > 32 {
+                self.page_full_dirty = true;
+                self.page_dirty_rects.clear();
+            }
+        }
+    }
+
     fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, layer: Layer) {
         for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
             if w.placement.layer != layer || w.mirror.order.is_empty() {
+                continue;
+            }
+            let a = w.order.base;
+            pass.draw(0..4, a..a + w.mirror.order.len() as u32);
+        }
+    }
+
+    fn draw_layer_intersecting(&self, pass: &mut wgpu::RenderPass<'_>, layer: Layer, bounds: [u32; 4]) {
+        for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
+            if w.placement.layer != layer || w.mirror.order.is_empty() {
+                continue;
+            }
+            let Some(px) = rect_to_px(w.placement.rect) else { continue };
+            if px[0] >= bounds[2] || px[2] <= bounds[0] || px[1] >= bounds[3] || px[3] <= bounds[1] {
                 continue;
             }
             let a = w.order.base;
@@ -1355,19 +1490,191 @@ impl Renderer {
     }
 
     pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        self.page_cache = None;
+        self.page_full_dirty = true;
+        self.page_dirty_rects.clear();
         self.bake_backdrop(device, queue, encoder, target.size);
         let mut pass = begin(encoder, target.view, None);
         self.backdrop.draw_sharp(&mut pass);
+        self.backdrop_drawn = true;
+        self.external_dirty = None;
+    }
+
+    pub fn render_backdrop_and_page(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target<'_>,
+        scissor: [u32; 4],
+    ) {
+        if !self.page_cache_enabled {
+            self.render_backdrop(device, queue, encoder, target);
+            self.render_page(device, queue, encoder, target, scissor);
+            return;
+        }
+        self.bake_backdrop(device, queue, encoder, target.size);
+        let [x0, y0, x1, y1] = [
+            scissor[0].min(target.size.0),
+            scissor[1].min(target.size.1),
+            scissor[2].min(target.size.0),
+            scissor[3].min(target.size.1),
+        ];
+        if x1 <= x0 || y1 <= y0 {
+            let mut pass = begin(encoder, target.view, None);
+            self.backdrop.draw_sharp(&mut pass);
+            self.backdrop_drawn = true;
+            self.external_dirty = None;
+            return;
+        }
+        let clipped_scissor = [x0, y0, x1, y1];
+        let need_alloc = self.page_cache.as_ref().is_none_or(|c| c.size != target.size);
+        if need_alloc {
+            let texture = backdrop::texture(
+                device,
+                "scene page cache",
+                target.size.0,
+                target.size.1,
+                self.format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            );
+            let view = texture.create_view(&Default::default());
+            let copy_bind = self.backdrop.bind_copy(device, queue, &view);
+            self.page_cache = Some(PageCache {
+                texture,
+                view,
+                copy_bind,
+                size: target.size,
+                scissor: clipped_scissor,
+                backdrop_gen: self.backdrop_gen,
+                clock_bits: self.clock.to_bits(),
+                valid: false,
+            });
+        }
+        self.send_uniforms(queue, target.size);
+        let bind = self.bind_group(device);
+        if self.page_band.is_none() {
+            self.page_band = Some(self.band_bind(device, &self.page_uniform, &[]));
+        }
+        let page_band = self.page_band.clone().expect("the page band is bound");
+        let full_dirty = std::mem::take(&mut self.page_full_dirty);
+        let mut dirty_raw = std::mem::take(&mut self.page_dirty_rects);
+        let missing_glyphs = self.atlas.stats().refused > 0;
+        let clock_bits = self.clock.to_bits();
+        let (full, clock_changed) = {
+            let cache = self.page_cache.as_ref().expect("allocated above");
+            let full = !cache.valid
+                || cache.scissor != clipped_scissor
+                || cache.backdrop_gen != self.backdrop_gen
+                || full_dirty
+                || missing_glyphs;
+            (full, cache.clock_bits != clock_bits)
+        };
+        if !full && clock_changed && self.waves[Layer::Page.band()] > 0 {
+            for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
+                if w.placement.layer != Layer::Page || w.waves == 0 || w.mirror.order.is_empty() {
+                    continue;
+                }
+                let wr = w.placement.rect;
+                let Some(wpx) = rect_to_px(wr) else { continue };
+                if wpx[0] >= clipped_scissor[2] || wpx[2] <= clipped_scissor[0] || wpx[1] >= clipped_scissor[3] || wpx[3] <= clipped_scissor[1] {
+                    continue;
+                }
+                if w.wave_rects.is_empty() {
+                    dirty_raw.push(wpx);
+                } else {
+                    for &lr in &w.wave_rects {
+                        let global = Rect::new(
+                            (wr.x0 + lr.x0).max(wr.x0),
+                            (wr.y0 + lr.y0).max(wr.y0),
+                            (wr.x0 + lr.x1).min(wr.x1),
+                            (wr.y0 + lr.y1).min(wr.y1),
+                        );
+                        if let Some(px) = rect_to_px(global) {
+                            dirty_raw.push(px);
+                        }
+                    }
+                }
+            }
+        }
+        let mut dirty_union: Option<[u32; 4]> = None;
+        if full {
+            let cache = self.page_cache.as_ref().expect("allocated above");
+            let mut pass = begin(encoder, &cache.view, None);
+            self.backdrop.draw_sharp(&mut pass);
+            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            pass.set_pipeline(&self.marks);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_bind_group(1, &page_band, &[]);
+            self.draw_layer(&mut pass, Layer::Page);
+            drop(pass);
+            let cache = self.page_cache.as_mut().expect("allocated above");
+            cache.valid = true;
+            cache.scissor = clipped_scissor;
+            cache.backdrop_gen = self.backdrop_gen;
+            cache.clock_bits = clock_bits;
+            dirty_union = Some(clipped_scissor);
+        } else if !dirty_raw.is_empty() {
+            let rects = coalesce_dirty_rects(dirty_raw, clipped_scissor);
+            let page_area = u64::from(x1 - x0) * u64::from(y1 - y0);
+            let dirty_area: u64 = rects.iter().map(|r| u64::from(r[2] - r[0]) * u64::from(r[3] - r[1])).sum();
+            if !rects.is_empty() {
+                let cache = self.page_cache.as_ref().expect("allocated above");
+                let mut pass = begin(encoder, &cache.view, Some(()));
+                if rects.len() > 128 || dirty_area.saturating_mul(10) > page_area.saturating_mul(6) {
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    self.backdrop.draw_sharp(&mut pass);
+                    pass.set_pipeline(&self.marks);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_bind_group(1, &page_band, &[]);
+                    self.draw_layer(&mut pass, Layer::Page);
+                    dirty_union = Some(clipped_scissor);
+                } else {
+                    self.backdrop.draw_sharp_rects(&mut pass, &rects);
+                    pass.set_pipeline(&self.marks);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_bind_group(1, &page_band, &[]);
+                    for d in &rects {
+                        pass.set_scissor_rect(d[0], d[1], d[2] - d[0], d[3] - d[1]);
+                        self.draw_layer_intersecting(&mut pass, Layer::Page, *d);
+                        dirty_union = Some(match dirty_union {
+                            Some(prev) => [prev[0].min(d[0]), prev[1].min(d[1]), prev[2].max(d[2]), prev[3].max(d[3])],
+                            None => *d,
+                        });
+                    }
+                }
+            }
+            self.page_cache.as_mut().expect("allocated above").clock_bits = clock_bits;
+        } else {
+            self.page_cache.as_mut().expect("allocated above").clock_bits = clock_bits;
+        }
+        let cache = self.page_cache.as_ref().expect("allocated above");
+        if let Some(dst) = target.texture
+            && dst.usage().contains(wgpu::TextureUsages::COPY_DST)
+            && dst.format() == self.format
+        {
+            encoder.copy_texture_to_texture(
+                cache.texture.as_image_copy(),
+                dst.as_image_copy(),
+                wgpu::Extent3d { width: target.size.0, height: target.size.1, depth_or_array_layers: 1 },
+            );
+        } else {
+            let mut pass = begin(encoder, target.view, None);
+            self.backdrop.draw_copy(&mut pass, &cache.copy_bind);
+        }
+        self.backdrop_drawn = true;
+        self.external_dirty = dirty_union;
     }
 
     fn bake_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
         if self.last_size != size {
             self.last_size = size;
-            self.gens[0] += 1;
+            self.backdrop_gen += 1;
         }
         let page = self.page_glass().filter(|_| self.tier.blurs()).map(|sigma| (sigma, self.tier == GlassTier::Lite));
         if self.backdrop.bake(device, queue, encoder, size, page) {
             self.page_band = None;
+            self.page_full_dirty = true;
             for b in &mut self.bands {
                 b.bind = None;
             }
@@ -1381,7 +1688,9 @@ impl Renderer {
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
-        let mut fresh = [false; 3];
+        let backdrop_drawn = std::mem::take(&mut self.backdrop_drawn);
+        let external_dirty = self.external_dirty.take();
+        let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
@@ -1392,17 +1701,34 @@ impl Renderer {
             } else if lite && plan.is_some() {
                 shared = Some(k);
             }
-            let beneath: u64 = self.gens[..layer.band()].iter().sum();
             let band = &mut self.bands[k];
             let gpu = match &plan {
                 Some(regions) => {
                     let shaped: Vec<([u32; 4], BlurShape)> = regions.iter().map(|r| (r.rect, BlurShape::of(r.sigma[1], 1.0, lite))).collect();
-                    if band.live.ensure(device, queue, format, &shaped) {
+                    let rebuilt = band.live.ensure(device, queue, format, &shaped);
+                    if rebuilt {
                         band.bind = None;
+                        band.seen.clear();
                     }
-                    let key = (beneath, shaped);
-                    fresh[k] = !(still && band.seen.as_ref() == Some(&key));
-                    band.seen = Some(key);
+                    band.seen.resize(shaped.len(), None);
+                    let mut mask = 0u32;
+                    for (i, &(rect, shape)) in shaped.iter().enumerate() {
+                        let touches_external = external_dirty.is_some_and(|ext| {
+                            rect[0] < ext[2] && rect[2] > ext[0] && rect[1] < ext[3] && rect[3] > ext[1]
+                        });
+                        let pure_backdrop = !still && backdrop_drawn && !touches_external;
+                        let beneath: u64 = if pure_backdrop {
+                            self.backdrop_gen + self.gens[1..layer.band()].iter().sum::<u64>()
+                        } else {
+                            self.backdrop_gen + self.gens[..layer.band()].iter().sum::<u64>()
+                        };
+                        let key = (beneath, !pure_backdrop, rect, shape);
+                        if !((still || pure_backdrop) && band.seen[i] == Some(key)) {
+                            mask |= 1u32 << i;
+                        }
+                        band.seen[i] = Some(key);
+                    }
+                    fresh[k] = mask;
                     let mut g = BandGpu { count: regions.len() as u32, ..BandGpu::default() };
                     for (i, r) in regions.iter().enumerate() {
                         g.rects[i] = r.rect.map(|v| v as f32);
@@ -1414,7 +1740,7 @@ impl Renderer {
                     if band.live.clear() {
                         band.bind = None;
                     }
-                    band.seen = None;
+                    band.seen.clear();
                     BandGpu::default()
                 }
             };
@@ -1448,11 +1774,11 @@ impl Renderer {
             self.draw_layer(&mut pass, Layer::Page);
         }
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
-            if fresh[k]
+            if fresh[k] != 0
                 && let Some(texture) = target.texture
             {
                 drop(pass);
-                self.bands[k].live.capture(encoder, texture);
+                self.bands[k].live.capture(encoder, texture, fresh[k]);
                 pass = begin(encoder, target.view, Some(()));
                 pass.set_pipeline(&self.marks);
                 pass.set_bind_group(0, &bind, &[]);
@@ -1488,6 +1814,7 @@ impl Renderer {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        self.mark_external_dirty([x0, y0, x1, y1]);
         if self.sent_uniforms.is_none_or(|s| s.page != [target.size.0 as f32, target.size.1 as f32]) {
             self.send_uniforms(queue, target.size);
         }
@@ -1530,7 +1857,10 @@ impl Renderer {
             if x1 <= x0 || y1 <= y0 {
                 return;
             }
+            self.mark_external_dirty([x0, y0, x1, y1]);
             pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        } else {
+            self.mark_external_dirty([0, 0, target.size.0, target.size.1]);
         }
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);
@@ -1539,6 +1869,129 @@ impl Renderer {
             pass.draw(0..4, base..base + len);
         }
     }
+}
+
+fn rect_to_px(r: Rect) -> Option<[u32; 4]> {
+    if !r.x0.is_finite() || !r.y0.is_finite() || !r.x1.is_finite() || !r.y1.is_finite() {
+        return None;
+    }
+    let x0 = (r.x0.floor().max(0.0) as u32).saturating_sub(1);
+    let y0 = (r.y0.floor().max(0.0) as u32).saturating_sub(1);
+    let x1 = (r.x1.ceil().max(0.0) as u32).saturating_add(1);
+    let y1 = (r.y1.ceil().max(0.0) as u32).saturating_add(1);
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+}
+
+fn coalesce_dirty_rects(rects: Vec<[u32; 4]>, clip: [u32; 4]) -> Vec<[u32; 4]> {
+    let mut out: Vec<[u32; 4]> = Vec::new();
+    for r in rects {
+        let mut cur = [r[0].max(clip[0]), r[1].max(clip[1]), r[2].min(clip[2]), r[3].min(clip[3])];
+        if cur[2] <= cur[0] || cur[3] <= cur[1] {
+            continue;
+        }
+        while let Some(i) = out.iter().position(|o| o[0] <= cur[2] && cur[0] <= o[2] && o[1] <= cur[3] && cur[1] <= o[3]) {
+            let o = out.swap_remove(i);
+            cur = [cur[0].min(o[0]), cur[1].min(o[1]), cur[2].max(o[2]), cur[3].max(o[3])];
+        }
+        out.push(cur);
+    }
+    out
+}
+
+fn wave_rects(m: &Presented) -> (Vec<Rect>, Vec<u16>) {
+    let mut out: Vec<Rect> = Vec::new();
+    let mut slots: Vec<u16> = Vec::new();
+    let xf = |s: &SlotRecord, x: f32, y: f32| (x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
+    for &o in &m.order {
+        if o == BLANK {
+            continue;
+        }
+        let Some(r) = m.pool.get(o as usize) else { continue };
+        let s = m.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY);
+        let turning = r.kind == kind::SECTOR && r.b[3] > 0.0;
+        let waving = s.wave().is_some();
+        if !turning && !waving {
+            continue;
+        }
+        if !slots.contains(&r.slot) {
+            slots.push(r.slot);
+        }
+        let a = [
+            r.a[0] + s.nudge[0],
+            r.a[1] + s.nudge[1],
+            r.a[2] + s.nudge[2],
+            r.a[3] + s.nudge[3],
+        ];
+        let f = if (r.flags & 1) == 0 {
+            a
+        } else {
+            [
+                r.f[0] + s.nudge[0],
+                r.f[1] + s.nudge[1],
+                r.f[2] + s.nudge[2],
+                r.f[3] + s.nudge[3],
+            ]
+        };
+        let rect = match r.kind {
+            kind::SECTOR => {
+                let c = xf(&s, r.b[0], r.b[1]);
+                let ro = a[1].max(f[1]).max(0.0) + 1.0;
+                Rect::new(c.0 - ro, c.1 - ro, c.0 + ro, c.1 + ro)
+            }
+            kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
+                let p0 = xf(&s, a[0], a[1]);
+                let p1 = xf(&s, a[2], a[3]);
+                let q0 = xf(&s, f[0], f[1]);
+                let q1 = xf(&s, f[2], f[3]);
+                Rect::new(
+                    p0.0.min(p1.0).min(q0.0).min(q1.0) - 1.0,
+                    p0.1.min(p1.1).min(q0.1).min(q1.1) - 1.0,
+                    p0.0.max(p1.0).max(q0.0).max(q1.0) + 1.0,
+                    p0.1.max(p1.1).max(q0.1).max(q1.1) + 1.0,
+                )
+            }
+            kind::CAPSULE => {
+                let p0 = xf(&s, a[0], a[1]);
+                let p1 = xf(&s, a[2], a[3]);
+                let q0 = xf(&s, f[0], f[1]);
+                let q1 = xf(&s, f[2], f[3]);
+                let pad = r.b[0].max(0.0) + 1.0;
+                Rect::new(
+                    p0.0.min(p1.0).min(q0.0).min(q1.0) - pad,
+                    p0.1.min(p1.1).min(q0.1).min(q1.1) - pad,
+                    p0.0.max(p1.0).max(q0.0).max(q1.0) + pad,
+                    p0.1.max(p1.1).max(q0.1).max(q1.1) + pad,
+                )
+            }
+            kind::SHADOW => {
+                let p0 = xf(&s, a[0], a[1]);
+                let p1 = xf(&s, a[2], a[3]);
+                let pad = 3.0 * r.b[1].max(0.5);
+                Rect::new(p0.0.min(p1.0) - pad, p0.1.min(p1.1) - pad, p0.0.max(p1.0) + pad, p0.1.max(p1.1) + pad)
+            }
+            _ => return (Vec::new(), Vec::new()),
+        };
+        let mut cur = match usize::from(r.clip) {
+            0 => rect,
+            c if c > m.clips.len() => continue,
+            c => {
+                let k = m.clips[c - 1];
+                Rect::new(rect.x0.max(k.x0), rect.y0.max(k.y0), rect.x1.min(k.x1), rect.y1.min(k.y1))
+            }
+        };
+        if cur.x1 <= cur.x0 || cur.y1 <= cur.y0 {
+            continue;
+        }
+        while let Some(i) = out.iter().position(|o| o.x0 <= cur.x1 && cur.x0 <= o.x1 && o.y0 <= cur.y1 && cur.y0 <= o.y1) {
+            let o = out.swap_remove(i);
+            cur = Rect::new(cur.x0.min(o.x0), cur.y0.min(o.y0), cur.x1.max(o.x1), cur.y1.max(o.y1));
+        }
+        out.push(cur);
+        if out.len() > 8 {
+            return (Vec::new(), Vec::new());
+        }
+    }
+    (out, slots)
 }
 
 fn glass_use(m: &Presented) -> GlassUse {
@@ -1667,5 +2120,38 @@ fn glyph_gpu(e: AtlasEntry) -> GlyphGpu {
         wh: u32::from(e.w) | (u32::from(e.h) << 16),
         lt: u32::from(e.left as u16) | (u32::from(e.top as u16) << 16),
         page: u32::from(e.page) | if e.missing { MISSING_GLYPH } else { 0 },
+    }
+}
+
+#[cfg(test)]
+mod page_cache_tests {
+    use super::*;
+
+    #[test]
+    fn coalesce_dirty_rects_and_wave_rects_bound_animated_marks() {
+        let merged = coalesce_dirty_rects(
+            vec![[10, 10, 40, 40], [30, 20, 60, 50], [200, 200, 220, 220], [500, 500, 600, 600], [5, 5, 5, 10]],
+            [0, 0, 300, 300],
+        );
+        assert_eq!(merged.len(), 2, "overlapping rects merge, out-of-bounds and empty rects drop: {merged:?}");
+        assert!(merged.contains(&[10, 10, 60, 50]));
+        assert!(merged.contains(&[200, 200, 220, 220]));
+
+        let static_rect = Record { kind: kind::RECT, slot: 0, a: [0.0, 0.0, 300.0, 200.0], ..Record::default() };
+        let waving_dot = Record { kind: kind::RECT, slot: 1, a: [20.0, 12.0, 28.0, 20.0], ..Record::default() };
+        let spinner = Record { kind: kind::SECTOR, slot: 0, a: [4.0, 10.0, 0.0, 0.0], b: [100.0, 50.0, 0.0, 1.5], ..Record::default() };
+        let waving_slot = SlotRecord { wave: [0.25, 1.5], ..SlotRecord::IDENTITY };
+        let presented = Presented {
+            pool: vec![Record::default(), static_rect, waving_dot, spinner],
+            order: vec![1, 2, 3],
+            slots: vec![SlotRecord::IDENTITY, waving_slot],
+            clips: Vec::new(),
+            fraction: 0.0,
+            opacity: 1.0,
+        };
+        let (rects, slots) = wave_rects(&presented);
+        assert_eq!(rects.len(), 2, "only the waving dot and turning sector produce dirty rects: {rects:?}");
+        assert_eq!(slots, vec![1, 0], "wave_slots tracks slots referenced by animated marks");
+        assert!(rects.iter().all(|r| r.width() < 30.0 && r.height() < 30.0), "bounds stay tight around animated marks rather than the 300x200 static panel");
     }
 }

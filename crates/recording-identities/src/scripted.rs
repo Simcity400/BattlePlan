@@ -1,22 +1,146 @@
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dashboard_text::scripted_text::ScriptedContent;
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
+use dashboard_text::triggers::inputs::{Inputs, Since, TableChange, TableChanges, TableRead};
 use dataset::ScriptedSource;
 use dataset::live::{At, Generation};
 use engine_executable::executable_tables;
-use recording::{Line, Reader, TableId};
+use recording::{Line, Reader, TableId, TableMaskChanges};
 use recording_facts::{Localised, Scripting, refused};
 use replay_data::rows::TableId as Recorded;
 use replay_frame::frame::DecodedFrame;
+
+const CACHE_CAP: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnedScope {
+    Empty,
+    Country(u32),
+    Tag(String),
+    State(u32),
+    Faction(u64),
+}
+
+impl From<Scope<'_>> for OwnedScope {
+    fn from(scope: Scope<'_>) -> Self {
+        match scope {
+            Scope::Empty => Self::Empty,
+            Scope::Country(slot) => Self::Country(slot),
+            Scope::Tag(tag) => Self::Tag(tag.to_owned()),
+            Scope::State(state) => Self::State(state),
+            Scope::Faction(faction) => Self::Faction(faction),
+        }
+    }
+}
+
+type CacheKey = (OwnedScope, String, String);
+
+struct CachedExpansion {
+    inputs: Inputs,
+    result: Result<String, String>,
+}
+
+struct MaskChanges<'a>(&'a TableMaskChanges);
+
+impl TableChanges for MaskChanges<'_> {
+    fn table(&self, table: Recorded) -> TableChange<'_> {
+        match self.0.changed_fields(table) {
+            Some(0) => TableChange::Same,
+            Some(fields) => TableChange::Fields(fields),
+            None => TableChange::Any,
+        }
+    }
+}
+
+fn watch_read(watched: &mut Vec<(TableId, u64)>, read: &TableRead) {
+    let table = TableId::from(read.table);
+    if let Some((_, mask)) = watched.iter_mut().find(|(held, _)| *held == table) {
+        *mask |= read.fields;
+    } else {
+        watched.push((table, read.fields));
+    }
+}
+
+fn watch_footprint(watched: &mut Vec<(TableId, u64)>, footprint: &[TableRead]) {
+    for read in footprint {
+        watch_read(watched, read);
+        if let Some(owner) = read.owner_read() {
+            watch_read(watched, &owner);
+        }
+    }
+}
+
+struct HeldFrame {
+    revision: recording::Revision,
+    hour: i32,
+    frame: DecodedFrame,
+    cache: HashMap<CacheKey, CachedExpansion>,
+    watched: Vec<(TableId, u64)>,
+}
+
+impl HeldFrame {
+    fn unread(revision: recording::Revision, hour: i32) -> Self {
+        Self { revision, hour, frame: scoped::unread(hour), cache: HashMap::new(), watched: Vec::new() }
+    }
+
+    fn rebuild_watched(&mut self) {
+        self.watched.clear();
+        for entry in self.cache.values() {
+            if let Some(footprint) = entry.inputs.footprint() {
+                watch_footprint(&mut self.watched, footprint);
+            }
+        }
+    }
+
+    fn advance(&mut self, reader: &Reader, line: &Line, hour: i32) -> Result<(), String> {
+        let revision = reader.revision();
+        if self.revision != revision {
+            *self = Self::unread(revision, hour);
+            return Ok(());
+        }
+        if self.hour == hour {
+            return Ok(());
+        }
+        let prev = self.hour;
+        self.hour = hour;
+        self.frame = scoped::unread(hour);
+        if self.cache.is_empty() {
+            return Ok(());
+        }
+        if prev > hour {
+            self.cache.clear();
+            self.watched.clear();
+            return Ok(());
+        }
+        let from = At { revision, line: line.id, hour: prev };
+        let to = At { revision, line: line.id, hour };
+        let generation = Generation::new(0);
+        let mut batch = reader.batch(&generation);
+        batch.follow(recording::Follow::Own);
+        let asked = batch.table_changes(&from, &to, &self.watched);
+        let changes = batch.run(None).take(asked).map_err(refused)?;
+        let branch = changes.branch();
+        self.frame.branch = branch;
+        let mask_changes = MaskChanges(&changes);
+        let since = Since::span(branch, prev, hour, None, &mask_changes);
+        let before_len = self.cache.len();
+        self.cache.retain(|_, entry| entry.inputs.advance(&since));
+        if self.cache.len() != before_len {
+            self.rebuild_watched();
+        }
+        Ok(())
+    }
+}
 
 pub(crate) struct Scripted<'a> {
     reader: &'a Reader,
     line: &'a Line,
     scripting: Result<Scripting<'a>, String>,
     content: OnceLock<Result<ScriptedContent, String>>,
-    frame: Option<(u32, DecodedFrame)>,
+    frame: Option<(u32, HeldFrame)>,
 }
 
 impl<'a> Scripted<'a> {
@@ -31,11 +155,14 @@ impl<'a> Scripted<'a> {
         let Self { reader, line, scripting, content, frame } = self;
         let scripting = scripting.as_ref().map_err(|why| scoped::not_evaluated(key, why))?;
         let content = content_of(content, scripting).map_err(|why| scoped::not_evaluated(key, why))?;
-        if frame.as_ref().is_none_or(|(held, frame)| *held != run || frame.hour != hour) {
-            *frame = Some((run, scoped::unread(hour)));
-        }
-        let (_, frame) = frame.as_mut().expect("made");
-        expand_on(reader, line, scripting, content, frame, Scope::Country(slot), key, text)
+        let held = match frame {
+            Some((held_run, held)) if *held_run == run => {
+                held.advance(reader, line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                held
+            }
+            slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
+        };
+        expand_on(reader, line, scripting, content, held, Scope::Country(slot), key, text)
     }
 }
 
@@ -43,19 +170,39 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
     content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.to_owned())).as_ref()
 }
 
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &ScriptedContent, frame: &mut DecodedFrame, scope: Scope<'_>, key: &str, text: &str) -> Result<String, String> {
-    let at = At { revision: reader.revision(), line: line.id, hour: frame.hour };
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &ScriptedContent, held: &mut HeldFrame, scope: Scope<'_>, key: &str, text: &str) -> Result<String, String> {
+    let cache_key: CacheKey = (OwnedScope::from(scope), key.to_owned(), text.to_owned());
+    if let Some(cached) = held.cache.get(&cache_key) {
+        return cached.result.clone();
+    }
+    let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
     let mut read = |needed: &[Recorded], frame: &mut DecodedFrame| -> io::Result<()> {
         let tables: Vec<TableId> = needed.iter().map(|&table| TableId::from(table)).collect();
         let generation = Generation::new(0);
         let mut batch = reader.batch(&generation);
+        batch.follow(recording::Follow::Own);
         let asked = batch.rows(&at, &tables);
         let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
         scoped::merge(frame, needed, rows.frame());
         Ok(())
     };
     let evaluation = Evaluation { localisation: scripting.localisation, content, scope, key, text };
-    executable_tables::scope(scripting.tables, || scoped::expand(frame, evaluation, &mut scoped::probe, &mut read)).unwrap_or_else(|error| Err(scoped::not_evaluated(key, &error.to_string())))
+    let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
+    match expanded {
+        Ok((result, Some(inputs))) => {
+            if let Some(footprint) = inputs.footprint() {
+                if held.cache.len() >= CACHE_CAP {
+                    held.cache.clear();
+                    held.watched.clear();
+                }
+                watch_footprint(&mut held.watched, footprint);
+                held.cache.insert(cache_key, CachedExpansion { inputs, result: result.clone() });
+            }
+            result
+        }
+        Ok((result, None)) => result,
+        Err(error) => Err(scoped::not_evaluated(key, &error.to_string())),
+    }
 }
 
 pub(crate) struct OnLine {
@@ -63,7 +210,7 @@ pub(crate) struct OnLine {
     line: Line,
     localised: Localised,
     content: OnceLock<Result<ScriptedContent, String>>,
-    frame: Mutex<Option<DecodedFrame>>,
+    frame: Mutex<Option<HeldFrame>>,
 }
 
 impl OnLine {
@@ -84,11 +231,14 @@ impl ScriptedSource for OnLine {
             dataset::Scope::Tag(tag) => Scope::Tag(tag),
             dataset::Scope::Faction(faction) => Scope::Faction(faction),
         };
-        let mut held = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
-        let frame = match &mut *held {
-            Some(frame) if frame.hour == hour => frame,
-            held => held.insert(scoped::unread(hour)),
+        let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = match &mut *guard {
+            Some(held) => {
+                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                held
+            }
+            slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
         };
-        expand_on(&self.reader, &self.line, &scripting, content, frame, scope, key, text)
+        expand_on(&self.reader, &self.line, &scripting, content, held, scope, key, text)
     }
 }

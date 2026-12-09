@@ -3,7 +3,7 @@ pub use app_base::{
 };
 pub use app_details::{io, native, revision};
 pub use app_runtime::{
-    dashboard, data, export_nv, export_nv12, headless, instance, linux_update, measure, passes, script, seen, shell, snapshot, update_host, window,
+    dashboard, data, export_nv, export_nv12, headless, instance, measure, passes, script, seen, shell, snapshot, update_host, window,
 };
 #[cfg(target_os = "linux")]
 pub use app_runtime::reveal;

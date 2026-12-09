@@ -61,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "local")]
 
 import app_loop
+import frame_cost
 import machine
 import memory_bench
 import record
@@ -464,6 +465,7 @@ def parse(argv):
     tasks = parser.add_subparsers(dest="task", required=True, metavar="task")
     one = tasks.add_parser("bench", help="measure warm no-op and edited headless shots against ADR 1416")
     one.add_argument("--scratch", help="parent of the temporary shot folder (default BATTLEPLAN_DEV_SCRATCH or system temp)")
+    frame_cost.add_parser(tasks)
     one = tasks.add_parser("memory-bench", help="measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431")
     one.add_argument("--exe", help="path to a release battleplan.exe (default target/release/battleplan.exe)")
     one.add_argument("--recording", required=True, help="recording name in scratch (`dev.py recordings --add`) or .battleplan path")
@@ -527,6 +529,7 @@ def parse(argv):
 TASKS = {
     "app": app_task,
     "bench": bench_task,
+    "frame-cost": frame_cost.run,
     "memory-bench": memory_bench_task,
     "recordings": recordings_task,
     "run": run_task,

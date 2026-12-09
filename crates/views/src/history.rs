@@ -6,7 +6,7 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use widget_data::model::{Cell, Darkness, LogDelta, Paint, Row, RowKey, TableDelta, Valid};
 use widget_data::value::Reason;
 use widget_data::{Text, TextValue};
-use widget_models::timeline::{Gap, L, LANES, R, Shape, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
+use widget_models::timeline::{Gap, L, LANES, OPENINGS, Opens, R, Shape, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
 
 use crate::Beside;
 use crate::series::{Holding, Labels, Tenancy};
@@ -393,9 +393,6 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             }
         } else {
             if model.lanes.position(&RowKey::new(&*lane)).is_none() && !new_lanes.iter().any(|(_, l, _)| *l == lane) {
-                if look.parent.is_some() || held {
-                    return Err(NESTED_LANE.to_owned());
-                }
                 new_lanes.push((run.lane, lane.clone(), run.clone()));
             }
             let labels = run_labels.get_or_insert_with(|| Labels::from(beside, look.runs));
@@ -404,15 +401,97 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
         }
     }
     if !new_lanes.is_empty() {
-        new_lanes.sort_by_key(|(lane, ..)| *lane);
-        let drawn: Vec<u64> = model.lanes.rows().iter().filter_map(|row| row.key.as_str().strip_prefix("lane")?.parse().ok()).collect();
-        for (i, (lane, key, _)) in new_lanes.iter().enumerate() {
-            let at = drawn.partition_point(|d| d < lane) + i;
-            if at != drawn.len() + i {
-                lanes_delta.moves.push((RowKey::new(&**key), u32::try_from(at).unwrap_or(u32::MAX)));
+        if look.parent.is_some() {
+            let mut existing_ids: Vec<u64> = Vec::with_capacity(model.lanes.rows().len());
+            for row in model.lanes.rows() {
+                let Some(id) = row.key.as_str().strip_prefix("lane").and_then(|s| s.parse().ok()) else {
+                    return Err(NESTED_LANE.to_owned());
+                };
+                existing_ids.push(id);
             }
+            let mut all_raw = existing_ids.clone();
+            all_raw.extend(new_lanes.iter().map(|(lane, ..)| *lane));
+            let ordered = ordered_lanes(&all_raw, look.parent);
+            let mut seen_existing = 0usize;
+            for &(lane_id, ..) in &ordered {
+                if seen_existing < existing_ids.len() && existing_ids[seen_existing] == lane_id {
+                    seen_existing += 1;
+                }
+            }
+            if seen_existing != existing_ids.len() {
+                return Err(NESTED_LANE.to_owned());
+            }
+            let by_id: BTreeMap<u64, &Run> = new_lanes.iter().map(|(lane, _, run)| (*lane, run)).collect();
+            for (idx, (lane_id, parent, has_children)) in ordered.into_iter().enumerate() {
+                let key = lane_key(lane_id);
+                let row_key = RowKey::new(&*key);
+                if let Some(pos) = model.lanes.position(&row_key) {
+                    if has_children && model.lanes.rows()[pos].cells[L::Opens.at()] == Cell::Empty {
+                        lanes_delta.cells.push((
+                            row_key,
+                            u32::try_from(L::Opens.at()).unwrap_or(u32::MAX),
+                            Cell::Int(tag(OPENINGS, &Opens::Open)),
+                        ));
+                    }
+                } else {
+                    let mut cells = match by_id.get(&lane_id) {
+                        Some(run) => lane_cells(&lanes, &key, run),
+                        None => {
+                            let (name, paint, art) = lane_labels.who(lane_id);
+                            let mut cells = vec![Cell::Empty; LANES.len()];
+                            cells[L::Name.at()] = Cell::Text(name);
+                            cells[L::Flag.at()] = art.map_or(Cell::Empty, Cell::Art);
+                            cells[L::Swatch.at()] = data_paint(paint).map_or(Cell::Empty, Cell::Paint);
+                            cells[L::Kind.at()] = Cell::Int(tag(widget_models::timeline::KINDS, &widget_models::timeline::Kind::Lane));
+                            cells
+                        }
+                    };
+                    if let Some(parent) = parent {
+                        cells[L::Parent.at()] = Cell::Key(RowKey::new(&*lane_key(parent)));
+                    }
+                    if has_children {
+                        cells[L::Opens.at()] = Cell::Int(tag(OPENINGS, &Opens::Open));
+                    }
+                    lanes_delta.inserted.push(Row::new(row_key.clone(), cells));
+                    lanes_delta.moves.push((row_key, u32::try_from(idx).unwrap_or(u32::MAX)));
+                }
+            }
+        } else if held {
+            let mut ranked: Vec<((u64, String), String, Run)> = new_lanes
+                .into_iter()
+                .map(|(lane, key, run)| (lanes.rank(&key, lane), key, run))
+                .collect();
+            ranked.sort_by(|a, b| a.0.cmp(&b.0));
+            let drawn: Vec<(u64, String)> = model
+                .lanes
+                .rows()
+                .iter()
+                .map(|row| {
+                    let raw = row.key.as_str().strip_prefix("lane").and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+                    lanes.rank(row.key.as_str(), raw)
+                })
+                .collect();
+            for (i, (rank, key, _)) in ranked.iter().enumerate() {
+                let at = drawn.partition_point(|d| d < rank) + i;
+                if at != drawn.len() + i {
+                    lanes_delta.moves.push((RowKey::new(&**key), u32::try_from(at).unwrap_or(u32::MAX)));
+                }
+            }
+            lanes_delta.inserted = ranked
+                .iter()
+                .map(|(_, key, run)| Row::new(RowKey::new(&**key), lane_cells(&lanes, key, run)))
+                .collect();
+        } else {
+            new_lanes.sort_by_key(|(lane, ..)| *lane);
+            let drawn: Vec<u64> = model.lanes.rows().iter().filter_map(|row| row.key.as_str().strip_prefix("lane")?.parse().ok()).collect();
+            for (i, (lane, key, _)) in new_lanes.iter().enumerate() {
+                let at = drawn.partition_point(|d| d < lane) + i;
+                if at != drawn.len() + i {
+                    lanes_delta.moves.push((RowKey::new(&**key), u32::try_from(at).unwrap_or(u32::MAX)));
+                }
+            }
+            lanes_delta.inserted = new_lanes.iter().map(|(_, key, run)| Row::new(RowKey::new(&**key), lane_cells(&lanes, key, run))).collect();
         }
-        lanes_delta.inserted = new_lanes.iter().map(|(_, key, run)| Row::new(RowKey::new(&**key), lane_cells(&lanes, key, run))).collect();
     }
     let held_gaps = usize::from(open_gap.is_some());
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());

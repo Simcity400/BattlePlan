@@ -3339,6 +3339,7 @@ pub struct Pool<K> {
     template: String,
     viewport: [i32; 2],
     growth: usize,
+    prototype: Option<Instance>,
     slots: Vec<Slot>,
     cursor: usize,
     live: Vec<(SlotId, K)>,
@@ -3356,7 +3357,7 @@ pub struct Pool<K> {
 pub(crate) type Setup = Box<dyn Fn(&mut Instance, &Element) -> Result<(), String> + Send + Sync>;
 
 struct Slot {
-    instance: Instance,
+    instance: Option<Instance>,
     live: Option<usize>,
 }
 
@@ -3534,6 +3535,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             template: template.path.clone(),
             viewport,
             growth: 0x10,
+            prototype: None,
             slots: Vec::new(),
             cursor: 0,
             live: Vec::new(),
@@ -3561,13 +3563,20 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         count: usize,
         resources: &dyn Resources,
     ) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        if self.prototype.is_none() {
+            let mut prototype = Instance::construct(template, self.viewport, resources)?;
+            prototype.hide(template, template)?;
+            (self.setup)(&mut prototype, template)?;
+            prototype.take_held();
+            self.prototype = Some(prototype);
+        }
+        self.slots.reserve(count);
         for _ in 0..count {
-            let mut instance = Instance::construct(template, self.viewport, resources)?;
-            instance.hide(template, template)?;
-            (self.setup)(&mut instance, template)?;
-            instance.take_held();
             self.slots.push(Slot {
-                instance,
+                instance: None,
                 live: None,
             });
         }
@@ -3586,6 +3595,10 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         let mut at = self.cursor;
         for _ in 0..count {
             if self.slots[at].live.is_none() {
+                if self.slots[at].instance.is_none() {
+                    let prototype = self.prototype.as_ref().expect("pool prototype constructed");
+                    self.slots[at].instance = Some(prototype.clone());
+                }
                 self.slots[at].live = Some(self.live.len());
                 self.cursor = if at + 1 >= count { 0 } else { at + 1 };
                 self.owners.insert(owner.clone(), SlotId(at));
@@ -3608,10 +3621,13 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             }
         }
         let entry = &mut self.slots[slot.0];
-        if entry.instance.drawn() {
-            entry.instance.hide(template, template)?;
+        let Some(instance) = entry.instance.as_mut() else {
+            return Ok(Vec::new());
+        };
+        if instance.drawn() {
+            instance.hide(template, template)?;
         }
-        Ok(entry.instance.take_held())
+        Ok(instance.take_held())
     }
 
     pub fn erase(&mut self, template: &Element, owner: &K) -> Result<Vec<Held>, String> {
@@ -3634,7 +3650,11 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         buffer.clone_from(&self.live);
         for index in 0..buffer.len() {
             let (slot, owner) = buffer[index].clone();
-            match test(&owner, &self.slots[slot.0].instance) {
+            let current = self.slots[slot.0]
+                .instance
+                .as_ref()
+                .expect("live slot is materialized");
+            match test(&owner, current) {
                 Admission::Empty | Admission::Outside => {
                     let live = self.live.len();
                     if let Some(at) = self.slots[slot.0].live {
@@ -3644,7 +3664,10 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
                     pass.erased.push(Erased { owner, slot, held });
                 }
                 Admission::Inside(point) => {
-                    let instance = &mut self.slots[slot.0].instance;
+                    let instance = self.slots[slot.0]
+                        .instance
+                        .as_mut()
+                        .expect("live slot is materialized");
                     if instance.position() != point {
                         instance.set_position(template, template, point)?;
                     }
@@ -3660,20 +3683,33 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     }
 
     pub fn instance(&self, slot: SlotId) -> Option<&Instance> {
-        self.slots.get(slot.0).map(|entry| &entry.instance)
+        self.slots.get(slot.0).map(|entry| {
+            entry
+                .instance
+                .as_ref()
+                .or(self.prototype.as_ref())
+                .expect("pool prototype constructed")
+        })
     }
 
     pub fn get(&mut self, slot: SlotId) -> Option<&mut Instance> {
         self.slots
             .get_mut(slot.0)
             .filter(|entry| entry.live.is_some())
-            .map(|entry| &mut entry.instance)
+            .and_then(|entry| entry.instance.as_mut())
     }
 
     pub fn live(&self) -> impl Iterator<Item = (&K, SlotId, &Instance)> {
-        self.live
-            .iter()
-            .map(|(slot, owner)| (owner, *slot, &self.slots[slot.0].instance))
+        self.live.iter().map(|(slot, owner)| {
+            (
+                owner,
+                *slot,
+                self.slots[slot.0]
+                    .instance
+                    .as_ref()
+                    .expect("live slot is materialized"),
+            )
+        })
     }
 
     pub fn tick(
@@ -3706,15 +3742,19 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             slots.extend((from..self.slots.len()).map(SlotId));
         }
         for slot in slots.iter() {
-            self.slots[slot.0]
-                .instance
-                .tick_clocks(template, resources, tick)?;
+            if let Some(instance) = self.slots[slot.0].instance.as_mut() {
+                instance.tick_clocks(template, resources, tick)?;
+            }
         }
         for slot in slots.iter().rev() {
-            self.slots[slot.0].instance.tick_transitions(template)?;
+            if let Some(instance) = self.slots[slot.0].instance.as_mut() {
+                instance.tick_transitions(template)?;
+            }
         }
         for slot in slots.iter() {
-            self.slots[slot.0].instance.tick_draws(template, resources)?;
+            if let Some(instance) = self.slots[slot.0].instance.as_mut() {
+                instance.tick_draws(template, resources)?;
+            }
         }
         Ok(())
     }
@@ -3723,7 +3763,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         self.slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| slot.instance.active())
+            .filter(|(_, slot)| slot.instance.as_ref().is_some_and(Instance::active))
             .map(|(index, _)| SlotId(index))
     }
 
@@ -3741,7 +3781,9 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             self.grown.push(built);
         }
         for slot in &mut self.slots {
-            slot.instance.tick_clocks(template, resources, tick)?;
+            if let Some(instance) = slot.instance.as_mut() {
+                instance.tick_clocks(template, resources, tick)?;
+            }
         }
         Ok(())
     }
@@ -3754,10 +3796,15 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     }
 
     pub fn registrations(&self) -> impl Iterator<Item = (Registration, SlotId)> + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| (slot.instance.registration(), SlotId(index)))
+        let fallback = self.prototype.as_ref();
+        self.slots.iter().enumerate().map(move |(index, slot)| {
+            let instance = slot
+                .instance
+                .as_ref()
+                .or(fallback)
+                .expect("pool prototype constructed");
+            (instance.registration(), SlotId(index))
+        })
     }
 
     pub fn tick_transitions_of(&mut self, template: &Element, slot: SlotId) -> Result<(), String> {
@@ -3765,7 +3812,10 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             .slots
             .get_mut(slot.0)
             .ok_or_else(|| format!("the pool of {} has no slot {}", self.template, slot.0))?;
-        entry.instance.tick_transitions(template)
+        if let Some(instance) = entry.instance.as_mut() {
+            instance.tick_transitions(template)?;
+        }
+        Ok(())
     }
 
     pub fn tick_draws(
@@ -3774,13 +3824,19 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         resources: &dyn Resources,
     ) -> Result<(), String> {
         for slot in &mut self.slots {
-            slot.instance.tick_draws(template, resources)?;
+            if let Some(instance) = slot.instance.as_mut() {
+                instance.tick_draws(template, resources)?;
+            }
         }
         Ok(())
     }
 
     pub fn tick_due(&self) -> bool {
-        self.growing || self.slots.iter().any(|slot| !slot.instance.idle())
+        self.growing
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.instance.as_ref().is_some_and(|instance| !instance.idle()))
     }
 
     pub fn requests_pending(&self) -> bool {
@@ -3788,7 +3844,11 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     }
 
     pub fn active(&self) -> bool {
-        self.growing || self.slots.iter().any(|slot| slot.instance.active())
+        self.growing
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.instance.as_ref().is_some_and(Instance::active))
     }
 
     pub fn retry(&self) -> Option<super::super::icon_windows::Retry> {
@@ -3802,7 +3862,8 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     pub fn take_held(&mut self, slot: SlotId) -> Vec<Held> {
         self.slots
             .get_mut(slot.0)
-            .map_or(Vec::new(), |entry| entry.instance.take_held())
+            .and_then(|entry| entry.instance.as_mut())
+            .map_or(Vec::new(), Instance::take_held)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -3811,7 +3872,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             .iter_mut()
             .enumerate()
             .filter_map(|(index, entry)| {
-                let held = entry.instance.take_held();
+                let held = entry.instance.as_mut().map_or(Vec::new(), Instance::take_held);
                 (!held.is_empty()).then_some((SlotId(index), held))
             })
             .collect()

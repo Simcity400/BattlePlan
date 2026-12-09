@@ -2169,3 +2169,36 @@ fn rebuild_to_path_cancel_aborts_cleans_destination_and_keeps_source_intact() {
     assert_eq!(std::fs::read(&src_path).expect("read source after"), before, "source file must remain untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn countries_same_identities_ignores_non_identity_columns_and_detects_identity_changes() {
+    use widget_data::model::Paint;
+    use widget_data::{Text, TextValue};
+    let make = |name: &str, paint: Paint, extra: i64| {
+        let mut table = Table::new(vec![
+            Column::new("name", "Name"),
+            Column::new("paint", "Paint"),
+            Column::new("tag", "Tag"),
+            Column::new("score", "Score"),
+        ]);
+        table
+            .push(
+                RowKey::from("GER#1"),
+                vec![
+                    Cell::Text(TextValue::Known(Text::new(name).unwrap())),
+                    Cell::Paint(paint),
+                    Cell::Text(TextValue::Known(Text::new("GER").unwrap())),
+                    Cell::Int(extra),
+                ],
+            )
+            .unwrap();
+        State::new(table)
+    };
+    let a = make("German Reich", Paint::Series(1), 10);
+    let b = make("German Reich", Paint::Series(1), 99);
+    let c = make("Weimar Republic", Paint::Series(1), 10);
+    let d = make("German Reich", Paint::Series(2), 10);
+    assert!(crate::back::countries_same_identities(&a, &b));
+    assert!(!crate::back::countries_same_identities(&a, &c));
+    assert!(!crate::back::countries_same_identities(&a, &d));
+}

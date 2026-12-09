@@ -2358,3 +2358,67 @@ fn column_and_alive_events_since_yield_exact_per_hour_changes_in_a_mode() {
     }
     assert!(checked > 0, "at least one in-epoch forward step checked events_since");
 }
+
+#[test]
+fn table_changes_matches_batch_changed_and_rows_since_matches_rows() {
+    let table = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| {
+            let schema = table.schema();
+            schema.len() >= 2
+                && schema.iter().all(|&kind| {
+                    matches!(
+                        crate::source::kind_of(kind),
+                        crate::Kind::U8 | crate::Kind::U16 | crate::Kind::U32 | crate::Kind::I32 | crate::Kind::U64 | crate::Kind::I64 | crate::Kind::Bool
+                    )
+                })
+        })
+        .expect("a recorded table of plain numbers");
+    let kinds: Vec<crate::Kind> = table.schema().iter().map(|&kind| crate::source::kind_of(kind)).collect();
+    let id = TableId::from(table);
+    let setup = fixture::Setup { state: id, kinds: kinds.clone(), owner: None, tiny: true, capture: replay_data::scope::CaptureMode::Map, ..fixture::Setup::standard() };
+    let built = build_with(73, &three_runs(), KEYS, 4, 400, &setup);
+    let reader = open_reader(Arc::new(built.memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let cols: Vec<ColumnId> = (0..kinds.len() as u16).map(|at| column(id, Field::Value(at))).collect();
+    let all_mask: u64 = (1u64 << kinds.len()) - 1;
+    let mut prev = 100;
+    for next in [101, 102, 105, 110, 125] {
+        let from = reader_at(&reader, &line, prev);
+        let to = reader_at(&reader, &line, next);
+        let mut batch = reader.batch(&generation);
+        let changed_slot = batch.changed(&from, &to, &cols);
+        let mask_slot = batch.table_changes(&from, &to, &[(id, all_mask)]);
+        let full_rows_slot = batch.rows(&to, &[id]);
+        let since_rows_slot = batch.rows_since(&to, &[id], prev);
+        let mut answers = batch.run(None);
+        let changed = answers.take(changed_slot).expect("changed");
+        let mask_changes = answers.take(mask_slot).expect("table_changes");
+        let any_changed = match changed {
+            Changed::Whole(_) => true,
+            Changed::Keys { born, died, revived, cells } => !born.is_empty() || !died.is_empty() || !revived.is_empty() || cells.iter().any(|(_, keys)| !keys.is_empty()),
+        };
+        let mask_any = match mask_changes.changed_fields(table) {
+            None => true,
+            Some(mask) => mask != 0,
+        };
+        assert_eq!(mask_any, any_changed, "table_changes vs changed on {prev}..={next}");
+        let full_rows = answers.take(full_rows_slot).expect("rows");
+        let since_rows = answers.take(since_rows_slot).expect("rows_since");
+        if since_rows.kept_unchanged(table) {
+            assert!(!any_changed, "kept_unchanged only when table had no changes on {prev}..={next}");
+        } else {
+            let full_len = match &*full_rows.frame().tables[table.index()] {
+                TableView::Complete(rows) | TableView::Truncated { rows, .. } => Some(rows.len()),
+                _ => None,
+            };
+            let since_len = match &*since_rows.frame().tables[table.index()] {
+                TableView::Complete(rows) | TableView::Truncated { rows, .. } => Some(rows.len()),
+                _ => None,
+            };
+            assert_eq!(since_len, full_len, "rows_since row count on {prev}..={next}");
+        }
+        prev = next;
+    }
+}
