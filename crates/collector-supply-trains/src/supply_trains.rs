@@ -1230,7 +1230,7 @@ mod tests {
             }
             assert!(owned.terminal_failure.is_none());
             assert_eq!(*owned_memory.0.borrow(), *direct_memory.0.borrow());
-            assert_eq!(owned_memory.0.borrow().len(), 3 * PARTS + 1);
+            assert_eq!(owned_memory.0.borrow().len(), 3 * NODE_PARTS + 1);
             assert_eq!(owned.outcomes(), direct.outcomes());
             assert_eq!(owned.tables(), direct.tables());
             assert!(
