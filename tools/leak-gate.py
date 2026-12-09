@@ -26,6 +26,7 @@ it is installed, else 7-Zip)
 import argparse
 import base64
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -106,13 +107,31 @@ def updater_key():
     return forms
 
 
-def literal(strings):
-    """One pattern for each string, also with its slashes turned the other way."""
+def literal_forms(strings):
+    """Every slash variant of each string, lowered to UTF-8 bytes, longest first."""
     forms = set()
     for value in strings:
         forms |= {value, value.replace("\\", "/"), value.replace("/", "\\")}
     lowered = {form.encode("utf-8").lower() for form in forms}
-    return b"|".join(re.escape(form) for form in sorted(lowered, key=lambda form: (-len(form), form)))
+    return sorted(lowered, key=lambda form: (-len(form), form))
+
+
+def literal(strings):
+    """One pattern for each string, also with its slashes turned the other way."""
+    return b"|".join(re.escape(form) for form in literal_forms(strings))
+
+
+NEEDLES = {
+    "user-path": [(b"users",), (b"users",)],
+    "steam-path": [(b"steamlibrary",)],
+    "github-token": [(b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"), (b"github_pat_",)],
+    "private-key": [(b"-----begin",)],
+    "slack-token": [(b"xox",)],
+    "secret-key": [(b"encrypted secret key",),
+                   *(tuple([base64.b64encode(b"untrusted comment: %s encrypted secret key" % tool)[:40].lower()])
+                     for tool in (b"rsign", b"minisign"))],
+    "aws-key": [(b"AKIA",)],
+}
 
 
 def load_allow(path=ALLOW):
@@ -136,36 +155,58 @@ class Matcher:
 
     def __init__(self, terms, key_forms, allow):
         rules = {"term": [literal(terms)], **RULES}
+        needles = {"term": [tuple(literal_forms(terms))], **NEEDLES}
         if key_forms:
             rules["updater-key"] = [literal(key_forms)]
-        self.patterns = [(kind, re.compile(pattern)) for kind, patterns in rules.items() for pattern in patterns]
-        self.cased = [(kind, re.compile(pattern)) for kind, patterns in CASED.items() for pattern in patterns]
+            needles["updater-key"] = [tuple(literal_forms(key_forms))]
+        self.patterns = [
+            (kind, re.compile(pattern), needles[kind][index])
+            for kind, patterns in rules.items()
+            for index, pattern in enumerate(patterns)
+        ]
+        self.cased = [
+            (kind, re.compile(pattern), NEEDLES[kind][index])
+            for kind, patterns in CASED.items()
+            for index, pattern in enumerate(patterns)
+        ]
         self.allow = allow
+        self._content_cache = {}
 
     def exempt(self, name, kind):
         return kind not in NEVER_EXEMPT and any(kind == allowed and fnmatch.fnmatchcase(name, glob) for glob, allowed in self.allow)
 
+    def _scan_content(self, data):
+        key = (len(data), hashlib.blake2b(data, digest_size=16).digest()) if len(data) >= 65536 else None
+        if key is not None and key in self._content_cache:
+            return self._content_cache[key]
+        counts = {}
+        u0 = data[:len(data) - (len(data) % 2)].decode("utf-16-le", errors="replace").encode("latin-1", errors="replace")
+        u1 = data[1:len(data) - ((len(data) - 1) % 2)].decode("utf-16-le", errors="replace").encode("latin-1", errors="replace")
+        for view in (data, u0, u1):
+            for kind, pattern, needles in self.cased:
+                if any(needle in view for needle in needles):
+                    if found := sum(1 for _ in pattern.finditer(view)):
+                        counts[kind] = counts.get(kind, 0) + found
+        for view in (data.lower(), u0.lower(), u1.lower()):
+            for kind, pattern, needles in self.patterns:
+                if any(needle in view for needle in needles):
+                    if found := sum(1 for _ in pattern.finditer(view)):
+                        counts[kind] = counts.get(kind, 0) + found
+            if b"@" in view:
+                if found := addresses(view):
+                    counts["email"] = counts.get("email", 0) + found
+        if key is not None:
+            self._content_cache[key] = counts
+        return counts
+
     def scan_bytes(self, name, data):
         """(kind, count) for each kind found in `data`, the contents of `name`."""
-        counts = {}
+        counts = dict(self._scan_content(data))
         lowered = name.lower()
         if lowered.endswith(".pdb"):
             counts["pdb"] = 1
         if lowered.endswith((".js.map", ".css.map")):
             counts["source-map"] = 1
-        def views(data):
-            return [data, *(data[offset:len(data) - ((len(data) - offset) % 2)].decode("utf-16-le", errors="replace")
-                            .encode("latin-1", errors="replace") for offset in (0, 1))]
-        for view in views(data):
-            for kind, pattern in self.cased:
-                if found := sum(1 for _ in pattern.finditer(view)):
-                    counts[kind] = counts.get(kind, 0) + found
-        for view in views(data.lower()):
-            for kind, pattern in self.patterns:
-                if found := sum(1 for _ in pattern.finditer(view)):
-                    counts[kind] = counts.get(kind, 0) + found
-            if found := addresses(view):
-                counts["email"] = counts.get("email", 0) + found
         return [(kind, count) for kind, count in counts.items() if not self.exempt(name, kind)]
 
 

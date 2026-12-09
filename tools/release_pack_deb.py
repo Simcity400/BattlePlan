@@ -123,22 +123,50 @@ def tar_info(name, kind, mode, epoch, size=0, target=""):
     return info
 
 
+XZ_BLOCK_SIZE = 16 * 1024 * 1024
+
+
+def _write_tar_entries(tar, rows, epoch):
+    for name, kind, mode, data, target in sorted(rows, key=lambda row: row[0]):
+        if kind == "dir":
+            tar.addfile(tar_info(name, tarfile.DIRTYPE, mode, epoch))
+        elif target is not None:
+            tar.addfile(tar_info(name, tarfile.SYMTYPE, mode, epoch, target=target))
+        elif isinstance(data, bytes):
+            tar.addfile(tar_info(name, tarfile.REGTYPE, mode, epoch, size=len(data)), io.BytesIO(data))
+        else:
+            with open(data, "rb") as file:
+                tar.addfile(tar_info(name, tarfile.REGTYPE, mode, epoch, size=Path(data).stat().st_size), file)
+
+
 def write_tar(path, directories, members, epoch):
     """An xz tar of `./`-rooted entries in path order. `members` are (name, mode, bytes or source
-    path, symlink target)."""
+    path, symlink target). Uses multi-threaded `xz` with a fixed block size when available so the
+    output stays deterministic across thread counts while compressing large binaries in seconds."""
     rows = [(f"./{directory}" if directory != "." else ".", "dir", "0755", None, None) for directory in directories]
     rows += [(f"./{name}", "member", mode, data, target) for name, mode, data, target in members]
-    with tarfile.open(path, "w:xz", format=tarfile.GNU_FORMAT, preset=6) as tar:
-        for name, kind, mode, data, target in sorted(rows, key=lambda row: row[0]):
-            if kind == "dir":
-                tar.addfile(tar_info(name, tarfile.DIRTYPE, mode, epoch))
-            elif target is not None:
-                tar.addfile(tar_info(name, tarfile.SYMTYPE, mode, epoch, target=target))
-            elif isinstance(data, bytes):
-                tar.addfile(tar_info(name, tarfile.REGTYPE, mode, epoch, size=len(data)), io.BytesIO(data))
-            else:
-                with open(data, "rb") as file:
-                    tar.addfile(tar_info(name, tarfile.REGTYPE, mode, epoch, size=Path(data).stat().st_size), file)
+    xz = shutil.which("xz")
+    if xz is not None:
+        with open(path, "wb") as out:
+            proc = subprocess.Popen(
+                [xz, "-T0", "-2", f"--block-size={XZ_BLOCK_SIZE}", "-c"],
+                stdin=subprocess.PIPE, stdout=out, stderr=subprocess.PIPE,
+            )
+            try:
+                with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+                    _write_tar_entries(tar, rows, epoch)
+            finally:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr is not None else ""
+                if proc.stderr is not None:
+                    proc.stderr.close()
+                code = proc.wait()
+        if code != 0:
+            raise rl.PackError(f"xz failed compressing {Path(path).name} (exit {code}): {stderr.strip()}")
+        return
+    with tarfile.open(path, "w:xz", format=tarfile.GNU_FORMAT, preset=2) as tar:
+        _write_tar_entries(tar, rows, epoch)
 
 
 def write_ar(path, members, epoch):
