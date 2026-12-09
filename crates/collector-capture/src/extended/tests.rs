@@ -704,7 +704,6 @@ fn presentation_terminal_reports_scatter_once_without_live_retry() {
     )
     .unwrap();
     let inputs = engine_allocation::shared(UnitInputs::empty_rows()).unwrap();
-    let presentation_bytes = captured.division_presentation.allocated_bytes();
     let report = division_presentation::CaptureReport {
         ticks: [113, 227, 5, 449, 0, 0, 0, 3, 23, 29, 31, 37],
     };
@@ -717,6 +716,7 @@ fn presentation_terminal_reports_scatter_once_without_live_retry() {
         captured.install_unit_inputs(Some(engine_allocation::SharedBox::clone(&inputs)));
         let request = captured.take_presentation_request(&countries, 11, 0x1000, 0, None);
         let context = request.context;
+        let presentation_bytes = request.captured.allocated_bytes();
         captured.restore_presentation_request(request, failure.map_or(Ok(report), Err));
         let expected_outcomes = captured.division_presentation.outcomes();
         if failure.is_some() {
@@ -2034,7 +2034,7 @@ fn ship_model_parts_restore_part_zero_first_sum_ticks_and_match_the_unsplit_walk
     for (ships, parts, stop) in [
         (3, 1, None),
         (1200, 3, None),
-        (2049, 4, None),
+        (2049, 5, None),
         (1200, 3, Some(2)),
     ] {
         let mut captured = walked(ships);
@@ -2427,7 +2427,7 @@ fn hourly_family_handoffs_restore_independently_and_consume_terminal_reports_onc
             .capture_owned(&direct, province_order_context, None, None);
         assert_eq!(
             direct.0.get(),
-            3 * supply_trains::PARTS + 1 + character_portraits::PARTS + 1
+            3 * supply_trains::NODE_PARTS + 1 + character_portraits::PARTS + 1
         );
         captured.supply_trains_report = Some(supply);
         captured.character_portraits_report = Some(portraits);

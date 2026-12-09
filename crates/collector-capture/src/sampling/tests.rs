@@ -1273,14 +1273,14 @@ fn a_refused_hand_off_records_its_hour_and_returns_the_frame() {
 
 #[test]
 fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_exact() {
-    use crate::frame_pool::STEADY;
+    use crate::frame_pool::{STEADY, STEADY_IDLE_STREAK};
     let shared =
     // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
     unsafe { Shared::new(0, 0, 1) };
     assert_eq!(shared.frames.len(), STEADY);
     assert_eq!(shared.frame_priority.free_count(), STEADY);
 
-    for _ in 0..4 {
+    for _ in 0..STEADY_IDLE_STREAK {
         let mut grow_ns = u64::MAX;
         // SAFETY: This fixture owns its frame and worker state without a live attachment.
         let index = unsafe { shared.take_frame(&mut grow_ns) }.expect("steady frame");
@@ -1312,8 +1312,17 @@ fn idle_parking_allocates_nothing_and_parked_eviction_keeps_priority_free_count_
         // SAFETY: This fixture exclusively owns each taken slot.
         assert!(unsafe { shared.recycle_frame_unfreed(index) }.is_none());
     }
-    // SAFETY: This fixture exclusively owns the surplus unparked slot.
-    let evicted = unsafe { shared.recycle_frame_unfreed(held[STEADY]) };
+    let mut surplus = held[STEADY];
+    let mut evicted = None;
+    for _ in 0..=crate::frame_pool::SURPLUS_STREAK {
+        // SAFETY: This fixture exclusively owns the surplus unparked slot.
+        evicted = unsafe { shared.recycle_frame_unfreed(surplus) };
+        if evicted.is_some() {
+            break;
+        }
+        // SAFETY: This fixture owns its frame and worker state without a live attachment.
+        surplus = unsafe { shared.take_frame(&mut 0) }.expect("the returned surplus frame");
+    }
     assert!(evicted.is_some_and(|frame| frame.extended.is_parked()));
     assert_eq!(shared.frames.live(), STEADY);
     assert_eq!(shared.frames.len(), STEADY);
@@ -1418,7 +1427,7 @@ fn a_stalled_spool_never_holds_the_game_and_the_pool_returns_to_its_steady_frame
 
 #[test]
 fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame() {
-    use crate::frame_pool::{AHEAD, MAX_LIVE_FRAMES, STEADY};
+    use crate::frame_pool::{MAX_LIVE_FRAMES, STEADY};
     use std::sync::mpsc;
     let shared = Arc::new(
         // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
@@ -1534,7 +1543,7 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
             let behind = shared.frames.gauge();
             assert_eq!(behind.live, MAX_LIVE_FRAMES, "{behind:?}");
             assert_eq!(behind.in_flight, held.len(), "{behind:?}");
-            assert_eq!(behind.free, AHEAD, "{behind:?}");
+            assert_eq!(behind.free, 1, "the builder released once an hour keeps one spare: {behind:?}");
             assert_eq!(
                 behind.built_ahead,
                 (ahead_hours - STEADY + 1) as u64,
@@ -1554,6 +1563,7 @@ fn a_slowed_builder_keeps_a_spare_ahead_so_the_game_thread_never_builds_a_frame(
                 // attachment.
                 unsafe { shared.recycle_frame(index) };
             }
+            shared.idle_until_steady();
             let caught_up = shared.frames.gauge();
             assert_eq!(
                 (caught_up.live, caught_up.free, caught_up.in_flight),
@@ -3080,6 +3090,7 @@ fn frame_growth_refused_a_slot_segment_gives_up_without_aborting() {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame(index) };
     }
+    shared.idle_until_steady();
     assert_eq!(
         (shared.frames.made(), shared.frames.live()),
         (BUFFERS + 1, BUFFERS)

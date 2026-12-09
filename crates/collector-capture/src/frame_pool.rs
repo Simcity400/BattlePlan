@@ -27,7 +27,7 @@ const SURPLUS_CAP: usize = STEADY + 6;
 
 pub(crate) const SURPLUS_STREAK: u32 = 2400;
 
-const STEADY_IDLE_STREAK: u32 = 120;
+pub(crate) const STEADY_IDLE_STREAK: u32 = 120;
 
 const STEADY_PARK_STREAK: u32 = 720;
 
