@@ -662,7 +662,7 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
     let attack = stat_index(b"lg_attack").unwrap();
     let state = VariantDesignState {
         named_bonuses: vec![1],
-        unresolved_stats: vec![VariantStatEntry {
+        stat_cache: vec![VariantStatEntry {
             index: attack as u32,
             value: 2_850_000,
         }],
@@ -679,7 +679,7 @@ fn a_named_bonus_designs_recorded_residual_stats_are_shown() {
     assert_eq!(ship.combat[0].value.as_deref(), Some("28.5"));
 
     let plain = VariantDesignState {
-        unresolved_stats: state.unresolved_stats.clone(),
+        stat_cache: state.stat_cache.clone(),
         ..VariantDesignState::default()
     };
     assert!(extract_unresolved_residuals(Some(&plain), &mut warnings).is_empty());

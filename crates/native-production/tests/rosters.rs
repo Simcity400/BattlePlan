@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentStat, Focus, Goal, Idea, LeaderTrait, Operation, Sprite, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{ART, Facts, Identities, Identity, NAME, Names, Registration, State};
 use game_model::industrial_organisations::State as OrgState;
-use native_production::{designs, designs_view, lines, lines_view, organisations, organisations_view};
+use native_production::{design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
-    VariantDefinitionRow,
+    VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, View};
@@ -90,6 +90,10 @@ impl DefinitionSource for SpriteDefs {
         }
     }
 
+    fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
+        Ok((index < 78).then(|| EquipmentStat { keyword: format!("zq_stat_{index}"), label_key: format!("ZQ_STAT_{index}") }))
+    }
+
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
         hash.update(b"native-production-rosters-sprites-v1");
     }
@@ -105,6 +109,7 @@ fn names() -> Names {
     names.insert("zq_dockyard_guild", "Generic Marine Guild");
     names.insert("zq_mass_tooling", "Mass Tooling Policy");
     names.insert("zq_orphan_org", "Orphan Works");
+    names.insert("ZQ_STAT_3", "Zeqq Bite");
     names
 }
 
@@ -157,6 +162,10 @@ fn campaign_of(loaded: bool) -> Campaign {
                 icon_active: 1,
                 icon_kind: 0,
                 icon: b"GFX_zq_carbine".to_vec(),
+                design: replay_data::rows::Recorded::Value(VariantDesignState {
+                    stat_cache: VariantStatsRow::cache_stats().map(|index| VariantStatEntry { index, value: i64::from(index) * 100_000 + 25_000 }).collect(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             VariantDefinitionRow {
@@ -177,6 +186,11 @@ fn campaign_of(loaded: bool) -> Campaign {
         ];
         if h != 3 {
             snapshot(synthetic, TableId::VariantDefinitions, &variants);
+        }
+        let mut lanes = [Some(1_250_000); 10];
+        lanes[VariantStatsRow::RELIABILITY] = None;
+        if h != 6 {
+            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, ..Default::default() }]);
         }
 
         let org_rows = [
@@ -447,6 +461,27 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
     }
+}
+
+#[test]
+fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_recorded() {
+    let by_hour = states(&campaign(), &design_stats::DATASET);
+    let h0 = &by_hour[&BASE_HOUR];
+    assert_eq!(h0.population.unplaced, 1, "the stray creator's design is unplaced");
+    let carbine = |keyword: &str| cell(h0, &format!("KQA#0/{CARBINE}/{keyword}"), design_stats::VALUE.key);
+    assert_eq!(carbine("zq_stat_3"), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "a cache stat is the game's own value");
+    assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Bite").unwrap())), "the stat is named through the recording's localisation");
+    assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_4"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("zq_stat_4").unwrap())), "an unlocalised stat shows its keyword");
+    assert_eq!(carbine("zq_stat_77"), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "build cost is the VariantStats lane");
+    assert!(matches!(carbine("zq_stat_65"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("withheld")), "a withheld lane is not recorded, never zero");
+    let cannon = |keyword: &str| cell(h0, &format!("KQA#0/{CANNON}/{keyword}"), design_stats::VALUE.key);
+    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no stat cache")), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
+    assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no VariantStats row")));
+    assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
+    assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+    let h6 = &by_hour[&(BASE_HOUR + 6)];
+    assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
+    assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
 }
 
 fn linked(model: &TableModel, key: &str) -> Option<(String, String)> {

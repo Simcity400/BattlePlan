@@ -507,6 +507,12 @@ fn compare_design_state(
 ) -> io::Result<()> {
     equal(
         report,
+        format!("{label}.stat_cache"),
+        actual.stat_cache.iter().map(|entry| entry.index).collect::<Vec<_>>(),
+        replay_data::rows::VariantStatsRow::cache_stats().collect(),
+    );
+    equal(
+        report,
         format!("{label}.parent_id"),
         actual.parent,
         expected.parent,

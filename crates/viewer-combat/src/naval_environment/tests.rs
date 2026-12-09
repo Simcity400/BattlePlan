@@ -1260,7 +1260,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
     let unresolved_frame = base_frame(
         Recorded::Value(VariantDesignState {
             named_bonuses: vec![9],
-            unresolved_stats: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
+            stat_cache: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
                 .filter(|index| {
                     ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d].contains(index)
                 })
@@ -1427,7 +1427,7 @@ fn convoy_weapon_bound_accounts_for_recorded_variant_bonuses_and_global_upgrades
             design: Recorded::Value(VariantDesignState {
                 named_bonuses: vec![9],
                 bonus_sources: vec![bonus_id],
-                unresolved_stats: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
+                stat_cache: (0..content_reader_script::equipment_stats::STAT_COUNT as u32)
                     .filter(|index| {
                         ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d]
                             .contains(index)

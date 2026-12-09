@@ -1182,6 +1182,13 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
+    pub fn equipment_stat(&self, from: &dyn Holder, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
+        scoped(from, || {
+            let table = executable_tables::auxiliary_part(|tables| &tables.stat_metadata).map_err(|withheld| format!("The recording's equipment stat names are unavailable: {withheld}"))?;
+            Ok(table.get(index as usize).map(|&(keyword, label_key, _)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned() }))
+        })
+    }
+
     pub fn equipment_reworkable(&self, from: &dyn Holder, token: &str, target: dataset::definitions::ReworkTarget) -> Result<Option<bool>, String> {
         let db = self.equipment(from)?;
         scoped(from, || db.reworkable(token, target))
@@ -1648,6 +1655,10 @@ mod source {
 
         fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_category(&*self.content, token)
+        }
+
+        fn equipment_stat(&self, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
+            self.decoded.equipment_stat(&*self.content, index)
         }
 
         fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
