@@ -5,11 +5,12 @@ use dataset::definitions::{LEXICON, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
+pub const COUNTRY: &str = "country";
 pub const BRANCH: &str = "branch";
 pub const UPGRADE: &str = "upgrade";
 pub const LEVEL: &str = "level";
@@ -24,12 +25,9 @@ pub static AGENCY_UPGRADES: Descriptor = Descriptor {
     version: 1,
     title: "Agency upgrade levels",
     shape: Shape::Table,
-    key: "TAG#slot/branch/upgrade: the holder's tag and recorded slot, then the game keys of the upgrade's branch and the upgrade, one row for every upgrade the agency holds at the hour, its level read from its first entry in the acquired list as the game reads it; TAG#slot/#ordinal for an entry whose identity the recorder refused",
+    key: "slot/branch/upgrade: the holder's canonical slot (the #slot of world.countries' TAG#slot rows, which give its name, colour and flag), then the game keys of the upgrade's branch and the upgrade, one row for every upgrade the agency holds at the hour, its level read from its first entry in the acquired list as the game reads it; slot/#ordinal for an entry whose identity the recorder refused",
     columns: &[
-        NAME,
-        PAINT,
-        ART,
-        TAG,
+        ColumnSpec::new(COUNTRY, CellKind::Value, "The holder's canonical slot, matching the #slot suffix in world.countries").label("Country"),
         ColumnSpec::new(BRANCH, CellKind::Text, "The game's key of the upgrade's branch, as common/intelligence_agency_upgrades of the recorded mod stack names it; not recorded naming why when the recorder refused the upgrade's identity or its key is not in the recorded lexicon").label("Branch"),
         ColumnSpec::new(UPGRADE, CellKind::Text, "The game's key of the upgrade; not recorded as branch is").label("Upgrade"),
         ColumnSpec::new(LEVEL, CellKind::Value, "The level the agency holds of the upgrade, as recorded").label("Level"),
@@ -59,7 +57,6 @@ pub static DATASET: Dataset = Dataset {
 
 const AUTHENTICATED: i64 = 0;
 const REFUSED: u64 = 1 << 63;
-const FIGURES: usize = 4;
 const HELD: u8 = handover::OWN;
 const READ_BEFORE: u8 = handover::OWN + 1;
 
@@ -196,14 +193,14 @@ impl AgencyUpgrades {
         let mut unplaced = 0u32;
         let mut kept = BTreeSet::new();
         for (&(country, identity), held) in self.held.iter() {
-            let Some(place) = holding.slots_of_id(country).filter(|&slot| holding.held(slot)).find_map(|slot| holders.country(slot)) else {
+            let Some(slot) = holding.slots_of_id(country).find(|&slot| holding.held(slot)) else {
                 unplaced = unplaced.saturating_add(1);
                 continue;
             };
             let id = (country, identity);
             let row = match &held.identity {
-                Identity::Keys { branch, upgrade } => format!("{}/{branch}/{upgrade}", place.key.as_str()),
-                Identity::Refused(_) => format!("{}/#{}", place.key.as_str(), identity & !REFUSED),
+                Identity::Keys { branch, upgrade } => format!("{slot}/{branch}/{upgrade}"),
+                Identity::Refused(_) => format!("{slot}/#{}", identity & !REFUSED),
             };
             let (branch, upgrade, reached) = match &held.identity {
                 Identity::Keys { branch, upgrade } => {
@@ -214,9 +211,13 @@ impl AgencyUpgrades {
                 }
                 Identity::Refused(why) => (TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why)), Value::NotRecorded(reason(why))),
             };
-            let mut cells = Vec::with_capacity(FIGURES + 4);
-            cells.extend(place.cells.iter().cloned());
-            cells.extend([Cell::Text(branch), Cell::Text(upgrade), Cell::Value(Value::known(Fixed::integer(i128::from(held.level)))), Cell::Value(reached)]);
+            let cells = vec![
+                Cell::Value(Value::known(Fixed::integer(i128::from(slot)))),
+                Cell::Text(branch),
+                Cell::Text(upgrade),
+                Cell::Value(Value::known(Fixed::integer(i128::from(held.level)))),
+                Cell::Value(reached),
+            ];
             self.shown.set(id, RowKey::new(row), cells);
             kept.insert(id);
         }
