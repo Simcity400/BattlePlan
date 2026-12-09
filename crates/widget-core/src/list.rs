@@ -82,7 +82,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         }
         let y = self.extent - self.viewport;
         let (top, h) = (self.band)(y);
-        if above(y, top) && h <= self.viewport { top + h } else { top }
+        if above(y, top) && h <= self.viewport { self.edge_after(top, h) } else { top }
     }
 
     pub fn clamp(&self, y: f32) -> f32 {
@@ -92,7 +92,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
     pub fn nearest(&self, y: f32) -> f32 {
         let y = self.clamp(y);
         let (top, h) = (self.band)(y);
-        let edge = if y - top < f32::midpoint(h, 0.0) { top } else { top + h };
+        let edge = if y - top < f32::midpoint(h, 0.0) { top } else { self.edge_after(top, h) };
         self.clamp(edge)
     }
 
@@ -206,7 +206,13 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
 
     fn ceiling(&self, y: f32) -> f32 {
         let (top, h) = (self.band)(y);
-        if above(y, top) { top + h } else { top }
+        if above(y, top) { self.edge_after(top, h) } else { top }
+    }
+
+    fn edge_after(&self, top: f32, h: f32) -> f32 {
+        let edge = top + h;
+        let (next, _) = (self.band)(edge);
+        if same(next, edge) { next } else { edge }
     }
 
     pub fn reveal(&self, from: f32, (top, h): (f32, f32)) -> f32 {

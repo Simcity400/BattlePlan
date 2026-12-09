@@ -66,11 +66,11 @@ pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, 
     });
 }
 
-pub(crate) fn rect_bits(r: Rect) -> impl Hash {
+pub fn rect_bits(r: Rect) -> impl Hash {
     [r.x0, r.y0, r.x1, r.y1].map(f32::to_bits)
 }
 
-pub(crate) fn drawn_stamp(drawn: impl Hash) -> Stamp {
+pub fn drawn_stamp(drawn: impl Hash) -> Stamp {
     let mut h = DefaultHasher::new();
     drawn.hash(&mut h);
     Stamp::of(h.finish())

@@ -5,7 +5,7 @@ use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, hatch, rank_cues};
+use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -163,8 +163,12 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
             let within = out.b.clip(fixed);
             out.b.set_clip(within);
-            band(out, base.child("selected band"), rect, st.selected_band, cx);
-            out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.accent_mark)));
+            let (fill, edge) = (cx.ink(st.selected_band), cx.ink(st.accent_mark));
+            let stamp = drawn_stamp((rect_bits(rect), st.selected_edge.to_bits(), fill, edge, cx.radius(RadiusRole::Control).to_bits()));
+            out.group(base.child("selected group"), stamp, |out| {
+                band(out, base.child("selected band"), rect, st.selected_band, cx);
+                out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(edge));
+            });
         }
         out.b.set_slot(slots[i]);
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
