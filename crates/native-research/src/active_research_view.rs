@@ -292,7 +292,7 @@ mod tests {
 
         let m24 = project_at(Some("KQA"), start + 24).unwrap();
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();
-        assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 Day Left"));
+        assert_eq!(m24.rows.cell(row0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Days Left"), "a read the collector carried unchanged past a day still stands, so its days left have not moved");
         assert!(m24.rows.cell(0, caption_col).text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("As of ")));
     }
 }
