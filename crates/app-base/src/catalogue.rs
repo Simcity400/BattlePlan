@@ -583,9 +583,9 @@ pub fn build() -> Catalogue {
 }
 
 const RANGED: &[&str] = &[
-    "air-force-size", "air-kills-losses", "air-superiority-timeline", "apm-graph", "apm-table", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
+    "air-force-size", "air-kills-losses", "air-superiority", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
     "bombing-damage", "campaign-clock", "casualties", "civil-wars", "command-power", "construction-log", "convoy-health", "decisions", "decryption",
-    "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
+    "diplomatic-pacts", "division-log", "dockyard-spending", "eapm", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
     "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
     "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
     "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "raid-log", "raid-tally", "resource-balance",
@@ -594,20 +594,19 @@ const RANGED: &[&str] = &[
 ];
 
 const FOLLOW_AND_PIN: &[&str] = &[
-    "agency-comparison", "agency-upgrades", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "agency-comparison", "agency-upgrades", "air-missions", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
     "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
     "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
 ];
 
-fn old_kind(view: &views::View) -> &str {
-    match (view.kind, view.view) {
-        ("air-superiority", "region") => "air-superiority-region",
-        ("air-superiority", _) => "air-superiority-timeline",
-        ("eapm", "graph") => "apm-graph",
-        ("eapm", _) => "apm-table",
-        ("admirals", _) => "generals",
-        (kind, _) => kind,
-    }
+const FOLLOW_AND_PIN_VIEWS: &[(&str, &str)] = &[("air-superiority", "region")];
+
+fn follows_and_pins(view: &views::View) -> bool {
+    FOLLOW_AND_PIN.contains(&view.kind) || FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
+}
+
+fn ranged(view: &views::View) -> bool {
+    RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
 fn spans_time(program: views::Program) -> bool {
@@ -618,13 +617,12 @@ pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     if view.ranked() || matches!(view.family, views::Family::Breakdown | views::Family::Flow) {
         return vec![TimeKind::Follow, TimeKind::Pin];
     }
-    let kind = old_kind(view);
     let mut kinds = vec![TimeKind::Follow];
-    if !FOLLOW_AND_PIN.contains(&kind) {
+    if !follows_and_pins(view) {
         kinds.push(TimeKind::Campaign);
     }
     kinds.push(TimeKind::Pin);
-    if RANGED.contains(&kind) || spans_time(view.program) {
+    if ranged(view) || spans_time(view.program) {
         kinds.push(TimeKind::Range);
     }
     kinds
@@ -825,7 +823,7 @@ mod tests {
         use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
         let built = super::build();
         let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
-        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
+        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("air-superiority", "timeline"), ("eapm", "graph"), ("eapm", "table")] {
             assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
         }
         for (kind, view) in [("army-size", "race"), ("factories", "race"), ("air-force-size", "race"), ("territory", "race"), ("casualties", "race"), ("navy-size", "race"), ("occupation-trend", "race"), ("raid-tally", "race"), ("army-size", "mix"), ("factories", "mix"), ("air-force-size", "mix"), ("navy-size", "mix"), ("naval-losses", "mix")] {
@@ -965,3 +963,4 @@ mod tests {
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }
+
