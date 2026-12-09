@@ -26,5 +26,5 @@ extern crate recorder_derive as _;
 extern crate replay_journal as _;
 #[cfg(feature = "link")]
 extern crate scene_render as _;
-#[cfg(all(windows, feature = "link"))]
+#[cfg(feature = "link")]
 extern crate app_update as _;

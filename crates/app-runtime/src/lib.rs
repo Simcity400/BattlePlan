@@ -8,7 +8,6 @@ pub use export_nv12 as export_nv;
 pub mod gpu_startup;
 pub mod headless;
 pub mod instance;
-pub mod linux_update;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;

@@ -406,9 +406,16 @@ fn a_table_s_standings_over_hours_name_every_hour_s_standing_and_every_gap_from_
     let mut batch = reader.batch(&generation);
     let slot = batch.standings(&lines[0], LOG, 0..=15_999);
     let log = batch.run(None).take(slot).expect("a log's standings");
+    let head = lines[0].stretches[0].first;
+    let joined = lines[0].stretches.iter().find(|stretch| stretch.run != lines[0].stretches[0].run).expect("a line that goes on in a later session");
+    assert_ne!(world.run(lines[0].stretches[0].run).log.standing_at(head), Standing::Complete, "the generated log's first read is partial");
+    assert_ne!(world.run(joined.run).log.standing_at(joined.first), Standing::Complete, "the generated log's read after a join is partial");
     for run in &log.runs {
         if let crate::Stood::Held { run: held, standing } = &run.stood {
-            assert!((run.first..=run.last).all(|hour| world.run(*held).log.standing_at(hour) == *standing), "a log's standing runs as recorded");
+            for hour in run.first..=run.last {
+                let want = if hour == head { Standing::Complete } else { world.run(*held).log.standing_at(hour) };
+                assert_eq!(*standing, want, "hour {hour}: a log stands as recorded, except at the line's first hour, whose interval began before the recording");
+            }
         }
     }
 }

@@ -30,7 +30,6 @@ use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
-pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
@@ -219,6 +218,7 @@ impl GpuRecycle {
         if std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
+                viewer_runtime::worker_priority::background_priority();
                 teardown();
                 engine_heap::purge_all();
                 let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
@@ -236,6 +236,7 @@ impl GpuRecycle {
     fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
         self.retiring.retain(|handle| !handle.is_finished());
         if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
+            viewer_runtime::worker_priority::background_priority();
             teardown();
             engine_heap::purge_all();
         }) {
@@ -266,6 +267,7 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
+            viewer_runtime::worker_priority::background_priority();
             viewer::embed::drop_device(old.device());
             old.queue().submit(std::iter::empty());
             let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
@@ -989,7 +991,7 @@ impl Shell {
         }
         let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
         let wake_pool = Arc::clone(&wake);
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(2, 4);
+        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
             let projector = dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?;
@@ -1159,6 +1161,7 @@ impl Shell {
             std::thread::Builder::new()
                 .name("battleplan cache".into())
                 .spawn(move || {
+                    viewer_runtime::worker_priority::background_priority();
                     if let Some(prep) = gpu_to_record {
                         crate::gpu_startup::record_after_open(&prep, &info);
                     }
@@ -2131,7 +2134,7 @@ impl Shell {
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
         }
-        if self.last_trim.elapsed() >= std::time::Duration::from_millis(500) {
+        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
             self.last_trim = std::time::Instant::now();
             engine_heap::return_freed();
             recording::spawn_broadcast_workers(engine_heap::return_freed);
@@ -2258,7 +2261,7 @@ impl Shell {
                 thumbs: &self.export_thumb_ids,
             },
             encoders: encoders.as_ref(),
-            version: app_update_linux::current_version(),
+            version: app_update::current_version(),
             grid_height,
             semantics: self.seen.frames(),
             app: &self.app,
@@ -2572,7 +2575,7 @@ impl Shell {
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();
         let report = serde_json::json!({
-            "versions": { "battleplan": app_update_linux::current_version() },
+            "versions": { "battleplan": app_update::current_version() },
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
             "cache": match &self.cache {

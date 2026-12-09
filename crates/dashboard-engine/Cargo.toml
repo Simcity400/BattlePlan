@@ -13,6 +13,7 @@ doctest = false
 dashboard-live.workspace = true
 dataset.workspace = true
 engine-allocation.workspace = true
+job-priority.workspace = true
 platform.workspace = true
 rayon.workspace = true
 recorder-forms.workspace = true

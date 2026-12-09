@@ -6,4 +6,4 @@ Setup releases the guard after files are in place, or on failure after asking ap
 
 The Tauri template reads the hooks before its globals, pages and plugin folder have been declared. Hooks embedded in install sections can use the plugin syntax directly. Failure handlers that run outside those sections use the plugin already loaded during the close step to restart the apps as the interactive user. The welcome page reads the recorder autostart choice from its Windows Run entry, enables it initially for a fresh interactive installation, and leaves it alone during passive updates.
 
-Installer hooks · [App control protocol](../../crates/app-update/src/control.rs)
+Installer hooks · [App control protocol](../../crates/app-update/src/windows/control.rs)

@@ -94,6 +94,7 @@ replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-naga = { workspace = true }
+unify-once_cell = { workspace = true }
 unify-slotmap = { workspace = true }
 unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
@@ -133,7 +134,6 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-mio = { workspace = true }
 unify-naga = { workspace = true }
 unify-slotmap = { workspace = true }
 unify-x11rb = { workspace = true }

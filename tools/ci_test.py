@@ -884,7 +884,7 @@ class Pipeline(unittest.TestCase):
         planned = ci.platform_crates(workspace, linux)
         self.assertEqual(sorted({name for name in workspace if ci.matcher(linux["roots"])(name)} - planned), [],
                          "every crate the Linux roots name is planned there")
-        windows = {"app-update", "inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-metrics", "recorder-movement-oracle",
+        windows = {"inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-metrics", "recorder-movement-oracle",
                    "recorder-oracle", "recorder-platform", "recorder-replay", "recorder-sizes", "recorder-test-support",
                    "engine-decisions", "engine-dlc", "engine-focus","engine-governance-tests", "engine-map-air", "engine-mutations", "engine-raid-inputs", "engine-visibility"}
         windows |= {name for name in workspace if name.startswith(("collector", "recorder-oracle-"))}
@@ -892,7 +892,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted(windows & planned), [])
         jobs = [job for job in pipeline.jobs if job.platform == "linux"]
         definitions = {job.name: job.definition for job in pipeline.jobs}
-        for path, expected in (("crates/app-shell/src/instance.rs", ["app-shell"]), ("crates/app-update/src/lib.rs", None)):
+        for path, expected in (("crates/app-shell/src/instance.rs", ["app-shell"]), ("crates/recorder-app/src/main.rs", None)):
             ctx = ci.Context({path}, {path}, workspace, pipeline, definitions, pipeline.frame)
             for job in jobs:
                 with self.subTest(path=path, job=job.name):

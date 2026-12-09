@@ -1,8 +1,6 @@
 #[cfg(feature = "link")]
 extern crate app_state as _;
 #[cfg(feature = "link")]
-extern crate app_update_linux as _;
-#[cfg(feature = "link")]
 extern crate branch_links as _;
 #[cfg(feature = "link")]
 extern crate content_reader_script as _;

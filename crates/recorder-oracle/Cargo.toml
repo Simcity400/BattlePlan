@@ -142,5 +142,4 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }
