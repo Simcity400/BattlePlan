@@ -944,6 +944,9 @@ fn a_saved_folder_set_aside_at_start_is_named_unused_and_kept() {
     assert_eq!(app.in_use(), Folders { recordings: None, ..saved.clone() });
     assert_eq!(app.folders().recordings, None);
     assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE) && notice.text.contains("recordings folder /home")), "{:?}", app.notices().shown());
+    let game_keys = crate::keys::GameKeys { modes: [(1, "Spectator".to_owned())].into(), ..Default::default() };
+    assert!(app.step(AppEvent::GameKeys(game_keys)).applied());
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE)), "the game's keys arriving is not a settings change, so the notice stays: {:?}", app.notices().shown());
     let mut next = app.settings().value().clone();
     next.typography.size = 18;
     let written = app.step(AppEvent::Settings(next)).effects();
