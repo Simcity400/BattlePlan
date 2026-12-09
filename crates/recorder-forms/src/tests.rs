@@ -889,6 +889,16 @@ fn equipment_produced_continues_after_a_stop_to_the_same_bytes_in_the_case_of_co
     stopped_and_loaded(&plan, 4_277_784_108_468_357_414, 21).unwrap_or_else(|why| panic!("{why}"));
 }
 
+#[test]
+fn produced_models_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_8795822915891867365() {
+    use dataset::testing::Coverage::{Complete, NotRecorded, Unavailable};
+    let mut hours = recorded_hours(6);
+    hours[4].coverage = [Complete, Complete, Complete, Complete, Unavailable, Complete, Complete];
+    hours[5] = HourPlan { recorded: true, ops: vec![Op::Release { slot: 0, number: 0 }], coverage: [Complete, Unavailable, NotRecorded, Complete, Complete, Complete, Complete] };
+    let plan = Plan { start: 2, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 8_795_822_915_891_867_365, 5).unwrap_or_else(|why| panic!("{why}"));
+}
+
 fn hours_with_gaps(count: usize, gaps: &[usize]) -> Vec<HourPlan> {
     let mut hours = recorded_hours(count);
     for &at in gaps {
