@@ -930,6 +930,15 @@ fn compare_extended(
             report,
         )
     });
+    report.attempt_table(TableId::SubunitDesigns, |report| {
+        military::compare_subunit_designs(
+            frame,
+            save,
+            required_context("country links", &countries)?,
+            required_context("lexical tokens", &tokens)?,
+            report,
+        )
+    });
     report.attempt_table(TableId::DivisionTemplates, |report| {
         compare_division_templates(
             frame,

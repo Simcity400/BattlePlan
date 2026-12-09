@@ -28,7 +28,6 @@ const UNIT_ICON_FRAME: i32 = 1;
 const NOT_READ: &str = "The template's composition was not read at this hour";
 const NO_SETTINGS: &str = "The template's settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";
-const NO_EQUIPMENT: &str = "The equipment each division of the template needs is not recorded";
 const HIDDEN: [&str; 25] = [
     "select_model",
     "toggle_model_selector_button",
@@ -68,26 +67,38 @@ enum Source {
     Width,
 }
 
-const BASE_STATS: [(&str, Source); 9] = [
+const BASE_STATS: [(&str, Source); 12] = [
+    ("STAT_COMMON_MAXIMUM_SPEED", Source::Shown("speed")),
     ("STAT_COMMON_MAX_STRENGTH", Source::Shown("hp")),
     ("STAT_COMMON_MAX_ORG", Source::Shown("organisation")),
+    ("STAT_ARMY_DEFAULT_MORALE", Source::Shown("recovery-rate")),
     ("STAT_ARMY_RECON", Source::Shown("reconnaissance")),
-    ("STAT_COMMON_MAXIMUM_SPEED", Source::Shown("speed")),
-    ("STAT_COMMON_RELIABILITY", Source::Shown("reliability")),
+    ("STAT_ARMY_SUPRESSION", Source::Shown("suppression")),
     ("STAT_COMMON_WEIGHT", Source::Shown("weight")),
-    ("STAT_ARMY_FUEL_CONSUMPTION", Source::Shown("fuel-usage")),
-    ("DESIGNER_MANPOWER", Source::Manpower),
-    ("DESIGNER_TRAINING_TIME", Source::Training),
+    ("STAT_ARMY_SUPPLY_CONSUMPTION", Source::Shown("supply-use")),
+    ("STAT_COMMON_RELIABILITY", Source::Shown("reliability")),
+    ("STAT_COMMON_RELIABILITY_FACTOR", Source::Shown("reliability-factor")),
+    ("STAT_ARMY_CASUALTY_TRICKLEBACK", Source::Shown("trickleback")),
+    ("STAT_ARMY_EXPERIENCE_LOSS_FACTOR", Source::Shown("experience-loss")),
 ];
-const COMBAT_STATS: [(&str, Source); 8] = [
+const COMBAT_STATS: [(&str, Source); 11] = [
     ("STAT_ARMY_SOFT_ATTACK", Source::Shown("soft-attack")),
     ("STAT_ARMY_HARD_ATTACK", Source::Shown("hard-attack")),
+    ("STAT_AIR_ATTACK", Source::Shown("air-attack")),
     ("STAT_ARMY_DEFENSE", Source::Shown("defense")),
     ("STAT_ARMY_BREAKTHROUGH", Source::Shown("breakthrough")),
     ("STAT_COMMON_ARMOR", Source::Shown("armor")),
     ("STAT_COMMON_PIERCING", Source::Shown("piercing")),
-    ("STAT_ARMY_HARDNESS", Source::Shown("hardness")),
+    ("STAT_ARMY_INITIATIVE", Source::Shown("initiative")),
+    ("STAT_ARMY_ENTRENCHMENT", Source::Shown("entrenchment")),
+    ("STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", Source::Shown("equipment-capture")),
     ("DESIGNER_COMBATWIDTH", Source::Width),
+];
+const EQUIPMENT_STATS: [(&str, Source); 4] = [
+    ("DESIGNER_MANPOWER", Source::Manpower),
+    ("DESIGNER_TRAINING_TIME", Source::Training),
+    ("STAT_ARMY_FUEL_CAPACITY", Source::Shown("fuel-capacity")),
+    ("STAT_COMMON_FUEL_CONSUMPTION", Source::Shown("fuel-usage")),
 ];
 const COST: &str = "production-cost";
 const OTHER_HOUR: &str = "The table showed this template's designer stats at another date; open the template from the table again to read them at this date";
@@ -292,7 +303,6 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             if let Err(why) = &sheets {
                 plan.warnings.push(why.to_string());
             }
-            plan.text(&format!("{}/stats_grid", "info/equipment_stats"), "Equipment", Err(NO_EQUIPMENT.to_owned()));
             match &template.grids {
                 Ok([regiments, support, regimental]) => {
                     let (lead, rest) = regiments_split(regiments, template.hq);
@@ -308,7 +318,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
                 Err(why) => plan.text(if template.hq { "subunits_hq" } else { "subunits" }, "Composition", Err(why.clone())),
             }
-            for (panel, lines) in [("info/base_stats", &BASE_STATS[..]), ("info/combat_stats", &COMBAT_STATS[..])] {
+            for (panel, lines) in [("info/base_stats", &BASE_STATS[..]), ("info/combat_stats", &COMBAT_STATS[..]), ("info/equipment_stats", &EQUIPMENT_STATS[..])] {
                 stats(plan, layout, root, guis, resources, localisation, panel, lines, &template, shown, hour)?;
             }
             Ok(())

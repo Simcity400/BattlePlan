@@ -9,6 +9,7 @@ pub mod template;
 pub mod template_equipment;
 pub mod template_view;
 pub mod templates;
+pub mod template_stats;
 pub mod training;
 pub mod training_view;
 pub mod experience;

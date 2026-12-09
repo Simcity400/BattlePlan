@@ -264,6 +264,15 @@ pub fn requirement(
         amount: i64::from_le_bytes(bytes[8..].try_into().unwrap()),
     })
 }
+pub const TRANSPORT: usize = 0x48;
+pub const EQUIPMENT_FUEL_FACTOR: usize = 0x50;
+pub const BATTALION_MULTS: usize = 0x88;
+pub const BATTALION_MULT_STRIDE: usize = 0x30;
+pub const STATS: usize = 0xa0;
+pub const ESSENTIAL_ARCHETYPES: usize = 0x520;
+pub const GROUP: usize = 0x5a4;
+pub const AFFECTS_SPEED: usize = 0x5be;
+pub const DESIGN_SPAN: usize = 0x5c0;
 pub const AIR_FLAGS: usize = 0x5a8;
 pub const CATEGORY: usize = 0x5b0;
 pub const SPEED_MODIFIER_KEY: usize = 0x5d8;

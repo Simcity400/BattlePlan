@@ -1032,6 +1032,7 @@ PowerSpendGains = 528 => PowerSpendGain(PowerSpendGainRow),
 }
 recorded {
 ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
+SubunitDesigns = 530 => SubunitDesign(SubunitDesignRow),
 }
 }
 
