@@ -149,19 +149,12 @@ jobs:
       matrix:
         include:
           - id: app
-            label: app
+            label: app + CLI
             package: app-shell
             target_args: "--bin battleplan"
             artifact_file: battleplan.exe
             cache_slot: win-app
             save_cache: true
-          - id: cli
-            label: CLI
-            package: app-shell
-            target_args: "--bin battleplan-cli"
-            artifact_file: battleplan-cli.exe
-            cache_slot: win-app
-            save_cache: false
           - id: recorder
             label: recorder
             package: recorder-app
@@ -211,8 +204,7 @@ jobs:
           #!/usr/bin/env python3
           import os, sys
           args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
-          vfs = os.path.join(os.environ.get('XWIN_CACHE_DIR', ''), 'xwin', 'vfs.yaml')
-          extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-Xclang', '-ivfsoverlay', '-Xclang', vfs] if os.path.isfile(vfs) and not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
+          extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'] if not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
           os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
           EOF
           chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
@@ -253,7 +245,7 @@ jobs:
       - name: Set cached file times
         run: python tools/ci.py times --target target
 
-      - name: Build ${{ matrix.artifact_file }}
+      - name: Build ${{ matrix.label }}
         run: |
           [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
           export BATTLEPLAN_VERSION="$VERSION"
@@ -268,7 +260,13 @@ jobs:
           python tools/release_cache.py timings --target target
           mkdir -p "$RUNNER_TEMP/out"
           cp "target/x86_64-pc-windows-msvc/$PROFILE/${{ matrix.artifact_file }}" "$RUNNER_TEMP/out/"
-          ls -lh "$RUNNER_TEMP/out/${{ matrix.artifact_file }}"
+          if [[ "${{ matrix.id }}" == app ]]; then
+            cargo xwin build --locked --profile "$PROFILE" --target x86_64-pc-windows-msvc \
+              -p battleplan-cli --bin battleplan-cli \
+              --message-format=json-render-diagnostics >> "$RUNNER_TEMP/cargo.jsonl"
+            cp "target/x86_64-pc-windows-msvc/$PROFILE/battleplan-cli.exe" "$RUNNER_TEMP/out/"
+          fi
+          ls -lh "$RUNNER_TEMP/out/"
 
       - name: Prune Cargo cache
         if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -285,11 +283,11 @@ jobs:
             target
           key: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
-      - name: Keep ${{ matrix.artifact_file }}
+      - name: Keep ${{ matrix.label }}
         uses: actions/upload-artifact@v7
         with:
           name: win-bin-${{ matrix.id }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/out/${{ matrix.artifact_file }}
+          path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
@@ -368,6 +366,10 @@ jobs:
           python tools/release_smoke_windows.py --manifest "$RUNNER_TEMP/windows/windows-package-manifest.json" \
             --installer "$RUNNER_TEMP/windows/battleplan-$VERSION-x64-setup.exe" --out "$RUNNER_TEMP/windows-smoke" \
             --require-resources --require-gui-subsystem
+          cli="$RUNNER_TEMP/windows-smoke/extracted/\$INSTDIR/battleplan-cli.exe"
+          [[ -f "$cli" ]] || cli="$RUNNER_TEMP/windows-smoke/extracted/battleplan-cli.exe"
+          "$cli" --help | grep -q "battleplan-cli:"
+          "$cli" dev --help | grep -q "battleplan-cli dev:"
 
       - name: Check for leaks
         env:

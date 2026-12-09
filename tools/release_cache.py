@@ -217,8 +217,11 @@ def stage_xwin(out_dir: Path, msvc: Path | None = None, sdk_include: Path | None
     return copied
 
 
+INCLUDE_RE = re.compile(rb'^\s*#\s*include\s*[<"]([^">\\/\r\n]+)[">]', re.M)
+
+
 def lowercase_xwin(root_dir: Path) -> int:
-    """Create lowercase symlinks and a case-insensitive Clang VFS overlay in `xwin/{crt,sdk}`."""
+    """Create lowercase and include-cased symlinks in `xwin/{crt,sdk}` for case-sensitive Linux builds."""
     xwin = root_dir / "xwin"
     linked = 0
     for tree in (xwin / "crt", xwin / "sdk"):
@@ -239,32 +242,37 @@ def lowercase_xwin(root_dir: Path) -> int:
             if not alias.exists() and not alias.is_symlink():
                 os.symlink("x86_64", alias)
                 linked += 1
-    roots = []
-    for inc in (
+    include_dirs = [
         xwin / "crt" / "include",
         xwin / "sdk" / "include" / "ucrt",
         xwin / "sdk" / "include" / "um",
         xwin / "sdk" / "include" / "shared",
-    ):
+    ]
+    by_lower: dict[str, list[tuple[Path, str]]] = {}
+    referenced: set[str] = set()
+    for inc in include_dirs:
         if not inc.is_dir():
             continue
-        for current, _, files in os.walk(inc):
-            if not files:
+        for entry in inc.iterdir():
+            if not entry.is_file() or entry.is_symlink():
                 continue
-            folder = Path(current).resolve()
-            roots.append({
-                "type": "directory",
-                "name": str(folder),
-                "contents": [
-                    {"type": "file", "name": name, "external-contents": str(folder / name)}
-                    for name in sorted(files)
-                ],
-            })
-    if roots:
-        (xwin / "vfs.yaml").write_text(
-            json.dumps({"version": 0, "case-sensitive": False, "roots": roots}),
-            encoding="utf-8",
-        )
+            by_lower.setdefault(entry.name.lower(), []).append((inc, entry.name))
+            try:
+                data = entry.read_bytes()
+            except OSError:
+                continue
+            for match in INCLUDE_RE.finditer(data):
+                try:
+                    referenced.add(match.group(1).decode("ascii"))
+                except UnicodeDecodeError:
+                    pass
+    for wanted in sorted(referenced):
+        for folder, actual in by_lower.get(wanted.lower(), ()):
+            if wanted != actual:
+                alias = folder / wanted
+                if not alias.exists() and not alias.is_symlink():
+                    os.symlink(actual, alias)
+                    linked += 1
     return linked
 
 
