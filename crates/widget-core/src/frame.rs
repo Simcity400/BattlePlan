@@ -195,7 +195,16 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     let words = total.words(rect.width() < f.foot_compact_width);
     let gap = f.foot_word_gap;
     let dot = total.lower().map_or(0.0, |_| f.foot_dot_size + gap);
-    let shaped: Vec<(ShapedText, bool)> = words.iter().map(|(t, strong)| (cx.shape(t, if *strong { f.foot_figure_font } else { f.foot_font }, None), *strong)).collect();
+    let kept = std::mem::take(&mut out.foot_words);
+    let shaped: Vec<(ShapedText, bool)> = words
+        .iter()
+        .map(|(t, strong)| {
+            let style = cx.ty(if *strong { f.foot_figure_font } else { f.foot_font });
+            let text = kept.iter().find(|(was, at, _)| was == t && *at == style).map_or_else(|| cx.text.shape(t, &style, None), |(.., shaped)| shaped.clone());
+            out.foot_words.push((t.to_string(), style, text.clone()));
+            (text, *strong)
+        })
+        .collect();
     let w: f32 = shaped.iter().map(|(t, _)| t.width).sum::<f32>() + gap * shaped.len().saturating_sub(1) as f32;
     let start = (rect.x1 - dot - w).max(rect.x0);
     let mut x = start;

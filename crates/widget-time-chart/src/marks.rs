@@ -41,6 +41,20 @@ impl Origins {
     }
 }
 
+fn riders(out: &mut Out<ChartTarget>, shared: &Origins, key: Key, origins: impl Iterator<Item = u64>, opacity: f32) -> Origins {
+    let mut seen: Vec<(u64, Key)> = Vec::new();
+    for o in origins {
+        if seen.iter().any(|(x, _)| *x == o) {
+            continue;
+        }
+        let Some(parent) = shared.at(o) else { continue };
+        let key = key.child(("origin", o));
+        out.ride(key, parent, opacity);
+        seen.push((o, key));
+    }
+    Origins(seen)
+}
+
 fn declare(out: &mut Out<ChartTarget>, l: &ChartLayout, key: Key, origins: impl Iterator<Item = u64>, y: bool, opacity: f32) -> Origins {
     let mut seen: Vec<(u64, Key)> = Vec::new();
     for o in origins {
@@ -115,17 +129,18 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let times = declare(out, l, Key::of(("tc", "time")), std::iter::once(x0).chain(origins().filter(|_| stacked)), false, 1.0);
     let drawn = || l.lines.iter().filter(|line| l.form == Form::Lines || line.role == crate::model::Role::Ceiling);
     let head_chunk = chunk_origin(l, l.visible.1);
-    let lines: Vec<(RowKey, Origins)> = drawn()
-        .map(|line| {
-            let iter = std::iter::once(x0).filter(|_| line.sparse).chain(origins().filter(|_| !line.sparse)).chain(std::iter::once(head_chunk).filter(|_| line.head.is_some() && line.tail.is_none()));
-            (line.key.clone(), declare(out, l, Key::of(("tc", "lines", line.key.as_str())), iter, true, line.opacity))
-        })
-        .collect();
+    let line_origins = |line: &LinePlace| {
+        let (sparse, headed) = (line.sparse, line.head.is_some() && line.tail.is_none());
+        std::iter::once(x0).filter(move |_| sparse).chain(origins().filter(move |_| !sparse)).chain(std::iter::once(head_chunk).filter(move |_| headed))
+    };
+    let shared = declare(out, l, Key::of(("tc", "lines")), drawn().flat_map(line_origins), true, 1.0);
+    let lines: Vec<(RowKey, Origins)> = drawn().map(|line| (line.key.clone(), riders(out, &shared, Key::of(("tc", "lines", line.key.as_str())), line_origins(line), line.opacity))).collect();
     let head_f = l.covered.saturating_sub(1) as f32;
     let mut tails: Vec<(RowKey, Key)> = Vec::new();
     for line in drawn() {
         let Some(t) = line.tail else { continue };
         let key = Key::of(("tc", "tail-slot", line.key.as_str()));
+        let anchored = Key::of(("tc", "tail-window", t.anchor.to_bits()));
         let span_t = head_f - t.anchor;
         let win = if span_t > 0.0 {
             let d_now = ((l.window.0 - t.anchor) / span_t, (l.window.1 - t.anchor) / span_t);
@@ -135,11 +150,13 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             let px = l.to_px(t.anchor);
             Window { px: (px, px), data: Tween::from((0.0, 0.0)), origin: 0.0 }
         };
-        out.project(Projection { key, x: Some(win), y: Some((l.domain.key, ys)), point: None, fade: None, opacity: line.opacity });
+        out.project(Projection { key: anchored, x: Some(win), y: Some((l.domain.key, ys)), point: None, fade: None, opacity: 1.0 });
+        out.ride(key, anchored, line.opacity);
         tails.push((line.key.clone(), key));
     }
     let stack: Vec<(RowKey, Origins)> = if stacked {
-        l.lines.iter().filter(|line| line.role != crate::model::Role::Ceiling).map(|line| (line.key.clone(), declare(out, l, Key::of(("tc", "stack", line.key.as_str())), origins(), true, 1.0))).collect()
+        let shared = declare(out, l, Key::of(("tc", "stack")), origins(), true, 1.0);
+        l.lines.iter().filter(|line| line.role != crate::model::Role::Ceiling).map(|line| (line.key.clone(), riders(out, &shared, Key::of(("tc", "stack", line.key.as_str())), origins(), 1.0))).collect()
     } else {
         Vec::new()
     };

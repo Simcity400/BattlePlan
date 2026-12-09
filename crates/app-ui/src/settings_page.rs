@@ -293,7 +293,7 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
         } else {
             m.scroll(egui::Id::new("settings search results"), height, |m| {
                 for (index, &entry) in results.iter().enumerate() {
-                    let response = nav_row(m, egui::Id::new(("settings result", entry.id)), None, index == selected, false, |m| result_line(m, entry, &query));
+                    let response = nav_row(m, egui::Id::new(("settings result", entry.id, page_label(entry.section))), None, index == selected, false, |m| result_line(m, entry, &query));
                     nav_info(&response, &format!("{} · {}", entry.title, page_label(entry.section)), index == selected);
                     if response.clicked() {
                         activate = Some(entry);

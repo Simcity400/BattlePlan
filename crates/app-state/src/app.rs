@@ -200,7 +200,7 @@ impl AppEvent {
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) | AppEvent::RecordingKey(_) => "input",
-            AppEvent::GameKeys(_) => "settings",
+            AppEvent::GameKeys(_) => "game keys",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",

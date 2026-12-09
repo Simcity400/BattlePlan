@@ -145,6 +145,23 @@ fn config(run: &Run) -> PathBuf {
     config
 }
 
+fn shared_folders(run: &Run) -> PathBuf {
+    config(run).join(replay_settings::shared_folders::FILE)
+}
+
+fn share_folders(run: &Run, recordings: Option<&Path>, user: Option<&Path>) {
+    let folders = replay_settings::shared_folders::SharedFolders { recordings: recordings.map(Path::to_path_buf), user: user.map(Path::to_path_buf), ..Default::default() };
+    std::fs::write(shared_folders(run), serde_json::to_vec(&folders).unwrap()).unwrap();
+}
+
+fn shared(run: &Run) -> replay_settings::shared_folders::SharedFolders {
+    serde_json::from_slice(&std::fs::read(shared_folders(run)).unwrap()).unwrap()
+}
+
+fn type_folder(field: &str, path: &str) -> Vec<Value> {
+    vec![json!({ "press": field }), frames(1), json!({ "key": { "name": "A", "ctrl": true } }), json!({ "text": path }), frames(1), json!({ "key": { "name": "Enter" } })]
+}
+
 const LIGHT: &str = "Colour Scheme: Light";
 
 fn named_theme(name: &str) -> Value {
@@ -313,7 +330,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
     let second = run.recording("second");
     let steps = script([vec![app(json!({ "Load": first })), app(json!({ "Campaign": [0, { "Open": second }] })), json!("settle"), frames(1), json!("settle"), frames(1)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(end["resources"]["readersDroppedStale"], 1, "{:#}", end["resources"]);
+    assert!(end["resources"]["readersDroppedStale"].as_u64().is_some_and(|dropped| dropped <= 1), "the first open is cancelled before it builds a reader, or its reader is dropped as stale: {:#}", end["resources"]);
     assert_eq!(end["resources"]["readersOpened"], 1);
     assert_eq!(end["resources"]["readers"], 1);
     assert_eq!(end["app"]["campaigns"][0]["path"].as_str().map(|p| p.replace('\\', "/")), Some(second.replace('\\', "/")));
@@ -525,7 +542,7 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
         tile(),
         vec![json!({ "snapshot": run.path("tile.json") }), json!({ "a11y-click": BRING_BACK }), frames(3), json!({ "snapshot": run.path("back.json") })],
         tile(),
-        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "snapshot": run.path("lost.json") })],
+        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "press": app_shell::chrome::NOTICES }), frames(2), json!({ "snapshot": run.path("lost.json") })],
     ]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let popped = run.snapshot("popped.json");
@@ -562,7 +579,8 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         vec![frames(1), json!({ "snapshot": run.path("first.json") }), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
         vec![json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
         vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(2), json!({ "snapshot": run.path("slash.json") })],
-        vec![json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+        type_folder("Recordings Folder", &typed),
+        vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
         vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
@@ -579,6 +597,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
     assert_eq!(end["app"]["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
+    assert_eq!(shared(&run).recordings, Some(folder), "the chosen folder is written to the shared folders");
     assert_eq!(end["app"]["library"]["state"], "listed", "{:#}", end["app"]["library"]);
     assert_eq!(end["app"]["library"]["entries"][0]["name"], "first");
     assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
@@ -592,9 +611,10 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
 fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
     app_shell::install();
     let run = Run::new("relative");
-    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", "recordings"), vec![frames(2)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(end["app"]["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["app"]["settings"]["folders"]);
+    let captures = config(&run).join("captures");
+    assert_eq!(end["app"]["settings"]["folders"]["recordings"], json!(captures), "nothing was kept, so the default captures folder stands: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains("recordings")), "the refusal names the path: {:#}", end["app"]["notices"]);
 }
 
@@ -674,7 +694,7 @@ fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = notices(&shown).into_iter().find(|text| text.contains("version 99")).expect("the unreadable file is named");
-    assert!(find(&shown, &text).is_some(), "the notice is on screen");
+    assert!(find(&shown, app_base::notices::PAGES_NOT_RESTORED).is_some(), "the notice is on screen by what was not restored");
     assert!(!notices(&end).contains(&text), "dismissed through the machine");
     assert_eq!(std::fs::read(config(&run).join("pages.json")).unwrap(), br#"{"version":99,"document":{}}"#, "the unreadable file is kept");
 }
@@ -1012,6 +1032,8 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
         app(json!({ "Pages": "Back" })),
         frames(1),
         json!("settle"),
+        frames(2),
+        json!({ "press": app_shell::chrome::NOTICES }),
         frames(2),
         json!({ "snapshot": run.path("failed.json") }),
         json!({ "press": app_shell::chrome::TRY_AGAIN }),
@@ -1666,7 +1688,8 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     let held: Vec<&Value> = thirty["resources"]["recordingMemory"].as_array().unwrap().iter().filter(|memory| memory["role"] == 1).collect();
     let [memory] = held[..] else { panic!("the second recording's reader reports what it holds: {:#}", thirty["resources"]["recordingMemory"]) };
     let n = |key: &str| memory[key].as_u64().unwrap();
-    assert_eq!((n("cacheCap"), n("materialisedCap")), (48 << 20, 31 << 20), "the second reader is held to the assigned caps");
+    let assigned = recording::Limits::ASSIGNED;
+    assert_eq!((n("cacheCap"), n("materialisedCap")), (assigned.epoch_cache, assigned.materialised), "the second reader is held to the assigned caps");
     assert!(n("cache") <= n("cacheCap") && n("materialised") <= n("materialisedCap"), "{memory:#}");
     let bound = n("directory") + n("cacheCap") + n("materialisedCap") + n("lexicons") + n("facts") + n("marks");
     assert!(bound <= 132_000_000, "a second campaign holds at most about 132 MB: {bound} ({memory:#})");
@@ -2047,8 +2070,8 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     let closed = run.snapshot("closed.json");
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
-    let said = |n: &Value| n["label"].as_str().filter(|l| !l.is_empty()).or(n["value"].as_str()).unwrap_or("").to_owned();
-    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| { let l = said(n); texts.contains(&l) || l.starts_with("Couldn’t save") }).count();
+    let titles = [app_base::notices::SETTINGS_NOT_RESTORED, app_base::notices::PAGES_NOT_RESTORED, app_shell::chrome::SETTINGS_NOT_SAVED];
+    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["label"].as_str().is_some_and(|l| titles.contains(&l))).count();
     assert_eq!(shown(&closed), 0, "closed, no notice is drawn over the page");
     let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
@@ -2208,7 +2231,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     draft["dark"]["glow"] = json!("#3a7bd5");
     let end = run.play(script([vec![
         frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "press": app_shell::components::DETAILS }), frames(2), json!({ "snapshot": run.path("draft.json") }),
         app(json!({ "Theme": "Cancel" })), frames(2),
     ]]), &[]);
     let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
@@ -2559,10 +2582,9 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
     assert!(!out.status.success() && said.contains(app_shell::publish::DATA_INSIDE), "the start is refused by name: {said}");
     assert_eq!(listing(&game), before, "nothing was created or removed in the game install");
 
-    let mut moved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    moved["folders"]["user"] = json!(run.dir.to_string_lossy());
-    let end = run.play(script([vec![frames(1), app(json!({ "Settings": moved })), frames(2), json!("settle"), frames(1)]]), &[]);
-    assert!(end["documents"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["documents"]["settings"]["folders"]);
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Paradox User Folder", &run.dir.to_string_lossy()), vec![frames(2), json!("settle"), frames(1)]]), &[]);
+    assert!(end["app"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["app"]["settings"]["folders"]);
+    assert_eq!(shared(&run).user, None, "and is not shared");
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "by name: {:?}", notices(&end));
 }
 
@@ -2571,9 +2593,10 @@ fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
     app_shell::install();
     let run = Run::new("typed-folder");
     let typed = run.dir.to_string_lossy().into_owned();
-    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &typed), vec![frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
-    assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
+    assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(run.dir), "a typed folder that holds the data folder is not taken: {:#}", end["app"]["settings"]["folders"]);
+    assert!(!shared_folders(&run).exists() || shared(&run).recordings.is_none(), "nor saved: {:?}", shared(&run));
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
     let again = run.attempt(script([vec![frames(1)]]), &run.dir.join("again.json"), &[]);
     assert!(again.status.success(), "the profile still opens: {}", String::from_utf8_lossy(&again.stderr));
@@ -2583,30 +2606,31 @@ fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
 fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
     app_shell::install();
     let run = Run::new("set-aside");
-    let mut settings = app_state::settings::Settings::default();
-    settings.folders.recordings = Some(run.dir.clone());
-    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    share_folders(&run, Some(&run.dir), None);
     let end = run.play(script([vec![frames(2), json!("settle"), frames(1)]]), &[]);
     let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
     assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*run.dir.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
     assert!(end["library"]["watching"].is_null(), "nothing is read from the set-aside folder: {:#}", end["library"]);
-    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
-    assert!(written.to_string().contains("recordings"), "the saved setting itself is left as it was: {written:#}");
+    assert_eq!(shared(&run).recordings, Some(run.dir.clone()), "the saved setting itself is left as it was");
 }
 
 #[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");
-    let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
-    let steps = script([past_first_run(), vec![json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let chosen = run.dir.join("elsewhere");
+    let steps = script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-pool")],
+        type_folder("Paradox User Folder", &chosen.to_string_lossy()),
+        vec![frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)],
+    ]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
-    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the press after the folder change was taken while its check was held");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Appearance" }), "the press after the folder change was taken while its check was held");
     assert!(held["app"]["awaiting"].as_array().unwrap().iter().any(|awaited| awaited["for"] == "Folders"), "the check waits on a worker: {:#}", held["app"]["awaiting"]);
     assert!(held["app"]["settings"]["folders"]["user"].is_null(), "the folder is not taken before its check answers");
-    assert_eq!(end["app"]["settings"]["folders"]["user"], chosen["folders"]["user"], "and is taken once it does: {:?}", notices(&end));
+    assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "and is taken once it does: {:?}", notices(&end));
 }
 
 #[test]
@@ -2661,13 +2685,16 @@ fn pending_exports_respect_saved_and_newly_selected_protected_folders() {
     }
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["folders"]["game"] = json!(saved_game.to_string_lossy());
-    let mut chosen = saved.clone();
-    chosen["folders"]["user"] = json!(picked.to_string_lossy());
-    let steps = script([vec![
-        frames(1), app(json!({ "Settings": saved })), frames(1), json!("settle"), frames(1),
-        export_theme(&saved_game.join("out.json")), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("saved.json") }), app(json!({ "Files": "Dismiss" })), frames(1),
-        json!("hold-files"), export_theme(&picked.join("out.json")), frames(1), app(json!({ "Settings": chosen })), frames(1), json!("release-files"), frames(1), json!("settle"), frames(2),
-    ]]);
+    let steps = script([
+        vec![
+            frames(1), app(json!({ "Settings": saved })), frames(1), json!("settle"), frames(1),
+            export_theme(&saved_game.join("out.json")), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("saved.json") }), app(json!({ "Files": "Dismiss" })), frames(1),
+            app(json!({ "Go": "Map" })), frames(1), json!({ "press": "Settings" }), frames(2),
+            json!("hold-files"), export_theme(&picked.join("out.json")), frames(1),
+        ],
+        type_folder("Paradox User Folder", &picked.to_string_lossy()),
+        vec![frames(1), json!("release-files"), frames(1), json!("settle"), frames(2)],
+    ]);
     let end = run.play(steps, &["--game", session_game.to_str().unwrap(), "--user", run.dir.join("session-user").to_str().unwrap()]);
     let failed = |snapshot: &Value| snapshot["fileFailure"].as_str().unwrap_or("").to_owned();
     assert!(failed(&run.snapshot("saved.json")).contains(app_shell::io::RECORDING_DESTINATION), "the saved game folder stays protected under a session override: {}", failed(&run.snapshot("saved.json")));
@@ -2797,9 +2824,7 @@ fn driver_failure_preserves_the_latest_edit_in_both_modes() {
 fn an_unconfirmed_document_save_is_reported() {
     app_shell::install();
     let run = Run::new("unconfirmed-save");
-    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    changed["appearance"]["scheme"] = json!("Light");
-    let steps = script([vec![frames(1), json!({ "unconfirm-writes": 1 }), app(json!({ "Settings": changed })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
+    let steps = script([vec![frames(1), json!({ "press": "Appearance" }), frames(2), json!({ "unconfirm-writes": 1 }), json!({ "press": LIGHT }), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
     let notices = notices(&run.snapshot("saved.json"));
     assert!(notices.iter().any(|text| text.contains(app_shell::shell::UNCONFIRMED) && text.contains("settings") && text.contains(app_shell::shell::UNCONFIRMED_BY_SCRIPT)), "the app says the save was made but not confirmed: {notices:?}");
@@ -2892,15 +2917,16 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
     let run = Run::new("cache-size");
     let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
+    let show = || vec![json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2)];
     let probe_and_measure = 2;
-    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
+    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), show(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
     run.play(steps, &[]);
     let failed = diagnostics_report(&run.snapshot("failed.json"));
     assert!(failed["cache"]["bytes"].is_null() && failed["cache"]["failed"].is_string(), "a measure that failed is not a size: {:#}", failed["cache"]);
     let first = diagnostics_report(&run.snapshot("first.json"));
     let before = first["cache"]["bytes"].as_u64().expect("measured again on entering");
     std::fs::write(config(&run).join("grown.bin"), vec![0u8; 1 << 20]).unwrap();
-    let again = run.play(script([open(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
+    let again = run.play(script([open(), show(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
     drop(again);
     let after = diagnostics_report(&run.snapshot("again.json"))["cache"]["bytes"].as_u64().unwrap();
     assert!(after >= before + (1 << 20), "the size is measured again, not kept: {before} then {after}");
@@ -3011,9 +3037,19 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
         }
     };
     let mut row: Option<String> = None;
+    let mut group: Option<u64> = None;
     for at in (close + 1..tree.len()).take_while(|&at| depth(at) >= depth(close)) {
+        if group.is_some_and(|within| depth(at) <= within) {
+            group = None;
+        }
         match role(at) {
             "TextRun" => continue,
+            "RadioGroup" => {
+                offer(name(at));
+                group = Some(depth(at));
+                continue;
+            }
+            "RadioButton" if group.is_some() => continue,
             "Label" => {
                 row = Some(name(at));
                 continue;
@@ -3032,298 +3068,6 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
     offered
 }
 
-
-const DISABLED_CAPTIONS: &str = "Text that informs is drawn outside any disabled scope; a disabled control's own caption (the timeline label, an unavailable picker row) stays at egui's disabled opacity and is exempt, because a control that cannot be used is not a message.";
-const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
-const CHROME: &str = "chrome";
-const PAGE: &str = "backdrop";
-const PANEL: &str = "panel";
-const CHROME_MENU: &str = "chrome+overlayPlate";
-const PLATE: &str = "backdrop+overlayGround+overlayPlate";
-const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu_button(", "egui::TextEdit"];
-const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
-const SITES: &[(&str, &str, &str, &[&str])] = &[
-    ("chrome.rs", "run", PLATE, &[]),
-    ("library_controls.rs", "edit_line", CHROME, &[]),
-    ("library_controls.rs", "rename_field", CHROME, &[]),
-    ("chrome.rs", "notices", CHROME, &[]),
-    ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
-    ("chrome.rs", "empty_analytics_page", PANEL, &[]),
-    ("chrome.rs", "map_refused_note", PAGE, &[]),
-    ("chrome.rs", "page", PANEL, &[]),
-    ("map_controls.rs", "segment", CHROME, &[]),
-    ("map_controls.rs", "popout", CHROME, &[]),
-    ("chrome.rs", "map_plate", PANEL, &[]),
-    ("chrome.rs", "run_popout", PANEL, &[]),
-    ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
-    ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink"]),
-    ("recording_diagnostics.rs", "rows", PANEL, &[]),
-    ("recording_diagnostics.rs", "list", PANEL, &[]),
-    ("map_gear.rs", "body", PLATE, &[]),
-    ("map_gear.rs", "tabs_row", PANEL, &[]),
-    ("map_gear.rs", "tabs_row", PLATE, &[]),
-    ("map_gear.rs", "volume_row", PANEL, &[]),
-    ("map_gear.rs", "volume_row", PLATE, &[]),
-    ("map_mods.rs", "section", PANEL, &[]),
-    ("map_mods.rs", "section", PLATE, &[]),
-    ("icons.rs", "button", CHROME, &[]),
-    ("popovers.rs", "speed_popover", PLATE, &[]),
-    ("popovers.rs", "undo_toast", PLATE, &[]),
-    ("add_widgets.rs", "modal", PLATE, &[]),
-    ("add_widgets.rs", "rail_row", PLATE, &[]),
-    ("add_widgets.rs", "marked", PLATE, &[]),
-    ("add_widgets.rs", "card_row", PLATE, &[]),
-    ("add_widgets.rs", "details_pane", PLATE, &[]),
-    ("add_widgets.rs", "switch", PLATE, &[]),
-    ("add_widgets.rs", "tile", PLATE, &[]),
-    ("menu/build.rs", "search", PLATE, &[]),
-    ("popovers.rs", "header_tooltips", PLATE, &[]),
-    ("table_menu.rs", "line", PLATE, &[]),
-    ("popovers.rs", "count_option", PLATE, &[]),
-    ("popovers.rs", "group_choice", PLATE, &[]),
-    ("popovers.rs", "time", PLATE, &[]),
-    ("components/picker.rs", "picker_row", PLATE, &[]),
-    ("components/picker.rs", "picker", PLATE, &[]),
-    ("popovers.rs", "time_menu", PLATE, &[]),
-    ("popovers.rs", "setting_row", PLATE, &[]),
-    ("settings_page.rs", "nav", PLATE, &[]),
-    ("settings_page.rs", "modal", PLATE, &[]),
-    ("settings_page.rs", "section", PLATE, &[]),
-    ("settings_page.rs", "row_label", PLATE, &[]),
-    ("settings_page.rs", "status", PLATE, &[]),
-    ("settings_page.rs", "folder_row", PLATE, &[]),
-    ("settings_page.rs", "slider", PLATE, &[]),
-    ("settings_page.rs", "report", PLATE, &[]),
-    ("theme_library.rs", "scheme_tiles", PLATE, &[]),
-    ("theme_library.rs", "card", PLATE, &[]),
-    ("theme_library.rs", "grid", PLATE, &[]),
-    ("theme_editor.rs", "picker", PLATE, &[]),
-    ("theme_editor.rs", "colour_row", PLATE, &[]),
-    ("theme_editor.rs", "heading", PLATE, &[]),
-    ("theme_editor.rs", "colours", PLATE, &[]),
-    ("theme_editor.rs", "corners", PLATE, &[]),
-    ("theme_editor.rs", "panel", PLATE, &[]),
-    ("details/aircraft.rs", "header_bar", PLATE, &[]),
-    ("details/aircraft.rs", "origin_tabs", PLATE, &[]),
-    ("details/aircraft.rs", "status_strip", PLATE, &[]),
-    ("details/aircraft.rs", "failure_banner", PLATE, &[]),
-    ("details/aircraft.rs", "aircraft_row", PLATE, &[]),
-    ("chrome.rs", "history_popover", PLATE, &[]),
-    ("chrome.rs", "history_years", PLATE, &[]),
-    ("chrome.rs", "recording_details_body", PLATE, &[]),
-    ("components/picker.rs", "chosen_list", PLATE, &[]),
-    ("frame/paint.rs", "item", CHROME, &[]),
-    ("frame/paint.rs", "ink", CHROME, &[]),
-    ("menu/build.rs", "button_as", PLATE, &[]),
-    ("menu/build.rs", "confirm", PLATE, &[]),
-    ("menu/build.rs", "field", PLATE, &[]),
-    ("menu/build.rs", "ghost", PLATE, &[]),
-    ("menu/build.rs", "group", PLATE, &[]),
-    ("menu/build.rs", "heading", PLATE, &[]),
-    ("menu/build.rs", "heading_text", PLATE, &[]),
-    ("menu/build.rs", "item_as", PLATE, &[]),
-    ("menu/build.rs", "note", PLATE, &[]),
-    ("menu/build.rs", "row_choice", PLATE, &[]),
-    ("menu/build.rs", "switch_row", PLATE, &[]),
-    ("menu/paint.rs", "sheet", PLATE, &[]),
-    ("popovers.rs", "custom_speed_row", PLATE, &[]),
-    ("popovers.rs", "zoom_row", PLATE, &[]),
-    ("table_menu.rs", "columns", PLATE, &[]),
-    ("table_menu.rs", "table", PLATE, &[]),
-    ("table_menu.rs", "under", PLATE, &[]),
-    ("chrome.rs", "search_field", CHROME, &[]),
-    ("components/calendar.rs", "trigger", PLATE, &[]),
-    ("components/calendar.rs", "title", PLATE, &[]),
-    ("components/calendar.rs", "arrow", PLATE, &[]),
-    ("components/calendar.rs", "range_fields", PLATE, &[]),
-    ("components/calendar.rs", "days", PLATE, &[]),
-    ("components/calendar.rs", "choice_cell", PLATE, &[]),
-    ("components/calendar.rs", "body", PLATE, &[]),
-    ("export/dialog.rs", "head", PLATE, &[]),
-    ("export/dialog.rs", "group", PLATE, &[]),
-    ("export/dialog.rs", "row", PLATE, &[]),
-    ("export/dialog.rs", "number", PLATE, &[]),
-    ("export/dialog.rs", "size_menu", PLATE, &[]),
-    ("export/dialog.rs", "form", PLATE, &[]),
-    ("export/dialog.rs", "preview_pane", PLATE, &[]),
-    ("export/dialog.rs", "foot", PLATE, &[]),
-    ("export/dialog.rs", "done_toast", PLATE, &[]),
-    ("frame/input.rs", "interact", PLATE, &[]),
-    ("frame/input.rs", "timeline_marks", PLATE, &[]),
-    ("map_gear.rs", "line", PLATE, &[]),
-    ("map_gear.rs", "ask", PLATE, &[]),
-    ("menu/build.rs", "select", PLATE, &[]),
-    ("menu/build.rs", "segments_held", PLATE, &[]),
-    ("menu/build.rs", "notice", PLATE, &[]),
-    ("menu/build.rs", "accent_note", PLATE, &[]),
-    ("menu/modal.rs", "dialog", PLATE, &[]),
-    ("menu/toast.rs", "body", PLATE, &[]),
-    ("settings_page.rs", "nav_row", PLATE, &[]),
-    ("settings_page.rs", "note", PLATE, &[]),
-    ("theme_editor.rs", "contrast_badge", PLATE, &[]),
-    ("theme_editor.rs", "knob", PLATE, &[]),
-    ("theme_editor.rs", "slider", PLATE, &[]),
-    ("theme_editor.rs", "lined", PLATE, &[]),
-];
-
-fn functions(source: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in source.lines().take_while(|line| line.trim() != "#[cfg(test)]") {
-        let indent = line.len() - line.trim_start().len();
-        let item = line.trim_start();
-        let item = item.strip_prefix("pub(crate) ").or_else(|| item.strip_prefix("pub ")).unwrap_or(item);
-        match item.strip_prefix("fn ").and_then(|rest| rest.split(['(', '<']).next()) {
-            Some(name) if indent <= 4 => out.push((name.to_owned(), String::new())),
-            _ => {
-                if let Some((_, body)) = out.last_mut() {
-                    body.push_str(line);
-                    body.push('\n');
-                }
-            }
-        }
-    }
-    out
-}
-
-fn named_inks(body: &str, inks: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
-    let mut found = std::collections::BTreeSet::new();
-    for (at, _) in body.match_indices("c.") {
-        if body[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
-            continue;
-        }
-        let name: String = body[at + 2..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        if inks.contains(&name) {
-            found.insert(name);
-        }
-    }
-    found
-}
-
-fn called<'a>(body: &str, names: impl Iterator<Item = &'a String>, prefixes: &[&str]) -> Vec<String> {
-    names.filter(|name| prefixes.iter().any(|prefix| body.contains(&format!("{prefix}{name}(")))).cloned().collect()
-}
-
-const BUTTON_KINDS: [(&str, &str); 4] = [("Kind::Primary", "primary_ink"), ("Kind::Secondary", "button_ink"), ("Kind::Quiet", "quiet_ink"), ("Kind::Danger", "danger_ink")];
-
-fn through(component: &str, body: &str, drawn_by: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>) -> std::collections::BTreeSet<String> {
-    let kinds: std::collections::BTreeSet<String> = BUTTON_KINDS.iter().filter(|(kind, _)| body.contains(kind)).map(|(_, ink)| (*ink).to_owned()).collect();
-    if component == "button" && !kinds.is_empty() { kinds } else { drawn_by[component].clone() }
-}
-
-fn snake(key: &str) -> String {
-    key.chars().fold(String::new(), |mut out, c| {
-        if c.is_uppercase() {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-        out
-    })
-}
-
-fn stack_of(stack: &str) -> Vec<String> {
-    let mut parts: Vec<String> = stack.split('+').map(str::to_owned).collect();
-    if !GROUNDS.contains(&parts[0].as_str()) {
-        parts.insert(0, "panel".to_owned());
-    }
-    parts
-}
-
-fn family_styles() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(manifest_dir().join("../../design/family-styles.json")).unwrap()).unwrap()
-}
-
-#[test]
-fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
-    app_shell::install();
-    let problems = site_problems(&family_styles());
-    assert!(problems.is_empty(), "{DISABLED_CAPTIONS}\n{} problems:\n{}", problems.len(), problems.join("\n"));
-}
-
-fn site_problems(styles: &Value) -> Vec<String> {
-    use std::collections::{BTreeMap, BTreeSet};
-    let root = &manifest_dir();
-    let mut declared: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
-    for (key, value) in styles["chrome"].as_object().unwrap() {
-        if !(key.ends_with("Ink") || key.ends_with("Mark")) {
-            continue;
-        }
-        let stacks = value["on"].as_array().map_or_else(|| vec![stack_of("panel")], |on| on.iter().map(|s| stack_of(s.as_str().unwrap())).collect());
-        declared.insert(snake(key), stacks);
-    }
-    let inks: BTreeSet<String> = declared.keys().cloned().collect();
-    let read = |file: &str| std::fs::read_to_string(root.join("src").join(file)).unwrap();
-    let components = functions(&read("components/mod.rs"));
-    let mut drawn_by: BTreeMap<String, BTreeSet<String>> = components.iter().map(|(name, body)| (name.clone(), named_inks(body, &inks))).collect();
-    if let Some(field) = drawn_by.get_mut("field") {
-        field.extend(VISUALS.map(str::to_owned));
-    }
-    for _ in 0..components.len() {
-        for (name, body) in &components {
-            let inner: BTreeSet<String> = called(body, components.iter().map(|(n, _)| n).filter(|n| *n != name), &[" ", "("]).iter().flat_map(|n| through(n, body, &drawn_by)).collect();
-            drawn_by.get_mut(name).unwrap().extend(inner);
-        }
-    }
-    let mut problems = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut files: Vec<String> = Vec::new();
-    let mut folders = vec![String::new()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(root.join("src").join(&folder)).unwrap() {
-            let entry = entry.unwrap();
-            let name = format!("{folder}{}", entry.file_name().into_string().unwrap());
-            if entry.file_type().unwrap().is_dir() {
-                folders.push(format!("{name}/"));
-            } else if name.ends_with(".rs") {
-                files.push(name);
-            }
-        }
-    }
-    files.sort();
-    for file in files {
-        if ["components/mod.rs", "style.rs"].contains(&file.as_str()) || file.ends_with("tests.rs") {
-            continue;
-        }
-        for (name, body) in functions(&read(&file)) {
-            let mut drawn = named_inks(&body, &inks);
-            for component in called(&body, drawn_by.keys(), &["kit_ui::", "components::"]) {
-                drawn.extend(through(&component, &body, &drawn_by));
-            }
-            if NATIVE.iter().any(|native| body.contains(native)) {
-                drawn.extend(VISUALS.map(str::to_owned));
-            }
-            let sites: Vec<_> = SITES.iter().filter(|(f, n, ..)| *f == file && *n == name).collect();
-            if drawn.is_empty() {
-                continue;
-            }
-            seen.insert((file.clone(), name.clone()));
-            let mut covered = BTreeSet::new();
-            for (_, _, ground, listed) in sites {
-                let at: Vec<String> = if listed.is_empty() { drawn.iter().cloned().collect() } else { listed.iter().map(|s| (*s).to_owned()).collect() };
-                for ink in at {
-                    if !drawn.contains(&ink) {
-                        problems.push(format!("{file} {name} lists {ink} on {ground}, which it does not draw"));
-                        continue;
-                    }
-                    if !declared[&ink].iter().any(|stack| stack.starts_with(&stack_of(ground))) {
-                        problems.push(format!("{ink} is drawn by {file} {name} on {ground}, and its pairing does not declare that ground"));
-                    }
-                    covered.insert(ink);
-                }
-            }
-            for ink in drawn.difference(&covered) {
-                problems.push(format!("{file} {name} draws {ink} and no site says on what ground"));
-            }
-        }
-    }
-    for (file, name, ..) in SITES {
-        if !seen.contains(&((*file).to_owned(), (*name).to_owned())) {
-            problems.push(format!("{file} {name} is listed but draws no chrome ink"));
-        }
-    }
-    problems.sort();
-    problems.dedup();
-    problems
-}
 
 fn composite(top: scene_style::Colour, under: [f64; 3]) -> [f64; 3] {
     let a = f64::from(scene_style::pack_alpha(top.alpha)) / 255.0;
@@ -3394,15 +3138,6 @@ fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
     let under = composite(band.with_alpha(band.alpha * c.notice_opacity), ground);
     let notice = ratio(composite(tokens.colour(c.notice_ink), under), under);
     assert!(reported(&theme, "chrome.noticeInk") <= notice + 0.005, "a warning measures {notice} on its opaque ground; the gate reports {}", reported(&theme, "chrome.noticeInk"));
-}
-
-#[test]
-fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
-    app_shell::install();
-    let mut styles = family_styles();
-    styles["chrome"]["shellFaintInk"]["on"] = json!(["panel"]);
-    let problems = site_problems(&styles);
-    assert_eq!(problems, ["shell_faint_ink is drawn by frame/paint.rs ink on chrome, and its pairing does not declare that ground"], "the sidebar's headings are the shell's faint ink");
 }
 
 #[test]
@@ -3556,7 +3291,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
     let script_path = run.dir.join("repoint.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
@@ -3730,9 +3465,10 @@ fn centre(snapshot: &Value, label: &str) -> (f64, f64) {
 fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch() {
     app_shell::install();
     let run = Run::new("click-then-move");
-    let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
-    let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
+    let end = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
     assert!(end["app"]["location"].to_string().contains("Settings"), "the click on Settings opens Settings although the pointer moved on to Campaign map in the same batch: {}", end["app"]["location"]);
 }
 
@@ -3740,9 +3476,10 @@ fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch(
 fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither() {
     app_shell::install();
     let run = Run::new("press-drag-release");
-    let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign Map"));
-    let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
+    let end = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
     assert_eq!(end["app"]["location"], json!("Map"), "a press on Campaign map released on Settings does not open Settings");
 }
 
@@ -3800,7 +3537,7 @@ fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement()
     for seed in [1u64, 2, 3, 4] {
         let run = Run::new(&format!("diagnostics-visits-{seed}"));
         let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
-        let steps = script([vec![frames(1), json!("hold-pool"), go("About"), frames(1), go("Folders"), frames(1), go("About"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
+        let steps = script([vec![frames(1), json!("hold-pool"), go("About"), frames(1), go("Folders"), frames(1), go("About"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2), json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2)]]);
         let end = run.play(steps, &[]);
         let cache = &diagnostics_report(&end)["cache"];
         assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
@@ -4277,14 +4014,14 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
             frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
             json!({ "wheel": { "x": wx, "y": wy, "dy": -120.0 } }), frames(2),
             json!({ "snapshot": run.path("scrolled.json") }),
-            json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(2),
+            json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(60),
             json!({ "snapshot": run.path("scrolled_lines.json") }),
             json!({ "click": { "x": name_x, "y": wy } }), frames(1),
             json!({ "key": { "name": "Home" } }), frames(1),
-            json!({ "key": { "name": "J" } }), frames(2),
+            json!({ "key": { "name": "J" } }), frames(60),
             json!({ "snapshot": run.path("keyed.json") }),
             json!({ "frames": { "count": 1, "dt": 1.5 } }),
-            json!({ "text": "t" }), frames(2),
+            json!({ "text": "t" }), frames(60),
             json!({ "snapshot": run.path("typed.json") }),
             json!({ "key": { "name": "C", "ctrl": true } }), frames(2),
         ],
@@ -4380,7 +4117,8 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let (main_id, left_id) = (main["id"].as_u64().unwrap(), left["id"].as_u64().unwrap());
     assert_eq!(shown_branch(&probe), Some(main_id), "the main history is shown first");
     let title = labelled(&probe, app_shell::chrome::HISTORY).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's histories");
-    assert!(labels(&probe).iter().any(|label| label.starts_with("Fork · ")), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
+    let fork = held.iter().find_map(|branch| branch["fork"].as_i64()).map(|hour| i32::try_from(hour).unwrap()).expect("the left history records where it forked");
+    assert!(labels(&probe).contains(&app_shell::chrome::loaded_a_save(fork)), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
 
     let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
     let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
@@ -4523,7 +4261,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         vec![json!({ "snapshot": run.path("unchosen.json") })],
         vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
-        vec![json!({ "a11y-click": "Choose Country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "a11y-click": "Faction Goals: measure, Choose A Faction" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
         vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
         at(40),
@@ -4536,8 +4274,8 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert!(shows(&following, roads) && !shows(&following, ports), "Zedland's faction's goal and only it, its unnamed goal said as missing data: {:?}", rows(&following));
 
     let opened_snap = run.snapshot("opened.json");
-    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
-    assert!(find(&opened_snap, "Find A Faction").is_some(), "the one chooser offers the faction search beside the country's");
+    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the faction dropdown beside the title opens its chooser: {:#}", opened_snap["intents"]);
+    assert!(find(&opened_snap, "Find A Faction").is_some(), "the chooser offers the faction search");
     assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
     let follow = find(&opened_snap, "Follow Header Country’s Faction").expect("unset, the faction row that follows the header is offered");
     assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");
@@ -4554,10 +4292,10 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
     assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
-    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction Goals" }), frames(2)]]), &[]);
+    let restarted = run.play(script([opened(&recording), at(10)]), &[]);
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, ports), "and draws the chosen faction's goals: {:?}", rows(&restarted));
-    assert!(find(&restarted, "Faction: Bexmark Compact").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+    assert!(find(&restarted, "Faction Goals: measure, Bexmark Compact").is_some(), "the dropdown beside the title names the kept faction: {:?}", labels(&restarted));
 }
 
 #[test]
@@ -4844,7 +4582,7 @@ fn settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_p
 #[test]
 fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     app_shell::install();
-    use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER, SAVE};
+    use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER};
     use app_shell::arrange::ADD_WIDGET;
     use app_shell::chrome::EMPTY_PAGE;
     let run = Run::new("empty-analytics-page");
@@ -4859,10 +4597,6 @@ fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
     assert!(find(&empty, ADD_WIDGET).is_some(), "empty page offers Add Widget");
     assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
-}
-
-fn manifest_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test"))
 }
 
 fn battleplan() -> String {

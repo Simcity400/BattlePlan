@@ -168,10 +168,10 @@ impl Gpu {
         Self::from_embed(map, None, Some(format))
     }
 
-    pub fn open_for_window(window: Arc<winit::window::Window>) -> Result<(Self, wgpu::Surface<'static>), String> {
+    pub fn open_for_window(window: impl Into<wgpu::SurfaceTarget<'static>> + Clone) -> Result<(Self, wgpu::Surface<'static>), String> {
         let (map, surface) = embed::Gpu::open_with(|instance| {
             dashboard_base::stamps::span("window: surface", || {
-                instance.create_surface(Arc::clone(&window)).map(Some).map_err(|error| error.to_string())
+                instance.create_surface(window.clone()).map(Some).map_err(|error| error.to_string())
             })
         })?;
         let surface = surface.ok_or_else(|| "No window surface was created.".to_owned())?;
@@ -585,6 +585,7 @@ pub struct Shell {
     display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
     shared_known: SharedKnown,
+    header_reads: Vec<Option<usize>>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_theme: Option<app_state::settings::Theme>,
     dev_theme_rev: u64,
@@ -1296,6 +1297,7 @@ impl Shell {
             scratch: None,
             watch_failed: None,
             countries_requests: 0,
+            header_reads: Vec::new(),
             chrome_art: BTreeMap::new(),
             header_shield: crate::shield_flag::HeaderShield::default(),
             releases: Vec::new(),
@@ -3445,7 +3447,8 @@ impl Shell {
         };
         let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
-        if self.dashboard.holds(&shown, followed) {
+        let header_reads = self.header_reads(&placements);
+        if self.dashboard.holds(&shown, followed) && header_reads == self.header_reads {
             self.dashboard.show_held(rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
         } else {
             let lookup = |tag: &str| {
@@ -3490,6 +3493,7 @@ impl Shell {
                     presentation.measure = label;
                 }
             }
+            self.header_reads = header_reads;
             let content = Content {
                 page: self.app.pages().shown().clone(),
                 placements: placements.to_vec(),
@@ -6503,6 +6507,19 @@ impl Shell {
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
         self.dashboard.retry(index)
+    }
+
+    fn header_reads(&self, placements: &[app_state::layout::Placement]) -> Vec<Option<usize>> {
+        placements
+            .iter()
+            .map(|placement| {
+                let choices = crate::catalogue::header_rows(&placement.view)?.0.kind.choices()?;
+                match self.dashboard.side(placement.id, choices.dataset)? {
+                    views::Side::Read(state) => Some(Arc::as_ptr(&state) as usize),
+                    views::Side::Without(_) => None,
+                }
+            })
+            .collect()
     }
 
     fn share_folders(&mut self, folders: &app_state::settings::Folders) {

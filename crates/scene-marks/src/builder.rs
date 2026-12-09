@@ -428,6 +428,7 @@ pub struct Build {
     pub(crate) marks: Vec<BuiltMark>,
     pub(crate) records: Vec<Record>,
     pub(crate) slots: Vec<(Key, Transform)>,
+    pub(crate) rides: Vec<(Key, Key)>,
     pub(crate) clips: Vec<Rect>,
     pub(crate) hits: Vec<BuiltHit>,
     pub(crate) nodes: Vec<BuiltNode>,
@@ -483,6 +484,7 @@ impl Build {
         self.marks.clear();
         self.records.clear();
         self.slots.clear();
+        self.rides.clear();
         self.clips.clear();
         self.hits.clear();
         self.nodes.clear();
@@ -640,6 +642,12 @@ impl SceneBuilder {
         if self.open.is_some() {
             self.declared.push((key, transform));
         }
+        self.declare(key, transform)
+    }
+
+    pub fn ride(&mut self, key: Key, parent: Key, transform: Transform) -> SlotId {
+        debug_assert!(!self.contained(), "a slot rides another only outside groups, whose kept replay knows no parent");
+        self.build.rides.push((key, parent));
         self.declare(key, transform)
     }
 

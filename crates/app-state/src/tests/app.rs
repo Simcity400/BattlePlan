@@ -944,6 +944,9 @@ fn a_saved_folder_set_aside_at_start_is_named_unused_and_kept() {
     assert_eq!(app.in_use(), Folders { recordings: None, ..saved.clone() });
     assert_eq!(app.folders().recordings, None);
     assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE) && notice.text.contains("recordings folder /home")), "{:?}", app.notices().shown());
+    let game_keys = crate::keys::GameKeys { modes: [(1, "Spectator".to_owned())].into(), ..Default::default() };
+    assert!(app.step(AppEvent::GameKeys(game_keys)).applied());
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE)), "the game's keys arriving is not a settings change, so the notice stays: {:?}", app.notices().shown());
     let mut next = app.settings().value().clone();
     next.typography.size = 18;
     let written = app.step(AppEvent::Settings(next)).effects();
@@ -979,7 +982,7 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     assert!(written.iter().all(|folders| folders.user.is_none() && folders.game == saved.game), "{written:?}");
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands, so the library is not read again: {effects:?}");
     assert_eq!(app.folders().recordings, session.recordings);
-    assert_eq!(app.snapshot().settings.session, session);
+    assert_eq!(app.snapshot().settings.session, (&session).into());
     let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     assert!(effects.is_empty(), "a session folder that is not a full path here is never read: {effects:?}");
     assert_eq!(app.folders(), Folders::default());

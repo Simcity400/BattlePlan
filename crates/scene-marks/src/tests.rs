@@ -612,6 +612,33 @@ fn a_rank_glide_and_a_domain_change_are_slot_writes_only() {
 }
 
 #[test]
+fn riding_slots_move_with_their_parent_which_alone_is_written_when_it_moves() {
+    let mut scene = Scene::new();
+    let ride = |window: Transform| {
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of("window"), window);
+        for k in 0..400u32 {
+            let s = b.ride(Key::of(("line", k)), Key::of("window"), Transform::translate(0.0, k as f32 * 20.0).with_opacity(0.5));
+            b.set_slot(s);
+            b.rect(Key::of(("bar", k)), Rect::new(0.0, 0.0, 50.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            b.hit_area(Key::of(("line", k)), Rect::new(0.0, 0.0, 50.0, 10.0));
+        }
+        b.set_slot(SlotId::NONE);
+        b.finish()
+    };
+    scene.reconcile(ride(Transform::translate(100.0, 0.0)), Fades::NONE);
+    let first = scene.patch();
+    let parent = first.slots.iter().filter(|s| s.parent != 0).map(|s| s.parent).next().expect("the lines ride the window");
+    assert!(first.slots.iter().filter(|s| s.parent != 0).all(|s| s.parent == parent && s.opacity == 0.5), "every line rides the one window and keeps its own opacity");
+    assert_eq!(scene.hit(Point::new(105.0, 25.0)), Some(Key::of(("line", 1))), "a hit composes the window and the line");
+    scene.reconcile(ride(Transform::translate(300.0, 0.0)), Fades::NONE);
+    let moved = scene.patch();
+    assert_eq!(moved.slots.len(), 1, "moving the window writes the window alone: {} slots", moved.slots.len());
+    assert_eq!(scene.hit(Point::new(105.0, 25.0)), None);
+    assert_eq!(scene.hit(Point::new(305.0, 25.0)), Some(Key::of(("line", 1))));
+}
+
+#[test]
 fn hits_and_semantics_follow_the_slot_the_picture_uses() {
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();

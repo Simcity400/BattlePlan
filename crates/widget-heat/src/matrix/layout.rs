@@ -65,6 +65,12 @@ pub struct MatrixState {
 }
 
 impl MatrixState {
+    fn draws_as(&self, other: &Self) -> bool {
+        self.list.draws_as(&other.list) && self.scroll_x == other.scroll_x && self.drag == other.drag && self.order == other.order && self.drill == other.drill && self.root == other.root && self.parts == other.parts && self.legend_open == other.legend_open
+    }
+}
+
+impl MatrixState {
     pub fn dragging(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.drag.moved)
     }
@@ -891,7 +897,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
             stamps.0 = pl.chrome;
             stamps.1 = pl.heads;
         }
-        if held && p.state == state && p.body == body && p.next.is_none() == next.is_none() {
+        if held && p.state.draws_as(state) && p.body == body && p.next.is_none() == next.is_none() {
             stamps.2 = pl.overlay;
         }
         old = pl.visible.into_iter().map(|r| (r.key.clone(), r)).collect();

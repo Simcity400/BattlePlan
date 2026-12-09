@@ -593,6 +593,9 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
     );
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
         acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows))));
+        if !multi {
+            m.scope.close();
+        }
     }
 }
 
@@ -856,7 +859,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
-    let field = m.setting_row(TITLE, Height::Row, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
+    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {

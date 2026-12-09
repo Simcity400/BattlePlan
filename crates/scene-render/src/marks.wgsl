@@ -51,6 +51,10 @@ struct Slot {
     tint_r: f32,
     tint_g: f32,
     tint_b: f32,
+    parent: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 struct Glyph {
@@ -182,9 +186,15 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let slot_i = r.info_a >> 16u;
     let clip_i = r.info_b & 0xffffu;
     let w = widgets[r.info_b >> 16u];
-    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0, 0.0, 0.0, 0.0);
+    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0, 0.0, 0.0, 0.0, 0u, 0u, 0u, 0u);
     if (slot_i < w.slot_count) {
         s = slots[w.slot_base + slot_i];
+        if (s.parent != 0u && s.parent < w.slot_count) {
+            let p = slots[w.slot_base + s.parent];
+            s.t = s.t * p.s + p.t;
+            s.s = s.s * p.s;
+            s.opacity = s.opacity * p.opacity;
+        }
     }
     let org = w.rect.xy;
     var a = r.a;

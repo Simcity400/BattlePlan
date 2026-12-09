@@ -280,6 +280,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         y_ticks: Vec::new(),
         y_label_right: plot.x0,
         time_ticks: Vec::new(),
+        tick_widths: crate::axis::Measured::default(),
         axis_band: Rect::new(plot.x0, plot.y1, plot.x1, body.y1),
         playhead: None,
         hidden_ticks: Vec::new(),

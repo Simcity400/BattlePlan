@@ -10,7 +10,7 @@ use widget_core::legend_at::LegendAt;
 use widget_core::paint::{LegendEntry, legend_places, legend_rows_at, tick_labels};
 use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 
-use crate::axis::{TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
+use crate::axis::{Measured, TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides, positive_extent};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, name_of, split, uneven};
@@ -332,6 +332,7 @@ pub struct ChartLayout {
     pub y_ticks: Vec<(Decimal, ShapedText)>,
     pub y_label_right: f32,
     pub time_ticks: Vec<(TimeTick, Option<ShapedText>)>,
+    pub tick_widths: Measured,
     pub axis_band: Rect,
     pub playhead: Option<DateChip>,
     pub hidden_ticks: Vec<i32>,
@@ -1148,7 +1149,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
 
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
-    let fresh_ticks = if months.is_some() { Vec::new() } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx) };
+    let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
+    let (fresh_ticks, tick_widths) = if months.is_some() { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -1289,6 +1291,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         y_ticks,
         y_label_right: plot.x0 - st.plot_gap,
         time_ticks,
+        tick_widths,
         axis_band,
         playhead: None,
         hidden_ticks: Vec::new(),

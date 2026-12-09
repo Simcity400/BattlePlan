@@ -880,7 +880,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
     response
 }
 
-pub use chrome_controls::status::{Disclosure, Layout as StatusLayout, Press, Status, Tone as StatusTone};
+pub use chrome_controls::status::{DETAILS, Disclosure, Layout as StatusLayout, Press, Status, Tone as StatusTone};
 
 pub fn reason_tip(response: Response, kit: &Kit, text: &str) -> Response {
     if response.has_focus() && keyboard_led(&response.ctx) {

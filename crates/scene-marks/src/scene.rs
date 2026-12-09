@@ -94,6 +94,7 @@ struct SlotState {
     exiting: bool,
     queued: bool,
     seen: u64,
+    parent: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +223,7 @@ pub struct Scene {
     active_slots: usize,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
+    riding: Vec<u16>,
     slot_map: Vec<u16>,
     clips: Vec<Rect>,
     live_clips: usize,
@@ -318,6 +320,7 @@ impl Scene {
             active_slots: 0,
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
+            riding: Vec::new(),
             slot_map: Vec::new(),
             clips: Vec::new(),
             live_clips: 0,
@@ -404,6 +407,7 @@ impl Scene {
         self.owned = std::cell::OnceCell::new();
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
+        self.ride_slots(build);
         self.stats = ReconcileStats {
             marks_built: build.marks.len(),
             records_built: build.records.len(),
@@ -925,7 +929,7 @@ impl Scene {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
+            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation, parent: 0 };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -946,6 +950,31 @@ impl Scene {
         revived
     }
 
+    fn ride_slots(&mut self, build: &Build) {
+        let mut riding = Vec::with_capacity(build.rides.len());
+        for (child, parent) in &build.rides {
+            let (Some(&c), Some(&p)) = (self.slot_index.get(child), self.slot_index.get(parent)) else { continue };
+            let st = self.slots[usize::from(c)].as_mut().expect("live slot");
+            if st.parent != p {
+                st.parent = p;
+                self.dirty_slots.push(u32::from(c));
+            }
+            riding.push(c);
+        }
+        riding.sort_unstable();
+        for &was in &self.riding {
+            if riding.binary_search(&was).is_err()
+                && let Some(st) = self.slots[usize::from(was)].as_mut()
+                && st.parent != 0
+                && !st.exiting
+            {
+                st.parent = 0;
+                self.dirty_slots.push(u32::from(was));
+            }
+        }
+        self.riding = riding;
+    }
+
     fn release_dead_slots(&mut self) {
         #[cfg(test)]
         crate::work::add(&crate::work::SLOT_SCANS, 1);
@@ -958,6 +987,12 @@ impl Scene {
             let st = self.slots[i].take().expect("dead slot");
             self.slot_index.remove(&st.key);
             self.slot_free.push(i as u16);
+            for (at, rider) in self.slots.iter_mut().enumerate() {
+                if let Some(rider) = rider.as_mut().filter(|rider| usize::from(rider.parent) == i) {
+                    rider.parent = 0;
+                    self.dirty_slots.push(at as u32);
+                }
+            }
             self.dirty_slots.push(i as u32);
             released = true;
         }
@@ -1181,13 +1216,23 @@ impl Scene {
                 nudge: st.nudge.by,
                 shade: st.nudge.shade,
                 tint: st.nudge.tint,
+                parent: u32::from(st.parent),
+                pad: [0; 3],
             },
             None => SlotRecord::IDENTITY,
         }
     }
 
     fn slot_transform(&self, i: u16) -> Transform {
-        self.slots.get(usize::from(i)).and_then(Option::as_ref).map_or(Transform::IDENTITY, |s| s.base)
+        let held = |i: u16| self.slots.get(usize::from(i)).and_then(Option::as_ref);
+        let Some(st) = held(i) else { return Transform::IDENTITY };
+        match held(st.parent).filter(|_| st.parent != 0) {
+            Some(parent) => {
+                let (p, c) = (parent.base, st.base);
+                Transform { translate: Point::new(c.translate.x * p.scale.x + p.translate.x, c.translate.y * p.scale.y + p.translate.y), scale: Point::new(c.scale.x * p.scale.x, c.scale.y * p.scale.y), opacity: c.opacity * p.opacity }
+            }
+            None => st.base,
+        }
     }
 
     pub fn patch(&mut self) -> Patch {

@@ -96,9 +96,25 @@ pub fn log_ticks(lo: f64, hi: f64, whole: bool, count: u32, steps: &[f32]) -> Ve
 
 pub type TimeTick = widget_core::date_axis::DateTick;
 
-pub fn time_ticks(start: i32, end: i32, plot_w: f32, cx: &Ctx<'_>) -> Vec<TimeTick> {
+#[derive(Clone, Debug, Default)]
+pub struct Measured {
+    style: Option<scene_style::TypeStyle>,
+    widths: Vec<(String, f32)>,
+}
+
+pub fn time_ticks(start: i32, end: i32, plot_w: f32, cx: &Ctx<'_>, carried: &Measured) -> (Vec<TimeTick>, Measured) {
     let font = cx.ty(cx.styles.time_chart.tick_font);
-    let measure = |s: &str| cx.text.width(s, &font);
+    let known = |s: &str| carried.widths.iter().find(|(text, _)| text == s).map(|&(_, w)| w).filter(|_| carried.style == Some(font));
+    let widths = std::cell::RefCell::new(Vec::new());
+    let measure = |s: &str| {
+        if let Some(&(_, w)) = widths.borrow().iter().find(|(text, _)| text == s) {
+            return w;
+        }
+        let w = known(s).unwrap_or_else(|| cx.text.width(s, &font));
+        widths.borrow_mut().push((s.to_owned(), w));
+        w
+    };
     let axis = widget_core::date_axis::Axis { from: start, to: end, width: plot_w, finest: widget_core::date_axis::Unit::Day, short: false, clear: &[] };
-    widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis)
+    let ticks = widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis);
+    (ticks, Measured { style: Some(font), widths: widths.into_inner() })
 }
