@@ -775,6 +775,12 @@ impl<T: Hash + Clone> Out<T> {
         slot
     }
 
+    pub fn ride(&mut self, key: Key, parent: Key, opacity: f32) -> SlotId {
+        let slot = self.b.ride(key, parent, Transform::IDENTITY.with_opacity(opacity * self.dim));
+        self.b.set_slot(slot);
+        slot
+    }
+
     pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
         self.record(Declaration::Stack(stack.clone()));
         let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
