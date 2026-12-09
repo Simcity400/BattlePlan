@@ -97,7 +97,7 @@ fn viewport_layouts_share_until_a_window_inherits_a_different_size() {
         let cache = WindowCache::new(Arc::clone(&layers));
         let wide = cache.at([threshold + 1, 483]).unwrap();
         let same = cache.at([threshold - 1, 537]).unwrap();
-        let game = native::read_layers_at(&layers, [threshold as i32 - 1, 537]).unwrap();
+        let game = native::read_layers_kept_at(&layers, [threshold as i32 - 1, 537]).unwrap();
         assert!(Arc::ptr_eq(&same.guis, &game));
         let exact = cache.at([threshold, 483]).unwrap();
         let size = |layout: &NativeWindows| layout.guis.template("resized").unwrap().window().unwrap().size;

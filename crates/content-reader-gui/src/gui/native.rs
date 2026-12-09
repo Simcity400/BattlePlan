@@ -1848,6 +1848,7 @@ pub fn read_shared_layers(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -
 }
 
 pub fn read_layers_kept_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<Arc<Guis>> {
+    let _loading = (!layers.is_generation_scoped()).then(|| layers.loading());
     let key = viewport.map(i32::to_le_bytes).concat();
     layers.compatible_product(
         "kept inherited GUI layouts",
