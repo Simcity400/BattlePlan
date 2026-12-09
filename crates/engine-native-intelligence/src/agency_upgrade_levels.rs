@@ -7,6 +7,7 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::ccountry;
+use engine_native_parts::{modifier_accumulator, modifier_definition::NamedKey};
 use crate::cintelligence_agency;
 
 pub const ACQUIRED: usize = 0x60;
@@ -75,6 +76,29 @@ pub struct Row {
     pub level: i32,
     pub identity_status: u8,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Current {
+    pub upgrade_token: Option<u32>,
+    pub branch_token: Option<u32>,
+    pub level: Option<i32>,
+    pub identity_status: u8,
+    pub time_modifier_raw: Option<i64>,
+}
+
+impl Default for Current {
+    fn default() -> Self {
+        Self {
+            upgrade_token: None,
+            branch_token: None,
+            level: None,
+            identity_status: NULL_DEFINITION,
+            time_modifier_raw: None,
+        }
+    }
+}
+
+pub const UPGRADE_TIME_MODIFIER: &[u8] = b"agency_upgrade_time";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
@@ -152,6 +176,7 @@ pub struct Catalog {
     prepared: bool,
     unavailable: Option<u8>,
     witness: Option<cpdx_lexer::PreparedWitness>,
+    upgrade_time: NamedKey,
 }
 
 impl Catalog {
@@ -166,6 +191,7 @@ impl Catalog {
             prepared: false,
             unavailable: None,
             witness: None,
+            upgrade_time: NamedKey::new(UPGRADE_TIME_MODIFIER),
         }
     }
     pub fn capacity(&self) -> usize {
@@ -324,12 +350,47 @@ impl<'a> Capture<'a> {
         &mut self,
         memory: &impl Memory,
         base: usize,
+        country: engine_native_memory::country_identity::Country,
+        agency: usize,
+        current: usize,
+    ) -> Current {
+        let acquired = self.acquired(memory, base, country.id, agency, current);
+        if current == 0 {
+            return Current::default();
+        }
+        self.catalog.prepare(memory, base);
+        let identity = self.catalog.resolve(current);
+        let time_modifier_raw = self
+            .catalog
+            .upgrade_time
+            .get(memory, base)
+            .ok()
+            .flatten()
+            .zip(country.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR))
+            .and_then(|(key, accumulator)| {
+                modifier_accumulator::lookup_effective_at(memory, base, accumulator, key).ok()
+            })
+            .map(|value| value.effective);
+        Current {
+            upgrade_token: identity.upgrade_token,
+            branch_token: identity.branch_token,
+            level: acquired.map(|level| level.map_or(1, |level| level.saturating_add(1))),
+            identity_status: identity.status,
+            time_modifier_raw,
+        }
+    }
+    fn acquired(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
         country: u32,
         agency: usize,
-    ) {
+        current: usize,
+    ) -> Option<Option<i32>> {
         if self.failure.is_some() {
-            return;
+            return None;
         }
+        let mut held = None;
         let result = (|| {
             let acquired = array(memory, agency, ACQUIRED, ENTRY_STRIDE)?;
             self.required_rows = self
@@ -349,6 +410,9 @@ impl<'a> Capture<'a> {
                 )
                 .ok_or("agency upgrade acquired entry unreadable")?;
                 let pointer = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                if held.is_none() && current != 0 && pointer == current as u64 {
+                    held = Some(i32::from_le_bytes(entry[8..12].try_into().unwrap()));
+                }
                 let identity = usize::try_from(pointer)
                     .ok()
                     .map(|p| self.catalog.resolve(p))
@@ -384,9 +448,18 @@ impl<'a> Capture<'a> {
             }
             Ok(())
         })();
-        if let Err(reason) = result {
-            self.failed(reason);
+        match result {
+            Ok(()) => Some(held),
+            Err(reason) => {
+                self.failed(reason);
+                None
+            }
         }
+    }
+    pub(crate) fn lexer_changed(&self, memory: &impl Memory, base: usize) -> bool {
+        self.catalog
+            .witness
+            .is_some_and(|witness| cpdx_lexer::unchanged(memory, base, witness).is_err())
     }
     fn refusal(&mut self, row: Row) -> Result<(), &'static str> {
         if row.identity_status == AUTHENTICATED {
@@ -411,10 +484,8 @@ impl<'a> Capture<'a> {
         });
         Ok(())
     }
-    pub(crate) fn finish(mut self, memory: &impl Memory, base: usize) -> Walk {
-        if let Some(witness) = self.catalog.witness
-            && cpdx_lexer::unchanged(memory, base, witness).is_err()
-        {
+    pub(crate) fn finish(mut self, lexer_changed: bool) -> Walk {
+        if lexer_changed {
             self.first_refused = self.first_row.map(|row| Refusal {
                 country: row.country,
                 ordinal: row.ordinal,

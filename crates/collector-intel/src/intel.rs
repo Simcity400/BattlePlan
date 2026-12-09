@@ -4000,6 +4000,11 @@ impl Captured {
                 unknown_f0: r.unknown_f0,
                 name: owned_vec(copy_vec(literal(&self.agency_names.first, r.name))),
                 created: r.created,
+                upgrade_token: r.upgrade.upgrade_token.into(),
+                upgrade_branch_token: r.upgrade.branch_token.into(),
+                upgrade_level: r.upgrade.level.into(),
+                upgrade_identity_status: r.upgrade.identity_status.into(),
+                upgrade_time_modifier_raw: r.upgrade.time_modifier_raw.into(),
             }
         })
     }

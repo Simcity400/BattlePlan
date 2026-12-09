@@ -548,3 +548,61 @@ fn agency_upgrade_levels_database_forms_and_duplicate_memberships_have_named_cou
         );
     }
 }
+
+#[test]
+fn the_current_upgrade_reads_its_identity_and_next_level_and_a_null_pointer_means_none() {
+    let mut fixture = Fixture::new(4);
+    let unregistered = fixture.world.alloc(0x270);
+    for (agency, current) in fixture.agencies.clone().into_iter().zip([
+        fixture.definitions[0],
+        fixture.definitions[1],
+        unregistered,
+        0,
+    ]) {
+        fixture
+            .world
+            .u64(agency + cintelligence_agency::CURRENT_UPGRADE, current as u64);
+    }
+    let read = |fixture: &Fixture| {
+        let mut agencies = Vec::new();
+        let walk = cintelligence_agency::walk_with_upgrades(
+            fixture,
+            fixture.world.module,
+            fixture.world.game_state(),
+            &mut agencies,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Catalog::new(0),
+        );
+        assert_eq!(walk.agencies.outcome, Outcome::Rows { len: 4 });
+        agencies.truncate(4);
+        agencies.into_iter().map(|row| row.upgrade).collect::<Vec<_>>()
+    };
+    let current = |upgrade_token, branch_token, level, identity_status| Current {
+        upgrade_token,
+        branch_token,
+        level,
+        identity_status,
+        time_modifier_raw: None,
+    };
+    assert_eq!(
+        read(&fixture),
+        [
+            current(Some(7), Some(11), Some(-6), AUTHENTICATED),
+            current(Some(8), Some(11), Some(1), AUTHENTICATED),
+            current(None, None, Some(1), DEFINITION_NOT_REGISTERED),
+            Current::default(),
+        ]
+    );
+    fixture.changed_lexer = true;
+    fixture.witness_reads.set(0);
+    assert_eq!(
+        read(&fixture),
+        [
+            current(None, None, Some(-6), LEXER_CHANGED),
+            current(None, None, Some(1), LEXER_CHANGED),
+            current(None, None, Some(1), LEXER_CHANGED),
+            Current::default(),
+        ]
+    );
+}

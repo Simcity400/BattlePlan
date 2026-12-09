@@ -13,7 +13,7 @@ pub(super) fn walk(
         game_state,
         engine_native_memory::walk::Buffer::Growing(output),
         engine_native_memory::walk::Buffer::Growing(names),
-        |_, _| {},
+        |_, _, _| Default::default(),
     )
 }
 
@@ -23,7 +23,7 @@ pub(super) fn walk_shared(
     game_state: usize,
     mut output: engine_native_memory::walk::Buffer<'_, Row>,
     mut names: engine_native_memory::walk::Buffer<'_, u8>,
-    mut each: impl FnMut(u32, usize),
+    mut each: impl FnMut(engine_native_memory::country_identity::Country, usize, usize) -> crate::agency_upgrade_levels::Current,
 ) -> engine_native::crelation::subject::NameWalk {
     use engine_native_memory::msvc_string::Literal;
     use engine_native::crelation::subject::{Name, NameWalk};
@@ -38,7 +38,9 @@ pub(super) fn walk_shared(
             let Some(pointer) = root(memory, base, country)? else {
                 continue;
             };
-            each(country.id, pointer);
+            let current = usize::try_from(field::<u64>(memory, pointer, CURRENT_UPGRADE)?)
+                .map_err(|_| "agency current upgrade pointer overflow")?;
+            let upgrade = each(country, pointer, current);
             let name = Literal::read(memory, at(pointer, NAME)?)?;
             Literal::validate(memory, [&name])?;
             required_bytes = required_bytes
@@ -67,6 +69,7 @@ pub(super) fn walk_shared(
                     start: bytes_len,
                     len: name.len,
                 },
+                upgrade,
             };
             bytes_len += name.len;
             len += 1;
