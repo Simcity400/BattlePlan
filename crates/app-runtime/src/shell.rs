@@ -6697,13 +6697,14 @@ impl Shell {
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
+                let pictured = self.map.showing().is_some_and(|showing| showing.shown.is_some());
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
                     reader.native().release_map_caches();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
-                if !self.map.is_open() {
+                if pictured && !self.map.is_open() {
                     let cache_path = self.folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE);
                     self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
                 } else {
