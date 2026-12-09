@@ -1125,15 +1125,23 @@ pub fn part_starts(
     census: &AirWingJob,
     parts: &[AirWingJob],
 ) -> Option<([u32; WING_PARTS - 1], usize)> {
+    let limit = collector_workers::acquisition::usable_cpus()
+        .saturating_sub(3)
+        .clamp(4, WING_PARTS);
+    part_starts_within(census, parts, limit)
+}
+
+fn part_starts_within(
+    census: &AirWingJob,
+    parts: &[AirWingJob],
+    limit: usize,
+) -> Option<([u32; WING_PARTS - 1], usize)> {
     if !matches!(census.map_outcome, Outcome::Rows { .. }) {
         return None;
     }
     let jobs = || std::iter::once(census).chain(parts);
     let total: u64 = jobs().map(|job| u64::from(job.cost)).sum();
-    let limit = collector_workers::acquisition::usable_cpus()
-        .saturating_sub(3)
-        .clamp(4, WING_PARTS) as u64;
-    let count = total.div_ceil(PART_COST).clamp(1, limit);
+    let count = total.div_ceil(PART_COST).clamp(1, limit as u64);
     let mut starts = [0; WING_PARTS - 1];
     let mut filled = 0;
     let mut start = |slot: u32| -> bool {
