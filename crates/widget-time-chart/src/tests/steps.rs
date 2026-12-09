@@ -79,7 +79,6 @@ fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
     let mut m = Valid::new(held_like(&b.build().unwrap().into_model(), 4, end)).unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "score".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Score".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: Panel<TimeChart> = Panel::new(frame, subject, (900.0, 260.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(m.clone(), None);

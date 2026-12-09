@@ -68,6 +68,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
@@ -1797,7 +1798,6 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     let cx = kit.cx();
     let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Divisions".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
     panel.set_body(widget_core::Body::Picture);
     let a = chart(6, H1936, H1936 + 24 * 400, 1, None);
@@ -1841,7 +1841,6 @@ fn a_step_that_takes_the_axis_below_zero_redraws_its_unchanged_ticks() {
     below.apply(&st.finish().unwrap()).unwrap();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "F".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (700.0, 300.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(above, None);
@@ -1883,7 +1882,6 @@ fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
     let reports = widget_core::testing::kept_matches_full(&check, &steps);
     assert!(reports.is_ok(), "a series turning negative in the first bucket after a sealed chunk redraws that chunk's last column: {reports:?}");
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, size);
     panel.set_body(widget_core::Body::Picture);
     let mut seen: Vec<(Vec<(u64, scene_marks::Stamp)>, usize)> = Vec::new();
@@ -1936,7 +1934,6 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
     b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
@@ -3236,7 +3233,6 @@ fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
     let mut m = b.build().unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(m.clone(), None);
@@ -3281,7 +3277,6 @@ fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
     let mut wm = widget_core::model::Valid::new(held).unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut wpanel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
     wpanel.set_body(widget_core::Body::Picture);
     wpanel.set_model(wm.clone(), None);

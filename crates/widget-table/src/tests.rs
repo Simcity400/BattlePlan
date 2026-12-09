@@ -71,6 +71,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
@@ -2499,7 +2500,6 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     use widget_core::testing::Poke;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
-    widget_frame::install();
     let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
     p.set_body(widget_core::Body::Picture);
     for (k, step) in steps.iter().enumerate() {

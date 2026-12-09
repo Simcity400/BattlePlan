@@ -25,6 +25,7 @@ fn grey() -> scene_marks::Color {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 

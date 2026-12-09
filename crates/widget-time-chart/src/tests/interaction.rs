@@ -3,7 +3,6 @@ use super::*;
 pub(super) fn shown_panel(kit: &Kit, m: TimeChartModel, size: (f32, f32)) -> widget_core::Panel<TimeChart> {
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "V".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(m).unwrap(), None);
@@ -322,7 +321,6 @@ proptest! {
         let kit = Kit::new();
         let steps = script_steps(script, &edits, false, (w, h));
         let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
-        widget_frame::install();
         let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (w, h));
         panel.set_body(widget_core::Body::Picture);
         let mut t = 0;
@@ -362,7 +360,6 @@ fn more_opens_the_legend_to_every_entry_across_a_reorder_and_fewer_folds_it() {
     let cx = kit.cx();
     let mut keys: Vec<String> = (0..40).map(|e| format!("C{e:02}")).collect();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (420.0, 300.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);

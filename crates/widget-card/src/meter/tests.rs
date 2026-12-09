@@ -21,6 +21,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Self::of(Mode::Dark)
     }
 

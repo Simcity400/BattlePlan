@@ -23,6 +23,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         let theme = Theme::built_in(Mode::Dark);
         Kit { tokens: Tokens::resolve(theme, Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
@@ -1008,7 +1009,6 @@ fn steps_of(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: boo
 fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
     let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut p = widget_core::Panel::new(frame, subject, size);
     p.set_body(widget_core::Body::Picture);
     let _ = kit;
@@ -2035,7 +2035,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     use widget_core::Panel;
     let first = split(["a", "b"]);
-    widget_frame::install();
     let mut probe = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);
     probe.set_model(first.clone(), None);
@@ -2059,7 +2058,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     let unread_whole = shares_of(Value::NotRecorded(reason("whole unread")), known(40), known(60));
     let over_row = {
-        widget_frame::install();
         let mut p = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
         p.set_body(widget_core::Body::Picture);
         p.set_model(unread_whole.clone(), None);

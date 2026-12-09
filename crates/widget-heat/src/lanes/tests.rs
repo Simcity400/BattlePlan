@@ -237,7 +237,6 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
 fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     let kit = Kit::new();
     let cx = kit.cx();
-    widget_frame::install();
     let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 260.0));
     p.set_body(widget_core::Body::Picture);
     p.set_model(convoy(100), None);
@@ -250,7 +249,6 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     let stats = p.scene().last_reconcile();
     assert!(stats.groups_kept + 4 >= stats.groups, "{stats:?}");
     let seeded = |hour: i32| model_of(&Spec { lanes: vec![vec![(14, 23, 0, Value::Zero), (75, 20, 0, Value::Zero)], vec![]], hour, categorical: false, diverging: false, gap: true, section: false, art: false });
-    widget_frame::install();
     let mut q = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (240.0, 120.0));
     q.set_body(widget_core::Body::Picture);
     q.set_model(seeded(400), None);
@@ -808,7 +806,6 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let size = (720.0, 260.0);
     let step = |m: Valid<LanesModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
     let first = convoy(119);
-    widget_frame::install();
     let mut probe = Panel::<HeatLanes>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);
     probe.set_model(first.clone(), None);
@@ -855,7 +852,6 @@ fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
         b.lane("r", LaneHead::named("Region")).run("r", s, None, level(known(40)));
         b.build().unwrap()
     };
-    widget_frame::install();
     let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 160.0));
     p.set_body(widget_core::Body::Picture);
     p.set_model(at(40), Some(at(60)));
@@ -982,7 +978,6 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
     let s = jan_1936();
     let cost = |n: i32| {
         let m = holes_and_gaps(n);
-        widget_frame::install();
         let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 160.0));
         p.set_body(widget_core::Body::Picture);
         p.set_model(m.clone(), None);
@@ -1228,7 +1223,6 @@ fn more_opens_the_legend_to_every_category_each_one_hideable_and_fewer_folds_it_
 #[test]
 fn a_lane_that_becomes_active_slides_in_at_the_top_and_reduced_motion_snaps() {
     use widget_core::Clock;
-    widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
     let s = jan_1936();
@@ -1332,7 +1326,6 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     use scene_marks::Key;
     let kit = Kit::new();
     let cx = kit.cx();
-    widget_frame::install();
     let fades = Fades { enter: cx.tokens.motion.enter.seconds(), exit: cx.tokens.motion.exit.seconds() };
     let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent { title: "Air Superiority".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 360.0));
     p.set_body(widget_core::Body::Picture);

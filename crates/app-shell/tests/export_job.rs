@@ -29,6 +29,7 @@ fn child_role_entry() {
 }
 
 fn serial() -> MutexGuard<'static, ()> {
+    app_shell::install();
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
