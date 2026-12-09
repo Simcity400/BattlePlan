@@ -1558,7 +1558,7 @@ impl FormedRead {
                         Ok(())
                     })?;
                 }
-                for (&col_id, &at) in &by_id {
+                for (&col_id, &at) in by_id.iter().filter(|&(&col_id, _)| Some(col_id) != name_key_col) {
                     any_live |= self.cells.visit_row(cell_key(rid, col_id), |held| -> Result<(), Refusal> {
                         let status = held.get(usize::from(total_status(0))).and_then(bytes_of).ok_or_else(|| damaged(name, "a total with no status"))?;
                         cells[at] = cells::joined(held.get(usize::from(total_number(0))).and_then(number_of), status).map_err(|why| damaged(name, format!("{why:?}")))?;

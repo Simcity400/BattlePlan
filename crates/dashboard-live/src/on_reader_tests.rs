@@ -1578,3 +1578,29 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
     }
 }
 
+
+#[test]
+fn a_named_form_read_hour_after_hour_reads_as_each_hour_reads_alone() {
+    let registration = catalogue::dataset("production.losses").expect("production.losses is registered");
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let covering = Covering::of(registration.inputs().iter().map(|input| input.table), 7);
+    let plan = Plan::new(vec![RunPlan::new((0..96).map(|_| HourPlan::recorded(Vec::new())).collect())]);
+    let dual = dual_covering(&plan, &covering, false);
+    let span = dual.old.span;
+    let (_, stepped) = dual.on_reader(None);
+    let mut read = 0usize;
+    for hour in span.first()..=span.last() {
+        let ask = |live: &Live| vec![Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }];
+        let got = stepped.answer(&ask(&stepped), &Generation::new(1)).remove(0);
+        let (_, alone) = dual.on_reader(None);
+        let want = alone.answer(&ask(&alone), &Generation::new(1)).remove(0);
+        match (&got, &want) {
+            (Ok(got), Ok(want)) => {
+                assert_eq!(*got.state, *want.state, "hour {hour}: read after the hour before, the form reads as it reads alone");
+                read += 1;
+            }
+            (got, want) => assert_eq!(got.as_ref().err(), want.as_ref().err(), "hour {hour}: read after the hour before, the form answers as it answers alone"),
+        }
+    }
+    assert!(read > 48, "the form reads at most hours, so stepping was exercised: {read}");
+}
