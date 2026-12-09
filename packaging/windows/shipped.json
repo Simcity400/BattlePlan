@@ -192,7 +192,7 @@
       "location": "install_dir",
       "type": "file",
       "origin": "cargo",
-      "cargo_package": "app-shell",
+      "cargo_package": "battleplan-cli",
       "cargo_target": "battleplan-cli",
       "cargo_kind": "bin",
       "startable": true,

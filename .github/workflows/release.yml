@@ -61,6 +61,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Set up Python
@@ -112,6 +113,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Set up Python
@@ -119,13 +121,36 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Exclude build folders from Defender
+        shell: powershell
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
       - name: Install the Rust toolchain
         run: rustup toolchain install
+
+      - name: Restore release signer cache
+        id: signer-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: tools/release-signer/target
+          key: release-signer-${{ hashFiles('tools/release-signer/Cargo.toml', 'tools/release-signer/Cargo.lock', 'tools/release-signer/src/**', 'rust-toolchain.toml') }}
 
       - name: Build the release signer from this checkout
         run: |
           python -m pip install --disable-pip-version-check --quiet cryptography==50.0.2
           cargo build --locked --release --manifest-path tools/release-signer/Cargo.toml
+
+      - name: Save release signer cache
+        if: steps.signer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: tools/release-signer/target
+          key: release-signer-${{ hashFiles('tools/release-signer/Cargo.toml', 'tools/release-signer/Cargo.lock', 'tools/release-signer/src/**', 'rust-toolchain.toml') }}
 
       - name: Take the candidate
         uses: actions/download-artifact@v8

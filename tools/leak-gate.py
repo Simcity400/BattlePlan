@@ -26,7 +26,9 @@ it is installed, else 7-Zip)
 import argparse
 import base64
 import fnmatch
+import hashlib
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -43,6 +45,7 @@ LOCAL = b"abcdefghijklmnopqrstuvwxyz0123456789._%+-"
 EMAIL = re.compile(rb"@(?<=[a-z0-9._%+-]{2}@)[a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|edu|gov|info|biz|me|co|uk|de|fr|"
                    rb"au|ca|us|eu|ru|jp|cn|nl|se|no|fi|ch|at|be|it|es|pl|cz|br|in|nz|app|xyz|ai|gg|sh|cc)(?![a-z0-9-])")
 NOREPLY = re.compile(rb"@users\.noreply\.github\.com$|^noreply@github\.com$")
+CRYPTOGAMS = b"cryptogams by <appro@openssl.org>"
 USER_TAIL = rb"[\\/]+users[\\/]+[^\\/\x00\s\"']+"
 RULES = {
     "user-path": [rb":(?<=[a-z]:)" + USER_TAIL, rb"c(?<=[\\/]c)" + USER_TAIL],
@@ -106,13 +109,31 @@ def updater_key():
     return forms
 
 
-def literal(strings):
-    """One pattern for each string, also with its slashes turned the other way."""
+def literal_forms(strings):
+    """Every slash variant of each string, lowered to UTF-8 bytes, longest first."""
     forms = set()
     for value in strings:
         forms |= {value, value.replace("\\", "/"), value.replace("/", "\\")}
     lowered = {form.encode("utf-8").lower() for form in forms}
-    return b"|".join(re.escape(form) for form in sorted(lowered, key=lambda form: (-len(form), form)))
+    return sorted(lowered, key=lambda form: (-len(form), form))
+
+
+def literal(strings):
+    """One pattern for each string, also with its slashes turned the other way."""
+    return b"|".join(re.escape(form) for form in literal_forms(strings))
+
+
+NEEDLES = {
+    "user-path": [(b"users",), (b"users",)],
+    "steam-path": [(b"steamlibrary",)],
+    "github-token": [(b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"), (b"github_pat_",)],
+    "private-key": [(b"-----begin",)],
+    "slack-token": [(b"xox",)],
+    "secret-key": [(b"encrypted secret key",),
+                   *(tuple([base64.b64encode(b"untrusted comment: %s encrypted secret key" % tool)[:40].lower()])
+                     for tool in (b"rsign", b"minisign"))],
+    "aws-key": [(b"AKIA",)],
+}
 
 
 def load_allow(path=ALLOW):
@@ -136,45 +157,73 @@ class Matcher:
 
     def __init__(self, terms, key_forms, allow):
         rules = {"term": [literal(terms)], **RULES}
+        needles = {"term": [tuple(literal_forms(terms))], **NEEDLES}
         if key_forms:
             rules["updater-key"] = [literal(key_forms)]
-        self.patterns = [(kind, re.compile(pattern)) for kind, patterns in rules.items() for pattern in patterns]
-        self.cased = [(kind, re.compile(pattern)) for kind, patterns in CASED.items() for pattern in patterns]
+            needles["updater-key"] = [tuple(literal_forms(key_forms))]
+        self.patterns = [
+            (kind, re.compile(pattern), needles[kind][index])
+            for kind, patterns in rules.items()
+            for index, pattern in enumerate(patterns)
+        ]
+        self.cased = [
+            (kind, re.compile(pattern), NEEDLES[kind][index])
+            for kind, patterns in CASED.items()
+            for index, pattern in enumerate(patterns)
+        ]
         self.allow = allow
+        self._content_cache = {}
 
     def exempt(self, name, kind):
         return kind not in NEVER_EXEMPT and any(kind == allowed and fnmatch.fnmatchcase(name, glob) for glob, allowed in self.allow)
 
+    def _scan_content(self, data):
+        key = (len(data), hashlib.blake2b(data, digest_size=16).digest()) if len(data) >= 65536 else None
+        if key is not None and key in self._content_cache:
+            return self._content_cache[key]
+        counts = {}
+        u0 = data[:len(data) - (len(data) % 2)].decode("utf-16-le", errors="replace").encode("latin-1", errors="replace")
+        u1 = data[1:len(data) - ((len(data) - 1) % 2)].decode("utf-16-le", errors="replace").encode("latin-1", errors="replace")
+        for view in (data, u0, u1):
+            for kind, pattern, needles in self.cased:
+                if any(needle in view for needle in needles):
+                    if found := sum(1 for _ in pattern.finditer(view)):
+                        counts[kind] = counts.get(kind, 0) + found
+        for view in (data.lower(), u0.lower(), u1.lower()):
+            for kind, pattern, needles in self.patterns:
+                if any(needle in view for needle in needles):
+                    if found := sum(1 for _ in pattern.finditer(view)):
+                        counts[kind] = counts.get(kind, 0) + found
+            if b"@" in view:
+                if found := addresses(view):
+                    counts["email"] = counts.get("email", 0) + found
+        if key is not None:
+            self._content_cache[key] = counts
+        return counts
+
     def scan_bytes(self, name, data):
         """(kind, count) for each kind found in `data`, the contents of `name`."""
-        counts = {}
+        counts = dict(self._scan_content(data))
         lowered = name.lower()
         if lowered.endswith(".pdb"):
             counts["pdb"] = 1
         if lowered.endswith((".js.map", ".css.map")):
             counts["source-map"] = 1
-        def views(data):
-            return [data, *(data[offset:len(data) - ((len(data) - offset) % 2)].decode("utf-16-le", errors="replace")
-                            .encode("latin-1", errors="replace") for offset in (0, 1))]
-        for view in views(data):
-            for kind, pattern in self.cased:
-                if found := sum(1 for _ in pattern.finditer(view)):
-                    counts[kind] = counts.get(kind, 0) + found
-        for view in views(data.lower()):
-            for kind, pattern in self.patterns:
-                if found := sum(1 for _ in pattern.finditer(view)):
-                    counts[kind] = counts.get(kind, 0) + found
-            if found := addresses(view):
-                counts["email"] = counts.get("email", 0) + found
         return [(kind, count) for kind, count in counts.items() if not self.exempt(name, kind)]
 
 
 def addresses(view):
-    """The email addresses in `view`, one per @ and each judged whole, less GitHub noreply ones."""
+    """The email addresses in `view`, one per @ and each judged whole, less GitHub noreply ones
+    and upstream OpenSSL/AWS-LC CRYPTOGAMS assembly attributions."""
     count = 0
     for match in EMAIL.finditer(view):
         before = view[max(0, match.start() - 8):match.start()]
-        count += not NOREPLY.search(before[len(before.rstrip(LOCAL)):] + match.group())
+        full = before[len(before.rstrip(LOCAL)):] + match.group()
+        if NOREPLY.search(full):
+            continue
+        if full == b"appro@openssl.org" and view[max(0, match.start() - 20):match.end() + 1] == CRYPTOGAMS:
+            continue
+        count += 1
     return count
 
 
@@ -274,11 +323,22 @@ def open_tar(path, label, inside, matcher, found):
         sys.exit(f"{label} could not be opened (tar: {error}), so it was not checked.")
 
 
-def walk(path, label, matcher, tool, scratch, depth, found):
+_FORK_MATCHER = None
+
+
+def _fork_scan_path(path_str):
+    data = Path(path_str).read_bytes()
+    return path_str, _FORK_MATCHER._scan_content(data)
+
+
+def walk(path, label, matcher, tool, scratch, depth, found, pending=None):
     suffix = path.suffix.lower()
     kind = archive_type(tool, path, label) if suffix in ARCHIVES else None
     if kind != "tar":
-        found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
+        if pending is not None:
+            pending.append((label, path))
+        else:
+            found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
     if suffix in (".appimage", ".deb"):
         inside = Path(tempfile.mkdtemp(dir=scratch))
         if path.suffix.lower() == ".deb":
@@ -286,7 +346,7 @@ def walk(path, label, matcher, tool, scratch, depth, found):
         else:
             open_appimage(path, label, tool, inside)
         for entry in files([inside]):
-            walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
+            walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found, pending)
         return
     if kind is None:
         return
@@ -304,7 +364,47 @@ def walk(path, label, matcher, tool, scratch, depth, found):
         if opened.returncode != 0:
             sys.exit(f"{label} could not be opened ({kind}, 7-Zip exit {opened.returncode}), so it was not checked.")
     for entry in files([inside]):
-        walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
+        walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found, pending)
+
+
+def scan_pending(pending, matcher, found):
+    """Scan collected `(label, path)` items, parallelizing unique large files on POSIX."""
+    global _FORK_MATCHER
+    large_by_key = {}
+    large_keys = {}
+    for label, path in pending:
+        size = path.stat().st_size
+        if size >= 1 << 20:
+            h = hashlib.blake2b(digest_size=16)
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            key = (size, h.digest())
+            large_keys[(label, path)] = key
+            large_by_key.setdefault(key, path)
+    scanned_large = {}
+    if os.name == "posix" and len(large_by_key) >= 2:
+        _FORK_MATCHER = matcher
+        ctx = multiprocessing.get_context("fork")
+        workers = min(len(large_by_key), os.cpu_count() or 1, 4)
+        paths = [str(p) for p in large_by_key.values()]
+        with ctx.Pool(workers) as pool:
+            by_path = dict(pool.map(_fork_scan_path, paths))
+        _FORK_MATCHER = None
+        for key, path in large_by_key.items():
+            scanned_large[key] = by_path[str(path)]
+    for label, path in pending:
+        key = large_keys.get((label, path))
+        if key is not None and key in scanned_large:
+            counts = dict(scanned_large[key])
+            lowered = label.lower()
+            if lowered.endswith(".pdb"):
+                counts["pdb"] = 1
+            if lowered.endswith((".js.map", ".css.map")):
+                counts["source-map"] = 1
+            found.extend((label, kind, count) for kind, count in counts.items() if not matcher.exempt(label, kind))
+        else:
+            found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
 
 
 def report(found, checked):
@@ -322,6 +422,7 @@ def main():
     matcher = Matcher(private_terms(), updater_key(), load_allow())
     tool = seven_zip()
     found = []
+    pending = []
     with tempfile.TemporaryDirectory() as scratch:
         given = list(files(args.paths))
         for path in given:
@@ -329,7 +430,8 @@ def main():
                 label = path.resolve().relative_to(Path.cwd().resolve()).as_posix()
             except ValueError:
                 label = path.name
-            walk(path, label, matcher, tool, scratch, 0, found)
+            walk(path, label, matcher, tool, scratch, 0, found, pending)
+        scan_pending(pending, matcher, found)
     sys.exit(report(found, len(given)))
 
 
