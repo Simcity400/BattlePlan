@@ -979,7 +979,7 @@ fn every_hook_capture_producer_table_has_an_explicit_classification() {
     producer!(collector_land_events::extended::land_events; []);
     producer!(collector_leaders::leader_paths; []);
     producer!(collector_leaders::leader_portraits; []);
-    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses]);
+    producer!(collector_model_inputs::model_inputs; [CountryUnitBonuses,SubunitDesigns]);
     producer!(collector_naval_details::naval_details; [NavalCombatDetails,NavalCombatShips,NavalCombatAirBaseWingHandles]);
     producer!(collector_division_templates::extended::group_counters; []);
     producer!(collector_naval_counters::naval_counters; [TaskForceCounterInputs,TaskForceMapMotion,TaskForceMissions]);
