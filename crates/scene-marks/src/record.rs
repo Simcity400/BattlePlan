@@ -128,6 +128,16 @@ impl SlotRecord {
         (self.wave[1] > 0.0).then_some(crate::Wave { low: self.wave[0], period: self.wave[1], phase: self.phase })
     }
 
+    pub fn riding(self, parent: &SlotRecord) -> SlotRecord {
+        SlotRecord {
+            translate: [self.translate[0] * parent.scale[0] + parent.translate[0], self.translate[1] * parent.scale[1] + parent.translate[1]],
+            scale: [self.scale[0] * parent.scale[0], self.scale[1] * parent.scale[1]],
+            opacity: self.opacity * parent.opacity,
+            parent: 0,
+            ..self
+        }
+    }
+
     pub fn opacity_at(&self, clock: f32) -> f32 {
         self.wave().map_or(self.opacity, |w| w.at(self.opacity, clock))
     }
