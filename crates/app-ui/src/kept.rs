@@ -6,7 +6,7 @@ use egui::accesskit::{Node, NodeId, TreeUpdate};
 use egui::epaint::ClippedShape;
 use egui::{ClippedPrimitive, Color32, CornerRadius, FontId, Pos2, Rect, Shape, TextFormat};
 use playback_clock::{Extent, Sample};
-use widget_core::date::{format_date, format_date_time, format_time, game_date};
+use widget_core::date::{clock, format_date, format_date_time, format_time};
 
 use crate::chrome::{HeaderShown, Shown};
 
@@ -129,7 +129,7 @@ impl Patch {
 }
 
 pub fn date_texts(value: Option<i32>) -> (String, Option<String>) {
-    let date = value.and_then(game_date);
+    let date = value.and_then(clock);
     let label = match (date, value) {
         (Some(date), _) => format_date(date),
         (None, Some(hour)) => format_date_time(hour),

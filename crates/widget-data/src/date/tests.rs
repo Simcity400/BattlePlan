@@ -33,6 +33,17 @@ fn dates_show_the_day_on_screen_and_the_hour_on_hover() {
 }
 
 #[test]
+fn the_days_twenty_fourth_hour_reads_midnight_of_the_next_day() {
+    let midnight = hour(1941, 9, 10, 24);
+    assert_eq!(format_date_time(midnight), "11 Sep 1941 · 00:00");
+    assert_eq!(format_day(midnight), "11 Sep 1941");
+    assert_eq!(format_hour_of_day(midnight).as_deref(), Some("00:00"));
+    assert_eq!(format_hour_span(hour(1941, 9, 10, 22), midnight), "10 Sep 1941 · 22:00 to 11 Sep 1941 · 00:00");
+    assert_eq!(format_date_time(hour(1941, 12, 31, 24)), "1 Jan 1942 · 00:00");
+    assert_eq!(format_date_time(hour(1941, 9, 11, 1)), "11 Sep 1941 · 01:00");
+}
+
+#[test]
 fn ranges_spans_chips_ticks_and_the_transport_date() {
     let start = hour(1941, 3, 12, 14);
     assert_eq!(format_transport_date(start), "12 March 1941");

@@ -6,7 +6,6 @@ use dataset::commands::{ClockReading, Commands};
 use dataset::handover;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, NAME, Seed, Shape, Shown, State, Stored};
-use game_model::calendar::game_date;
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
@@ -68,8 +67,8 @@ struct Stretch {
 
 impl Stretch {
     fn new(first_hour: i32) -> Self {
-        let label = match game_date(first_hour) {
-            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour.saturating_sub(1)),
+        let label = match widget_data::date::clock(first_hour) {
+            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour),
             None => format!("Hour {first_hour}"),
         };
         Self {

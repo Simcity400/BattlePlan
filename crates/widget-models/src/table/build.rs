@@ -497,7 +497,7 @@ impl TableBuilder {
         let mut b = Self::new(hour);
         b.log = Some(tail);
         b.spec.order = Order::Product;
-        b.spec.log = Some(LogLook { by_date: true });
+        b.spec.log = Some(LogLook { by_date: true, feed: None });
         b.spec.bars = BarsMode::Off;
         b
     }
@@ -647,6 +647,16 @@ impl TableBuilder {
         self
     }
 
+    pub fn feed(&mut self, feed: Feed) -> &mut Self {
+        self.spec.log = Some(LogLook { by_date: true, feed: Some(feed) });
+        self
+    }
+
+    pub fn counts(&mut self, counts: impl IntoIterator<Item = (Arc<str>, u64)>) -> &mut Self {
+        self.spec.counts = counts.into_iter().collect();
+        self
+    }
+
     pub fn media_rows(&mut self) -> &mut Self {
         self.spec.media = true;
         self
@@ -673,7 +683,7 @@ impl TableBuilder {
     }
 
     pub fn by_date(&mut self, on: bool) -> &mut Self {
-        self.spec.log = Some(LogLook { by_date: on });
+        self.spec.log = Some(LogLook { by_date: on, feed: self.spec.log.and_then(|l| l.feed) });
         self
     }
 

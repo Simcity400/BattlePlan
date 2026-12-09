@@ -64,6 +64,7 @@ pub enum Param {
     Toggle { option: &'static str, on: &'static str, off: &'static str },
     Choice { option: &'static str, map: &'static [(&'static str, &'static str)], otherwise: &'static str },
     RangeStart,
+    Campaign,
 }
 
 pub fn rows_param(keys: &[Arc<str>]) -> String {
@@ -395,6 +396,10 @@ impl View {
         self.sides().iter().map(|read| read.params.iter().any(|(_, param)| matches!(param, Param::RangeStart))).collect()
     }
 
+    pub fn campaigns(&self) -> Vec<bool> {
+        self.sides().iter().map(|read| read.params.iter().any(|(_, param)| matches!(param, Param::Campaign))).collect()
+    }
+
     pub fn hosted(&self) -> Result<(), ViewError> {
         let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
         let max_beside = match self.program {
@@ -428,10 +433,10 @@ impl View {
                 let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
                     .params
                     .iter()
-                    .filter(|(_, param)| !matches!(param, Param::RangeStart))
+                    .filter(|(_, param)| !matches!(param, Param::RangeStart | Param::Campaign))
                     .map(|(name, param)| {
                         let value = match param {
-                            Param::RangeStart => unreachable!("a range-start mark is no dataset parameter"),
+                            Param::RangeStart | Param::Campaign => unreachable!("a time mark is no dataset parameter"),
                             Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
                             Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
                             Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),

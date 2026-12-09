@@ -109,6 +109,7 @@ pub enum Mark {
     Art { rect: Rect, art: Art, radius: f32 },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
+    Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
 }
 
@@ -171,6 +172,7 @@ pub struct Placed {
     pub cx: Option<RowCx>,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
+    pub view: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,7 +296,7 @@ impl PaneGeo {
 pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Scope};
     let spec = model.spec();
-    if model.is_empty() {
+    if model.is_empty() || crate::feed::of(model).is_some() {
         return Foot::total(spec.total.clone());
     }
     let store = &model.rows;
@@ -501,16 +503,17 @@ fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
     live(&lines[i]) && lines[i + 1..].iter().find(|l| l.level <= 1).is_some_and(|n| !live(n))
 }
 
-fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, (full, trim): (f32, f32)) -> Geometry {
+fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, (full, trim): (f32, f32), feed: &[f32]) -> Geometry {
     let lines = &o.lines[..range.end];
     let base = full - trim;
-    let height = |s: usize| line_height(model, &lines[s], st, full) - trim;
+    let height = |s: usize| feed.get(s).copied().unwrap_or_else(|| line_height(model, &lines[s], st, full)) - trim;
     let mut list: Vec<(u32, f32)> = match pick {
+        None if !feed.is_empty() => range.clone().filter(|&s| (height(s) - base).abs() > f32::EPSILON).map(|s| ((s - range.start) as u32, height(s))).collect(),
         None => o.specials.iter().map(|&s| s as usize).filter(|s| range.contains(s)).map(|s| ((s - range.start) as u32, height(s))).collect(),
         Some(p) => p.iter().enumerate().filter(|(_, s)| !(lines[**s as usize].is_row() && lines[**s as usize].level == 1)).map(|(k, s)| (k as u32, height(*s as usize))).collect(),
     };
     let count = pick.map_or(range.len(), <[u32]>::len);
-    if model.spec().log.is_some() {
+    if model.spec().log.is_some() && feed.is_empty() {
         for local in 0..count {
             let i = pick.map_or(range.start + local, |p| p[local] as usize);
             if live_end(model, lines, i) {
@@ -624,9 +627,12 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) && ps.choices == state.choices => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
         _ => (None, None),
     };
+    let feed = crate::feed::of(model);
+    let shut = BTreeMap::new();
+    let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { &state.open };
     let order = match (&before, old.as_mut()) {
-        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), &state.open, b.model, &b.state.open, std::mem::take(&mut o.order)),
-        _ => order::fresh(model, order::wanted(model, &state.sort), &state.open),
+        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { &b.state.open }, std::mem::take(&mut o.order)),
+        _ => order::fresh(model, order::wanted(model, &state.sort), expanded),
     };
     let sort = order.sort;
     let sorted = sort.map(|(c, _)| usize::from(c));
@@ -656,19 +662,20 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let rows_top = y;
     let viewport = (body.y1 - rows_top).max(1.0);
     let base = row_height(model, &state.choices, st);
+    let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
         let (pick, ghost) = order::retained(model, &order, range.clone(), top_n);
-        let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0));
+        let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
         let x = body.x0 + p as f32 * (pane_w + gutter);
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let trim = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, cx.styles.frame.row_tighten);
+    let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, cx.styles.frame.row_tighten) };
     if trim > 0.0 {
         for p in &mut panes {
-            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim));
+            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim), &heights);
         }
     }
     let base = base - trim;
@@ -681,7 +688,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let (scroll, whole) = {
         let track = widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y));
         let scroll = track.clamp(held.unwrap_or(at));
-        (scroll, track.window(scroll))
+        (scroll, if feed.is_some() { viewport } else { track.window(scroll) })
     };
 
     let line_of = |key: &RowKey| model.rows.position(key).and_then(|r| order.line_of(r));
@@ -960,6 +967,28 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
 }
 
 pub const FRESH: &str = "New Events";
+pub const VIEW_DETAILS: &str = "View Details";
+
+pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
+    model.rows.info(row).detail.as_ref().is_some_and(|d| cx.offers(&d.detail))
+}
+
+pub fn view_width(cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    st.glyph_size + st.cell_pad_x + st.cell_pad_x
+}
+
+pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
+    let st = &cx.styles.table;
+    let (top, height) = band;
+    let s = st.glyph_size;
+    let room = Rect::new(x1 - view_width(cx), top, x1, top + height);
+    marks.push((ROW, Mark::Band { rect: room, role: st.hover_band }));
+    let icon = Rect::from_size((x1 - st.cell_pad_x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
+    marks.push((ROW, Mark::Icon { rect: icon, icon: widget_core::icons::Icon::Eye, ink: cx.ink(st.secondary_ink) }));
+    areas.push((TableTarget::Row(key.clone()), room));
+    room
+}
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
@@ -1024,7 +1053,15 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         cx: None,
         stamp: Stamp::fresh(),
         selected: None,
+        view: None,
     };
+    if crate::feed::of(g.model).is_some() && kind != PlacedKind::Group {
+        feed_line(g, pane, line, &mut p);
+        if let Some(prior) = prior.filter(|q| same_drawing(q, &p)) {
+            p.stamp = prior.stamp;
+        }
+        return p;
+    }
     if kind != PlacedKind::Row {
         divider_line(g, pane, line, &mut p);
         if let Some(prior) = prior.filter(|q| same_drawing(q, &p)) {
@@ -1116,6 +1153,38 @@ fn row_stamp(now: (&Store, usize), before: (&Store, usize), kept: Stamp, context
         (Store::Keyed(a), Store::Keyed(b)) => stamp::row_stamp((a, now.1), Some(((b, before.1), kept)), None, context),
         _ if context && unchanged(now, before, None) => kept,
         _ => Stamp::fresh(),
+    }
+}
+
+fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
+    let model = g.model;
+    let l = &g.order.lines[line];
+    let start = g.order.panes.get(pane.index).map_or(0, |r| r.start as usize);
+    match l.kind {
+        LineKind::Gap(gi) => {
+            let gap = &model.spec().gaps[usize::from(gi)];
+            let words = format!("{RECORDING_GAP} \u{b7} {}", widget_core::date::format_hour_span(gap.first, gap.last.min(model.hour)));
+            crate::feed::gap_marks(&words, pane.x, pane.width, p.height, g.cx, &mut p.marks);
+            p.areas.push((TableTarget::of_line(&l.id), Rect::new(pane.x, 0.0, pane.x + pane.width, p.height)));
+            p.name = words;
+        }
+        LineKind::Row => {
+            let row = l.row as usize;
+            let info = model.rows.info(row);
+            let list = &g.state.list;
+            let pointed = list.hover.as_ref().and_then(TableTarget::row) == Some(&l.key);
+            let focused = list.keyboard && list.focus.as_ref().and_then(TableTarget::row) == Some(&l.key);
+            let hovered = pointed || focused;
+            p.row = Some(row);
+            p.hour = info.hour;
+            p.name = cells::name_of(&info.name).spoken;
+            p.view = crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
+        }
+        LineKind::Group(_) => {}
+    }
+    let list = &g.state.list;
+    if list.keyboard && list.focus.as_ref() == Some(&TableTarget::of_line(&l.id)) {
+        p.marks.push((ROW, Mark::Focus { rect: Rect::new(pane.x, 0.0, pane.x + pane.width, p.height) }));
     }
 }
 
@@ -1241,6 +1310,9 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.areas.push((TableTarget::Row(l.key.clone()), band));
+    if (r.hovered || r.focused) && opens(model, row, cx) {
+        p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas));
+    }
     if r.unranked {
         let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
         let x = x0 + crate::fit::rank_right(cx) - text.width;
