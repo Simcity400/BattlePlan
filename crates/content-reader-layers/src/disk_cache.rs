@@ -1,0 +1,417 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+use serde::{Serialize, de::DeserializeOwned};
+
+const MAGIC: [u8; 8] = *b"BPCACHE\x01";
+const HEADER_LEN: usize = 8 + 4 + 32 + 32;
+const CACHE_ROOT: &str = "map-cache";
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Digest(pub [u8; 32]);
+
+pub struct KeyHasher(blake3::Hasher);
+
+impl Default for KeyHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KeyHasher {
+    pub fn new() -> Self {
+        Self(blake3::Hasher::new())
+    }
+
+    pub fn update_u8(&mut self, value: u8) {
+        self.0.update(&[value]);
+    }
+
+    pub fn update_bool(&mut self, value: bool) {
+        self.update_u8(u8::from(value));
+    }
+
+    pub fn update_u32(&mut self, value: u32) {
+        self.0.update(&value.to_le_bytes());
+    }
+
+    pub fn update_i32(&mut self, value: i32) {
+        self.0.update(&value.to_le_bytes());
+    }
+
+    pub fn update_u64(&mut self, value: u64) {
+        self.0.update(&value.to_le_bytes());
+    }
+
+    pub fn update_fixed(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn update_bytes(&mut self, bytes: &[u8]) {
+        self.update_u64(bytes.len() as u64);
+        self.0.update(bytes);
+    }
+
+    pub fn update_str(&mut self, value: &str) {
+        self.update_bytes(value.as_bytes());
+    }
+
+    pub fn finish(self) -> Digest {
+        Digest(*self.0.finalize().as_bytes())
+    }
+}
+
+pub fn entry_path(cache_dir: &Path, namespace: &str, name: &str) -> PathBuf {
+    cache_dir
+        .join(CACHE_ROOT)
+        .join(namespace)
+        .join(format!("{name}.bin"))
+}
+
+pub fn encode_frame(version: u32, key: Digest, payload: &[u8]) -> Vec<u8> {
+    let checksum = blake3::hash(payload);
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&key.0);
+    out.extend_from_slice(checksum.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
+    if bytes.len() < HEADER_LEN || bytes[0..8] != MAGIC {
+        return None;
+    }
+    let stored_version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    if stored_version != version || bytes[12..44] != key.0 {
+        return None;
+    }
+    let payload = &bytes[HEADER_LEN..];
+    if blake3::hash(payload).as_bytes() != &bytes[44..HEADER_LEN] {
+        return None;
+    }
+    Some(payload)
+}
+
+pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> {
+    read_verified_with(path, version, key, |payload| Some(payload.to_vec()))
+}
+
+pub fn read_verified_arc(
+    path: &Path,
+    version: u32,
+    key: Digest,
+) -> Option<(std::sync::Arc<Vec<u8>>, usize)> {
+    let bytes = fs::read(path).ok()?;
+    let _ = verify_frame(&bytes, version, key)?;
+    Some((std::sync::Arc::new(bytes), HEADER_LEN))
+}
+
+pub fn read_verified_with<T>(
+    path: &Path,
+    version: u32,
+    key: Digest,
+    decode: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let bytes = fs::read(path).ok()?;
+    let payload = verify_frame(&bytes, version, key)?;
+    decode(payload)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
+    };
+    fs::create_dir_all(parent)?;
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            let _ = fs::remove_file(path);
+            match fs::rename(&tmp, path) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    let _ = fs::remove_file(&tmp);
+                    Err(first_err)
+                }
+            }
+        }
+    }
+}
+
+enum WriteJob {
+    Write(PathBuf, Vec<u8>),
+    Flush(mpsc::SyncSender<()>),
+}
+
+fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
+    static SLOT: OnceLock<Mutex<Option<mpsc::Sender<WriteJob>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn handle_write_job(job: WriteJob) {
+    match job {
+        WriteJob::Write(path, bytes) => {
+            let _ = write_atomic(&path, &bytes);
+        }
+        WriteJob::Flush(done) => {
+            let _ = done.send(());
+        }
+    }
+}
+
+fn send_write_job(mut job: WriteJob) {
+    let mut slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = slot.as_ref() {
+        match tx.send(job) {
+            Ok(()) => return,
+            Err(mpsc::SendError(returned)) => {
+                job = returned;
+                *slot = None;
+            }
+        }
+    }
+    let (tx, rx) = mpsc::channel::<WriteJob>();
+    if tx.send(job).is_err() {
+        return;
+    }
+    *slot = Some(tx);
+    let _ = std::thread::Builder::new()
+        .name("map cache writer".into())
+        .spawn(move || {
+            let idle = Duration::from_millis(200);
+            loop {
+                match rx.recv_timeout(idle) {
+                    Ok(job) => handle_write_job(job),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let mut slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(job) = rx.try_recv() {
+                            drop(slot);
+                            handle_write_job(job);
+                            continue;
+                        }
+                        *slot = None;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+}
+
+pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
+    send_write_job(WriteJob::Write(path, bytes));
+}
+
+pub fn flush_async() {
+    let done_rx = {
+        let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(tx) = slot.as_ref() else {
+            return;
+        };
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        if tx.send(WriteJob::Flush(done_tx)).is_err() {
+            return;
+        }
+        done_rx
+    };
+    let _ = done_rx.recv();
+}
+
+pub fn load_or_build_bytes<T>(
+    cache_dir: Option<&Path>,
+    namespace: &str,
+    name: &str,
+    version: u32,
+    key: Digest,
+    build: impl FnOnce() -> io::Result<T>,
+    encode: impl FnOnce(&T) -> Vec<u8>,
+    decode: impl FnOnce(&[u8]) -> Option<T>,
+) -> io::Result<T> {
+    let path = cache_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| entry_path(dir, namespace, name));
+    if let Some(path) = &path
+        && let Some(value) = read_verified_with(path, version, key, decode)
+    {
+        return Ok(value);
+    }
+    let value = build()?;
+    if let Some(path) = path {
+        let payload = encode(&value);
+        let frame = encode_frame(version, key, &payload);
+        write_async(path, frame);
+    }
+    Ok(value)
+}
+
+pub fn read_verified_serde<T: DeserializeOwned>(
+    path: &Path,
+    version: u32,
+    key: Digest,
+) -> Option<T> {
+    read_verified_with(path, version, key, |payload| rmp_serde::from_slice(payload).ok())
+}
+
+pub fn write_verified_serde<T: Serialize>(
+    path: &Path,
+    version: u32,
+    key: Digest,
+    value: &T,
+) -> io::Result<()> {
+    let payload = rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))?;
+    let frame = encode_frame(version, key, &payload);
+    write_atomic(path, &frame)
+}
+
+pub fn load_or_build_serde<T>(
+    cache_dir: Option<&Path>,
+    namespace: &str,
+    name: &str,
+    version: u32,
+    key: Digest,
+    build: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let path = cache_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| entry_path(dir, namespace, name));
+    if let Some(path) = &path
+        && let Some(value) = read_verified_with(path, version, key, |payload| {
+            rmp_serde::from_slice::<T>(payload).ok()
+        })
+    {
+        return Ok(value);
+    }
+    let value = build()?;
+    if let Some(path) = path
+        && let Ok(payload) = rmp_serde::to_vec(&value)
+    {
+        let frame = encode_frame(version, key, &payload);
+        write_async(path, frame);
+    }
+    Ok(value)
+}
+
+pub fn cached_content<T>(
+    layers: &crate::ResolvedLayers,
+    namespace: &str,
+    name: &str,
+    version: u32,
+    build: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let digest = layers.context_digest();
+    let cache_dir = (digest != [0u8; 32])
+        .then(|| layers.cache_dir())
+        .flatten();
+    let mut hasher = KeyHasher::new();
+    hasher.update_str(namespace);
+    hasher.update_str(name);
+    hasher.update_u32(version);
+    hasher.update_fixed(&digest);
+    hasher.update_u8(u8::from(crate::content::is_strict()));
+    load_or_build_serde(cache_dir.as_deref(), namespace, name, version, hasher.finish(), build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bp_disk_cache_{name}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn roundtrip_corruption_version_and_bounded_overwrite() {
+        let dir = temp_dir("bounded");
+        let mut h1 = KeyHasher::new();
+        h1.update_str("vanilla-stack");
+        let key_a = h1.finish();
+        let mut builds = 0usize;
+
+        let v1: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
+            builds += 1;
+            Ok(vec![10, 20, 30])
+        })
+        .unwrap();
+        assert_eq!(v1, vec![10, 20, 30]);
+        assert_eq!(builds, 1);
+        flush_async();
+
+        let v2: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
+            builds += 1;
+            Ok(vec![99])
+        })
+        .unwrap();
+        assert_eq!(v2, vec![10, 20, 30]);
+        assert_eq!(builds, 1);
+
+        let path = entry_path(&dir, "ns", "entry");
+        let mut raw = fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xff;
+        fs::write(&path, raw).unwrap();
+
+        let v3: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 1, key_a, || {
+            builds += 1;
+            Ok(vec![42, 43])
+        })
+        .unwrap();
+        assert_eq!(v3, vec![42, 43]);
+        assert_eq!(builds, 2);
+        flush_async();
+
+        let v4: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 2, key_a, || {
+            builds += 1;
+            Ok(vec![7, 8, 9])
+        })
+        .unwrap();
+        assert_eq!(v4, vec![7, 8, 9]);
+        assert_eq!(builds, 3);
+        flush_async();
+
+        let mut h2 = KeyHasher::new();
+        h2.update_str("mod-stack-b");
+        let key_b = h2.finish();
+        assert_ne!(key_a, key_b);
+        let v5: Vec<u32> = load_or_build_serde(Some(&dir), "ns", "entry", 2, key_b, || {
+            builds += 1;
+            Ok(vec![100, 200])
+        })
+        .unwrap();
+        assert_eq!(v5, vec![100, 200]);
+        assert_eq!(builds, 4);
+        flush_async();
+
+        let ns_dir = dir.join(CACHE_ROOT).join("ns");
+        let count = fs::read_dir(&ns_dir).unwrap().count();
+        assert_eq!(count, 1, "switching keys overwrites the single bounded slot");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

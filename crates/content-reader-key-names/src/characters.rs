@@ -1277,7 +1277,7 @@ fn is_key(item: &Item, key: &str) -> bool {
     item.keyword_is(key)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeaderTemplate {
     pub path: ScriptPath,
     pub tag: String,
@@ -1506,7 +1506,10 @@ fn uses_constant(items: &[Item]) -> bool {
 }
 
 pub fn leader_templates(layers: &ResolvedLayers) -> Result<Vec<LeaderTemplate>, String> {
-    visibility_templates(layers, &UNIT_LEADER_ROLES)
+    content_reader_layers::disk_cache::cached_content(layers, "raids", "leader_templates", 1, || {
+        visibility_templates(layers, &UNIT_LEADER_ROLES).map_err(io::Error::other)
+    })
+    .map_err(|error| error.to_string())
 }
 fn visibility_templates(
     layers: &ResolvedLayers,
@@ -1515,15 +1518,17 @@ fn visibility_templates(
     let paths = layers
         .directory_files("common/characters", ".txt")
         .map_err(|error| format!("common/characters cannot be listed: {error}"))?;
+    let parsed: Vec<Result<Vec<LeaderTemplate>, String>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = path
+                .read_uncovered(layers)
+                .map_err(|error| format!("{path} cannot be read: {error}"))?;
+            parse_visibility_templates(path, &bytes, roles)
+                .map_err(|error| format!("{path} cannot be parsed: {error}"))
+        });
     let mut templates = Vec::new();
-    for path in paths {
-        let bytes = path
-            .read_uncovered(layers)
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        templates.extend(
-            parse_visibility_templates(&path, &bytes, roles)
-                .map_err(|error| format!("{path} cannot be parsed: {error}"))?,
-        );
+    for item in parsed {
+        templates.extend(item?);
     }
     Ok(templates)
 }

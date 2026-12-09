@@ -89,6 +89,7 @@ pub use division_tooltips::division_panel;
 
 pub use assets::Assets;
 pub use assets::CombatContent;
+pub use assets::PreloadedCombat;
 use binding::Bindings;
 use std::{collections::BTreeMap, io, sync::Arc};
 #[cfg(test)]

@@ -91,6 +91,9 @@ pub fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
     if shell.map.refused.is_some() {
         return Standing::Named("map-refused");
     }
+    if shell.map.loading() {
+        return Standing::Pending("map-loading");
+    }
     match shell.map.showing().and_then(|showing| showing.shown) {
         None => Standing::Pending("map-loading"),
         Some((_, _, true)) => Standing::Pending("map-stale"),
@@ -733,14 +736,24 @@ impl Session {
     pub fn start(&mut self, shell: &Shell, name: String, beside: Option<PathBuf>) {
         let beside = beside.or_else(|| recording(shell));
         let bytes = Bytes::now(shell, beside.as_deref());
-        self.watches.insert(name, Start { reading: Reading::now(shell), bytes, beside });
+        let reading = Reading::now(shell);
+        if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
+            viewer_runtime::load_record::begin(reading.at);
+        }
+        self.watches.insert(name, Start { reading, bytes, beside });
     }
 
     fn begun(&mut self, shell: &Shell, name: &str) -> Start {
         *self.peak.borrow_mut() = PeakState::default();
         self.watches.remove(name).unwrap_or_else(|| {
             let beside = recording(shell);
-            Start { reading: Reading::now(shell), bytes: Bytes::now(shell, beside.as_deref()), beside }
+            let reading = Reading::now(shell);
+            if !viewer_runtime::load_record::on()
+                && std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty())
+            {
+                viewer_runtime::load_record::begin(reading.at);
+            }
+            Start { reading, bytes: Bytes::now(shell, beside.as_deref()), beside }
         })
     }
 
@@ -755,10 +768,29 @@ impl Session {
     pub fn until_pictured(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
         let settled = settle(shell, turn, &start.reading, seconds, None, Vec::new())?;
+        let (stages, counts) = if on_map(shell) {
+            viewer_runtime::load_record::take()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let (hour, census) = settled.last.as_ref().map_or((None, None), |(hour, census)| (Some(*hour), Some(census)));
         let widgets: Vec<Value> = census
             .map(|census| census.widgets.iter().map(|(at, standing)| json!({ "widget": widget(shell, *at), "state": standing.name(), "ms": settled.since.get(at) })).collect())
             .unwrap_or_default();
+        let load_stages: Vec<Value> = stages
+            .into_iter()
+            .map(|stage| json!({
+                "name": stage.name,
+                "thread": stage.thread,
+                "startMs": round(stage.start_us / 1000.0),
+                "wallMs": round(stage.wall_us / 1000.0),
+                "cpuMs": stage.cpu_us.map(|cpu| round(cpu / 1000.0)),
+            }))
+            .collect();
+        let load_counts: Vec<Value> = counts
+            .into_iter()
+            .map(|count| json!({ "kind": count.kind, "n": count.n, "bytes": count.bytes }))
+            .collect();
         let entry = json!({
             "done": settled.done_ms.is_some(),
             "failed": settled.failed,
@@ -773,6 +805,8 @@ impl Session {
             "widgets": widgets,
             "reads": reads(shell),
             "passes": settled.passes.report(),
+            "loadStages": load_stages,
+            "loadCounts": load_counts,
         });
         self.insert(shell, name, &start, entry);
         Ok(())

@@ -540,6 +540,7 @@ const COMPOSING: &str = "playhead host compose";
 const COMPOSE_CLASS: viewer_runtime::worker_priority::Class = viewer_runtime::worker_priority::Class::Kept;
 
 fn compose_away(away: &mut Away) {
+    let _stage = viewer_runtime::load_record::stage("side.compose_away");
     let count = away.layers.len();
     let first = groups(&away.upstream);
     let mut group_of = vec![usize::MAX; count];
@@ -597,12 +598,15 @@ fn compose_away(away: &mut Away) {
 struct Worker {
     jobs: Sender<Job>,
     done: viewer_runtime::landed::Receiver<Box<Away>>,
+    compose_ready: Arc<AtomicBool>,
 }
 
 impl Worker {
     fn new(notify_progress: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
         let (jobs, receive) = mpsc::channel::<Job>();
         let (send, done) = viewer_runtime::landed::channel();
+        let compose_ready = Arc::new(AtomicBool::new(false));
+        let worker_ready = Arc::clone(&compose_ready);
         std::thread::Builder::new().name("playhead host worker".into()).spawn(move || {
             viewer_runtime::worker_priority::enter(COMPOSE_CLASS);
             for job in receive {
@@ -612,13 +616,14 @@ impl Worker {
                         if send.send(away).is_err() {
                             return;
                         }
+                        worker_ready.store(true, Ordering::Release);
                         notify_progress();
                     }
                     Job::Drop(held) => drop(held),
                 }
             }
         })?;
-        Ok(Self { jobs, done })
+        Ok(Self { jobs, done, compose_ready })
     }
 
     fn drop_later(&self, held: impl Send + 'static) {
@@ -828,6 +833,7 @@ fn counters_at(names: &[&'static str]) -> Option<usize> {
 }
 
 pub trait Overlaying<P: PlaybackProducts>: Send {
+    fn attach(&mut self, _store: &views::Store) {}
     fn ask(&mut self, ask: P::OverlayAsk);
     fn asked(&self) -> bool { true }
     fn ask_step(&mut self, side: OverlayStep<'_>, whole: bool, lay: bool, moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool;
@@ -1396,8 +1402,12 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.sight.as_ref()
     }
 
-    pub fn set_overlay(&mut self, overlay: Box<dyn Overlaying<P>>) {
+    pub fn set_overlay(&mut self, mut overlay: Box<dyn Overlaying<P>>) {
+        overlay.attach(&self.views);
         self.overlay = Some(overlay);
+        if !self.composing && self.demand != self.views.demand() {
+            let _ = self.remirror();
+        }
     }
 
     pub fn overlay(&self) -> Option<&dyn Overlaying<P>> {
@@ -1735,10 +1745,12 @@ impl<P: PlaybackProducts> MapSide<P> {
             };
             match received {
                 Ok(away) if away.cancel.load(Ordering::Acquire) => {
+                    self.worker.compose_ready.store(false, Ordering::Release);
                     frame.superseded = true;
                     self.take_home(*away.into_inner());
                 }
                 Ok(away) => {
+                    self.worker.compose_ready.store(false, Ordering::Release);
                     frame.swapped = Some(away.results.iter().map(|(_, ns, _)| *ns).collect());
                     self.swap_in(*away.into_inner())?;
                 }
@@ -1750,6 +1762,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.remirror()?;
         }
         let swapped = frame.swapped.is_some();
+        let _swapped_stage = (swapped && self.drawn.is_none())
+            .then(|| viewer_runtime::load_record::stage("side.swapped_step"));
         if let Feed::Playhead { entry, consumer, .. } = &mut self.feed
             && !swapped
             && (!self.composing || entry.maps.load(Ordering::Acquire) > 1)
@@ -1833,11 +1847,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
         }
         let mut sought_now = false;
-        if let feed::Fed::Took { steps: taken_steps, epoch, reset, moved: glide, behind, essential_behind, sought } = fed {
+        if let feed::Fed::Took { steps: taken_steps, epoch, reset, widened, moved: glide, behind, essential_behind, sought } = fed {
             moved = glide;
             sought_now = sought;
             after_reset |= taken_steps.iter().any(|step| step.reset());
-            self.took_read(&taken_steps, epoch, reset.as_deref(), &behind, essential_behind, sought, &mut frame, &mut compose);
+            self.took_read(&taken_steps, epoch, reset.as_deref(), &widened, &behind, essential_behind, sought, &mut frame, &mut compose);
             applied.extend(taken_steps);
         }
         if self.superseded && self.resets_taken == resets_before {
@@ -2074,6 +2088,13 @@ impl<P: PlaybackProducts> MapSide<P> {
                 let published = layer.published();
                 self.standing.settled(at, self.names[at], published, Instant::now(), bound)?;
             }
+            if overlay_at.is_some()
+                && self.overlay.as_deref().is_some_and(|overlay| {
+                    overlay.offered_stale(self.layer_parts(), self.branch)
+                })
+            {
+                self.ask_overlay_step(settling.strict(), lay, Arc::default());
+            }
             if !self.stepped && self.standing.hours_stopped() {
                 let drawn: Vec<(usize, &'static str)> = (0..self.layers.len())
                     .filter(|&at| self.reads[at].is_ok() && self.ready[at] && !compose[at] && !self.layers[at].lags_while_playing())
@@ -2111,7 +2132,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             if composing {
                 frame.resets += 1;
-                self.send_away(compose)?;
+                self.send_away_with(compose, sought_now)?;
             }
         }
         drop(settles_lap);
@@ -2562,6 +2583,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.switched.is_some_and(|at| at.elapsed() < HURRY)
     }
 
+    pub fn compose_ready(&self) -> bool {
+        self.worker.compose_ready.load(Ordering::Acquire)
+    }
+
     pub fn settle_all(&mut self) -> io::Result<()> {
         let until = Instant::now() + CATCHING_UP;
         let epoch = self.epoch;
@@ -2822,14 +2847,16 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the read's steps, epoch, reset and behind sets, urgency and seek flags, frame metrics and compose mask are one read handoff")]
-    fn took_read(&mut self, steps: &[Arc<Step>], epoch: u64, reset: Option<&[usize]>, behind: &[usize], essential_behind: bool, sought: bool, frame: &mut Frame, compose: &mut [bool]) {
+    #[expect(clippy::too_many_arguments, reason = "the read's steps, epoch, reset, widened and behind sets, urgency and seek flags, frame metrics and compose mask are one read handoff")]
+    fn took_read(&mut self, steps: &[Arc<Step>], epoch: u64, reset: Option<&[usize]>, widened: &[usize], behind: &[usize], essential_behind: bool, sought: bool, frame: &mut Frame, compose: &mut [bool]) {
         let Some(last_step) = steps.last() else { return };
         let any_reset = steps.iter().any(|step| step.reset());
         match reset {
             None => self.views.read_anew(),
             Some(tables) => {
-                self.views.read_anew_of(&tables.iter().copied().collect());
+                let mut anew: BTreeSet<usize> = tables.iter().copied().collect();
+                anew.extend(widened.iter().copied());
+                self.views.read_anew_of(&anew);
                 frame.reset_tables.extend_from_slice(tables);
             }
         }
@@ -2863,6 +2890,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 any_reset
                     || backward
                     || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
+                    || (!self.ready[at] && tables.iter().any(|table| widened.contains(table)))
             });
             if held[at] {
                 let parked = self.parked[at].get_or_insert_with(Parked::default);
@@ -2937,15 +2965,26 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.swapped = Some(spent);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn send_away(&mut self, compose: Vec<bool>) -> io::Result<()> {
+        self.send_away_with(compose, false)
+    }
+
+    fn send_away_with(&mut self, compose: Vec<bool>, sought_now: bool) -> io::Result<()> {
         self.composed.fetch_add(1, Ordering::AcqRel);
         self.views.settled();
         let mirrors = self.mirrors.take().expect("the mirrors are home");
+        if let Some(hour) = self.applied
+            && self.demand == self.views.demand()
+        {
+            self.views.post(&mirrors, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
+        }
         self.sizes = (mirrors.iter().map(|mirror| (mirror.table(), mirror.bytes())).collect(), self.layers.iter().map(|layer| (layer.name(), layer.held())).collect());
         let layers = std::mem::take(&mut self.layers);
         self.compose_ns.resize(layers.len(), 0);
         self.cancel = Arc::default();
         let away = Away { mirrors, layers, compose, upstream: self.upstream.clone(), cost: self.compose_ns.clone(), cancel: Arc::clone(&self.cancel), results: Vec::new() };
+        self.worker.compose_ready.store(false, Ordering::Release);
         if let Err(error) = self.worker.jobs.send(Job::Compose(Box::new(away))) {
             let Job::Compose(away) = error.0 else { unreachable!() };
             self.mirrors = Some(away.mirrors);

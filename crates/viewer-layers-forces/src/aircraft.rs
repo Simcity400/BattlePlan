@@ -126,8 +126,9 @@ impl Flights {
         let origin = |force: &TaskForceRow| motions.settled_origin(force, movement, world.as_ref(), &|province, slot| content.counters.anchor(province, slot), &land);
         let evaluate = |items: &[content_reader_parser::parser::Item], scopes| hour.trigger_world().evaluate(items, scopes);
         let values = LimitValues::default();
+        let aircraft = content.aircraft.try_load()?;
         let (plan, decided, made) = models.session(&content.unit_models, frame, Limits::new(&values, &evaluate), |model| {
-            AircraftPlan::make(frame, &content.aircraft, &content.counters.region_of, &content.province_geometry, &heights, ours, model, &origin, &|province| content.products.impact_place(province), kept)
+            AircraftPlan::make(frame, aircraft, &content.counters.region_of, &content.province_geometry, &heights, ours, model, &origin, &|province| content.products.impact_place(province), kept)
         });
         Ok(Flown { plan: plan?, decided, models: made })
     }
@@ -189,8 +190,12 @@ impl Build for Flights {
     }
 
     fn install(&self, gpu: &mut viewer_layer_core::layers::Gpu<'_>, flown: Option<&Flown>, continuity: Continuity) -> io::Result<Option<Flown>> {
+        if flown.is_none() && !gpu.content.aircraft.is_ready() {
+            return Ok(None);
+        }
+        let aircraft = gpu.content.aircraft.try_load()?;
         let plan = flown.map_or_else(AircraftPlan::default, |flown| flown.plan.clone());
-        let replaced = gpu.scene.set_aircraft(Arc::clone(&gpu.content.aircraft), plan, continuity)?;
+        let replaced = gpu.scene.set_aircraft(Arc::clone(aircraft), plan, continuity)?;
         gpu.scene.warm_added_aircraft(gpu.device)?;
         Ok(replaced.map(|plan| Flown { plan, decided: Decided::new(), models: ModelsMade::default() }))
     }

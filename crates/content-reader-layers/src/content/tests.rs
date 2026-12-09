@@ -1016,6 +1016,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         presentation_defines: None,
         defines_visible: false,
         overlay_reads: Default::default(),
+        cache_dir: Default::default(),
     };
     assert_eq!(layers.read_uncovered("gfx/world/hoi.fnt").unwrap(), b"over");
     assert!(!layers.uncovered_from_base("gfx/world/hoi.fnt").unwrap());
@@ -1041,6 +1042,7 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
         presentation_defines: None,
         defines_visible: false,
         overlay_reads: Default::default(),
+        cache_dir: Default::default(),
     };
     assert_eq!(
         replacing
@@ -3731,7 +3733,7 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
         "{installed:?}"
     );
 
-    let descriptors = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let descriptors = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     let (source, descriptor) = descriptors.find_mod("2777392649").unwrap();
     let expected_folder = fs::canonicalize(&workshop_item).unwrap();
     match source {
@@ -3752,13 +3754,13 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
         ),
     )
     .unwrap();
-    let deduped = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let deduped = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     assert!(deduped.find_mod("2777392649").is_ok());
     assert!(deduped.find_mod("02777392649").is_ok(), "a mod id is a number");
     let claimed = root.join("steamapps/workshop/content/394360/1001");
     fs::create_dir_all(&claimed).unwrap();
     fs::write(claimed.join("descriptor.mod"), "name=\"Claimed\"\nremote_file_id=\"1002\"\n").unwrap();
-    let claiming = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let claiming = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     for id in ["1001", "1002"] {
         let refused = claiming.find_mod(id).expect_err(id);
         assert!(refused.contains("1001") && refused.contains("1002"), "{id}: {refused}");
@@ -3769,7 +3771,7 @@ fn playback_and_visual_share_workshop_mod_discovery_with_empty_user_dir() {
     let native = fs::canonicalize(&pointed).unwrap().to_string_lossy().replace('\\', "/");
     let native = native.strip_prefix("//?/").unwrap_or(&native).to_owned();
     fs::write(empty_user.join("mod/launcher.mod"), format!("name=\"Pointed\"\nremote_file_id=\"98\"\npath=\"{native}\"\n")).unwrap();
-    let contradicting = Descriptors::installed(Some(&game_dir), Some(&empty_user));
+    let contradicting = Descriptors::installed(Some(&game_dir), Some(&empty_user), true);
     for id in ["98", "99"] {
         let refused = contradicting.find_mod(id).expect_err(id);
         assert!(refused.contains("98") && refused.contains("99"), "{id}: {refused}");

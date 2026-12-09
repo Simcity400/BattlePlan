@@ -56,7 +56,7 @@ pub fn candidate(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => Err(error.to_string()),
         };
-        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref());
+        let descriptors = Descriptors::installed(Some(&game_dir), user_dir.as_deref(), true);
         let mut dlc = Vec::new();
         for recorded in &identity.dlc {
             let layer = match descriptors.dlc.get(&recorded.id).map(Vec::as_slice) {

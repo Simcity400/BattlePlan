@@ -1328,6 +1328,45 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
+const PACKED_LOC_VERSION: u32 = 1;
+
+fn packed_cache_key(
+    context: &[u8; 32],
+    build: (u64, u128),
+    language: &str,
+) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("localisation/packed/v1");
+    hasher.update_fixed(context);
+    hasher.update_u64(build.0);
+    hasher.update_fixed(&build.1.to_le_bytes());
+    hasher.update_str(language);
+    hasher.finish()
+}
+
+fn load_packed_localisation(
+    cache_dir: &std::path::Path,
+    key: content_reader_layers::disk_cache::Digest,
+) -> Option<Localisation> {
+    let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
+    let (arc, offset) =
+        content_reader_layers::disk_cache::read_verified_arc(&path, PACKED_LOC_VERSION, key)?;
+    let (loc, end) = Localisation::from_kept(&arc, offset).ok()?;
+    (end == arc.len()).then_some(loc)
+}
+
+fn save_packed_localisation(
+    cache_dir: &std::path::Path,
+    key: content_reader_layers::disk_cache::Digest,
+    loc: &Localisation,
+) {
+    let path = content_reader_layers::disk_cache::entry_path(cache_dir, "localisation", "packed");
+    let mut payload = Vec::with_capacity(loc.len() * 48);
+    loc.keep(&mut payload);
+    let frame = content_reader_layers::disk_cache::encode_frame(PACKED_LOC_VERSION, key, &payload);
+    content_reader_layers::disk_cache::write_async(path, frame);
+}
+
 pub fn read_cached(
     layers: &ResolvedLayers,
     language: &str,
@@ -1338,6 +1377,16 @@ pub fn read_cached(
         return read(layers, language);
     };
     let build = *build;
+    let context = layers.context_digest();
+    let use_packed = !cache_dir.as_os_str().is_empty()
+        && context != [0u8; 32]
+        && !layers.shows_visual_mods();
+    let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
+    if let Some(key) = packed_key
+        && let Some(hit) = load_packed_localisation(cache_dir, key)
+    {
+        return Ok(hit);
+    }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));
     let memo = std::fs::read(&path)
         .ok()
@@ -1358,7 +1407,7 @@ pub fn read_cached(
     let used = used
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if used.values().any(Option::is_some) || used.len() != memo.len() {
+    if packed_key.is_none() && (used.values().any(Option::is_some) || used.len() != memo.len()) {
         let kept: BTreeMap<[u8; 32], ParsedFile> = used
             .into_iter()
             .filter_map(|(digest, parsed)| {
@@ -1366,6 +1415,11 @@ pub fn read_cached(
             })
             .collect();
         let _ = write_memo(&path, build, language, &kept);
+    }
+    if let Some(key) = packed_key {
+        let packed = localisation.packed()?;
+        save_packed_localisation(cache_dir, key, &packed);
+        return Ok(packed);
     }
     Ok(localisation)
 }

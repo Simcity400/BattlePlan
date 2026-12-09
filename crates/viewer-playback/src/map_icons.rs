@@ -1,13 +1,17 @@
-use content_reader_layers::ResolvedLayers;
 use content_reader_gfx::gfx;
 use content_reader_image::native::Decode;
+use content_reader_layers::ResolvedLayers;
 use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_combat as combat;
-use viewer_native_gui::native_windows::WindowCache;
 use viewer_counters::counters::CounterAssets;
 use viewer_gpu::textures::GuiSource;
+use viewer_native_gui::{
+    lazy_icons::{DYNAMIC_BASE, LazyTextures},
+    native_windows::WindowCache,
+    sprites::Interface,
+    text,
+};
 use viewer_runtime::errors::invalid;
-use viewer_native_gui::{lazy_icons::{DYNAMIC_BASE, LazyTextures}, sprites::Interface, text};
 
 pub struct MapIcons {
     pub combat: Arc<combat::Assets>,
@@ -20,93 +24,114 @@ pub struct MapIcons {
     pub lazy: Arc<LazyTextures>,
 }
 
-pub struct LoadedIcons {
+pub struct LoadedCoreIcons {
     pub combat: combat::Assets,
-    pub raids: viewer_raids::map::raids::RaidAssets,
     pub images: Vec<GuiSource>,
     pub fonts: text::Fonts,
     pub counters: CounterAssets,
     pub animated_text: viewer_map_text::animated_map_text::Assets,
+    pub registry: Arc<content_reader_gui::gui::native::resources::Registry>,
     pub lazy: Arc<LazyTextures>,
 }
 
 impl MapIcons {
     #[expect(clippy::too_many_arguments, reason = "The content stack plus the client's settings.")]
-    pub fn load_with_products(
+    pub fn load_core_with_products(
         products: Option<&map_content::loader::Loader>,
         layers: &ResolvedLayers,
         (defines, graphics): (
             &content_reader_defines::defines::Defines,
             &content_reader_defines::defines::Defines,
         ),
-        map: &content_reader_map::map::MapData,
         regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
         language: &str,
         map_size: [u32; 2],
         gui_viewport: [u32; 2],
         decode: Decode,
-    ) -> io::Result<LoadedIcons> {
+        lazy: Arc<LazyTextures>,
+    ) -> io::Result<LoadedCoreIcons> {
         std::thread::scope(|scope| {
-            let strict = content_reader_layers::content::is_strict();
-            let raids = content_reader_layers::parallel::spawn(scope, move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    content_reader_layers::content::observe_overlay_refusals_isolated(|| {
-                        let load = || {
-                            viewer_raids::map::raids::RaidAssets::load_content_with_products(
-                                products, layers, graphics, map,
-                            )
-                        };
-                        if strict {
-                            content_reader_layers::content::strict(load)
-                        } else {
-                            load()
-                        }
-                    })
-                }))
-            });
             let mut images = Vec::new();
             let shared = Arc::new(layers.clone());
             let window_cache = Arc::new(WindowCache::new(Arc::clone(&shared)));
-            let windows = window_cache.at(gui_viewport)?;
-            let layouts = viewer_counter_kit::Layouts::read(&windows);
-            let mut font_warnings = Vec::new();
+            let h_windows = {
+                let cache = Arc::clone(&window_cache);
+                content_reader_layers::parallel::spawn(scope, move || {
+                    let _stage = viewer_runtime::load_record::stage("icons.windows");
+                    cache.at(gui_viewport)
+                })
+            };
+            let h_registry = content_reader_layers::parallel::spawn(scope, move || {
+                let _stage = viewer_runtime::load_record::stage("icons.registry");
+                content_reader_gui::gui::native::resources::Registry::load_object_layers_kept(layers)
+            });
+            let h_spriteset_cached = content_reader_layers::parallel::spawn(scope, move || {
+                try_load_cached_spriteset(layers)
+            });
+            let h_combat_pre = content_reader_layers::parallel::spawn(scope, move || {
+                let _stage = viewer_runtime::load_record::stage("icons.combat_pre");
+                combat::PreloadedCombat::load(products, layers, regions, graphics)
+            });
             let arrow_font = viewer_gpu::ribbon_content::arrow_text_font(layers)?;
-            let registry = content_reader_gui::gui::native::resources::Registry::from_files(
-                content_reader_gui::gui::native::sprites::read_object_layers(layers)?,
-            );
+            let windows = content_reader_layers::parallel::join(h_windows)?;
+            let layouts = viewer_counter_kit::Layouts::read(&windows);
+            let registry = content_reader_layers::parallel::join(h_registry)?;
+            let sprites = match content_reader_layers::parallel::join(h_spriteset_cached) {
+                Some(sprites) => sprites,
+                None => {
+                    let _stage = viewer_runtime::load_record::stage("icons.spriteset_build");
+                    let built = if registry.files.is_empty() {
+                        gfx::SpriteSet::new(
+                            &content_reader_gui::gui::native::sprites::read_object_layers(layers)?,
+                        )
+                    } else {
+                        gfx::SpriteSet::new(&registry.files)
+                    };
+                    save_cached_spriteset(layers, &built);
+                    built
+                }
+            };
             let interface = Interface {
-                sprites: gfx::SpriteSet::new(&registry.files),
+                sprites,
                 registry: Arc::new(registry),
                 decode,
             };
-            let fonts = text::Fonts::load(
-                layers,
-                &interface,
-                language,
-                &text::DeclaredFonts {
-                    counter: layouts
-                        .land
-                        .as_ref()
-                        .ok()
-                        .and_then(|land| land.count.font.as_deref()),
-                    arrow: arrow_font.as_deref(),
-                },
-                &mut images,
-                &mut font_warnings,
-            )?;
-            let sprites = &interface.sprites;
-            let lazy = LazyTextures::new();
-            let mut counters = CounterAssets::load(
-                &shared,
-                (layouts, windows, window_cache),
-                graphics,
-                (sprites, &interface.registry),
-                (language, map_size, decode),
-                &mut images,
-                &lazy,
-            )?;
+            let counter_font = layouts
+                .land
+                .as_ref()
+                .ok()
+                .and_then(|land| land.count.font.clone());
+            let (mut counters, (fonts, font_warnings)) = {
+                let _stage = viewer_runtime::load_record::stage("icons.counters");
+                CounterAssets::load_alongside(
+                    &shared,
+                    (layouts, windows, window_cache),
+                    graphics,
+                    (&interface.sprites, &interface.registry),
+                    (language, map_size, decode),
+                    &mut images,
+                    &lazy,
+                    |images| {
+                        let _stage = viewer_runtime::load_record::stage("icons.fonts");
+                        let mut warnings = Vec::new();
+                        let fonts = text::Fonts::load(
+                            layers,
+                            &interface,
+                            language,
+                            &text::DeclaredFonts {
+                                counter: counter_font.as_deref(),
+                                arrow: arrow_font.as_deref(),
+                            },
+                            images,
+                            &mut warnings,
+                        )?;
+                        Ok((fonts, warnings))
+                    },
+                )?
+            };
             counters.warnings.extend(font_warnings);
-            let refused: Vec<String> = sprites
+            let refused: Vec<String> = interface
+                .sprites
                 .refused
                 .iter()
                 .cloned()
@@ -127,53 +152,42 @@ impl MapIcons {
                     refused.join("; ")
                 ));
             }
-            let combat = combat::Assets::load_with_products(
-                products,
-                &shared,
-                regions,
-                graphics,
-                &interface,
-                &counters.large_flags,
-                (language, map_size, &counters.windows),
-                &mut images,
-                &lazy,
-            )?;
-            let (raids, refusals) = content_reader_layers::parallel::join(raids)
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            content_reader_layers::content::credit_overlay_refusals(&refusals);
-            let mut raids = raids?;
-            raids.retain_glyphs(&interface.registry);
-            raids.trigger_content.triggers = Arc::new(combat.tactics.trigger_names());
-            raids.trigger_content.character_traits = combat.tactics.trait_databases();
-            raids.transport_sub_units = combat.sub_units().cloned().map_err(str::to_owned);
-            counters
-                .gui
-                .load(layers, &raids.gui_assets(), &mut images)?;
-            let animated_text = viewer_map_text::animated_map_text::Assets::load(
+            let combat = {
+                let _stage = viewer_runtime::load_record::stage("icons.combat");
+                let preloaded = content_reader_layers::parallel::join(h_combat_pre)?;
+                combat::Assets::load_with_products_and_preloaded(
+                    products,
+                    &shared,
+                    regions,
+                    graphics,
+                    &interface,
+                    &counters.large_flags,
+                    (language, map_size, &counters.windows),
+                    &mut images,
+                    &lazy,
+                    Some(preloaded),
+                )?
+            };
+            let animated_text = viewer_map_text::animated_map_text::Assets::load_from_registry(
                 layers,
                 (defines, graphics),
                 map_size,
                 decode,
-                &interface.registry.files,
+                &interface.registry,
             );
-            counters
-                .gui
-                .load(layers, &animated_text.gui_assets(), &mut images)?;
-            counters.gui.load(
-                layers,
-                &viewer_map_icons::resource_icons::gui_assets(),
-                &mut images,
-            )?;
+            let mut extra_assets = animated_text.gui_assets();
+            extra_assets.extend(viewer_map_icons::resource_icons::gui_assets());
+            counters.gui.load(layers, &extra_assets, &mut images)?;
             if images.len() >= DYNAMIC_BASE {
                 return Err(invalid("more static icon pages than texture ids"));
             }
-            Ok(LoadedIcons {
+            Ok(LoadedCoreIcons {
                 combat,
-                raids,
                 images,
                 fonts,
                 counters,
                 animated_text,
+                registry: Arc::clone(&interface.registry),
                 lazy,
             })
         })
@@ -185,10 +199,80 @@ impl MapIcons {
         textures: &Arc<LazyTextures>,
         layers: &ResolvedLayers,
         localisation: &content_reader_localisation::localisation::Localisation,
+        loc_assets: viewer_native_gui::native_gui::Assets,
+        extra_counter_assets: viewer_native_gui::native_gui::Assets,
     ) -> Vec<String> {
-        let (extra, mut warnings) = combat.localisation_assets(localisation);
+        let (mut extra, mut warnings) = combat.localisation_assets_with(loc_assets);
         warnings.extend(combat.defer_window_art(layers, localisation, &extra, textures));
+        extra.extend(extra_counter_assets);
         warnings.extend(counters.defer_window_art(layers, localisation, extra, textures));
         warnings
     }
+}
+
+fn spriteset_cache_key(layers: &ResolvedLayers) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_spriteset/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&layers.art_stack_key());
+    hasher.finish()
+}
+
+fn encode_sprite_type(sprite: &gfx::SpriteType) -> Result<Vec<u8>, String> {
+    let facts = content_reader_gui::gui::native::sprites::encode_facts(&sprite.facts)?;
+    rmp_serde::to_vec(&(&sprite.texture, sprite.frames, sprite.source_file.as_ref(), facts))
+        .map_err(|error| error.to_string())
+}
+
+fn decode_sprite_type(name: &str, bytes: &[u8]) -> Result<gfx::SpriteType, String> {
+    let (texture, frames, source_file, facts_bytes): (Option<String>, u32, String, Vec<u8>) =
+        rmp_serde::from_slice(bytes).map_err(|error| error.to_string())?;
+    let facts = content_reader_gui::gui::native::sprites::decode_facts(&facts_bytes)?;
+    Ok(gfx::SpriteType {
+        name: name.to_owned(),
+        texture,
+        frames,
+        source_file: Arc::from(source_file),
+        facts,
+    })
+}
+
+fn try_load_cached_spriteset(layers: &ResolvedLayers) -> Option<gfx::SpriteSet> {
+    let key = spriteset_cache_key(layers);
+    if let Some(cached) = layers.peek_retained_product::<gfx::SpriteSet>("gui-spriteset-v1", 1, &key.0) {
+        return Some((*cached).clone());
+    }
+    let cache_dir = layers.cache_dir()?;
+    let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
+    let payload = content_reader_layers::disk_cache::read_verified(&path, 1, key)?;
+    let bytes = Arc::new(payload);
+    let (sprites, end) = gfx::SpriteSet::from_kept(&bytes, 0, decode_sprite_type).ok()?;
+    if end != bytes.len() {
+        return None;
+    }
+    let _ = layers.retained_product("gui-spriteset-v1", 1, &key.0, |_| {
+        Ok::<_, io::Error>(sprites.clone())
+    });
+    Some(sprites)
+}
+
+fn save_cached_spriteset(layers: &ResolvedLayers, sprites: &gfx::SpriteSet) {
+    let key = spriteset_cache_key(layers);
+    let _ = layers.retained_product("gui-spriteset-v1", 1, &key.0, |_| {
+        Ok::<_, io::Error>(sprites.clone())
+    });
+    let Some(cache_dir) = layers.cache_dir() else {
+        return;
+    };
+    let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
+    let sprites = sprites.clone();
+    let _ = std::thread::Builder::new()
+        .name("spriteset cache encode".into())
+        .spawn(move || {
+            let mut payload = Vec::new();
+            if sprites.keep(&mut payload, encode_sprite_type).is_ok() {
+                let frame = content_reader_layers::disk_cache::encode_frame(1, key, &payload);
+                content_reader_layers::disk_cache::write_async(path, frame);
+            }
+        });
 }

@@ -302,11 +302,15 @@ impl SnowContent {
         permanent: &[bool],
         winter: map_snow::winter::Winter,
     ) -> io::Result<Self> {
-        Ok(Self {
+        Ok(Self::from_parts(map_snow::SnowCells::new(map, permanent)?, winter))
+    }
+
+    pub fn from_parts(cells: map_snow::SnowCells, winter: map_snow::winter::Winter) -> Self {
+        Self {
             fold: Mutex::new(Default::default()),
-            cells: map_snow::SnowCells::new(map, permanent)?,
+            cells,
             winter,
-        })
+        }
     }
 }
 impl crate::ProductContent {

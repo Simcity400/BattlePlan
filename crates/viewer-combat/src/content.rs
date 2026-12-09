@@ -24,7 +24,7 @@ pub struct Content {
     pub localisation: Arc<Localisation>,
     pub recorded_language: String,
     pub recorded_labels: Arc<super::naval_labels::RecordedLabels>,
-    pub scripted: Arc<Result<dashboard_text::scripted_text::ScriptedContent, String>>,
+    pub scripted: Arc<dashboard_text::scripted_text::LazyScripted>,
     pub map: Arc<MapData>,
     pub strategic_regions: Arc<BTreeMap<u32, StrategicRegion>>,
     pub state_name_keys: Arc<BTreeMap<u32, Result<String, String>>>,

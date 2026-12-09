@@ -13,7 +13,7 @@ mod token_set;
 pub use output::Output;
 pub use token_set::order as specialization_order;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Project {
     pub specialization: Option<String>,
     pub name: Option<String>,
@@ -25,13 +25,13 @@ pub struct Project {
     pub reward_order: Vec<RewardOccurrence>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RewardOccurrence {
     Inline(PrototypeReward),
     Reference(Token),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrototypeReward {
     pub token: String,
     pub name: Option<String>,
@@ -39,14 +39,14 @@ pub struct PrototypeReward {
     pub options: Vec<PrototypeOption>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrototypeOption {
     pub token: String,
     pub name: Option<String>,
     pub output: Output,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Catalog {
     pub projects: BTreeMap<String, Project>,
     pub rewards: BTreeMap<Token, PrototypeReward>,
@@ -299,6 +299,16 @@ impl Catalog {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        content_reader_layers::disk_cache::cached_content(
+            layers,
+            "raids",
+            "special_projects",
+            1,
+            || Self::read_uncached(layers),
+        )
+    }
+
+    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut result = Self::default();
         let mut project_tokens = BTreeMap::<Token, String>::new();
         let names = layers.key_names()?;

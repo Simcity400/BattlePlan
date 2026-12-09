@@ -526,6 +526,11 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
             eprintln!("Warning: {requirement}");
         }
     });
+    let info = adapter.get_info();
+    shader_pipeline::gpu::set_pipeline_cache_identity(format!(
+        "{:?}:{}:{}:{}:{}",
+        info.backend, info.vendor, info.device, info.driver, info.driver_info
+    ));
     let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
         | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
         | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER

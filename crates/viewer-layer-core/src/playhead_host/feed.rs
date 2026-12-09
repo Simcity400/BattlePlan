@@ -250,7 +250,7 @@ pub struct ReaderFeed {
 pub enum Fed {
     Nothing,
     Late,
-    Took { steps: Vec<Arc<Step>>, epoch: u64, reset: Option<Vec<usize>>, moved: MovedHours, behind: Vec<usize>, essential_behind: bool, sought: bool },
+    Took { steps: Vec<Arc<Step>>, epoch: u64, reset: Option<Vec<usize>>, widened: Vec<usize>, moved: MovedHours, behind: Vec<usize>, essential_behind: bool, sought: bool },
 }
 
 impl ReaderFeed {
@@ -403,6 +403,7 @@ impl ReaderFeed {
         scope: &Scope<'_>,
         steps: &mut Vec<Arc<Step>>,
         reset: &mut BTreeSet<usize>,
+        widened: &mut BTreeSet<usize>,
         behind: &mut BTreeSet<usize>,
     ) {
         if !self.has_deferred_budget(scope, deadline) {
@@ -418,9 +419,10 @@ impl ReaderFeed {
         let extra = self.tables.advance_with(head, &self.generation, deferred_deadline, notes, Some(scope.deferred), &[], false);
         self.tables.lend(mirrors);
         match extra {
-            Ok(Moved::Step { step, reset: extra_reset, behind: next_behind, .. }) => {
+            Ok(Moved::Step { step, reset: extra_reset, widened: extra_widened, behind: next_behind, .. }) => {
                 steps.push(step);
                 reset.extend(extra_reset);
+                widened.extend(extra_widened);
                 *behind = next_behind;
                 if stride > 1 || scope.deferred.iter().any(|table| behind.contains(table)) {
                     self.deferred_cooldown = DEFERRED_COOLDOWN;
@@ -442,7 +444,8 @@ impl ReaderFeed {
 
     fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         let (shown, epoch) = applied;
-        let deadline = (!self.blocking && !self.strict && shown.is_some()).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
+        let deadline = (!self.blocking && !self.strict && shown.is_some() && self.clock.playing())
+            .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let (decided, held) = self.clock.state(Instant::now());
         let mut head = match held {
             Some(sought) if sought > head => return Ok(Fed::Nothing),
@@ -537,11 +540,13 @@ impl ReaderFeed {
                 if let Some(ahead) = self.ahead.as_ref() {
                     ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list);
                 }
-                self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                let mut widened = BTreeSet::new();
+                self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
                 return Ok(Fed::Took {
                     steps,
                     epoch,
                     reset: Some(reset.into_iter().collect()),
+                    widened: widened.into_iter().collect(),
                     moved,
                     behind: behind.into_iter().collect(),
                     essential_behind: false,
@@ -573,6 +578,7 @@ impl ReaderFeed {
                     steps: vec![Arc::new(Step::made(next_epoch, head + 1, head, Vec::new(), Vec::new()))],
                     epoch: next_epoch,
                     reset: Some(Vec::new()),
+                    widened: Vec::new(),
                     moved: MovedHours::default(),
                     behind: behind.into_iter().collect(),
                     essential_behind,
@@ -587,13 +593,15 @@ impl ReaderFeed {
                     }
                     let mut steps = Vec::new();
                     let mut reset = BTreeSet::new();
+                    let mut widened = BTreeSet::new();
                     let mut behind = self.tables.behind();
-                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
                     if !steps.is_empty() {
                         return Ok(Fed::Took {
                             steps,
                             epoch,
                             reset: Some(reset.into_iter().collect()),
+                            widened: widened.into_iter().collect(),
                             moved: MovedHours::default(),
                             behind: behind.into_iter().collect(),
                             essential_behind: false,
@@ -615,13 +623,14 @@ impl ReaderFeed {
                     steps: vec![Arc::new(Step::reset_at(next_epoch, head))],
                     epoch: next_epoch,
                     reset: None,
+                    widened: Vec::new(),
                     moved: MovedHours::default(),
                     behind: behind.into_iter().collect(),
                     essential_behind,
                     sought: sought && !essential_behind,
                 }
             }
-            Moved::Step { step, mut reset, mut behind, moved: derived, .. } => {
+            Moved::Step { step, mut reset, mut widened, mut behind, moved: derived, .. } => {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
                 let moved = if sought {
                     MovedHours::default()
@@ -644,13 +653,14 @@ impl ReaderFeed {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
                     }
-                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut behind);
+                    self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
                 }
                 let next_epoch = if sought && !essential_behind { self.clock.taken(decided, held) } else { epoch };
                 Fed::Took {
                     steps,
                     epoch: next_epoch,
                     reset: Some(reset.into_iter().collect()),
+                    widened: widened.into_iter().collect(),
                     moved,
                     behind: behind.into_iter().collect(),
                     essential_behind,

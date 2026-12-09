@@ -322,7 +322,7 @@ impl Viewer {
     }
 
     fn answer_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, viewer: u32, frame: Option<&DecodedFrame>, order: usize) -> Answer {
-        let Some(audio) = document.audio.as_ref() else { return Answer::Done };
+        let Some(audio) = document.audio() else { return Answer::Done };
         let mut queued = selection_sounds::Queued::default();
         if !added.is_empty() {
             let sub_units = &document.content.unit_models.sub_units;
@@ -366,7 +366,7 @@ impl Viewer {
     }
 
     pub(super) fn selection_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, ours: Option<u32>, frame: Option<&DecodedFrame>, order: usize) {
-        if document.audio.is_none() || (added.is_empty() && !fleet) {
+        if document.audio().is_none() || (added.is_empty() && !fleet) {
             return;
         }
         let Some(viewer) = ours.or(added.is_empty().then_some(0)) else { return };

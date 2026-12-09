@@ -4513,6 +4513,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "replay-identity",
+ "serde",
  "smallvec",
  "test-unify",
 ]
@@ -4606,6 +4607,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "replay-identity",
+ "rmp-serde",
  "serde",
  "sha2",
  "smallvec",
@@ -4650,6 +4652,7 @@ dependencies = [
 name = "content-reader-layers"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "content-reader-image",
  "content-reader-layers",
  "content-reader-parser",
@@ -4660,6 +4663,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "replay-identity",
  "replay-spool",
+ "rmp-serde",
  "serde",
  "serde_json",
  "sha2",
@@ -4699,6 +4703,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "replay-identity",
+ "serde",
  "smallvec",
  "synthetic-game",
  "test-unify",
@@ -4738,6 +4743,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "replay-identity",
+ "serde",
  "smallvec",
  "test-unify",
 ]
@@ -4838,6 +4844,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
+ "serde",
  "smallvec",
  "test-unify",
 ]
@@ -4853,6 +4860,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "replay-identity",
+ "serde",
  "test-unify",
  "weather-period",
 ]
@@ -4902,6 +4910,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "replay-spool",
+ "serde",
  "synthetic-game",
  "test-unify",
 ]
@@ -4992,6 +5001,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "replay-identity",
+ "serde",
  "smallvec",
  "test-unify",
 ]
@@ -7856,6 +7866,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
+ "serde",
  "smallvec",
  "test-unify",
 ]
@@ -14650,6 +14661,7 @@ dependencies = [
  "replay-derive",
  "replay-frame",
  "replay-identity",
+ "serde",
  "synthetic-game",
  "test-unify",
  "uuid",
@@ -14875,6 +14887,7 @@ dependencies = [
  "replay-capture-spool",
  "replay-data",
  "replay-identity",
+ "serde",
  "shader-pipeline",
  "test-unify",
  "uuid",
@@ -14913,6 +14926,7 @@ dependencies = [
  "engine-native-land",
  "foldhash 0.2.0",
  "getrandom 0.4.3",
+ "job-priority",
  "map-content",
  "map-display-data",
  "map-products",
@@ -15341,6 +15355,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
+ "serde",
  "shader-pipeline",
  "test-unify",
  "uuid",
@@ -15452,6 +15467,7 @@ name = "viewer-playback"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "bytemuck",
  "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15507,6 +15523,8 @@ dependencies = [
  "replay-identity",
  "replay-recording",
  "replay-settings",
+ "rmp-serde",
+ "serde",
  "serde_json",
  "shader-pipeline",
  "synthetic-game",
@@ -15547,6 +15565,7 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "viewer-world",
+ "weather-period",
  "wgpu",
  "widget-models",
  "winapi-util",
@@ -16316,6 +16335,10 @@ dependencies = [
 [[package]]
 name = "weather-period"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "test-unify",
+]
 
 [[package]]
 name = "web-sys"

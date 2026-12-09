@@ -630,3 +630,78 @@ fn a_paused_side_with_an_overlay_rests_when_settled_and_wakes_on_refusal() {
     assert!(side.products().overlay_refused && !side.products().overlay_coming() && side.products().overlay_hour.is_none());
     come_to_rest(&mut side, &woke_recv, 4);
 }
+
+#[test]
+fn dropping_side_thread_releases_shared_and_entry() {
+    let composes = Arc::new(Mutex::new(0));
+    let (recording, _) = record(1, 4, busy);
+    let entry = open(units(recording, "side drop cycle"), quick()).unwrap();
+    let weak_entry = Arc::downgrade(&entry);
+    let map_side = MapSide::with_products(entry, vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    let side = SideThread::new(map_side, Arc::new(|| {})).unwrap();
+    let weak_shared = Arc::downgrade(&side.shared);
+    drop(side);
+    assert!(
+        weak_shared.upgrade().is_none(),
+        "SideThread drop must not leak Shared via side_progress cycle"
+    );
+    assert!(
+        weak_entry.upgrade().is_none(),
+        "SideThread drop must release playhead_host Entry"
+    );
+}
+
+#[test]
+fn first_picture_shown_wakes_unframed_side_thread() {
+    use std::sync::mpsc;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+
+    let (woke_send, woke_recv) = mpsc::channel::<()>();
+    let composes = Arc::new(Mutex::new(0));
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "first picture pacing"), quick()).unwrap();
+    let policy = OrdersPolicy::MayLag;
+    let host = MapSide::with_orders_policy(
+        entry,
+        vec![Box::new(Sum::new(&composes))],
+        View::default(),
+        policy,
+    )
+    .unwrap();
+    let mut side = SideThread::new(
+        host,
+        Arc::new(move || {
+            let _ = woke_send.send(());
+        }),
+    )
+    .unwrap();
+    side.anchor(0, false, 0.0, true);
+    side.ask(View::default(), Head::Still(0), None, None);
+    side.wait_window(|side| side.on_screen().is_some_and(|on| on.drawn == Some(0)))
+        .unwrap();
+    while woke_recv.try_recv().is_ok() {}
+
+    let looks_before = {
+        let mut turn = super::lock(&side.shared.held);
+        turn.framed = false;
+        turn.looks
+    };
+    side.first_picture_shown();
+
+    let mut cleared = false;
+    for _ in 0..16 {
+        if !side.shared.first_picture_shown.load(Ordering::Acquire)
+            && super::lock(&side.shared.held).looks > looks_before
+        {
+            cleared = true;
+            break;
+        }
+        woke_recv
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first_picture_shown must bypass the !turn.framed wait and wake the frame");
+    }
+    assert!(
+        cleared,
+        "first_picture_shown must bypass the !turn.framed wait and let the side thread advance"
+    );
+}

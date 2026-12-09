@@ -9,14 +9,31 @@ pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<
     map_entering(items, || caller.clone().enter(), work)
 }
 
+pub(crate) fn map_with_limit<T: Sync, R: Send>(
+    items: &[T],
+    max_workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let caller = job_priority::Caller::current();
+    map_entering_with_limit(items, max_workers, || caller.clone().enter(), work)
+}
+
 pub fn map_entering<T: Sync, R: Send>(
     items: &[T],
     enter: impl Fn() + Sync,
     work: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .min(6)
+    map_entering_with_limit(items, 6, enter, work)
+}
+
+fn map_entering_with_limit<T: Sync, R: Send>(
+    items: &[T],
+    max_workers: usize,
+    enter: impl Fn() + Sync,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = job_priority::usable_processors()
+        .min(max_workers)
         .min(items.len());
     if workers <= 1 {
         return items.iter().map(work).collect();

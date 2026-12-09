@@ -1183,49 +1183,91 @@ impl SpritePass {
         effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
     ) {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
         for effect in effects {
-            effect.warm();
-            for index in 0..effect.source.techniques.len() {
-                let selection = shader_pipeline::library::Selection {
-                    effect: Arc::clone(&effect),
-                    index,
-                };
+            if seen.insert(Arc::as_ptr(&effect) as usize) {
+                unique.push(effect);
+            }
+        }
+        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let Self {
+            native,
+            fade_stream,
+            bake_stream,
+            ..
+        } = self;
+        std::thread::scope(|scope| {
+            for effect in &unique {
+                content_reader_layers::parallel::spawn(scope, move || {
+                    effect.warm();
+                });
+            }
+        });
+        let selections: Vec<shader_pipeline::library::Selection> = unique
+            .iter()
+            .flat_map(|effect| {
+                (0..effect.source.techniques.len()).map(move |index| {
+                    shader_pipeline::library::Selection {
+                        effect: Arc::clone(effect),
+                        index,
+                    }
+                })
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            let selections_ref = &selections;
+            let h_fade = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for (topology, default_blend) in [TriangleStrip, TriangleList]
+                        .into_iter()
+                        .flat_map(|topology| [(topology, false), (topology, true)])
+                    {
+                        fade_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Accumulate),
+                            (BAKE_FORMAT, 1, topology),
+                        );
+                        if format != BAKE_FORMAT {
+                            fade_stream.warm(
+                                device,
+                                selection,
+                                (default_blend, Alpha::Accumulate),
+                                (format, 1, topology),
+                            );
+                        }
+                    }
+                }
+            });
+            let h_bake = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for default_blend in [false, true] {
+                        bake_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Authored),
+                            (BAKE_FORMAT, 1, TriangleList),
+                        );
+                    }
+                }
+            });
+            for selection in selections_ref {
                 for (topology, default_blend) in [TriangleStrip, TriangleList]
                     .into_iter()
                     .flat_map(|topology| [(topology, false), (topology, true)])
                 {
-                    self.native.warm(
+                    native.warm(
                         device,
-                        &selection,
+                        selection,
                         (default_blend, alpha),
                         (format, 1, topology),
                     );
-                    self.fade_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, Alpha::Accumulate),
-                        (BAKE_FORMAT, 1, topology),
-                    );
-                    if format != BAKE_FORMAT {
-                        self.fade_stream.warm(
-                            device,
-                            &selection,
-                            (default_blend, Alpha::Accumulate),
-                            (format, 1, topology),
-                        );
-                    }
-                }
-                for default_blend in [false, true] {
-                    self.bake_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, Alpha::Authored),
-                        (BAKE_FORMAT, 1, TriangleList),
-                    );
                 }
             }
-        }
+            content_reader_layers::parallel::join(h_fade);
+            content_reader_layers::parallel::join(h_bake);
+        });
     }
 
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {

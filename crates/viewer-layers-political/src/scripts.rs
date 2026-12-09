@@ -82,12 +82,27 @@ pub struct Held {
     raids: Arc<RaidAssets>,
     triggers: Arc<TriggerContent>,
     audio: Option<Arc<viewer_audio::Content>>,
+    deferred_audio: Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>>,
     tables: Option<engine_executable::executable_tables::Tables>,
 }
 
 impl Held {
     pub fn new(raids: Arc<RaidAssets>, triggers: Arc<TriggerContent>, audio: Option<Arc<viewer_audio::Content>>, tables: Option<engine_executable::executable_tables::Tables>) -> Self {
-        Self { raids, triggers, audio, tables }
+        Self { raids, triggers, audio, deferred_audio: None, tables }
+    }
+
+    pub fn with_deferred_audio(
+        mut self,
+        deferred: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
+    ) -> Self {
+        self.deferred_audio = Some(deferred);
+        self
+    }
+
+    fn audio_content(&self) -> Option<&Arc<viewer_audio::Content>> {
+        self.audio
+            .as_ref()
+            .or_else(|| self.deferred_audio.as_ref()?.get()?.as_ref())
     }
 }
 
@@ -287,7 +302,7 @@ impl Evaluating {
 
     fn music(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
         let frame: &DecodedFrame = &job.frame;
-        let audio = job.content.audio.as_ref().filter(|audio| !audio.music.songs.is_empty());
+        let audio = job.content.audio_content().filter(|audio| !audio.music.songs.is_empty());
         let (Some(audio), Ok(ours)) = (audio, ours) else {
             self.kept = None;
             return None;

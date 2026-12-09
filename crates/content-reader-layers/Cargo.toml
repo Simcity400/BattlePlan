@@ -13,6 +13,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+blake3.workspace = true
 content-reader-image.workspace = true
 content-reader-parser.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
@@ -21,6 +22,7 @@ job-priority.workspace = true
 miniz_oxide = "0.8"
 replay-identity.workspace = true
 replay-spool.workspace = true
+rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

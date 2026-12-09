@@ -15,7 +15,7 @@ pub struct MapAssets {
     pub sky_shader: Arc<shader_pipeline::library::Effect>,
     pub name_shader: Arc<shader_pipeline::library::Effect>,
     pub heightmap: Arc<IndexedImage>,
-    pub post: PostAssets,
+    pub post: Arc<PostAssets>,
     pub shadow_blur: Arc<shader_pipeline::library::Effect>,
     pub spawn_city: Arc<Vec<bool>>,
     pub sight: std::sync::OnceLock<viewer_gpu::terrain_sight::TerrainSight>,
@@ -36,7 +36,9 @@ pub struct SceneSources {
 pub struct TerrainReader {
     pub layers: Arc<content_reader_layers::ResolvedLayers>,
     pub terrain: String,
+    pub heightmap_is_default: bool,
     pub atlas_of_palette: [u8; 256],
+    pub terrain_ids: Option<Arc<Vec<u8>>>,
     pub quality: u8,
     pub decode: content_reader_image::native::Decode,
 }

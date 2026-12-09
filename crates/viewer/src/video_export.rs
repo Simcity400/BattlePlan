@@ -1162,7 +1162,7 @@ impl VideoSession {
             return;
         }
         if self.mixer.is_none() {
-            if let Some(source) = &document.audio {
+            if let Some(source) = document.ensure_audio() {
                 self.mixer = Some(viewer_audio::OfflineMixer::new(Arc::clone(source)));
             } else if !self.audio_warning_recorded {
                 self.audio_warning_recorded = true;

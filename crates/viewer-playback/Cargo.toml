@@ -107,6 +107,9 @@ replay-recording.workspace = true
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
+bytemuck.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
 serde_json = { workspace = true }
 shader-pipeline = { path = "../shader-pipeline" }
 viewer-aircraft = { workspace = true }
@@ -138,6 +141,7 @@ viewer-unit-models = { workspace = true }
 viewer-unit-reads = { workspace = true }
 viewer-weather-effects = { workspace = true }
 viewer-world = { workspace = true }
+weather-period.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

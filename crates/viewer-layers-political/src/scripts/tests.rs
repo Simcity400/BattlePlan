@@ -250,7 +250,7 @@ impl Fixture {
     }
 
     fn content(&self) -> Held {
-        Held { raids: Arc::clone(&self.raids), triggers: Arc::clone(&self.triggers), audio: Some(Arc::clone(&self.audio)), tables: Some(self.tables) }
+        Held { raids: Arc::clone(&self.raids), triggers: Arc::clone(&self.triggers), audio: Some(Arc::clone(&self.audio)), deferred_audio: None, tables: Some(self.tables) }
     }
 
     fn scripts(&self, needs: &[Need]) -> Scripts {

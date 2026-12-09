@@ -2,7 +2,7 @@ use game_base::equipment::ReworkTarget;
 
 use super::{Database, category_families};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sources {
     listed: Vec<usize>,
     counterparts: Vec<usize>,

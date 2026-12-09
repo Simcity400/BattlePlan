@@ -157,8 +157,17 @@ const OVERLAY: &[TableId] = &[
     TableId::TaskForceMapMotion,
 ];
 
-fn overlay_needs() -> Vec<RowNeed> {
-    overlay_tables().into_iter().map(RowNeed::every).collect()
+static OVERLAY_LEARNED: Mutex<Vec<TableId>> = Mutex::new(Vec::new());
+
+fn overlay_learned() -> Vec<TableId> {
+    lock(&OVERLAY_LEARNED).clone()
+}
+
+fn remember_overlay_learned(missed: &[TableId]) {
+    let mut held = lock(&OVERLAY_LEARNED);
+    held.extend(missed.iter().copied());
+    held.sort_unstable_by_key(|table| table.index());
+    held.dedup();
 }
 
 pub fn overlay_tables() -> Vec<TableId> {
@@ -214,19 +223,14 @@ const DEFERRED_BY_KEY: &[TableId] = &[
     TableId::Ships,
     TableId::ShipModels,
     TableId::TaskForces,
-    TableId::TaskForceCounterInputs,
     TableId::TaskForceMissions,
-    TableId::TaskForceMapMotion,
-    TableId::Fleets,
     TableId::FleetCounterInputs,
     TableId::NavalBases,
     TableId::NavalRepairBases,
-    TableId::NavalRepairQueue,
     TableId::AirBases,
     TableId::AirBaseRegistrations,
     TableId::AirWings,
     TableId::AirReferenceWitnesses,
-    TableId::AirRegionalMissions,
     TableId::AceRangeInputs,
     TableId::LexicalTokens,
 ];
@@ -995,13 +999,20 @@ impl Overlay {
         }
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
-        let rows = Arc::new(store.handle().reader_at("overlay", &overlay_needs(), views::Pace::Step));
+        let initial_learned = overlay_learned();
+        let mut initial_declared = overlay_tables();
+        initial_declared.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+        initial_declared.extend(initial_learned.iter().copied());
+        initial_declared.sort_unstable_by_key(|table| table.index());
+        initial_declared.dedup();
+        let initial_needs: Vec<RowNeed> = initial_declared.iter().copied().map(RowNeed::every).collect();
+        let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
         let maker = Maker {
             content: Arc::clone(&self.content),
             shared: Arc::clone(&self.shared),
             rows: Arc::clone(&rows),
-            declared: overlay_tables(),
-            learned: Vec::new(),
+            declared: initial_declared,
+            learned: initial_learned,
             shown: Shown::EVERY,
             by_key: false,
             left_radar: false,
@@ -1271,6 +1282,7 @@ impl Maker {
     }
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
+        let _stage = viewer_runtime::load_record::stage("overlay.make");
         let need = want.ask.need(&self.content.counters.defines);
         self.declare(need.shown, need.by_key, want.left.radar);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
@@ -1374,6 +1386,7 @@ impl Maker {
     }
 
     fn learn(&mut self, missed: &[TableId]) {
+        remember_overlay_learned(missed);
         let before = self.learned.len();
         self.learned.extend(missed.iter().copied());
         self.learned.sort_unstable_by_key(|table| table.index());
@@ -1630,6 +1643,10 @@ impl Overlaying<Products> for Overlay {
             counter_kinds::give(layers, perspective, tables.vision(), tables.counters(), branch, move || rosters as viewer_layers_counters::air_mission_counters::Passes);
         }
         at_hour
+    }
+
+    fn attach(&mut self, store: &views::Store) {
+        self.start(store);
     }
 
     fn ask(&mut self, ask: Ask) {

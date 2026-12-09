@@ -403,8 +403,8 @@ pub(super) fn listing(path: &Path) -> io::Result<()> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Stamp {
     directory: bool,
     length: u64,
     modified: SystemTime,
@@ -467,7 +467,7 @@ impl Stamp {
         })
     }
 
-    fn path(path: &Path) -> io::Result<Option<Self>> {
+    pub(super) fn path(path: &Path) -> io::Result<Option<Self>> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
@@ -585,6 +585,22 @@ impl Witnesses {
         self.1.lock().unwrap_or_else(|error| error.into_inner())
             .entry(path.to_owned()).or_insert(probe);
         canonical
+    }
+
+    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(path, stamp)| (path.clone(), stamp.clone()))
+            .collect()
+    }
+
+    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
+        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for (path, stamp) in entries {
+            held.entry(path).or_insert(stamp);
+        }
     }
 
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {

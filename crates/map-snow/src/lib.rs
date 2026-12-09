@@ -204,6 +204,7 @@ impl std::ops::Deref for SnowCells {
         &self.0
     }
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SnowComposition {
     largest: u32,
     width: u32,
@@ -215,6 +216,10 @@ pub struct SnowComposition {
 }
 
 impl SnowCells {
+    pub fn from_composition(composition: SnowComposition) -> Self {
+        Self(map_display_data::retained::Retained::new(composition))
+    }
+
     pub fn write_identity(&self, out: &mut impl std::io::Write) -> io::Result<()> {
         for value in [self.largest, self.width, self.height] {
             out.write_all(&value.to_le_bytes())?;

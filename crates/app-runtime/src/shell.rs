@@ -6680,7 +6680,11 @@ impl Shell {
                     Ok(source) => {
                         let settings = self.map_settings();
                         let host = self.map_host();
-                        self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host))
+                        let created = self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host));
+                        if created.is_ok() {
+                            self.map.options(&self.app.map_options());
+                        }
+                        created
                     }
                     Err(why) => Err(why),
                 };

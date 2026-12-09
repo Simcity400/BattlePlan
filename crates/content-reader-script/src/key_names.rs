@@ -9,7 +9,7 @@ use crate::{native::{self, Field, Kind, Shape}, scope::{self, Names, Scope}, tri
 
 use crate::effect_names::EffectNames;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyNames {
     pub scripted: BTreeSet<Vec<u8>>,
     pub scripted_effects: BTreeSet<Vec<u8>>,

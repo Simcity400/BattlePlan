@@ -57,8 +57,10 @@ pub(super) fn default_free_speed(height: f32, ground: f32, ceiling: f32) -> f32 
 }
 
 fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
-    let ground = document
-        .aircraft
+    let Ok(assets) = document.aircraft.try_load() else {
+        return Airframe::NONE;
+    };
+    let ground = assets
         .ground_contact()
         .unwrap_or(Airframe::NONE.ground);
     let Some(slot) = aircraft else {
@@ -67,7 +69,7 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
             ..Airframe::NONE
         };
     };
-    let library = document.aircraft.library();
+    let library = assets.library();
     Airframe {
         size: library
             .meshes
@@ -82,7 +84,8 @@ fn airframe(document: &Document, aircraft: Option<usize>) -> Airframe {
 
 impl Viewer {
     pub(crate) fn fly_aircraft(&self, document: &Document) -> Option<&PlayerAircraft> {
-        self.fly_aircraft.ready(&document.aircraft)
+        let assets = document.aircraft.try_load().ok()?;
+        self.fly_aircraft.ready(assets)
     }
 
     pub(super) fn fly_refusals(&self, document: &Document) -> Vec<String> {
@@ -101,11 +104,15 @@ impl Viewer {
                     .to_owned(),
             );
         }
-        if let Err(reason) = document.aircraft.ground_contact() {
-            refusals.push(format!(
-                "The flying mode's aircraft meets the drawn ground itself and goes at once when it \
-                 crashes: {reason}"
-            ));
+        if self.camera_mode == super::CameraMode::Fly || document.aircraft.is_ready() {
+            if let Ok(assets) = document.aircraft.try_load()
+                && let Err(reason) = assets.ground_contact()
+            {
+                refusals.push(format!(
+                    "The flying mode's aircraft meets the drawn ground itself and goes at once when it \
+                     crashes: {reason}"
+                ));
+            }
         }
         refusals
     }

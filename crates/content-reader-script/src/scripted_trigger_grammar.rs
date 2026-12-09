@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use crate::{trigger_grammar::Node, key_names::KeyNames, native::{self, Shape}};
 use content_reader_parser::parser::{Item, Value, c_string};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Template {
     pub name: Vec<u8>,
     pub body: Result<Vec<Item>, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptedTriggers {
     pub templates: BTreeMap<Vec<u8>, Template>,
     pub logged: Vec<String>,

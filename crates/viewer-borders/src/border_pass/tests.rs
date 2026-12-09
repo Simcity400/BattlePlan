@@ -454,3 +454,17 @@ fn a_repeated_row_updates_one_pair_of_records() {
     assert_eq!(quad.len(), 6);
     assert_eq!((quad[0].position[0] + quad[1].position[0]) / 2.0, 30.0);
 }
+
+#[test]
+fn drop_device_releases_warm_device() {
+    let (_guard, device, _queue) = viewer_gpu::test_support::gpu::device();
+    *WARM_DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(device.clone());
+    drop_device(&device);
+    assert!(
+        WARM_DEVICE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            != Some(&device)
+    );
+}

@@ -1,7 +1,7 @@
 use content_reader_map::map::MapData;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceGeometry {
     pub width: u32,
     centroids: Vec<Option<[i32; 2]>>,
@@ -154,7 +154,7 @@ pub fn sort_edge_pixels(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     out
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Centers {
     pub centers: BTreeMap<u32, [i64; 2]>,
 }

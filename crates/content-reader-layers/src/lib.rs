@@ -3,6 +3,7 @@
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 pub mod content;
+pub mod disk_cache;
 pub mod kept;
 pub mod parallel;
 pub mod script_files;

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 const CELL_PIXELS: usize = FOW_BLOCK as usize * FOW_BLOCK as usize;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CellProvince {
     land_index: u32,
     pixels: u8,
@@ -23,11 +24,22 @@ impl std::ops::Deref for IntelCells {
         &self.0
     }
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct IntelComposition {
     offsets: Vec<usize>,
     entries: Vec<CellProvince>,
     land_provinces: Vec<u32>,
     province_cells: BTreeMap<u32, Vec<usize>>,
+}
+
+impl IntelCells {
+    pub fn from_composition(composition: IntelComposition) -> Self {
+        Self(map_display_data::retained::Retained::new(composition))
+    }
+
+    pub fn duplicate(&self) -> Self {
+        Self::from_composition((**self).clone())
+    }
 }
 
 pub struct IntelCellsCache {
@@ -43,6 +55,16 @@ impl IntelCellsCache {
             cells: OnceLock::new(),
             building: Mutex::new(()),
         }
+    }
+
+    pub fn ready(map: Arc<MapData>, cells: IntelCells) -> Arc<Self> {
+        let cell = OnceLock::new();
+        let _ = cell.set(Ok(cells));
+        Arc::new(Self {
+            map,
+            cells: cell,
+            building: Mutex::new(()),
+        })
     }
 
     pub fn prewarm(map: Arc<MapData>) -> Arc<Self> {

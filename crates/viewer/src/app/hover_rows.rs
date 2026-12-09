@@ -780,7 +780,7 @@ impl Inputs {
             }
             lock(&cache).request(&inputs.content, inputs.raids.movement_reads(), frame, province, &inputs.vision, inputs.style.nato, &selected, &rosters, &mode, &routes, move || retry())
         });
-        self.job(build).preparing(Arc::clone(&self.content.province_hover) as Arc<dyn Prepare>)
+        self.job(build).preparing(Arc::clone(&*self.content.province_hover) as Arc<dyn Prepare>)
     }
 
     pub(crate) fn terrain(&self, combat: Arc<viewer_combat::Content>, province: u32, region: bool, routes: Vec<viewer_gpu::ribbon_content::TradeRouteLine>) -> Job {

@@ -131,6 +131,9 @@ fn run(args: Args) -> Result<(), String> {
     let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
     if args.headless {
+        if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
+            viewer_runtime::load_record::begin(dashboard_base::stamps::start());
+        }
         let headless = move || {
             let scale = args.scale.unwrap_or(1.0);
             let woken = crate::headless::Woken::default();

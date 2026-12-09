@@ -5,6 +5,7 @@ static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 pub mod builder_pool;
 pub mod count_math;
 pub mod debug_fields;
+pub mod deferred;
 pub mod device_shared;
 pub mod diagnostics_panel;
 pub mod display_refresh;

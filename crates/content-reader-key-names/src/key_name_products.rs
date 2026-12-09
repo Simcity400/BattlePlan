@@ -34,12 +34,46 @@ impl Deref for KeyNameProducts {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedKeyNameProducts {
+    names: KeyNames,
+    buildings: Option<buildings::Buildings>,
+    equipment_database: Option<Database>,
+}
+
 impl KeyNameProducts {
     pub fn equipment_database(&self) -> Option<&Arc<Database>> {
         self.equipment_database.as_ref()
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("key_name_products/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        let wire = content_reader_layers::disk_cache::load_or_build_serde(
+            layers.cache_dir().as_deref(),
+            "key-names",
+            "products",
+            1,
+            key,
+            || {
+                let built = Self::read_uncached(layers)?;
+                Ok(CachedKeyNameProducts {
+                    names: built.names,
+                    buildings: built.buildings.as_deref().cloned(),
+                    equipment_database: built.equipment_database.as_deref().cloned(),
+                })
+            },
+        )?;
+        Ok(Self {
+            names: wire.names,
+            buildings: wire.buildings.map(Arc::new),
+            equipment_database: wire.equipment_database.map(Arc::new),
+        })
+    }
+
+    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         use content_reader_layers::parallel::{join, spawn};
         let (
             ideologies,

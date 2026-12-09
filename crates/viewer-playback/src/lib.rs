@@ -1,8 +1,11 @@
+#![recursion_limit = "256"]
+
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 pub mod cursors;
+pub mod derived_cache;
 pub mod document;
 pub mod engaged_index;
 pub mod highlight;

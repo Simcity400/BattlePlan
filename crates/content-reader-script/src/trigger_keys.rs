@@ -465,7 +465,7 @@ pub enum CountKind {
     Ideology,
     Equipment,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CountTriggerNames {
     pub buildings: BTreeSet<Vec<u8>>,
     pub provincial: BTreeMap<Vec<u8>, Option<bool>>,

@@ -10,6 +10,7 @@ pub struct OnReader {
     choices: recording::Choices,
     lines: Vec<(BranchId, recording::Line)>,
     main: BranchId,
+    facts: std::sync::OnceLock<Result<Arc<Pack>, String>>,
 }
 
 struct SliceFacts(recording::FactSlice);
@@ -59,7 +60,7 @@ impl OnReader {
         if !lines.iter().any(|(id, _)| *id == main) {
             return Err(format!("branch {main} is not one of this recording's histories"));
         }
-        Ok(Self { recorded, choices, lines, main })
+        Ok(Self { recorded, choices, lines, main, facts: std::sync::OnceLock::new() })
     }
 
     pub fn recorded(&self) -> &Arc<Recorded> {
@@ -109,13 +110,23 @@ impl OnReader {
     }
 
     pub fn facts(&self) -> Result<Arc<Pack>, String> {
-        let (_, slice) = self.recorded.reader().facts().slice(replay::campaign::file::SESSION_FACTS).ok_or(NO_FACTS)?;
-        let length = slice.len();
-        let pack = Pack::open(Arc::new(SliceFacts(slice)), 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
-        if let Some(why) = pack.binding_differs(&self.recorded.identity) {
-            return Err(why);
-        }
-        Ok(Arc::new(pack))
+        self.facts
+            .get_or_init(|| {
+                let (_, slice) = self
+                    .recorded
+                    .reader()
+                    .facts()
+                    .slice(replay::campaign::file::SESSION_FACTS)
+                    .ok_or(NO_FACTS)?;
+                let length = slice.len();
+                let pack = Pack::open(Arc::new(SliceFacts(slice)), 0, length)
+                    .map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+                if let Some(why) = pack.binding_differs(&self.recorded.identity) {
+                    return Err(why);
+                }
+                Ok(Arc::new(pack))
+            })
+            .clone()
     }
 
     pub fn content(&self, options: &ResolveOptions) -> io::Result<ResolvedContent> {

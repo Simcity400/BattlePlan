@@ -1,8 +1,9 @@
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, io, sync::{Arc, OnceLock}};
 
 use super::{
+    bytes_serde,
     fonts::{FontEvent, Fonts, TextColors},
-    sprites::{self, Plain, SpriteFacts, SpriteFile, Sprites},
+    sprites::{self, ObjectFacts, Plain, SpriteFacts, SpriteFile, Sprites},
 };
 use content_reader_image::native;
 use content_reader_layers::{ResolvedLayers, content::ArtFileRead};
@@ -21,11 +22,42 @@ pub enum Lookup<'a> {
     Nothing,
 }
 
+struct KeptRegistry {
+    table: content_reader_layers::kept::Table,
+    decoded: Arc<[OnceLock<Option<Box<(String, SpriteFacts)>>>]>,
+    leader_portraits: BTreeSet<Vec<u8>>,
+    objects: Vec<ObjectFacts>,
+    file_refusals: Vec<String>,
+    overlay_fallbacks: Vec<String>,
+}
+
+impl std::fmt::Debug for KeptRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptRegistry")
+            .field("sprites", &self.table.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptRegistryMeta {
+    font_events: Vec<FontEvent>,
+    text_colors: TextColors,
+    cursor_offset: [i32; 2],
+    selection_offset: [i32; 2],
+    #[serde(with = "bytes_serde::vec")]
+    leader_portraits: Vec<Vec<u8>>,
+    objects: Vec<ObjectFacts>,
+    file_refusals: Vec<String>,
+    overlay_fallbacks: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     base: Option<Arc<Self>>,
     pub files: Vec<SpriteFile>,
     sprites: Arc<BTreeMap<Vec<u8>, (usize, usize)>>,
+    kept: Option<Arc<KeptRegistry>>,
     pub fonts: Arc<Fonts>,
     pub text_colors: Arc<TextColors>,
     pub cursor_offset: [i32; 2],
@@ -39,6 +71,124 @@ impl Registry {
                 Ok(Self::from_files(sprites::read_layers(layers)?))
             })
             .map(|registry| registry.as_ref().clone())
+    }
+
+    pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
+        let cache_dir = layers.cache_dir();
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_registry_kept/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_fixed(&layers.art_stack_key());
+        let key = hasher.finish();
+        if let Some(cache_dir) = &cache_dir {
+            let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "registry");
+            if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
+                && let Some(registry) = Self::from_kept_bytes(Arc::new(payload))
+            {
+                if let Some(kept) = &registry.kept {
+                    for refusal in &kept.overlay_fallbacks {
+                        layers.note_overlay_refusal(refusal.clone());
+                    }
+                }
+                return Ok(registry);
+            }
+        }
+        let files = sprites::read_object_layers(layers)?;
+        let registry = Self::from_files(files);
+        if let Some(cache_dir) = cache_dir {
+            let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "registry");
+            let reg_clone = registry.clone();
+            let _ = std::thread::Builder::new()
+                .name("gui registry cache encode".into())
+                .spawn(move || {
+                    if let Some(payload) = reg_clone.to_kept_bytes() {
+                        let frame =
+                            content_reader_layers::disk_cache::encode_frame(1, key, &payload);
+                        content_reader_layers::disk_cache::write_async(path, frame);
+                    }
+                });
+        }
+        Ok(registry)
+    }
+
+    fn to_kept_bytes(&self) -> Option<Vec<u8>> {
+        let font_events: Vec<FontEvent> = self
+            .files
+            .iter()
+            .flat_map(|(_, read)| read.fonts.iter().cloned())
+            .collect();
+        let mut leader_portraits = BTreeSet::new();
+        let mut encoded = Vec::with_capacity(self.sprites.len());
+        for (name, &(file, index)) in self.sprites.iter() {
+            let (path, read) = &self.files[file];
+            let sprite = &read.sprites[index];
+            if sprite
+                .kind
+                .plain()
+                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"))
+            {
+                leader_portraits.insert(name.clone());
+            }
+            let entry = rmp_serde::to_vec(&(path.as_str(), sprite)).ok()?;
+            encoded.push((name.as_slice(), entry));
+        }
+        let mut objects = Vec::new();
+        let mut file_refusals = Vec::new();
+        let mut overlay_fallbacks = Vec::new();
+        for (_, read) in &self.files {
+            for refusal in &read.refusals {
+                file_refusals.push(refusal.to_string());
+            }
+            if let Some(fallback) = &read.overlay_fallback {
+                overlay_fallbacks.push(fallback.clone());
+            }
+            objects.extend(read.objects.iter().cloned());
+        }
+        let meta = KeptRegistryMeta {
+            font_events,
+            text_colors: (*self.text_colors).clone(),
+            cursor_offset: self.cursor_offset,
+            selection_offset: self.selection_offset,
+            leader_portraits: leader_portraits.into_iter().collect(),
+            objects,
+            file_refusals,
+            overlay_fallbacks,
+        };
+        let meta_bytes = rmp_serde::to_vec(&meta).ok()?;
+        let mut out = Vec::with_capacity(meta_bytes.len() + encoded.len() * 128);
+        content_reader_layers::kept::put_bytes(&mut out, &meta_bytes);
+        content_reader_layers::kept::Table::write(&mut out, encoded.into_iter());
+        Some(out)
+    }
+
+    fn from_kept_bytes(bytes: Arc<Vec<u8>>) -> Option<Self> {
+        let mut input = content_reader_layers::kept::Input::new(&bytes, 0);
+        let meta_bytes = input.bytes().ok()?;
+        let meta: KeptRegistryMeta = rmp_serde::from_slice(meta_bytes).ok()?;
+        let (table, end) = content_reader_layers::kept::Table::read(&bytes, input.at()).ok()?;
+        if end != bytes.len() {
+            return None;
+        }
+        let fonts = Fonts::new(meta.font_events.iter().collect::<Vec<&FontEvent>>());
+        let decoded: Arc<[OnceLock<Option<Box<(String, SpriteFacts)>>>]> =
+            (0..table.len()).map(|_| OnceLock::new()).collect();
+        Some(Self {
+            base: None,
+            files: Vec::new(),
+            sprites: Arc::default(),
+            kept: Some(Arc::new(KeptRegistry {
+                table,
+                decoded,
+                leader_portraits: meta.leader_portraits.into_iter().collect(),
+                objects: meta.objects,
+                file_refusals: meta.file_refusals,
+                overlay_fallbacks: meta.overlay_fallbacks,
+            })),
+            fonts: Arc::new(fonts),
+            text_colors: Arc::new(meta.text_colors),
+            cursor_offset: meta.cursor_offset,
+            selection_offset: meta.selection_offset,
+        })
     }
 
     pub fn from_files(files: Vec<(String, impl Into<Arc<Sprites>>)>) -> Self {
@@ -71,6 +221,7 @@ impl Registry {
             base: None,
             files,
             sprites: Arc::new(sprites),
+            kept: None,
             fonts: Arc::new(fonts),
             text_colors: Arc::new(text_colors),
             cursor_offset,
@@ -90,24 +241,98 @@ impl Registry {
 
     pub fn visible_sprites(&self) -> BTreeMap<&[u8], &SpriteFacts> {
         let mut visible = self.base.as_deref().map_or_else(BTreeMap::new, Self::visible_sprites);
+        if let Some(kept) = &self.kept {
+            for index in 0..kept.table.len() {
+                if let Some(key) = kept.table.key(index)
+                    && let Some((_, sprite)) = self.kept_entry(kept, index)
+                {
+                    visible.insert(key, sprite);
+                }
+            }
+        }
         visible.extend(self.sprites.iter().map(|(name, &(file, index))| {
             (name.as_slice(), &self.files[file].1.sprites[index])
         }));
         visible
     }
 
+    pub fn visible_sprite_names_and_portraits(&self) -> BTreeMap<&[u8], bool> {
+        let mut visible = self
+            .base
+            .as_deref()
+            .map_or_else(BTreeMap::new, Self::visible_sprite_names_and_portraits);
+        if let Some(kept) = &self.kept {
+            for index in 0..kept.table.len() {
+                if let Some(key) = kept.table.key(index) {
+                    visible.insert(key, kept.leader_portraits.contains(key));
+                }
+            }
+        }
+        for (name, &(file, index)) in self.sprites.iter() {
+            let portrait = self.files[file].1.sprites[index]
+                .kind
+                .plain()
+                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"));
+            visible.insert(name.as_slice(), portrait);
+        }
+        visible
+    }
+
+    pub fn objects_and_refusals(&self) -> (Vec<&ObjectFacts>, Vec<String>) {
+        if let Some(kept) = &self.kept {
+            return (kept.objects.iter().collect(), kept.file_refusals.clone());
+        }
+        let refusals = self
+            .files
+            .iter()
+            .flat_map(|(_, read)| &read.refusals)
+            .map(ToString::to_string)
+            .collect();
+        let objects = self
+            .files
+            .iter()
+            .flat_map(|(_, read)| &read.objects)
+            .collect();
+        (objects, refusals)
+    }
+
+    fn kept_entry<'a>(&self, kept: &'a KeptRegistry, index: usize) -> Option<&'a (String, SpriteFacts)> {
+        kept.decoded[index]
+            .get_or_init(|| {
+                let slice = kept.table.value(index)?;
+                rmp_serde::from_slice::<(String, SpriteFacts)>(slice)
+                    .ok()
+                    .map(Box::new)
+            })
+            .as_deref()
+    }
+
     pub fn sprite_file(&self, name: &[u8]) -> Option<&str> {
-        self.sprites
-            .get(content_reader_parser::parser::c_string(name))
-            .map(|(file, _)| self.files[*file].0.as_str())
-            .or_else(|| self.base.as_ref()?.sprite_file(name))
+        let key = content_reader_parser::parser::c_string(name);
+        if let Some((file, _)) = self.sprites.get(key) {
+            return Some(self.files[*file].0.as_str());
+        }
+        if let Some(kept) = &self.kept
+            && let Some(index) = kept.table.find(key)
+            && let Some((path, _)) = self.kept_entry(kept, index)
+        {
+            return Some(path.as_str());
+        }
+        self.base.as_ref()?.sprite_file(name)
     }
 
     pub fn sprite(&self, name: &[u8]) -> Option<&SpriteFacts> {
-        self.sprites
-            .get(content_reader_parser::parser::c_string(name))
-            .map(|(file, index)| &self.files[*file].1.sprites[*index])
-            .or_else(|| self.base.as_ref()?.sprite(name))
+        let key = content_reader_parser::parser::c_string(name);
+        if let Some(&(file, index)) = self.sprites.get(key) {
+            return Some(&self.files[file].1.sprites[index]);
+        }
+        if let Some(kept) = &self.kept
+            && let Some(index) = kept.table.find(key)
+            && let Some((_, sprite)) = self.kept_entry(kept, index)
+        {
+            return Some(sprite);
+        }
+        self.base.as_ref()?.sprite(name)
     }
 
     pub fn create(&self, name: &[u8]) -> Lookup<'_> {

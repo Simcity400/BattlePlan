@@ -39,6 +39,7 @@ shader-pipeline.workspace = true
 viewer-map-modes.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 content-reader-image = { workspace = true, features = ["test-support"] }

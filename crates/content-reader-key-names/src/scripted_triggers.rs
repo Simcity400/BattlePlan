@@ -17,19 +17,26 @@ fn read_with_bindings(
     layers: &ResolvedLayers,
     tooltip_bindings: bool,
 ) -> io::Result<ScriptedTriggers> {
-    let names = layers.key_names()?;
-    let mut triggers = ScriptedTriggers::default();
-    let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
-    read_all_names(&mut triggers, layers)?;
-    for path in content_reader_defines::defines::load_order_paths(
-        DIRECTORY.as_bytes(),
-        b".txt",
-        listed.iter().map(Vec::as_slice),
-    ) {
-        let path = content_reader_layers::script_files::ScriptPath::new(path);
-        triggers.read_bodies(&path.read(layers)?, &path.text(), &names, tooltip_bindings);
-    }
-    Ok(triggers)
+    let name = if tooltip_bindings {
+        "scripted_triggers_desc"
+    } else {
+        "scripted_triggers"
+    };
+    content_reader_layers::disk_cache::cached_content(layers, "combat", name, 1, || {
+        let names = layers.key_names()?;
+        let mut triggers = ScriptedTriggers::default();
+        let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
+        read_all_names(&mut triggers, layers)?;
+        for path in content_reader_defines::defines::load_order_paths(
+            DIRECTORY.as_bytes(),
+            b".txt",
+            listed.iter().map(Vec::as_slice),
+        ) {
+            let path = content_reader_layers::script_files::ScriptPath::new(path);
+            triggers.read_bodies(&path.read(layers)?, &path.text(), &names, tooltip_bindings);
+        }
+        Ok(triggers)
+    })
 }
 
 fn read_all_names(triggers: &mut ScriptedTriggers, layers: &ResolvedLayers) -> io::Result<()> {

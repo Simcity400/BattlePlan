@@ -59,6 +59,21 @@ impl FrameAssets {
         facts: dashboard_text::triggers::ContentFacts<'_>,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
+        let default = content_reader_key_names::terrain::read_default_map(layers)?;
+        let heights = content_reader_map::terrain_images::read_indexed_image(
+            layers,
+            &format!("map/{}", default.heightmap),
+        )?;
+        Self::load_with_heightmap(layers, decode, facts, &heights, warnings)
+    }
+
+    pub fn load_with_heightmap(
+        layers: &ResolvedLayers,
+        decode: Decode,
+        facts: dashboard_text::triggers::ContentFacts<'_>,
+        heights: &IndexedImage,
+        warnings: &mut Vec<String>,
+    ) -> io::Result<Self> {
         let types = ambient::read(layers)?;
         let triggers = facts.triggers.map_err(io::Error::other)?;
         let world =
@@ -70,10 +85,6 @@ impl FrameAssets {
                 .iter()
                 .map(|e| format!("Map frame descriptor unavailable: {e}")),
         );
-        let default = content_reader_key_names::terrain::read_default_map(layers)?;
-        let heights = content_reader_map::terrain_images::read_indexed_image(
-            layers, &format!("map/{}", default.heightmap),
-        )?;
         let bounds = buckets([heights.width, heights.height]);
         let mut presentation = Presentation {
             bounds,

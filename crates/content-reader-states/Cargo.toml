@@ -16,6 +16,7 @@ content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 content-reader-layers = { workspace = true, features = ["layer-fixtures", "test-support"] }

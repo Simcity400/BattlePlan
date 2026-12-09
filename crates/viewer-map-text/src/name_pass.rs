@@ -34,7 +34,7 @@ use viewer_foundation::tables::core;
 
 const HEIGHT_SCALE: f32 = 0.1;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceGraph {
     ids: Vec<u32>,
     rows: Vec<usize>,
@@ -208,19 +208,28 @@ impl NameContent {
             height: map.height,
             ids: &map.province_ids,
         });
+        Ok(Self::from_parts(graph, bounds, map, localisation()?))
+    }
+
+    pub fn from_parts(
+        graph: ProvinceGraph,
+        bounds: HashMap<u32, ProvinceBounds>,
+        map: &MapData,
+        localisation: Arc<Localisation>,
+    ) -> Self {
         let bridged = map
             .definitions
             .values()
             .filter(|definition| definition.kind != ProvinceKind::Land)
             .map(|definition| definition.id)
             .collect();
-        Ok(Self {
+        Self {
             id: viewer_scene_base::next_projection_id(),
             graph,
             bounds,
             bridged,
-            localisation: localisation()?,
-        })
+            localisation,
+        }
     }
 }
 

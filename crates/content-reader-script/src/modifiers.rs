@@ -29,7 +29,7 @@ pub fn registered(key: &[u8], names: Option<&KeyNames>) -> Option<bool> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifier {
     pub key: String,
     pub name: String,
@@ -45,7 +45,7 @@ pub fn read_fixed5(item: &Item) -> Option<i64> {
     item.value.scalar().and_then(content_reader_parser::fixed5::script_fixed5)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Modifiers {
     pub values: Vec<Modifier>,
     pub hidden: BTreeSet<String>,
@@ -55,14 +55,14 @@ pub struct Modifiers {
     pub unheld: Unheld,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TargetedModifier {
     pub tag: Option<String>,
     pub operand: Option<Vec<u8>>,
     pub modifiers: Modifiers,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentBonus {
     pub equipment: String,
     pub instant: bool,
@@ -301,7 +301,7 @@ impl Modifiers {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Slot {
     hash: u32,
     distance: u8,
@@ -310,7 +310,7 @@ struct Slot {
 
 const LOAD: f32 = f32::from_bits(0x3f66_6666);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TooltipTable {
     slots: Vec<Slot>,
     count: i32,

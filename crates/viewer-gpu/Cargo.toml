@@ -34,6 +34,7 @@ replay-data.workspace = true
 shader-pipeline.workspace = true
 viewer-foundation.workspace = true
 viewer-runtime.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 content-reader-layers = { workspace = true, features = ["test-support"] }

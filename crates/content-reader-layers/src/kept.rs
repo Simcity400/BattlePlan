@@ -90,6 +90,10 @@ impl std::fmt::Debug for Table {
 impl Table {
     const ENTRY_BYTES: usize = 2 * size_of::<u64>();
 
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn pack<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         entries: impl ExactSizeIterator<Item = (K, V)>,
         payload_bytes: usize,

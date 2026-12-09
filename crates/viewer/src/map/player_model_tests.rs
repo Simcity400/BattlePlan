@@ -13,11 +13,11 @@ fn the_flying_aircraft_draws_whatever_the_map_cutoffs_and_layer_switches() -> io
     let mut scene = fixture.scene()?;
     let document = &fixture.document;
     let (device, queue) = (&fixture.state.device, &fixture.state.queue);
-    let aircraft = document
-        .aircraft
+    let aircraft_assets = document.aircraft.try_load()?;
+    let aircraft = aircraft_assets
         .roster()
         .entity_names()
-        .find_map(|name| document.aircraft.player(name).ok())
+        .find_map(|name| aircraft_assets.player(name).ok())
         .ok_or_else(|| invalid("the content registers no entity that can be flown"))?;
     scene.set_graphics(dashboard_core::protocol::MapGraphics {
         samples: 1,
@@ -35,11 +35,11 @@ fn the_flying_aircraft_draws_whatever_the_map_cutoffs_and_layer_switches() -> io
     };
     let floor = |x: f32, z: f32| field.surface_height(x, z);
     let airframe = {
-        let library = document.aircraft.library();
+        let library = aircraft_assets.library();
         Airframe {
             size: library.meshes[aircraft.slot].radius,
             explodes: library.has_state(aircraft.slot, EXPLODE),
-            ground: document.aircraft.ground_contact().map_err(invalid)?,
+            ground: aircraft_assets.ground_contact().map_err(invalid)?,
         }
     };
     let mut flight = Flight::new([x, defines.map_objects_cutoff + 50.0, z], 1.0, 0.0, 0.0);
@@ -61,7 +61,7 @@ fn the_flying_aircraft_draws_whatever_the_map_cutoffs_and_layer_switches() -> io
         ..fixture.request([320, 180])
     };
     let frame = |scene: &mut viewer_world::scene::Scene, player: bool| {
-        let library = document.aircraft.library();
+        let library = aircraft_assets.library();
         scene.set_player(
             device,
             queue,

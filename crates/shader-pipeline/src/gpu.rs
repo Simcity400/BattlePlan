@@ -1009,7 +1009,87 @@ pub fn prune_caches() {
     drop(retired_sources);
 }
 
+static PIPELINE_CACHE_IDENTITY: Mutex<Option<String>> = Mutex::new(None);
+
+struct DevicePipelineCache {
+    device: wgpu::Device,
+    cache: wgpu::PipelineCache,
+    key: content_reader_layers::disk_cache::Digest,
+    path: std::path::PathBuf,
+    dirty: std::sync::atomic::AtomicBool,
+}
+
+static PIPELINE_CACHES: Mutex<Vec<Arc<DevicePipelineCache>>> = Mutex::new(Vec::new());
+
+pub fn set_pipeline_cache_identity(identity: String) {
+    *PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(identity);
+}
+
+fn pipeline_cache_for(device: &wgpu::Device) -> Option<Arc<DevicePipelineCache>> {
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = caches.iter().find(|entry| entry.device == *device) {
+        return Some(Arc::clone(existing));
+    }
+    let dir = crate::cache::persisted_cache_dir()?;
+    let identity = PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("wgpu_pipeline_cache/v1");
+    hasher.update_str(&identity);
+    let key = hasher.finish();
+    let path = content_reader_layers::disk_cache::entry_path(&dir.join("viewer"), "shaders", "pipeline");
+    let initial = content_reader_layers::disk_cache::read_verified(&path, 1, key);
+    let dirty = initial.is_none();
+    // SAFETY: wgpu validates or ignores driver cache data via fallback: true, and read_verified checked the adapter identity and blake3 checksum.
+    let cache = unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("shader-pipeline wgpu cache"),
+            data: initial.as_deref(),
+            fallback: true,
+        })
+    };
+    let entry = Arc::new(DevicePipelineCache {
+        device: device.clone(),
+        cache,
+        key,
+        path,
+        dirty: std::sync::atomic::AtomicBool::new(dirty),
+    });
+    caches.push(Arc::clone(&entry));
+    Some(entry)
+}
+
+pub fn flush_pipeline_cache() {
+    let entries: Vec<Arc<DevicePipelineCache>> = PIPELINE_CACHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for entry in entries {
+        if !entry.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            continue;
+        }
+        if let Some(data) = entry.cache.get_data()
+            && !data.is_empty()
+        {
+            let frame = content_reader_layers::disk_cache::encode_frame(1, entry.key, &data);
+            content_reader_layers::disk_cache::write_async(entry.path.clone(), frame);
+        }
+    }
+}
+
 pub fn drop_device(device: &wgpu::Device) {
+    let retired_cache: Vec<_> = {
+        let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        caches.extract_if(.., |entry| entry.device == *device).collect()
+    };
+    drop(retired_cache);
     let mut retired_cores = Retired(Vec::new());
     {
         let mut devices = DEVICE_CORES.lock();
@@ -2175,6 +2255,7 @@ impl Core {
                 })
             })
             .collect();
+        let pipeline_cache = pipeline_cache_for(device);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{effect}:{}", technique.name)),
             layout: Some(&pipeline_layout),
@@ -2194,8 +2275,11 @@ impl Core {
                 targets: &pass.targets,
             }),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_ref().map(|entry| &entry.cache),
         });
+        if let Some(entry) = &pipeline_cache {
+            entry.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
         let null_cube = if textures.iter().any(|(_, kind)| *kind == super::TextureKind::Cube) {
             let mut held = source.null_cube.lock().unwrap_or_else(|error| error.into_inner());
             if held.is_none() {

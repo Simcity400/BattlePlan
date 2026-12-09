@@ -60,7 +60,7 @@ pub struct Topology {
 
 impl Topology {
     pub fn read(layers: &ResolvedLayers, map: &MapData) -> io::Result<Self> {
-        let adjacency = RailwayAdjacency::read(layers)?;
+        let adjacency = RailwayAdjacency::read_with_map(layers, map)?;
         let kind = |wanted| {
             map.definitions
                 .values()
