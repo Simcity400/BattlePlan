@@ -1,6 +1,7 @@
 mod cells;
 mod choices;
 mod family;
+mod feed;
 mod fit;
 mod layout;
 mod marks;

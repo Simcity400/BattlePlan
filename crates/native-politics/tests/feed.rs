@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::definitions::{self, DefinitionSource, Definitions};
@@ -8,7 +8,8 @@ use dataset::tenures::Tenures;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_politics::feed::{self, DATASET, FEED_LOG, column};
-use native_politics::feed_view::{DEFAULT, feed_table};
+use native_politics::feed_view::{CARDS, DEFAULT, DETAIL, EventShown, KINDS, feed_cards, feed_table};
+use widget_models::table::{Feed, feed as key};
 use replay_data::event_feed_rows::{
     EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedRoute, EventFeedScript, EventFeedScriptChange, EventFeedSource, EventPresentation,
     OfferedOption, WindowKind,
@@ -729,8 +730,8 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
 
 #[test]
 fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_moments() {
-    assert_eq!(DEFAULT.hosted(), Ok(()));
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title), ("event-feed", "default", "Event Feed"));
+    assert_eq!((DEFAULT.hosted(), CARDS.hosted()), (Ok(()), Ok(())));
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.label, CARDS.kind, CARDS.view, CARDS.label), ("event-feed", "default", "Day", "event-feed", "cards", "Cards"));
     let campaign = campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
@@ -738,32 +739,46 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     let beside = Beside::new(DEFAULT.beside(), &sides);
     let options = DEFAULT.options(std::iter::empty()).unwrap();
     let model = (*feed_table(&options, &page, &beside, 6).unwrap()).clone();
+    assert_eq!(model.spec().log.and_then(|l| l.feed), Some(Feed::Day));
+    assert_eq!((*feed_cards(&options, &page, &beside, 6).unwrap()).spec().log.and_then(|l| l.feed), Some(Feed::Cards), "Cards reads the same moments");
     let at = |key: &str| model.rows().position(&RowKey::from(key));
-    let who = |key: &str, column: &str| match model.rows().cell(at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap()) {
-        widget_models::table::TableCell::Who(who) => (who.name.text().map(|t| t.as_str().to_owned()), who.sub.as_ref().and_then(|s| s.text()).map(|t| t.as_str().to_owned())),
-        other => panic!("{key} {column} is {other:?}"),
-    };
+    let text = |key: &str, column: &str| widget_models::table::exact_text(&model, at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap());
     let tops: Vec<&str> = (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str()).collect();
     assert!(at("1-1").is_none(), "a decision leaves the feed: {tops:?}");
     assert!(at("3-4").is_none(), "an option is folded into its event, never a row of its own");
-    assert_eq!(who("1-0", "event"), (Some("Zarovian Union Declares War On Qeland March".to_owned()), Some("War And Peace".to_owned())));
-    let flags = widget_models::table::exact_text(&model, at("1-0").unwrap(), model.column("who").unwrap());
-    assert!(flags.contains("Zarovian Union") && flags.contains("Qeland March"), "attacker then defender: {flags}");
-    assert_eq!(who("3-3", "event"), (Some("The Great Tide".to_owned()), Some("News Event \u{b7} Seen By 1 Country".to_owned())), "world news once, with how many countries saw it");
-    let folded = (0..model.len()).filter(|&r| model.rows().info(r).parent.as_ref().is_some_and(|p| p.as_str() == "3-3")).map(|r| widget_models::table::exact_text(&model, r, model.column("event").unwrap())).collect::<Vec<_>>();
-    assert!(folded.iter().any(|d| d.contains("Evacuate the shore")), "the chosen option is a detail of its event: {folded:?}");
-    assert!(who("6-7", "event").0.is_some_and(|t| t.contains("Sun Lance")), "a nuclear strike is a war moment named by its weapon");
+    assert_eq!((text("1-0", key::TITLE), text("1-0", key::KIND)), ("Zarovian Union Declares War On Qeland March".to_owned(), "War Declared".to_owned()));
+    assert!(text("1-0", key::ACTOR).contains("Zarovian Union") && text("1-0", key::TARGETS).contains("Qeland March"), "attacker, then the defender among the targets");
+    assert_eq!(text("3-3", key::TITLE), "The Great Tide", "world news once");
+    assert!(text("3-3", key::SEEN).contains("Zarovian Union"), "with the countries that saw it");
+    let opened = model.rows().info(at("3-3").unwrap()).detail.clone().expect("world news opens as the game's window");
+    assert_eq!(&*opened.detail, DETAIL);
+    let shown = EventShown::of(&opened.subject).expect("the window's subject reads back");
+    assert!(shown.news && !shown.offered && shown.title.as_deref() == Ok("The Great Tide"), "{shown:?}");
+    assert_eq!(shown.options, vec![(Ok("Evacuate the shore".to_owned()), true)], "with no window recorded, only the chosen option is known: {shown:?}");
+    assert!(model.rows().info(at("1-0").unwrap()).detail.is_none(), "a war row opens no event window");
+    assert!(text("6-7", key::TITLE).contains("Sun Lance"), "a nuclear strike is a war moment named by its weapon");
     let shown = widget_models::table::default_sorted_keys(&model);
     assert!(shown.windows(2).all(|w| model.rows().info(at(w[0].as_str()).unwrap()).hour >= model.rows().info(at(w[1].as_str()).unwrap()).hour), "newest first: {shown:?}");
-    assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
+    assert_eq!(model.spec().end_note, None, "the feed has no foot note");
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
-    let (when, event, flags) = (model.look(model.column("when").unwrap()), model.look(model.column("event").unwrap()), model.look(model.column("who").unwrap()));
-    assert!(!when.hideable && !event.hideable && flags.hideable, "a compact feed keeps each event's name beside its date and gives up the flags last");
-    assert_eq!(event.width, widget_models::table::Width::Cut, "a long name is cut to its readable width before the flags go");
 
-    let quiet = DEFAULT.options([("warAndPeace".to_owned(), OptionValue::Toggle(false)), ("worldNews".to_owned(), OptionValue::Toggle(false))]).unwrap();
-    let quiet = (*feed_table(&quiet, &page, &beside, 6).unwrap()).clone();
-    assert!(quiet.rows().position(&RowKey::from("1-0")).is_none() && quiet.rows().position(&RowKey::from("3-3")).is_none(), "the Show switches leave out war and news");
+    let defaults = DEFAULT.options(std::iter::empty()).unwrap();
+    assert!(KINDS.iter().all(|(spec, kind)| defaults.toggle(spec.name) == (*kind != "Peace conference")), "every kind is on by default except Peace Conference");
+    let every_on = || KINDS.iter().map(|(spec, _)| (spec.name.to_owned(), OptionValue::Toggle(true)));
+    let drawn = |options: &views::Options| -> BTreeSet<String> {
+        let model = feed_table(options, &page, &beside, 6).unwrap();
+        (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str().to_owned()).collect()
+    };
+    let every = drawn(&DEFAULT.options(every_on()).unwrap());
+    let mut explained = BTreeSet::new();
+    for (spec, kind) in &KINDS {
+        let without = drawn(&DEFAULT.options(every_on().chain([(spec.name.to_owned(), OptionValue::Toggle(false))])).unwrap());
+        assert!(without.is_subset(&every), "turning {kind} off adds no row of another kind");
+        let gone: BTreeSet<String> = every.difference(&without).cloned().collect();
+        assert!(gone.is_disjoint(&explained), "{kind}'s switch hides only its own kind");
+        explained.extend(gone);
+    }
+    assert_eq!(explained, every, "every row the feed draws is explained by exactly one switch");
 
     let chosen = DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("QEL#1"), Arc::from("ZAR#0")]))]).unwrap();
     assert_eq!(views::log::countries(&FEED_LOG, "country", &chosen, "countries"), Some(Filter::new(column::COUNTRY as u8, [0, 1])), "the standard several-countries filter");
@@ -941,7 +956,7 @@ fn a_country_event_whose_title_the_content_cannot_word_takes_the_title_its_windo
     let model = (*feed_table(&options, &page, &Beside::NONE, 1).unwrap()).clone();
     let titles: Vec<String> = (0..model.len())
         .filter(|&r| model.rows().info(r).parent.is_none())
-        .map(|r| widget_models::table::exact_text(&model, r, model.column("event").unwrap()))
+        .map(|r| widget_models::table::exact_text(&model, r, model.column(key::TITLE).unwrap()))
         .collect();
     assert!(titles.iter().any(|t| t.contains("Front of Steel")), "the event the game wrote from a scripted name reads as its window showed it: {titles:?}");
     assert_eq!(titles.iter().filter(|t| t.contains("synth_film")).count(), 1, "another country's event, with no window of its own, keeps its key: {titles:?}");

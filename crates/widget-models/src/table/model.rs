@@ -249,7 +249,16 @@ pub struct Gap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LogLook {
     pub by_date: bool,
+    pub feed: Option<Feed>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feed {
+    Day,
+    Cards,
+}
+
+pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
@@ -286,6 +295,7 @@ pub struct TableSpec {
     pub foot_unit: Option<Arc<str>>,
     pub drill: Option<widget_data::Drillable>,
     pub total: Option<widget_data::frame::Total>,
+    pub counts: Arc<[(Arc<str>, u64)]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -323,6 +333,7 @@ impl Default for TableSpec {
             foot_unit: None,
             drill: None,
             total: None,
+            counts: Arc::from([]),
         }
     }
 }
@@ -1210,7 +1221,10 @@ impl Codec for TableSpec {
         w.opt(&self.top, |w, t| put_u32(w, *t));
         list(w, &self.groups);
         list(w, &self.panes);
-        w.opt(&self.log, |w, l| w.bool(l.by_date));
+        w.opt(&self.log, |w, l| {
+            w.bool(l.by_date);
+            w.opt(&l.feed, |w, f| put_tag(w, FEEDS, f));
+        });
         list(w, &self.gaps);
         w.opt(&self.followed, |w, k| k.encode(w));
         w.bool(self.emphasis);
@@ -1230,6 +1244,10 @@ impl Codec for TableSpec {
         opt_str(w, &self.foot_unit);
         w.opt(&self.drill, |w, d| d.encode(w));
         w.opt(&self.total, |w, t| t.encode(w));
+        w.list(&self.counts, |w, (key, n)| {
+            w.str(key);
+            w.u64(*n);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1246,7 +1264,7 @@ impl Codec for TableSpec {
             top: r.opt(u32_of)?,
             groups: arc_list(r)?,
             panes: arc_list(r)?,
-            log: r.opt(|r| Ok(LogLook { by_date: r.bool()? }))?,
+            log: r.opt(|r| Ok(LogLook { by_date: r.bool()?, feed: r.opt(|r| read_tag(r, FEEDS))? }))?,
             gaps: arc_list(r)?,
             followed: r.opt(RowKey::decode)?,
             emphasis: r.bool()?,
@@ -1260,6 +1278,7 @@ impl Codec for TableSpec {
             foot_unit: read_opt_str(r)?,
             drill: r.opt(widget_data::Drillable::decode)?,
             total: r.opt(widget_data::frame::Total::decode)?,
+            counts: r.list(|r| Ok((r.str()?, r.u64()?)))?.into(),
         })
     }
 }

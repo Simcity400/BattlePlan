@@ -638,7 +638,6 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: 
 }
 
 pub const DATA: &str = "Data";
-pub const SHOW: &str = "Show";
 pub const CHART: &str = "Chart";
 pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
@@ -789,13 +788,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let chosen = with_path(&resolved, drilled, &placement.root);
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
-    let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
-    if !show.is_empty() {
-        m.caption(SHOW);
-    }
-    for option in show {
-        if let Some(value) = control(m, option) {
-            acts.push(set(Change::Option(option.name.clone(), value)));
+    let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
+    for (caption, names) in views::table::kinds::SECTIONS {
+        let shown: Vec<&&OptionEntry> = names.iter().filter_map(|name| kinds.iter().find(|option| option.name == *name)).collect();
+        if !shown.is_empty() {
+            m.caption(caption);
+        }
+        for option in shown {
+            let OptionKind::Toggle { default } = option.kind else { continue };
+            let count = table.and_then(|menu| menu.count(&option.name));
+            if let Some(value) = kind_option(m, &option.label, default, resolved.get(&option.name), count) {
+                acts.push(set(Change::Option(option.name.clone(), value)));
+            }
         }
     }
     if !data.is_empty() {
@@ -1167,6 +1171,34 @@ fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&Op
     if used {
         return inherit.map(|inherit| inherit.value.clone());
     }
+    flip.to.map(OptionValue::Toggle)
+}
+
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, c) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn kind_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, count: Option<u64>) -> Option<OptionValue> {
+    let on = match value {
+        Some(OptionValue::Toggle(on)) => *on,
+        _ => default,
+    };
+    let id = Id::new(("kind option", label));
+    let ink = m.kit.c.overlay_quiet_ink;
+    let (_, flip) = m.setting_row_edited(id.with("use default"), label, None, |m| {
+        if let Some(n) = count {
+            m.text(&thousands(n), TypeRole::Label, ink);
+        }
+        m.switch(id, on, label, Availability::Open)
+    });
     flip.to.map(OptionValue::Toggle)
 }
 

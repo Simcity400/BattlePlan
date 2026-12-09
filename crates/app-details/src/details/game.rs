@@ -45,13 +45,31 @@ pub struct Kind {
 pub const DESIGNER: &str = native_production::designs_view::DETAIL;
 pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const AGENCY: &str = native_intelligence::agency_comparison::DETAIL;
-pub const ENDPOINTS: [&str; 3] = [DESIGNER, ORGANISATION, AGENCY];
+pub const EVENT: &str = native_politics::feed_view::DETAIL;
+pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, AGENCY, EVENT];
+pub const NO_EVENT: &str = "That row names no event the feed recorded.";
 
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
     Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
+    Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
 ];
+
+fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
+    let row = native_politics::feed_view::EventShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_EVENT))?;
+    let shown = games::event_window::Shown {
+        news: row.news,
+        offered: row.offered,
+        title: row.title,
+        description: row.description,
+        picture: row.picture,
+        stand_in: dataset::art::EVENT_UNKNOWN.to_owned(),
+        options: row.options,
+        seen: row.seen,
+    };
+    Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
+}
 
 fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
     let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;

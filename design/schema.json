@@ -93,6 +93,8 @@
   "table.rowHeight": "density",
   "table.behindBarHeight": "density",
   "table.mediaRowHeight": "density",
+  "table.feedArtW": "density",
+  "table.feedArtH": "density",
   "bars.rowHeight": "density",
   "bars.barHeight": "density",
   "dateAxis.yearStepRatios": {
@@ -495,7 +497,26 @@
    "showBehindBars",
    "showDividers",
    "showHeadRule",
-   "showRankCues"
+   "showRankCues",
+   "feedArtW",
+   "feedArtH",
+   "feedArtCompressedW",
+   "feedArtCompressedH",
+   "feedRowPadY",
+   "feedDayWidth",
+   "feedChosenMinWidth",
+   "feedDayGap",
+   "feedPartGap",
+   "feedTick",
+   "feedTargetWideCount",
+   "feedTargetNarrowCount",
+   "feedWideMin",
+   "feedMediumMin",
+   "feedCompressedMin",
+   "feedCardYearMin",
+   "feedChosenRatio",
+   "feedTitleFont",
+   "feedDayFont"
   ],
   "timeChart": [
    "yAxisWidth",
