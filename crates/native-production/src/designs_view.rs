@@ -7,9 +7,9 @@ use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
-use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
 
-use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, RELIABILITY, SPEED, STATE};
+use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, MIO, MIO_ART, RELIABILITY, SPEED, STATE};
 use crate::organisations::{filter_country_rows, id_after_slot};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
@@ -46,7 +46,9 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let format = |at: usize| t.columns()[at].format.clone();
     let mut b = TableBuilder::new(hour);
     b.noun("Design", "Designs");
+    let (mio, mio_art) = (column(MIO.key)?, column(MIO_ART.key)?);
     let who = b.who("item", "Design").pinned().id();
+    let company = b.mark(MIO.key, MIO.label).id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
     let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("Km Per Hour").priority(3).absent(absent.clone()).id();
@@ -72,13 +74,17 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     }
     let obsolete: usize = groups.values().map(|rows| rows.iter().filter(|row| !row.current).count()).sum();
     let current = groups.values().map(Vec::len).sum::<usize>() - obsolete;
-    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete"));
+    let listed = || groups.values().flatten().map(|row| text(row.at, mio));
+    let by_company = listed().filter(|name| matches!(name, TextValue::Known(_) | TextValue::Partial { .. })).count();
+    let not_known = listed().filter(|name| matches!(name, TextValue::NotRecorded(_) | TextValue::Pending(_))).count();
+    let unknown_companies = if not_known > 0 { format!(", {not_known} Not Recorded") } else { String::new() };
+    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete \u{b7} {by_company} By An MIO{unknown_companies}"));
     if groups.is_empty() {
         b.empty("No Customisable Designs", None);
     }
     let na = || Value::NotApplicable(reason(HEADING));
     let heading = |b: &mut TableBuilder, key: &str, who_cell: Who, parent: Option<&str>| {
-        let r = b.row(key).who(who, who_cell).value(cost_col, na()).value(reliability_col, na()).value(speed_col, na()).branch();
+        let r = b.row(key).who(who, who_cell).blank(company).value(cost_col, na()).value(reliability_col, na()).value(speed_col, na()).branch();
         match parent {
             Some(parent) => r.parent(parent),
             None => r.open(),
@@ -108,13 +114,20 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             if let Cell::Art(a) = t.cell(i, art) {
                 design = design.art(a.clone());
             }
-            let mut r = b
-                .row(key)
-                .who(who, design)
+            let mut r = b.row(key).who(who, design);
+            r = match t.cell(i, mio_art) {
+                Cell::Art(a) => r.mark(company, MarkCell::Art(a.clone())),
+                _ => r.blank(company),
+            };
+            let mut tips = vec![TipLine::text(EQUIPMENT.label, kind).divider(), TipLine::text(STATE.label, text(i, state_col))];
+            if !matches!(text(i, mio), TextValue::NotApplicable(_)) {
+                tips.push(TipLine::text(MIO.label, text(i, mio)));
+            }
+            r = r
                 .value(cost_col, value(i, cost))
                 .value(reliability_col, value(i, reliability))
                 .value(speed_col, value(i, speed))
-                .tips(vec![TipLine::text(EQUIPMENT.label, kind).divider(), TipLine::text(STATE.label, text(i, state_col))])
+                .tips(tips)
                 .parent(if row.current { &group } else { &folded });
             if !row.current {
                 r = r.muted();

@@ -45,6 +45,23 @@ pub(super) fn hide_by_name(instance: &mut Instance, root: &Element, name: &str) 
     }
 }
 
+pub(super) fn hide_every(instance: &mut Instance, root: &Element, names: &[&str]) {
+    fn walk<'a>(element: &'a Element, names: &[&str], found: &mut Vec<&'a Element>) {
+        for child in &element.children {
+            if names.iter().any(|name| child.is_named(name.as_bytes())) {
+                found.push(child);
+            } else {
+                walk(child, names, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, names, &mut found);
+    for element in found {
+        let _ = instance.hide(root, element);
+    }
+}
+
 pub(super) fn disable_by_name(instance: &mut Instance, root: &Element, name: &str) {
     if let Some(element) = find_direct(root, name)
         && let Ok(bound) = instance.control(root, element)

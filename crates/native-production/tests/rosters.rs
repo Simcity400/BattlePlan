@@ -192,7 +192,7 @@ fn campaign_of(loaded: bool) -> Campaign {
         let mut lanes = [Some(1_250_000); 10];
         lanes[VariantStatsRow::RELIABILITY] = None;
         if h != 6 {
-            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, ..Default::default() }]);
+            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, organisation: FOUNDRY, ..Default::default() }]);
         }
 
         let org_rows = [
@@ -455,6 +455,10 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!(cell(h0, &carbine_key, designs::SPEED.key), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())));
     assert!(matches!(cell(h0, &carbine_key, designs::RELIABILITY.key), Cell::Value(Value::NotRecorded(_))), "a stat the game holds no cached value for is not recorded, never zero");
     assert!(matches!(cell(h0, &cannon_key, designs::COST.key), Cell::Value(Value::NotRecorded(_))), "a design with no stats row is not recorded");
+    assert_eq!(cell(h0, &carbine_key, designs::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())), "the design company is named as the organisations name it");
+    assert_eq!(cell(h0, &carbine_key, designs::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))), "and drawn with the organisation's own icon");
+    assert!(matches!(cell(h0, &cannon_key, designs::MIO.key), Cell::Text(TextValue::NotRecorded(_))), "a design whose stats are not recorded has no known design company, never none");
+    assert!(matches!(cell(&by_hour[&(BASE_HOUR + 4)], &carbine_key, designs::MIO.key), Cell::Text(TextValue::NotRecorded(_))), "an hour without the organisations names no design company");
 
     let view = &designs_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
@@ -473,6 +477,10 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     }
     let other = project(view, Some("KQB"), h2, BASE_HOUR + 2).unwrap();
     assert!((0..other.len()).all(|row| other.rows().key(row).as_str() != unknown_key), "a design the game does not let the country customise is not listed");
+    let company = model.columns().iter().position(|c| &*c.key == designs::MIO.key).expect("the design company is a column");
+    let carbine_row = model.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
+    assert!(matches!(model.rows().cell(carbine_row, company), widget_models::table::TableCell::Mark(_)), "a design built by a design company shows its icon");
+    assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO, 1 Not Recorded"), "the foot counts the designs by a design company and names those it cannot tell");
 }
 
 #[test]

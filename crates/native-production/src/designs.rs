@@ -4,13 +4,13 @@ use std::sync::Arc;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::organisations::{known_text, spell_token, stirred};
+use crate::organisations::{OrgColumns, known_text, lookup_organisation, spell_token, stirred};
 
 pub const DESIGN_NAME: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why");
 pub const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches");
@@ -20,9 +20,11 @@ pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether 
 pub const CUSTOMISABLE: ColumnSpec = ColumnSpec::new("customisable", CellKind::Value, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither").label("Customisable");
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)").label("Cost").unit("IC").decimals(2);
 pub const RELIABILITY: ColumnSpec = ColumnSpec::new("reliability", CellKind::Value, "The design's reliability as the game caches it (VariantStats reliability), a fraction").label("Reliability");
+pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "The design company that built the design (VariantStats.organisation), named as production.organisations names it; not applicable when no design company built it, not recorded with the reason when the design's stats or the organisation are not recorded").label("Design Company");
+pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known");
 pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed in km/h as the game caches it (VariantStats maximum speed); not recorded for a ship, whose speed the game keeps outside the cached lanes").label("Speed");
 
-const COLUMNS: [ColumnSpec; 12] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED];
+const COLUMNS: [ColumnSpec; 14] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED, MIO, MIO_ART];
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
@@ -46,12 +48,17 @@ const EXTRA_FIELDS: [&str; 1] = ["obsolete"];
 const STATS: usize = EXTRA + 1;
 const MODULES: usize = EXTRA + 2;
 const UPGRADES: usize = EXTRA + 3;
-const STAT_FIELDS: [&str; 3] = ["values[9]", "values[5]", "values[4]"];
+const ORGS: usize = EXTRA + 4;
+const LINKS: usize = FIRST + 3;
+const STAT_FIELDS: [&str; 4] = ["values[9]", "values[5]", "values[4]", "organisation"];
+const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
+const NO_MIO: &str = "No design company built this design";
+const NO_STATS_ROW: &str = "The design's stats, which name its design company, are not recorded at this hour";
 const NOT_CACHED: &str = "The game holds no cached value of this stat for the design at this hour";
 const SHIP_SPEED: &str = "A ship's speed is kept outside the game's cached stat lanes, and the recording holds it only for designs with named bonuses";
 const SPEED_LANE: usize = 2;
 
-const INPUTS: [Input; 18] = [
+const INPUTS: [Input; 19] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -70,6 +77,7 @@ const INPUTS: [Input; 18] = [
     Input { table: TableId::VariantStats, columns: &STAT_FIELDS, keyed: true },
     Input { table: TableId::VariantModules, columns: &["slot"], keyed: true },
     Input { table: TableId::VariantUpgrades, columns: &["level"], keyed: true },
+    Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -78,7 +86,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
 const TYPE_MISSING: &str = "Equipment type not recorded";
@@ -131,20 +139,30 @@ pub struct EquipmentDesigns {
     obsolete_col: usize,
     literal_col: usize,
     stat_cols: [usize; 3],
+    organisation_col: usize,
+    link_col: usize,
+    org_cols: OrgColumns,
+    definitions: Arc<dataset::definitions::Definitions>,
+    scripted: Arc<Scripted>,
     shown: Shown<(u32, u64)>,
     refused: bool,
 }
 
 impl EquipmentDesigns {
-    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>, scripted: Arc<Scripted>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            definitions,
+            scripted,
+            organisation_col: fold::column(TableId::VariantStats, "organisation"),
+            link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
+            org_cols: OrgColumns::new(),
             names,
             creator_col: fold::column(TableId::VariantDefinitions, "creator_link"),
             equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
             obsolete_col: fold::column(TableId::VariantDefinitions, "obsolete"),
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
-            stat_cols: STAT_FIELDS.map(|field| fold::column(TableId::VariantStats, field)),
+            stat_cols: [STAT_FIELDS[0], STAT_FIELDS[1], STAT_FIELDS[2]].map(|field| fold::column(TableId::VariantStats, field)),
             shown: Shown::new(table_columns()),
             refused: true,
         }
@@ -164,6 +182,7 @@ impl EquipmentDesigns {
         let extra = at.input(EXTRA);
         let lexical = at.input(LEXICAL);
         let stats = at.input(STATS);
+        let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
         let customised = match (modules.complete(), upgrades.complete()) {
             (true, true) => Ok(customisable(&modules).union(&customisable(&upgrades)).copied().collect::<BTreeSet<u64>>()),
@@ -203,6 +222,18 @@ impl EquipmentDesigns {
             for (lane, column) in self.stat_cols.into_iter().enumerate() {
                 cells.push(Cell::Value(if ship && lane == SPEED_LANE { Value::NotRecorded(reason(SHIP_SPEED)) } else { stat_value(&stats, column, variant) }));
             }
+            let organisation = if stats.complete() { stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
+            let (mio, mio_art) = match organisation {
+                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal(TableId::VariantStats))), None),
+                None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None),
+                Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None),
+                Some(id) => {
+                    let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
+                    (found.name, found.art)
+                }
+            };
+            cells.push(Cell::Text(mio));
+            cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
             by_key.insert((country_slot, variant), (row_key, cells));
         }
         self.shown.clear();
@@ -231,7 +262,7 @@ impl Fold for EquipmentDesigns {
                 return self.refuse(&why);
             }
         }
-        let moved = [EXTRA, LEXICAL, DEFINITIONS, STATS, MODULES, UPGRADES].into_iter().any(|input| stirred(&at.input(input)));
+        let moved = [EXTRA, LEXICAL, DEFINITIONS, STATS, MODULES, UPGRADES, ORGS].into_iter().any(|input| stirred(&at.input(input)));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }
