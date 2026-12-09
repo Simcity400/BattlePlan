@@ -1,35 +1,33 @@
-
-use super::{Need, Recording, Store};
+use super::Recording;
 #[cfg(test)]
-use super::{Pace, apart::Apart};
+use super::{Need, Pace, Store, apart::Apart};
 pub use crate::playhead_host::open;
+use crate::playhead_host::units::Units;
+#[cfg(test)]
 use crate::{
     layers::{Carried, Inputs, Layer, Settling, View},
     playhead_host::{
         MapSide,
         mirror::{Mirror, Mirrors},
-        units::Units,
     },
 };
 use playhead::{
-    Settings, Step, Timeline,
+    Settings, Timeline,
     pages::{Pages, Run},
 };
+#[cfg(test)]
+use playhead::Step;
 use replay_columnar::{
     manifest::Status,
     state::{Cell, Kind},
     store::{Store as ColumnarStore, Value},
     unit::{BLOCK, BlockPage, Encoder, PartSink, Settings as Writing, reader::Extents},
 };
-use replay_data::{
-    Hour,
-    rows::{Field, List, TableId, TableRows},
-};
+use replay_data::rows::{Field, List, TableId, TableRows};
 #[cfg(test)]
-use replay_data::{rows::tables, scope::CaptureMode};
-use replay_frame::frame::TableView;
+use replay_data::{Hour, rows::tables, scope::CaptureMode};
 #[cfg(test)]
-use replay_frame::frame::SharedView;
+use replay_frame::frame::{SharedView, TableView};
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::{io, sync::Arc, time::Duration};
@@ -353,14 +351,19 @@ fn a_table_the_recording_holds_nothing_of_comes_as_not_recorded_and_withholds_no
     assert!(reader.arriving().is_empty(), "nothing it declared is still awaited: {:?}", reader.arriving());
 }
 
+#[cfg(test)]
 const DRAWN: TableId = TableId::Countries;
 
+#[cfg(test)]
 const MADE: TableId = TableId::LandCombats;
 
+#[cfg(test)]
 const KEYED: TableId = TableId::CountryLinks;
 
+#[cfg(test)]
 const LEARNED: TableId = TableId::HumanControllers;
 
+#[cfg(test)]
 struct Maker {
     reader: Option<super::Reader>,
     composes: u32,
@@ -368,12 +371,14 @@ struct Maker {
     learn: bool,
 }
 
+#[cfg(test)]
 impl Maker {
     fn new() -> Self {
         Self { reader: None, composes: 0, seen: Vec::new(), learn: false }
     }
 }
 
+#[cfg(test)]
 impl Layer for Maker {
     fn name(&self) -> &'static str {
         "maker"
@@ -431,19 +436,23 @@ impl Layer for Maker {
     }
 }
 
+#[cfg(test)]
 fn at_hour(side: &MapSide, hour: Hour) -> bool {
     let _ = hour;
     side.parts().is_some() && maker(side).seen.last().is_some_and(|&(applied, frame)| matches!((applied, frame), (Some(applied), Some((_, hour, _))) if hour == applied))
 }
 
+#[cfg(test)]
 fn maker(side: &MapSide) -> &Maker {
     side.parts().unwrap().1[0].any().downcast_ref::<Maker>().unwrap()
 }
 
+#[cfg(test)]
 fn answered(side: &MapSide) -> Vec<(Hour, (u64, Hour, usize))> {
     maker(side).seen.iter().filter_map(|&(applied, frame)| applied.zip(frame)).collect()
 }
 
+#[cfg(test)]
 fn until(side: &mut MapSide, hour: Hour) {
     for _ in 0..200_000u64 {
         let head = side.entry().playhead().newest().unwrap_or(0);
@@ -458,6 +467,7 @@ fn until(side: &mut MapSide, hour: Hour) {
     panic!("the map side never applied hour {hour} with its maker at that hour");
 }
 
+#[cfg(test)]
 fn side_of(name: &str, hours: u32) -> (Arc<crate::playhead_host::Entry>, MapSide) {
     let entry = open(record(name, hours), hourly_steps()).unwrap();
     let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Maker::new())], View::default()).unwrap();
@@ -618,6 +628,7 @@ fn keyed_refresh_waits_for_the_rows_and_change_marks_of_an_active_post() {
     }
 }
 
+#[cfg(test)]
 fn learned_at(side: &MapSide) -> Option<(Hour, usize)> {
     let frame = maker(side).reader.as_ref().and_then(super::Reader::frame)?;
     if frame.tables[LEARNED.index()].is_not_declared() {
@@ -629,6 +640,7 @@ fn learned_at(side: &MapSide) -> Option<(Hour, usize)> {
     }
 }
 
+#[cfg(test)]
 fn until_learned(side: &mut MapSide, head: Option<Hour>, why: &str) -> (Hour, usize) {
     for _ in 0..200_000u64 {
         let at = head.unwrap_or_else(|| side.entry().playhead().newest().unwrap_or(0));

@@ -2965,7 +2965,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.swapped = Some(spent);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn send_away(&mut self, compose: Vec<bool>) -> io::Result<()> {
         self.send_away_with(compose, false)
     }
