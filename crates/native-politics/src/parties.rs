@@ -47,7 +47,7 @@ pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The reco
 
 pub static PARTIES: Descriptor = Descriptor {
     name: "politics.parties",
-    version: 2,
+    version: 1,
     title: "Political party popularity by country and ideology",
     shape: Shape::Table,
     key: "Table rows are keyed by #<part> (one row per active ideology group token with its localised name and recorded ideology colour from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is 1 + the ideology's authored order when defined, or a high-bit hash fallback for uncatalogued tokens (0 for unnamed/invalid tokens)",

@@ -463,7 +463,7 @@ if ($StageOnly) {
 
 $resolvedGameExe = Resolve-GameExe $GameExe
 if (-not (Test-Path -LiteralPath $recorderExe -PathType Leaf)) {
-    throw "battleplan-cli.exe not found at $recorderExe. Build release binaries first: python tools/cargo.py build --release -p app-shell -p collector"
+    throw "battleplan-cli.exe not found at $recorderExe. Build release binaries first: python tools/cargo.py build --release -p app-shell -p battleplan-cli -p collector"
 }
 
 $scenarioLabel = if ($Scenario) { $Scenario } else { $saveStem }

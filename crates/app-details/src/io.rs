@@ -37,7 +37,6 @@ impl Reader {
         RecordedWith {
             game_version: recorded.identity.game_version.clone(),
             format: recorded.declared_format(),
-            cutover: recording_format::CUTOVER_FORMAT,
             recorder: Some(recorded.identity.recorder_version.trim().to_owned()).filter(|version| !version.is_empty()),
             mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
             dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
@@ -483,7 +482,6 @@ mod scan_tests {
         let (_, reader) = open(&path, &Default::default()).expect("the fixture opens");
         let with = reader.recorded_with();
         assert_eq!(with.format, Some(declared), "the format is read from the file's own header, not assumed from this build");
-        assert_eq!(with.cutover, recording_format::CUTOVER_FORMAT);
         drop(reader);
         let _ = std::fs::remove_dir_all(&folder);
     }

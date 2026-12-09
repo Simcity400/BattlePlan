@@ -1,8 +1,6 @@
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-pub use recording_format::{FACT_TABLE, Fact, FactTable};
-
 pub type FactLoader = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 
 #[derive(Clone)]
@@ -80,7 +78,6 @@ impl FactSlice {
 
 #[derive(Clone)]
 pub enum Pack {
-    Table(FactTable),
     Raw(Arc<Vec<u8>>),
     Sliced {
         read: Arc<dyn crate::ReadAt + Send + Sync>,
@@ -99,7 +96,6 @@ pub enum Pack {
 impl std::fmt::Debug for Pack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Pack::Table(t) => f.debug_tuple("Table").field(t).finish(),
             Pack::Raw(b) => f.debug_tuple("Raw").field(&b.len()).finish(),
             Pack::Sliced { offset, length, .. } => f.debug_struct("Sliced").field("offset", offset).field("length", length).finish(),
             Pack::Deferred { length, .. } => f.debug_struct("Deferred").field("length", length).finish(),
@@ -110,7 +106,6 @@ impl std::fmt::Debug for Pack {
 impl PartialEq for Pack {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Pack::Table(a), Pack::Table(b)) => a == b,
             (Pack::Raw(a), Pack::Raw(b)) => a == b,
             (Pack::Sliced { offset: oa, length: la, .. }, Pack::Sliced { offset: ob, length: lb, .. }) => oa == ob && la == lb,
             (Pack::Deferred { length: la, .. }, Pack::Deferred { length: lb, .. }) => la == lb,
@@ -138,13 +133,6 @@ impl Facts {
         self.packs.iter().find(|pack| pack.name == name)
     }
 
-    pub fn table(&self, name: &str) -> Option<&FactTable> {
-        match &self.pack(name)?.pack {
-            Pack::Table(table) => Some(table),
-            Pack::Raw(_) | Pack::Sliced { .. } | Pack::Deferred { .. } => None,
-        }
-    }
-
     pub fn raw(&self, name: &str) -> Option<(u32, &[u8])> {
         let held = self.pack(name)?;
         match &held.pack {
@@ -161,7 +149,6 @@ impl Facts {
                 let bytes = loaded.get_or_init(|| Arc::new(load().unwrap_or_default()));
                 Some((held.format, bytes))
             }
-            Pack::Table(_) => None,
         }
     }
 
@@ -188,7 +175,6 @@ impl Facts {
                 };
                 Some((held.format, bytes))
             }
-            Pack::Table(_) => None,
         }
     }
 
@@ -212,7 +198,6 @@ impl Facts {
                     cached: Arc::clone(cached),
                 },
             )),
-            Pack::Table(_) => None,
         }
     }
 
@@ -235,7 +220,6 @@ impl Facts {
                     let l = loaded.get().map_or(0, |b| b.capacity());
                     c.max(l)
                 }
-                Pack::Table(table) => table.rows.iter().map(|(_, facts)| facts.len() * std::mem::size_of::<Fact>() + 16).sum::<usize>() + table.columns.iter().map(String::capacity).sum::<usize>(),
             })
             .sum()
     }

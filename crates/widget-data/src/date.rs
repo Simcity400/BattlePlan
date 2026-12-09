@@ -35,6 +35,14 @@ pub fn short_month(month: u8) -> &'static str {
     &name[..name.len().min(3)]
 }
 
+pub fn clock(hour: i32) -> Option<GameDate> {
+    let date = game_date(hour)?;
+    if i32::from(date.hour) < HOURS_PER_DAY {
+        return Some(date);
+    }
+    game_date(hour.checked_add(1)?).map(|next| GameDate { hour: 0, ..next })
+}
+
 pub fn format_time(hour_of_day: u8) -> String {
     format!("{hour_of_day:02}:00")
 }
@@ -48,7 +56,7 @@ pub fn format_long_date(date: GameDate) -> String {
 }
 
 pub fn format_date_time(hour: i32) -> String {
-    match game_date(hour) {
+    match clock(hour) {
         Some(date) => format!("{} · {}", format_date(date), format_time(date.hour)),
         None => unknown_hour(hour),
     }
@@ -92,12 +100,12 @@ impl SlotWidths {
 }
 
 pub fn date_slots(hour: i32, year: bool, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
-    game_date(hour)?;
+    clock(hour)?;
     place_slots(hour, year, time, SlotWidths::measure(gap, &width), width)
 }
 
 pub fn place_slots(hour: i32, year: bool, time: bool, slots: SlotWidths, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
-    let date = game_date(hour)?;
+    let date = clock(hour)?;
     let SlotWidths { day: day_slot, month: month_slot, gap } = slots;
     let day = date.day.to_string();
     let mut parts = vec![
@@ -121,21 +129,21 @@ pub fn place_slots(hour: i32, year: bool, time: bool, slots: SlotWidths, width: 
 }
 
 pub fn format_day(hour: i32) -> String {
-    match game_date(hour) {
+    match clock(hour) {
         Some(date) => format_date(date),
         None => unknown_hour(hour),
     }
 }
 
 pub fn format_transport_date(hour: i32) -> String {
-    match game_date(hour) {
+    match clock(hour) {
         Some(date) => format_long_date(date),
         None => unknown_hour(hour),
     }
 }
 
 pub fn format_date_range(first: i32, last: i32) -> String {
-    let (Some(start), Some(end)) = (game_date(first), game_date(last)) else {
+    let (Some(start), Some(end)) = (clock(first), clock(last)) else {
         return format!("{} – {}", format_day(first), format_day(last));
     };
     let same_month = start.year == end.year && start.month == end.month;
@@ -165,7 +173,7 @@ pub fn format_date_range(first: i32, last: i32) -> String {
 }
 
 pub fn format_hour_span(first: i32, last: i32) -> String {
-    match (game_date(first), game_date(last)) {
+    match (clock(first), clock(last)) {
         (Some(start), Some(end))
             if (start.year, start.month, start.day) == (end.year, end.month, end.day) =>
         {
@@ -189,7 +197,7 @@ pub struct DateParts {
 }
 
 pub fn date_parts(hour: i32) -> Option<DateParts> {
-    let date = game_date(hour)?;
+    let date = clock(hour)?;
     let day_month = format!("{} {}", date.day, short_month(date.month));
     let year = date.year.to_string();
     Some(DateParts {
@@ -218,7 +226,7 @@ pub fn format_chip(chip: Chip, hour: i32) -> String {
 }
 
 pub fn format_hour_of_day(hour: i32) -> Option<String> {
-    game_date(hour).map(|date| format_time(date.hour))
+    clock(hour).map(|date| format_time(date.hour))
 }
 
 pub fn short_year(year: i32) -> String {
@@ -270,7 +278,7 @@ pub fn day_tick(date: GameDate, with_year: bool) -> String {
 }
 
 pub fn jump_label(hour: i32) -> String {
-    match game_date(hour) {
+    match clock(hour) {
         Some(date) => format!("Jump to {}", format_date(date)),
         None => format!("Jump to hour {hour}"),
     }

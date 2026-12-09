@@ -43,7 +43,7 @@ pub const NAME_COLUMNS: [ColumnSpec; 3] = [NAME, KIND_COL, ART];
 
 pub static LEADER_COMMAND_NAMES: Descriptor = Descriptor {
     name: "land.leader-command-names",
-    version: 2,
+    version: 1,
     title: "Commander formation and trait names",
     shape: Shape::Table,
     key: "One row per formation ever commanded on the branch (c:<source>:<formation>) and per trait token ever gained (t:<token_id>)",

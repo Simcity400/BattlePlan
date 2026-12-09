@@ -1,14 +1,12 @@
 use crate::refused::Refused;
 
-pub const MAGIC: &[u8; 8] = b"H4COLUMN";
+pub const MAGIC: &[u8; 8] = b"BPRECORD";
 
-pub const CUTOVER_FORMAT: u32 = 19;
-
-pub const FORMAT: u32 = 19;
+pub const FORMAT: u32 = 1;
 
 pub const HEADER_BYTES: usize = 12;
 
-pub const OLDER_LAYOUT_MAGIC: &[u8; 4] = b"H4RP";
+pub const DEVELOPMENT_MAGICS: [&[u8]; 2] = [b"H4COLUMN", b"H4RP"];
 
 pub fn header() -> [u8; HEADER_BYTES] {
     let mut bytes = [0; HEADER_BYTES];
@@ -18,8 +16,8 @@ pub fn header() -> [u8; HEADER_BYTES] {
 }
 
 pub fn format_of(header: &[u8]) -> Result<u32, Refused> {
-    if header.starts_with(OLDER_LAYOUT_MAGIC) {
-        return Err(Refused::OlderFormat { format: None });
+    if DEVELOPMENT_MAGICS.iter().any(|magic| header.starts_with(magic)) {
+        return Err(Refused::DevelopmentBuild);
     }
     if header.len() < HEADER_BYTES || header[..8] != *MAGIC {
         return Err(Refused::NotARecording);
@@ -29,8 +27,8 @@ pub fn format_of(header: &[u8]) -> Result<u32, Refused> {
 
 pub fn check(header: &[u8]) -> Result<u32, Refused> {
     let format = format_of(header)?;
-    if format < CUTOVER_FORMAT {
-        return Err(Refused::OlderFormat { format: Some(format) });
+    if format == 0 {
+        return Err(Refused::NotARecording);
     }
     if format > FORMAT {
         return Err(Refused::NewerFormat { format });

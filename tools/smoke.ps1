@@ -173,7 +173,7 @@ function Assert-PublishedRecording([string]$Path, [int]$Format) {
     $header = New-Object byte[] 12
     $stream = [IO.File]::OpenRead($Path)
     try { $read = $stream.Read($header, 0, 12) } finally { $stream.Dispose() }
-    if ($read -ne 12 -or [Text.Encoding]::ASCII.GetString($header, 0, 8) -cne 'H4COLUMN' -or [BitConverter]::ToUInt32($header, 8) -ne $Format) {
+    if ($read -ne 12 -or [Text.Encoding]::ASCII.GetString($header, 0, 8) -cne 'BPRECORD' -or [BitConverter]::ToUInt32($header, 8) -ne $Format) {
         throw "Smoke did not produce the expected format-$Format recording."
     }
 }

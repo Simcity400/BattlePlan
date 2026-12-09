@@ -44,7 +44,7 @@ pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
-    version: 3,
+    version: 1,
     title: "Casualties by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total",

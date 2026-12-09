@@ -239,6 +239,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
+    ("event-feed", &["default", "cards"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
     ("faction-strength", &["race", "lines"]),
     ("factories", &["race", "lines", "mix"]),
@@ -498,6 +499,8 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
 pub fn view_icon(view: &views::View) -> Icon {
     use views::Family;
     match view.family {
+        Family::Table if view.kind == "event-feed" && view.view == "cards" => Icon::Cards,
+        Family::Table if view.kind == "event-feed" => Icon::List,
         Family::Table => Icon::Table,
         Family::Bars if view.view == "mix" => Icon::Layers,
         Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,

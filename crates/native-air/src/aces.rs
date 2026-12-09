@@ -26,7 +26,7 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 3,
+    version: 1,
     title: "Aces",
     shape: Shape::Table,
     key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",

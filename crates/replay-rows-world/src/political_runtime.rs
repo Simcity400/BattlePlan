@@ -37,20 +37,6 @@ mod tests {
         let mut input = Decoder::new(&bytes);
         assert_eq!(PoliticalRuntimeScalars::decode(&mut input).unwrap(), values);
         input.finish().unwrap();
-        let mut stamped = (-17_i32).to_le_bytes().to_vec();
-        stamped.extend_from_slice(&bytes);
-        let mut input = Decoder::new(&stamped);
-        input.format = STAMPED_PACKET_FORMAT;
-        let historical = PoliticalRuntimeScalars::decode(&mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(
-            historical,
-            PoliticalRuntimeScalars {
-                sample_hour: PacketHour::Stamped(-17),
-                ..values
-            }
-        );
-        assert!(Value::encode(&historical, &mut Vec::new()).is_err());
         bytes[0] = 2;
         assert!(PoliticalRuntimeScalars::decode(&mut Decoder::new(&bytes)).is_err());
     }

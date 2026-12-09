@@ -32,7 +32,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 4,
+    version: 1,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded aircraft bombing totals at the hour",

@@ -18,7 +18,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new("amount", CellKind::Value, "The a
 
 pub static FACTION_POOLS: Descriptor = Descriptor {
     name: "wars.faction-pools",
-    version: 2,
+    version: 1,
     title: "Faction pooled strength",
     shape: Shape::Table,
     key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/manpower, pool/resources, pool/unlocks, pool/research and pool/doctrine carry per-pool refusals when their table is not complete",

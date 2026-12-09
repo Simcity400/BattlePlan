@@ -16,14 +16,13 @@ fn cached_event_index_and_trees_replay_their_own_reads_after_prefetch() {
             b"add_namespace=s country_event={id=s.2 title=SECOND}",
         ),
     ]);
-    let layers = ResolvedLayers::from_folders_with_coverage_policy(&[(&root, &[])], 2).unwrap();
+    let layers = ResolvedLayers::from_folders(&[(&root, &[])]).unwrap();
     let _ = layers.report_uncovered_reads();
     let read = |events: &LazyEvents| {
         content_reader_layers::content::diagnostics::observe(|| events.get(b"s.1").unwrap())
     };
     let alone = LazyEvents::new(Arc::new(layers.clone()));
     let (expected, notes) = read(&alone);
-    assert!(notes.has_uncovered());
     assert_eq!(read(&alone).1, notes);
     let shared = LazyEvents::new(Arc::new(layers));
     shared.prefetch([b"s.1".as_slice(), b"s.2"], &AtomicBool::new(false));

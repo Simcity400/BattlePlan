@@ -834,7 +834,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -1081,7 +1081,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -1671,7 +1671,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -2066,7 +2066,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -2345,7 +2345,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -2685,7 +2685,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",
@@ -3180,7 +3180,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording predates format 19, the oldest that opens"
+          "meaning": "the recording was made by a development build of BattlePlan"
         },
         {
           "class": "failed",

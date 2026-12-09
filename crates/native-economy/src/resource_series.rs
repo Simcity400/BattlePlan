@@ -17,7 +17,7 @@ pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whol
 
 pub static RESOURCE_SERIES: Descriptor = Descriptor {
     name: "economy.resource-series",
-    version: 2,
+    version: 1,
     title: "Resource balance over time",
     shape: Shape::Series,
     key: "(slot << 32) | resource: the holder's slot (the slot of world.holders' rows) and the resource's recorded id (ResourceDefinitions.id, the #id row of economy.resource-names)",

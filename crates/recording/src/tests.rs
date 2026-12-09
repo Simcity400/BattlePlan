@@ -944,23 +944,20 @@ struct WrittenFile {
     truth: TableTruth,
     bytes: Vec<u8>,
     partial: Vec<u8>,
-    identities: recording_format::FactTable,
     logged: Vec<(Hour, Key, i64)>,
 }
 
 const WRITTEN_KINDS: [crate::Kind; 3] = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
 
 fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_format::CloseRules) -> WrittenFile {
-    use recording_format::{Candidate, Capture, Class, ColumnKind, Evidence as Written, Fact, FactTable, FileWriter, Refresh, RunStart, StartReason, TableSpec};
+    use recording_format::{Candidate, Capture, Class, ColumnKind, Evidence as Written, FileWriter, Refresh, RunStart, StartReason, TableSpec};
     let mut rng = Rng::new(51);
     let kinds = WRITTEN_KINDS;
     let truth = fixture::generate_table(&mut rng, first, last, &fixture::Shape { kinds: &kinds, keys: 20, owner: None, truncatable: true, plain: false, tiny: false, churn: 30 });
     let table = STATE;
     let run = RunId(0);
     let texts = ["", "the game had none", "out of reach", "not visible", "not recorded in this stretch", "the game had no such list"];
-    let identities = FactTable { columns: vec!["tag".to_owned(), "colour".to_owned()], rows: vec![(7, vec![Fact::Text("ABC".to_owned()), Fact::Number(3)]), (9, vec![Fact::None, Fact::Bytes(vec![1, 2])])] };
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(rules);
-    writer.fact_table("identities", &identities).expect("a fact table");
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
     let (index, log_index) = {
@@ -1034,7 +1031,7 @@ fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_form
         }
     }
     writer.finish_run(run).expect("the run finishes");
-    WrittenFile { truth, bytes: writer.into_sink(), partial: partial.expect("a mid-run copy"), identities, logged }
+    WrittenFile { truth, bytes: writer.into_sink(), partial: partial.expect("a mid-run copy"), logged }
 }
 
 fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() {
@@ -1042,12 +1039,11 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
     let middle = 1_700;
     let kinds = WRITTEN_KINDS;
     let table = STATE;
-    let WrittenFile { truth, bytes, partial, identities, logged } = write_state_file(first, last, middle, recording_format::CloseRules::START);
+    let WrittenFile { truth, bytes, partial, logged } = write_state_file(first, last, middle, recording_format::CloseRules::START);
     let unfinished = open_file(partial).expect("the reader opens a file part way");
     let line = unfinished.line(0, &Choices::default()).expect("the unfinished session's line");
     assert_eq!(unfinished.frontier(&line), crate::Frontier { through: middle, live: true }, "the frontier is the last committed hour");
     let reader = open_file(bytes).expect("the reader opens the format's own file");
-    assert_eq!(reader.facts().table("identities"), Some(&identities));
     assert_eq!(reader.facts().raw("names"), Some((7, &[4u8, 5, 6][..])));
     let candidates: Vec<(RunId, Hour, crate::Evidence)> = reader.branches().runs[0].candidates.iter().map(|candidate| (candidate.run, candidate.hour, candidate.evidence)).collect();
     assert_eq!(candidates, vec![(RunId(5), 0, crate::Evidence::Unconfirmed)]);

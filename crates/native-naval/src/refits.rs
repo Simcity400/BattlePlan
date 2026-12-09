@@ -53,7 +53,7 @@ pub const COLUMNS: [ColumnSpec; 22] = [
 
 pub static REFITS: Descriptor = Descriptor {
     name: "naval.refits",
-    version: 2,
+    version: 1,
     title: "Naval refits",
     shape: Shape::Table,
     key: "TAG#slot/l<line handle> for each refit line of a country a slot holds, and TAG#slot/l<line>/s<ship id> for each ship on it",

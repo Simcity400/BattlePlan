@@ -1891,9 +1891,7 @@ fn cadence_rotation_walks_recorded_families_once_per_24_hours() {
     use replay_data::rows::TableId;
     use replay_data::{cadence::Cadence, cadence::cadence, cadence::is_refresh};
     let recorded = |table: TableId| {
-        table
-            .last_change()
-            .present(replay_data::format::FormatVersion::CURRENT.version())
+        !table.retired()
     };
     for base in [i32::MIN, -25, -1, 0, 1, 60_820_531, i32::MAX - 23] {
         let mut refreshes = [0; replay_data::rows::TABLE_COUNT];

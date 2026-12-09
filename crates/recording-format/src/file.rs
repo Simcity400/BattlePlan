@@ -5,7 +5,6 @@ use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
-use crate::facts::{FACT_TABLE, FactTable};
 use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
@@ -143,14 +142,6 @@ impl RecordingFile {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))
         });
         Ok(Some((fact.format, length, load)))
-    }
-
-    pub fn fact_table(&self, name: &str) -> Result<Option<FactTable>, Refused> {
-        match self.fact(name)? {
-            None => Ok(None),
-            Some((FACT_TABLE, body)) => FactTable::decode(&body).map(Some),
-            Some((format, _)) => Err(Refused::damaged("a fact pack", format!("{name} is of format {format}, not a fact table"))),
-        }
     }
 
     pub fn named(&self, name: &str) -> Result<Option<Vec<u8>>, Refused> {

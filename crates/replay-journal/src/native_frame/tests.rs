@@ -665,12 +665,11 @@ fn a_map_recording_walks_its_unrecorded_tables_as_not_recorded() {
 
 #[test]
 fn omitted_tables_walk_as_decoded_and_keep_no_read_bit() {
-    let format = FormatVersion::CURRENT.version();
     let mut tables = vec![TableId::Countries, TableId::DivisionModelInputs];
     assert!(!scope::records(CaptureMode::Full, TableId::DivisionModelInputs));
     let retired = TableId::ALL
         .into_iter()
-        .find(|table| !table.last_change().present(format));
+        .find(|table| table.retired());
     tables.extend(retired);
     let mut paths = Paths::of(&tables, CaptureMode::Full);
     for hour in 1..=2 {
@@ -1840,14 +1839,13 @@ fn mixed_and_keyed_slice_updates_keep_owner_cache_and_match_full_rows() {
 
 #[test]
 fn every_table_walks_each_form_of_its_rows() {
-    let format = FormatVersion::CURRENT.version();
     let samples: Vec<(TableId, TableRows, TableRows)> = TableId::ALL
         .into_iter()
         .filter_map(|table| {
             let first = sample_extended_table(table, 1)?;
             let second = sample_extended_table(table, 2)?;
             (scope::records(CaptureMode::Full, table)
-                && table.last_change().present(format)
+                && !table.retired()
                 && !replay_data::rows::LOGS.contains(&table)
                 && !first.is_empty())
             .then_some((table, first, second))
@@ -1978,5 +1976,5 @@ fn the_capture_paths_write_their_pinned_bytes() {
     every_table_walks_each_form_of_its_rows();
     masked_slice_updates_write_what_each_staging_writes();
     let (bytes, hasher) = WRITTEN.take().expect("the digest was started");
-    assert_eq!((bytes, hasher.finalize()), (3_458_791, 432_203_130));
+    assert_eq!((bytes, hasher.finalize()), (3_441_151, 2_776_579_167));
 }

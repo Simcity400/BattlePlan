@@ -2129,3 +2129,83 @@ fn each_game_window_composed_through_the_reader_asks_it_once_and_withdraws_its_i
         assert!(written.reader.interest_held().is_empty(), "{name}: a closed window withdraws its interest");
     }
 }
+
+#[test]
+fn the_event_window_draws_the_recorded_mod_stacks_own_layout_and_refuses_a_stack_without_one() {
+    let fixture = SyntheticModFixture::create(SYNTHETIC_BUTTON_SHADER);
+    let (base, mods) = (fixture.root_dir.join("base"), fixture.root_dir.join("mod"));
+    fs::write(
+        mods.join("interface/mod_event.gui"),
+        br#"guiTypes = {
+            containerWindowType = {
+                name = "EventWindow"
+                position = { x = 0 y = 0 }
+                size = { width = 400 height = 300 }
+                containerWindowType = {
+                    name = "top_Window"
+                    position = { x = 0 y = 0 }
+                    size = { width = 400 height = 60 }
+                    instantTextBoxType = { name = "Title" position = { x = 10 y = 10 } font = "fixture_font" maxWidth = 380 maxHeight = 30 text = "Title" }
+                }
+                containerWindowType = {
+                    name = "midsection"
+                    position = { x = 0 y = 60 }
+                    size = { width = 400 height = 80 }
+                    instantTextBoxType = { name = "Description" position = { x = 10 y = 0 } font = "fixture_font" maxWidth = 380 maxHeight = 200 text = "Text" }
+                }
+                containerWindowType = {
+                    name = "bottom_Window"
+                    position = { x = 0 y = 140 }
+                    size = { width = 400 height = 160 }
+                    iconType = { name = "event_picture" position = { x = 5 y = 5 } spriteType = "GFX_mod_plate" }
+                    gridBoxType = { name = "options_grid" position = { x = 150 y = 0 } size = { width = 200 height = 30 } slotsize = { width = 200 height = 30 } max_slots_horizontal = 1 format = "UPPER_LEFT" }
+                }
+            }
+            containerWindowType = {
+                name = "event_option_entry"
+                size = { width = 200 height = 30 }
+                background = { name = "event_option_background" spriteType = "GFX_mod_plate" }
+                instantTextBoxType = { name = "Name" position = { x = 5 y = 0 } font = "fixture_font" maxWidth = 190 maxHeight = 28 }
+            }
+        }"#,
+    )
+    .unwrap();
+    fs::create_dir_all(mods.join("gfx/fonts")).unwrap();
+    fs::write(mods.join("interface/mod_fonts.gfx"), br#"bitmapfonts = { bitmapfont = { name = "fixture_font" path = "gfx/fonts/fixture" } }"#).unwrap();
+    fs::write(mods.join("gfx/fonts/fixture.tga"), make_tga_rgba8(2, 2, &[255; 16])).unwrap();
+    fs::write(mods.join("gfx/fonts/fixture.fnt"), b"info face=\"fixture\" size=4
+common lineHeight=4 base=3 scaleW=2 scaleH=2 pages=1
+page id=0 file=\"fixture.tga\"
+chars count=1
+char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=15
+").unwrap();
+    let modded = ResolvedLayers::from_folders(&[(&base, &[][..]), (&mods, &[][..])]).unwrap();
+    let vanilla = ResolvedLayers::from_folders(&[(&base, &[][..])]).unwrap();
+    let shown = event_window::Shown {
+        news: false,
+        offered: true,
+        title: Ok("Front of Steel".to_owned()),
+        description: Err("The window's description was not recorded".to_owned()),
+        picture: Ok("GFX_mod_plate".to_owned()),
+        stand_in: "GFX_mod_missing".to_owned(),
+        options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+        seen: Vec::new(),
+    };
+    let service = Service::default();
+    let compose = |layers: &ResolvedLayers| {
+        let content = Arc::new(content_reader_layers::content::ResolvedContent { layers: layers.clone(), stats: Default::default(), changed: Vec::new(), notes: Vec::new() });
+        let resolve = content_reader_layers::ResolveOptions { game_dir: base.clone(), user_dir: fixture.root_dir.join("user"), cache_dir: fixture.root_dir.join("cache") };
+        let art = facts::Art::resolve(facts::Recorded { source_id: "a campaign", revision: "one", content, resolve, mods: &[], language: "english".to_owned() }, &[], &AtomicBool::new(false)).unwrap();
+        let asked = facts::Asked { kind: "event".to_owned(), subject: "event".to_owned(), recording: "a campaign".to_owned(), revision: "one".to_owned(), branch: 0, hour: 0 };
+        let facts = facts::Facts::new(asked, None, shown.clone(), Vec::new());
+        facts::Window::compose(&event_window::EVENT, &service, &art, &facts, &facts::View { scale: 1.0, ..facts::View::default() }, &AtomicBool::new(false))
+    };
+    let drawn = compose(&modded).expect("the mod's own event window composes");
+    let said = |path: &str| drawn.text.iter().find(|text| text.path == path).map(|text| (text.value.clone(), text.missing.clone()));
+    assert_eq!(said("top_Window/Title"), Some((Some("Front of Steel".to_owned()), None)));
+    assert_eq!(said("midsection/Description"), Some((None, Some("The window's description was not recorded".to_owned()))), "a part the recording lacks is named, never guessed");
+    assert_eq!(drawn.text.iter().filter(|text| text.path.starts_with("option:")).count(), 2, "every recorded option is laid into the mod's option grid");
+    assert!(drawn.text.iter().any(|text| text.label == "Chosen option" && text.value.as_deref() == Some("Fall back")), "the chosen option is marked");
+    let refused = compose(&vanilla).err().expect("a stack without an event window is refused");
+    assert!(matches!(&refused, GameWindowError::Refused(_)) && refused.to_string().contains(event_window::COUNTRY_WINDOW), "{refused}");
+}

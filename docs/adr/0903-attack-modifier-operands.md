@@ -22,13 +22,13 @@ Entries appear in terrain, river, fort, snow, region-weather, night and enemy-ai
 
 Only a direct neighbour supplies a directed crossing and effective snow. The small and large river kinds demand their own defines. The healthy active land-fort sum wraps as a signed 32-bit value. Its base uses the noncoastal controller and state terms, with the define alone for a null controller. Region-weather rows use the region's two attack and breakthrough terms times the division's acclimatization. Night requires a factor strictly above 0.8 and uses its own owner modifier, following the positive expeditionary source where present. Enemy air checks the logical owner's strategic-air entry in the division's own region. The marker can be present with a zero printed value.
 
-Apply fixed5 products with wrapping 64-bit arithmetic and truncation toward zero. Row format 101 captured effective operands, including the per-terrain sum, and rows at that format can still answer those reads without applying the terrain adjustment twice. Current rows carry stat-block and other raw operands plus their recorded content metadata. Packet reads enforce their captured hour.
+Apply fixed5 products with wrapping 64-bit arithmetic and truncation toward zero. Rows carry stat-block and other raw operands plus their recorded content metadata. Packet reads enforce their captured hour.
 
 [Attack preview and operands](../../crates/replay-derive/src/attack_derive.rs) · [Attack tests](../../crates/replay-derive/src/attack_derive/tests.rs)
 
 ## Derive combat attack modifiers from independently recorded operands
 
-Through row format 101, rows stored the combined native attack operands for each terrain and the sampled division, commander, province, region and country context. Keep their original layouts and recorded timestamps. From row format 102, store the inputs that neither the normal recording tables nor the recorded content can supply. Derive the displayed attack operands through those tables for current recordings. The optional `attack_witness` diagnostic can still record a native packet for comparison. Empty optional witness fields take no payload bytes; a current witness uses its host row's hour.
+Store the inputs that neither the normal recording tables nor the recorded content can supply. Derive the displayed attack operands through those tables. The optional `attack_witness` diagnostic can record a native packet for comparison. Empty optional witness fields take no payload bytes; a witness uses its host row's hour.
 
 Keep complete division stat-block attack and movement words under the active-stat refresh certificate. A division's terrain adjuster uses the database index minus one, then adds the terrain's own attack term. Movement keeps its parallel terrain values, the authenticated river, fort and snow adjusters and exact fuel and anti-air words. Direct commanders use the database index itself; an out-of-range index selects the retained first entry, including a vector whose storage remains at count zero. No storage means no terrain adjustment can be read. Commander refresh incorporates the leader, field marshal and country effects. Preserve the full leader reference and distinguish an absent direct commander from a read refusal.
 
@@ -36,7 +36,7 @@ Store the raw accumulator entries the attack, movement and attrition calculation
 
 The historical domain keeps ascending terrain indices and expresses a whole-terrain read failure separately from an individual missing term. Only a known null division template has a present zero handle. Retain fresh acclimatization and the native wrapping signed sum of healthy land fort levels.
 
-[Attack row operands](../../crates/replay-rows-world/src/attack_inputs.rs) · [Compatibility formats](../../crates/replay-rows/src/rows/compatibility.rs)
+[Attack row operands](../../crates/replay-rows-world/src/attack_inputs.rs)
 
 ## Replay province clocks with native arithmetic
 

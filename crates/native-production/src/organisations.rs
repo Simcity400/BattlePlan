@@ -25,7 +25,7 @@ const COLUMNS: [ColumnSpec; 8] = [NAME, ART, SIZE, FUNDS, TRAITS, POLICY, POINTS
 
 pub static ORGANISATIONS: Descriptor = Descriptor {
     name: "production.organisations",
-    version: 2,
+    version: 1,
     title: "Industrial organisations",
     shape: Shape::Table,
     key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour",

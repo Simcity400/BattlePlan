@@ -10,7 +10,7 @@ use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, 
 
 pub static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",
-    version: 3,
+    version: 1,
     title: "Governments in exile",
     shape: Shape::Table,
     key: "The exiled country's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a recorded exile host above zero at the hour",

@@ -166,11 +166,11 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
-pub fn is_older_format(error: &io::Error) -> bool {
+pub fn is_development_build(error: &io::Error) -> bool {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
-        .is_some_and(|refused| matches!(refused, recording_format::Refused::OlderFormat { .. }))
+        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild))
 }
 
 struct TempReadFile {
@@ -756,13 +756,13 @@ pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_f
 mod schema_tests {
     use std::collections::HashMap;
 
-    use recording_format::{CUTOVER_FORMAT, ColumnKind};
+    use recording_format::{ColumnKind, FORMAT};
     use replay_data::rows::{LOGS, TableId};
 
     #[test]
-    fn recorded_schema_is_monotonic_extension_of_v19_baseline() {
-        let doc: serde_json::Value = serde_json::from_str(include_str!("../../../recording-format/schema-v19.json")).expect("valid schema-v19.json");
-        assert_eq!(doc["cutover_format"].as_u64(), Some(u64::from(CUTOVER_FORMAT)));
+    fn recorded_schema_is_monotonic_extension_of_v1_baseline() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!("../../../recording-format/schema-v1.json")).expect("valid schema-v1.json");
+        assert!(doc["format"].as_u64().is_some_and(|baseline| baseline <= u64::from(FORMAT)));
         let baseline = doc["tables"].as_array().expect("tables array");
 
         let mut live: HashMap<u16, TableId> = HashMap::new();

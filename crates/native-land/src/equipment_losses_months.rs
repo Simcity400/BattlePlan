@@ -40,7 +40,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
-    version: 2,
+    version: 1,
     title: "Army equipment ledgers of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger or a month that could not be read",

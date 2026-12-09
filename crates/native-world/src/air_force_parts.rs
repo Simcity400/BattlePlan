@@ -34,7 +34,7 @@ pub const VALUE_DECIMALS: u8 = 5;
 
 pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
-    version: 4,
+    version: 1,
     title: "Air force mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot << 32, and each part the slot holds of it by (slot << 32) | the series id of the part column's key (2^31 and above)",

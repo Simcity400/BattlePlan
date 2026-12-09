@@ -1,5 +1,5 @@
 {
-  "cutover_format": 19,
+  "format": 1,
   "tables": [
     {
       "columns": [
@@ -10708,6 +10708,11 @@
           "kind": "I32",
           "name": "contract_payments",
           "stored": "number"
+        },
+        {
+          "kind": "Opaque",
+          "name": "sinks",
+          "stored": "bytes"
         }
       ],
       "id": 252,

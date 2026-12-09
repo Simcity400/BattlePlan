@@ -33,7 +33,7 @@ const UNPLACED_WHY: &str = "Some air superiority scores belong to a country id w
 
 pub static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
-    version: 3,
+    version: 1,
     title: "Air superiority by region",
     shape: Shape::Table,
     key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the friendly share in basis points (0..=10000), for 1 the friendly score and for 2 the enemy score in hundred-thousandths",
