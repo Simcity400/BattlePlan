@@ -32,7 +32,7 @@ const JOB: u64 = 7;
 const GENERATION: u64 = 3;
 const LINE: LineId = LineId(2);
 
-fn sided(_: &Options, state: &State, _: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+fn sided(_: &Options, state: &State, _: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::meter::MeterModel>, String> {
     if hour == FAILING_HOUR {
         return Err(FAILED.to_owned());
     }
@@ -42,11 +42,11 @@ fn sided(_: &Options, state: &State, _: &dataset::rows::Population, beside: &vie
     };
     let table = &state.table;
     let column = table.column("battalions").ok_or("no battalions column")?;
-    let mut b = widget_meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
+    let mut b = widget_card::meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
     for i in 0..table.len() {
         let key = table.rows()[i].key.as_str().to_owned();
         let value = table.cell(i, column).value().cloned().ok_or("no battalions value")?;
-        b.meter(&key, widget_meter::Who::named(&key).art(widget_core::Art::new(FLAG, "AAA")), value, Value::known(Fixed::from(100 + labels)));
+        b.meter(&key, widget_card::meter::Who::named(&key).art(widget_core::Art::new(FLAG, "AAA")), value, Value::known(Fixed::from(100 + labels)));
     }
     b.build().map_err(|e| e.to_string())
 }

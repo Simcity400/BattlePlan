@@ -1,9 +1,7 @@
 use crate::protocol::{
     CampaignMapSettings, MapAudio, MapGraphics, MapGraphicsOverrides, ResolvedMapSettings,
 };
-use serde::Serialize;
-use std::{collections::BTreeMap, fs, io, path::PathBuf, sync::atomic::AtomicBool};
-use ts_rs::TS;
+use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
 static SAMPLE_COUNTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -267,57 +265,6 @@ impl Store {
         self.generation += 1;
         Ok(applied.warning)
     }
-}
-
-#[derive(Clone, Debug, Serialize, TS, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordedMod {
-    pub recorded_id: String,
-    pub name: String,
-}
-
-#[derive(Serialize, TS, PartialEq)]
-#[serde(rename_all = "camelCase")]
-#[ts(rename = "MapSettingsReply")]
-pub struct Reply {
-    pub source_id: String,
-    pub revision: String,
-    #[doc = " The choices this scope stores; everything else inherits."]
-    pub settings: CampaignMapSettings,
-    #[doc = " What this scope's unset choices take."]
-    pub inherited_settings: ResolvedMapSettings,
-    #[doc = " Every installed mod; any can be shown. `problem` says why one cannot be mounted."]
-    #[ts(
-        type = "{ id: string, name: string, recordedId: string, source: string, problem: string | null }[]"
-    )]
-    pub mods: Vec<content_reader_layers::content::visual::InstalledMod>,
-    #[doc = " The mods the recording was made with, which every scope shows beneath visual mods."]
-    pub recorded_mods: Vec<RecordedMod>,
-    #[doc = " The resolved selection's mods in the engine's mount order, lowest precedence first."]
-    #[ts(type = "{ id: string, name: string }[]")]
-    pub applied_mods: Vec<content_reader_layers::content::visual::Choice>,
-    #[doc = " Selected mods that are not shown, and why."]
-    pub applied_notes: Vec<String>,
-    #[doc = " The map renderer's anti-aliasing sample counts; `None` until a renderer has said, when"]
-    #[doc = " every count is a choice and the renderer refuses one its adapter lacks."]
-    pub sample_counts: Option<Vec<u32>>,
-    #[doc = r#" The game's own graphics choices, which a scope's "use the game's settings" reverts to."#]
-    pub game_graphics: Option<MapGraphics>,
-    #[doc = " Why the game's settings (graphics and volumes) could not be read."]
-    pub game_settings_error: Option<String>,
-    #[doc = " Why this save, which BattlePlan applied, may not have reached the disk."]
-    pub save_warning: Option<String>,
-    #[doc = " The service's presentation generation once this job checked every open source's visual"]
-    #[doc = " mods: a later one than a client has seen means widget artwork changed."]
-    #[ts(type = "number")]
-    pub presentation_generation: u64,
-}
-
-pub fn catalogue(
-    options: &content_reader_layers::ResolveOptions,
-    cancel: &AtomicBool,
-) -> io::Result<Vec<content_reader_layers::content::visual::InstalledMod>> {
-    content_reader_layers::content::visual::installed(options, cancel)
 }
 
 pub fn game_audio(keys: &content_reader_settings::settings::SettingsKeys) -> MapAudio {

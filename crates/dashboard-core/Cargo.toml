@@ -26,10 +26,8 @@ engine-executable.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-settings.workspace = true
-replay-spool.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
-ts-rs = "11.1"
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

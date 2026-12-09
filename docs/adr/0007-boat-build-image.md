@@ -8,7 +8,7 @@ When the user requests Boat directly, use the helper with a signed-in Boat CLI.
 
 ```sh
 python tools/boat.py clippy -p collector --all-targets --no-deps
-python tools/boat.py test -p widget-breakdown --lib -- a_part_at_two_thirds_opens_in_its_place_and_closes_only_below_sixty_two_percent
+python tools/boat.py test -p widget-heat --lib -- a_part_at_two_thirds_opens_in_its_place_and_closes_only_below_sixty_two_percent
 python tools/boat.py build --release -p app-shell --bin battleplan --out artifacts
 python tools/boat.py build --release -p recorder -p collector --out artifacts
 python tools/boat.py headless --script smoke.steps --out captures/boat-shot

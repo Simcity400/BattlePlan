@@ -1,4 +1,4 @@
-use crate::controls::{flight, orbit};
+use crate::controls::flight;
 use std::io;
 use viewer_gpu::camera::{Free, Lens, Placement, Pose};
 
@@ -16,6 +16,7 @@ pub(crate) const CLIMB_TO: f32 = 600.0;
 pub(crate) const SHORT_FLIGHT_TURNS: u32 = 48;
 
 const LOW: f32 = 100.0;
+const LOW_ELEVATION: f32 = 12.0 * std::f32::consts::PI / 180.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Flight {
@@ -71,7 +72,7 @@ impl Flight {
             x = x.rem_euclid(map_width);
         }
         let lens = Lens { fov_y: flight::FOV_Y, near: 1.0, far: flight::FAR };
-        let pose = Free::new(yaw, -orbit::LOWEST_ELEVATION, lens);
+        let pose = Free::new(yaw, -LOW_ELEVATION, lens);
         (leg, Placement { center: [x, z], height, pose: Pose::Free(pose) })
     }
 

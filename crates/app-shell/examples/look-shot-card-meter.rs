@@ -12,7 +12,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::body::Subject;
 use widget_core::value::Reason;
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Nav, NumberFormat, Panel, Percent, Text, TextValue, TimeChip, Value};
-use widget_meter::{MeterBuilder, MeterModel, Meters, Who as MeterWho};
+use widget_card::meter::{MeterBuilder, MeterModel, Meters, Who as MeterWho};
 
 const USAGE: &str = "usage: look-shot-card-meter <spec.json> <out folder>";
 

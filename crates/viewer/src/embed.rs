@@ -566,12 +566,6 @@ impl Map {
         held.viewer.release_input(&held.ctx);
     }
 
-    pub fn gamepad(&mut self, message: dashboard_core::protocol::GamepadMessage) {
-        let held = self.held();
-        held.viewer.gamepad(message);
-        held.ctx.request_repaint();
-    }
-
     pub fn frame(&mut self, view: View) -> Output {
         let time = self.held().started.elapsed().as_secs_f64();
         self.frame_at(view, time)

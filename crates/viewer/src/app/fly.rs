@@ -2,7 +2,7 @@
 use super::Viewer;
 use crate::controls::flight::{self, Airframe, Flight, View};
 use crate::controls::walker::{FALLBACK_FIGURE, FLY_PACE, VIEW_PITCH_START, Walker, World, free_speed_limits};
-use crate::controls::{Frame, Pad};
+use crate::controls::Frame;
 use crate::document::Document;
 use viewer_gpu::camera::{Camera, WATER_HEIGHT};
 use viewer_gpu::province_map::HeightField;
@@ -23,14 +23,9 @@ pub(crate) struct Scripted {
 
 impl Scripted {
     pub(crate) fn frame(&self, dt: f32) -> Frame {
-        let [turn, climb, throttle] = self.steer;
         Frame {
             dt,
-            pad: Pad {
-                left: [turn, climb],
-                triggers: [(-throttle).max(0.0), throttle.max(0.0)],
-                ..Pad::default()
-            },
+            steer: self.steer,
             ..Frame::default()
         }
     }

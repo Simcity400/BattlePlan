@@ -8,7 +8,7 @@ use scene_marks::{Fades, Rect, Scene, ShapedText, TextMeasure};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens, TypeStyle};
 use scene_text::TextSystem;
 use widget_card::{Card, CardBuilder, CardDelta, CardModel, CardState};
-use widget_meter::Who;
+use widget_card::meter::Who;
 use widget_core::model::{Codec, Model, Valid};
 use widget_core::{Art, Body, Ctx, Family, Fixed, Format, Out, Panel, Text, TextValue, Value};
 

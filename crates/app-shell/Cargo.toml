@@ -109,8 +109,6 @@ x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
 app-update.workspace = true
-widget-breakdown.workspace = true
-widget-meter.workspace = true
 app-harness.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }

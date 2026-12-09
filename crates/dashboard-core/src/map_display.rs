@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 pub mod option_defaults {
     use content_reader_settings::settings::MapOptions;
@@ -24,7 +23,7 @@ macro_rules! inheritable {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, TS)]
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         pub struct $name {
             $( $(#[$field_meta])* pub $field: $ty, )*
@@ -37,7 +36,7 @@ macro_rules! inheritable {
             }
         }
 
-        #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, TS)]
+        #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
         #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
         pub struct $overrides {
             $( pub $field: Option<$ty>, )*
@@ -304,7 +303,7 @@ impl MapAudio {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, TS)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct CampaignMapSettings {
     pub graphics: MapGraphicsOverrides,
@@ -312,17 +311,15 @@ pub struct CampaignMapSettings {
     #[doc = " Installed mods shown over the recording's artwork. None inherits the parent scope's"]
     #[doc = " choice; at the root it shows none. Ids are matched against the installed catalogue,"]
     #[doc = " never joined to a path; a mod no longer installed keeps its name."]
-    #[ts(type = "Array<{ id: string, name: string }> | null")]
     pub visual_mods: Option<Vec<content_reader_layers::content::visual::Choice>>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, TS)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedMapSettings {
     pub graphics: MapGraphics,
     pub audio: MapAudio,
     #[doc = " The chosen visual mods as a set: sorted by id, without repeats, and empty when none."]
-    #[ts(type = "Array<{ id: string, name: string }> | null")]
     pub visual_mods: Option<Vec<content_reader_layers::content::visual::Choice>>,
 }
 

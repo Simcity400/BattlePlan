@@ -7,7 +7,7 @@ use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Who};
+use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Who};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Valid};
 use widget_core::value::{Bound, Reason};
