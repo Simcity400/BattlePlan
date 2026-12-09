@@ -537,8 +537,15 @@ impl SliceSelection {
             .as_slice()
             .iter()
             .copied()
-            .filter(|&owner| self.contains(owner))
-            .filter(|&owner| !self.tracked || self.walked.contains(owner))
+            .filter(|&owner| self.walked_slice(owner))
+    }
+
+    pub fn reads(&self, owner: u32) -> bool {
+        self.seen.contains(owner) && self.walked_slice(owner)
+    }
+
+    fn walked_slice(&self, owner: u32) -> bool {
+        self.contains(owner) && (!self.tracked || self.walked.contains(owner))
     }
 
     pub fn invalidate(&self, fingerprints: &mut SliceFingerprints) {

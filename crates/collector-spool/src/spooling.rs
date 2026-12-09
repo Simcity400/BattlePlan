@@ -88,8 +88,15 @@ impl ReadHours {
     ) -> io::Result<()> {
         if !selection.force_full {
             let previous = &mut self.0[table.index()];
-            let all_live = previous.iter().all(|&(o, _)| selection.live(o));
-            if all_live {
+            let sorted = owners.windows(2).all(|pair| pair[0] < pair[1]);
+            let kept = sorted
+                && previous.iter().all(|&(o, _)| {
+                    selection.live(o)
+                        && (!selection.contains(o)
+                            || owners.binary_search(&o).is_ok()
+                            || selection.reads(o))
+                });
+            if kept {
                 let mut can_update_in_place = true;
                 for &o in owners {
                     if selection.contains(o)
