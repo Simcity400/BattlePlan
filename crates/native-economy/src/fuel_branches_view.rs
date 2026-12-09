@@ -15,7 +15,6 @@ use crate::trade_view::chosen_slot;
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
 pub const DETAIL: &str = "economy:fuel-branch";
 pub const NONE_REQUESTED: &str = "No fuel requested";
-pub const NO_NEED: &str = "No Need";
 pub const NEED: &str = "Need";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
@@ -72,13 +71,9 @@ fn words(value: &Value, format: &Format) -> TextValue {
 }
 
 fn need_words(need: &Value, format: &Format) -> TextValue {
-    match need.measured() {
-        Some(n) if n.is_zero() => TextValue::Known(Text::new(NO_NEED).expect("fixed words")),
-        Some(_) => match words(need, format) {
-            TextValue::Known(figure) => Text::new(format!("{NEED} {}", figure.as_str())).map_or(TextValue::Known(figure), TextValue::Known),
-            other => other,
-        },
-        None => words(need, format),
+    match words(need, format) {
+        TextValue::Known(figure) => Text::new(format!("{NEED} {}", figure.as_str())).map_or(TextValue::Known(figure), TextValue::Known),
+        other => other,
     }
 }
 

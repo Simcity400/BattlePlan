@@ -137,7 +137,7 @@ fn shown(values: &[Value], shows: Shows) -> bool {
 }
 
 fn unrecorded(values: &[Value]) -> bool {
-    values.iter().any(|v| v.measured().is_none())
+    values.iter().any(|v| matches!(v, Value::NotRecorded(_) | Value::Pending(_)))
 }
 
 fn text(value: &TextValue) -> String {
@@ -358,6 +358,9 @@ mod tests {
         assert_eq!(row_facts(&row, Some(false)).best, [false, true, false], "a recorded zero can be the best; a missing value is not a zero");
         assert!(!row_facts(&[nr(), nr()], Some(true)).equal, "two missing values do not agree");
         assert_eq!(row_facts(&[nr(), v(5)], Some(true)).best, [false, false], "one recorded value has nothing to beat");
+        let unlisted = Value::NotApplicable(widget_data::Reason::new("not listed").unwrap());
+        assert!(!unrecorded(&[unlisted.clone(), Value::Zero]), "a stat no item lists is left out, never banded as not recorded");
+        assert!(unrecorded(&[unlisted, nr()]), "but a missing value among them still is");
     }
 
     #[test]
