@@ -1047,7 +1047,6 @@ fn first_scene(
             cache: &document.political_gpu,
         },
     )?;
-    drop(apply);
     content_reader_layers::stop::check()?;
     {
         let _stage = stage("scene.map_frame_resident");

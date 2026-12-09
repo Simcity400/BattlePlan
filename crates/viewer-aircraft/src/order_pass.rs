@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn equal_parts_write_nothing_and_a_changed_plan_writes_its_changed_chunks_alone() {
         let (plan, raids) = (field("plan", 2, false, 1.0, 300), field("raid", 1, false, 2.0, 70));
-        let held = laid_out(&[Some(&plan), Some(&raids), None, None]);
+        let held = laid_out(&[Some(&plan), Some(&raids), None, None], 0);
         let (again, raids_again) = (plan.clone(), raids);
         let parts = [Some(&again), Some(&raids_again), None, None];
         let (placed, _) = places(&parts);
