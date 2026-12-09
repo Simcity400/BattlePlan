@@ -998,7 +998,7 @@ pub struct IdeaTable {
     appearance_fields: [usize; 3],
     character_fields: [usize; 2],
     lexical_field: usize,
-    aux_ready: [bool; 3],
+    aux_ready: [Option<String>; 3],
     canonical: HashMap<u32, Look>,
     tokens: HashMap<u32, String>,
     shared: BTreeSet<u32>,
@@ -1208,6 +1208,10 @@ fn name_cells(name: TextValue, look: &Look) -> Vec<Cell> {
 }
 
 impl IdeaTable {
+    fn unseen() -> [Option<String>; 3] {
+        std::array::from_fn(|_| Some(String::new()))
+    }
+
     fn new(mode: Mode, facts: &Facts) -> Self {
         Self {
             mode,
@@ -1221,7 +1225,7 @@ impl IdeaTable {
             appearance_fields: APPEARANCE_FIELDS.map(|f| fold::column(TableId::CountryAppearance, f)),
             character_fields: CHARACTER_FIELDS.map(|f| fold::column(TableId::Characters, f)),
             lexical_field: fold::column(TableId::LexicalTokens, LEXICAL_FIELDS[0]),
-            aux_ready: [false; 3],
+            aux_ready: Self::unseen(),
             canonical: HashMap::new(),
             tokens: HashMap::new(),
             shared: BTreeSet::new(),
@@ -1258,7 +1262,7 @@ impl IdeaTable {
         self.shown_held.clear();
         self.shown_held.refuse(None);
         self.book.forget();
-        self.aux_ready = [false; 3];
+        self.aux_ready = Self::unseen();
         self.newly_shared.clear();
         self.written.clear();
         self.named.clear();
@@ -1785,7 +1789,7 @@ impl Fold for IdeaTable {
         let appearance = at.input(APPEARANCE_IN);
         let characters = at.input(CHARACTERS_IN);
         let tokens = at.input(LEXICAL_IN);
-        let aux_now = [appearance.complete(), characters.complete(), tokens.complete()];
+        let aux_now = [(&appearance, TableId::CountryAppearance), (&characters, TableId::Characters), (&tokens, TableId::LexicalTokens)].map(|(table, id)| (!table.complete()).then(|| table.refusal(id)));
         if appearance.whole || aux_now[0] != self.aux_ready[0] {
             changed.all = true;
         } else {
