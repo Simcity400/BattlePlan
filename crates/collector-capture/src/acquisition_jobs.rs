@@ -3823,6 +3823,21 @@ pub struct Pool {
 }
 const VARIANT_LANES: u8 = 0;
 
+fn behind_division_status() -> u8 {
+    [
+        Role::Variants,
+        Role::PresentationPrepare,
+        Role::PresentationPreparation,
+        Role::PresentationSettle,
+        Role::PresentationStatus,
+        Role::Presentation,
+    ]
+    .map(Role::priority)
+    .into_iter()
+    .max()
+    .map_or(0, |last| last.saturating_add(1))
+}
+
 impl Pool {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_test_runner(
@@ -3912,7 +3927,7 @@ impl Pool {
         wake: bool,
     ) -> Result<Ticket, collector_workers::acquisition::SubmitError> {
         match request.as_mut() {
-            Some(Job::Variants(request)) => request.workers.arm_at(self, VARIANT_LANES),
+            Some(Job::Variants(request)) => request.workers.arm_at(self, behind_division_status()),
             Some(Job::Governance(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::GatedProjects(request)) => request.workers.arm_at(self, VARIANT_LANES),
             Some(Job::Stability(request)) => request.workers.arm_at(self, VARIANT_LANES),
