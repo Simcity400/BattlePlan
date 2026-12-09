@@ -617,3 +617,18 @@ pub fn finish() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_without_env_leaves_perf_log_disabled() {
+        if std::env::var_os("BATTLEPLAN_PERF_MAP_LOG").is_none()
+            && std::env::var_os("HOI4_PERF_MAP_LOG").is_none()
+        {
+            assert!(open().is_none());
+            assert!(!enabled());
+        }
+    }
+}

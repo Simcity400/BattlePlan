@@ -3303,8 +3303,8 @@ impl Viewer {
         let preopen_zoom_target = self.zoom.target().map(|target| target.height);
         let preopen_hosted = self.hosted.is_some();
         let preopen_live = Arc::new(Mutex::new(PreopenLive {
-            layer_view: preopen_layer_view.clone(),
-            counter_view: preopen_counter_view.clone(),
+            layer_view: preopen_layer_view,
+            counter_view: preopen_counter_view,
             host_graphics: preopen_host_graphics,
             pane: preopen_pane,
             ui_scale: preopen_ui_scale,
@@ -5272,10 +5272,22 @@ impl Viewer {
                 &mut self.scene_target,
                 &mut self.placed,
             );
-            if !painted_early && self.shows_own_loading() {
-                ui.centered_and_justified(|ui| {
-                    ui.spinner();
-                });
+            if !painted_early {
+                let kept = self.shown_whole
+                    && self
+                        .scene
+                        .as_ref()
+                        .is_some_and(|scene| !self.scene_target.stale(Drawer::Map, scene.generation()))
+                    && self.scene_target.texture.is_some();
+                if kept && let Some(texture) = self.scene_target.texture {
+                    let rect = ui.available_rect_before_wrap();
+                    ui.put(rect, egui::Image::new((texture, rect.size())));
+                    self.place_picture();
+                } else if self.shows_own_loading() {
+                    ui.centered_and_justified(|ui| {
+                        ui.spinner();
+                    });
+                }
             }
             return Ok(());
         }

@@ -3079,8 +3079,7 @@ pub fn shared_pipeline_cache(device: &wgpu::Device) -> Option<Arc<wgpu::Pipeline
     }
     let identity = PIPELINE_CACHE_IDENTITY
         .get()
-        .map(String::as_str)
-        .unwrap_or("default");
+        .map_or("default", String::as_str);
     let key = blake3::hash(identity.as_bytes()).to_hex();
     let path = root.join(format!("{}.bin", &key[..32]));
     let initial = std::fs::read(&path).ok().and_then(|bytes| {
@@ -3144,12 +3143,12 @@ fn spawn_pipeline_cache_write(job: (std::path::PathBuf, Vec<u8>)) {
                 frame.extend_from_slice(checksum.as_bytes());
                 frame.extend_from_slice(&data);
                 let tmp = parent.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-                if std::fs::write(&tmp, &frame).is_ok() {
+                if std::fs::write(&tmp, &frame).is_ok()
+                    && std::fs::rename(&tmp, &path).is_err()
+                {
+                    let _ = std::fs::remove_file(&path);
                     if std::fs::rename(&tmp, &path).is_err() {
-                        let _ = std::fs::remove_file(&path);
-                        if std::fs::rename(&tmp, &path).is_err() {
-                            let _ = std::fs::remove_file(&tmp);
-                        }
+                        let _ = std::fs::remove_file(&tmp);
                     }
                 }
             }

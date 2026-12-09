@@ -715,6 +715,15 @@ pub fn prune_planned() {
 }
 
 pub fn drop_device(device: &wgpu::Device) {
+    let retired_warm = {
+        let mut slot = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref() == Some(device) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    drop(retired_warm);
     let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
     planned.since_sweep = 0;
     planned.lists.retain(|_, entries| {

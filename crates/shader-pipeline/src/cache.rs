@@ -107,6 +107,14 @@ fn shared_memory() -> &'static Mutex<std::collections::HashMap<String, Arc<Compi
     SHARED_MEMORY.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+pub fn release_memory_cache() {
+    if let Some(cache) = SHARED_MEMORY.get() {
+        let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+        guard.clear();
+        guard.shrink_to_fit();
+    }
+}
+
 pub fn persist_in(folders: &platform::Folders) {
     PERSISTED.get_or_init(|| {
         folders

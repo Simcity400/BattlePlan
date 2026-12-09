@@ -1151,6 +1151,8 @@ fn decode_province_bounds(input: &mut BinReader<'_>) -> Option<HashMap<u32, Prov
 #[cfg(test)]
 mod tests {
     use super::*;
+    use content_reader_image::IndexedImage;
+    use std::sync::Arc;
 
     fn sample_map() -> MapData {
         let mut definitions = BTreeMap::new();
@@ -1269,5 +1271,128 @@ mod tests {
         assert_eq!(decode_straits(&mut br).unwrap(), straits);
         assert_eq!(decode_border_meshes(&mut br).unwrap(), borders);
         assert!(br.is_empty());
+    }
+
+    #[test]
+    fn asset_bitmaps_v5_round_trip_and_corruption_rebuild() {
+        let mut hm_pal = [[0u8; 4]; 256];
+        hm_pal[0] = [10, 20, 30, 255];
+        let mut rv_pal = [[0u8; 4]; 256];
+        rv_pal[0] = [0, 0, 255, 255];
+        let mut tr_pal = [[0u8; 4]; 256];
+        tr_pal[0] = [0, 128, 0, 255];
+        let bitmaps = viewer_world::map_assets::AssetBitmaps {
+            heightmap: IndexedImage {
+                width: 4,
+                height: 2,
+                indices: vec![1, 2, 3, 4, 5, 6, 7, 8].into(),
+                palette: hm_pal,
+            },
+            rivers: IndexedImage {
+                width: 4,
+                height: 2,
+                indices: vec![255, 255, 255, 0, 1, 1, 255, 255].into(),
+                palette: rv_pal,
+            },
+            trees: IndexedImage {
+                width: 4,
+                height: 2,
+                indices: vec![0, 0, 3, 3, 3, 3, 0, 2].into(),
+                palette: tr_pal,
+            },
+            perm_snow: vec![true, false, false, true, false, true, true, false].into_boxed_slice(),
+            spawn_city: Arc::new(vec![false, true, false, false, true, false, false, true]),
+            atlas_of_palette: std::array::from_fn(|i| (i % 16) as u8),
+            terrain_ids: Arc::new(vec![0, 1, 2, 3, 4, 5, 6, 7]),
+            warnings: vec!["mod-warning".into()],
+        };
+        let mut w = BinWriter::new();
+        encode_asset_bitmaps(&bitmaps, &mut w);
+        let bytes = w.into_bytes();
+        let mut r = BinReader::new(&bytes);
+        let decoded = decode_asset_bitmaps(&mut r).unwrap();
+        assert!(r.is_empty());
+        assert_eq!(decoded.heightmap.indices, bitmaps.heightmap.indices);
+        assert_eq!(decoded.rivers.indices, bitmaps.rivers.indices);
+        assert_eq!(decoded.trees.indices, bitmaps.trees.indices);
+        assert_eq!(decoded.perm_snow, bitmaps.perm_snow);
+        assert_eq!(decoded.spawn_city, bitmaps.spawn_city);
+        assert_eq!(decoded.atlas_of_palette, bitmaps.atlas_of_palette);
+        assert_eq!(decoded.terrain_ids, bitmaps.terrain_ids);
+        assert_eq!(decoded.warnings, bitmaps.warnings);
+
+        let dir = std::env::temp_dir().join(format!(
+            "bp_derived_cache_test_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut h = KeyHasher::new();
+        h.update_str("vanilla-vs-mod");
+        let key_a = h.finish();
+        let mut h2 = KeyHasher::new();
+        h2.update_str("vanilla-vs-mod-2");
+        let key_b = h2.finish();
+        assert_ne!(key_a, key_b);
+
+        let cache = MapCache {
+            cache_dir: dir.clone(),
+            recorded_key: key_a,
+            full_key: key_b,
+        };
+        let mut builds = 0usize;
+        let first = cache
+            .asset_bitmaps(|| {
+                builds += 1;
+                Ok(viewer_world::map_assets::AssetBitmaps {
+                    heightmap: bitmaps.heightmap.clone(),
+                    rivers: bitmaps.rivers.clone(),
+                    trees: bitmaps.trees.clone(),
+                    perm_snow: bitmaps.perm_snow.clone(),
+                    spawn_city: Arc::clone(&bitmaps.spawn_city),
+                    atlas_of_palette: bitmaps.atlas_of_palette,
+                    terrain_ids: Arc::clone(&bitmaps.terrain_ids),
+                    warnings: bitmaps.warnings.clone(),
+                })
+            })
+            .unwrap();
+        assert_eq!(builds, 1);
+        assert_eq!(first.terrain_ids, bitmaps.terrain_ids);
+        disk_cache::flush_async();
+
+        let second = cache
+            .asset_bitmaps(|| {
+                builds += 1;
+                Err(io::Error::other("cache should have hit"))
+            })
+            .unwrap();
+        assert_eq!(builds, 1);
+        assert_eq!(second.terrain_ids, bitmaps.terrain_ids);
+
+        let path = cache.path(key_a, "asset_bitmaps");
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xff;
+        std::fs::write(&path, raw).unwrap();
+
+        let third = cache
+            .asset_bitmaps(|| {
+                builds += 1;
+                Ok(viewer_world::map_assets::AssetBitmaps {
+                    heightmap: bitmaps.heightmap.clone(),
+                    rivers: bitmaps.rivers.clone(),
+                    trees: bitmaps.trees.clone(),
+                    perm_snow: bitmaps.perm_snow.clone(),
+                    spawn_city: Arc::clone(&bitmaps.spawn_city),
+                    atlas_of_palette: bitmaps.atlas_of_palette,
+                    terrain_ids: Arc::clone(&bitmaps.terrain_ids),
+                    warnings: bitmaps.warnings.clone(),
+                })
+            })
+            .unwrap();
+        assert_eq!(builds, 2);
+        assert_eq!(third.terrain_ids, bitmaps.terrain_ids);
+        disk_cache::flush_async();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

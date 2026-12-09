@@ -436,7 +436,7 @@ impl Buildings {
         }
     }
 
-    fn ensure_seeded(&mut self) -> io::Result<()> {
+    pub(super) fn ensure_seeded(&mut self) -> io::Result<()> {
         if self.assets_seeded {
             return Ok(());
         }

@@ -126,9 +126,17 @@ impl Work {
             None => {}
             Some(Seeing::Absent) => self.vision = None,
             Some(Seeing::Seen { state, refused, whole, bytes, moved }) => {
+                if self.model.columns.is_some() {
+                    let _ = self.model.ensure_seeded();
+                }
                 let size = self.model.fog_seen.len();
                 let copy = match (&mut self.vision, whole) {
-                    (Some(copy), false) => copy,
+                    (Some(copy), false) => {
+                        if copy.bytes.len() < size {
+                            copy.bytes.resize(size, None);
+                        }
+                        copy
+                    }
                     (held, _) => held.insert(VisionCopy { state, refused: None, bytes: vec![None; size], changed: Changed::default() }),
                 };
                 (copy.state, copy.refused) = (state, refused);
@@ -1346,5 +1354,37 @@ mod tests {
         let inspected = side.layer_parts().drawn::<BuildingsFed>("buildings").unwrap().inspect().unwrap();
         assert!(inspected.refused.is_none(), "{:?}", inspected.refused);
         assert!(inspected.slots.iter().all(|slot| !slot.has_entity()));
+    }
+
+    #[test]
+    fn deferred_buildings_seeds_vision_buffer_on_zoom_in() {
+        let mut layer = layer(OrdersPolicy::MayLag);
+        let model = Box::new(layer.spec.fresh());
+        assert!(model.fog_seen.is_empty(), "buildings starts unseeded until zoomed in");
+        declare(&mut layer, &View::default(), &replay_recording::schema::schema().unwrap());
+        let declared = layer.declared_now();
+        assert!(declared.columns.is_some());
+        let mut work = Work {
+            model,
+            mirrors: Box::default(),
+            vision: None,
+            scene: None,
+            unchecked_install: false,
+        };
+        work.take(
+            Some(declared),
+            Vec::new(),
+            Some(Seeing::Seen {
+                state: (Some(1), true, 1),
+                refused: None,
+                whole: true,
+                bytes: vec![(1, Some(255))],
+                moved: Vec::new(),
+            }),
+            None,
+            None,
+        );
+        assert!(!work.model.fog_seen.is_empty(), "ensure_seeded populates fog_seen before storing vision");
+        assert_eq!(work.vision.as_ref().and_then(|v| v.byte(1)), Some(255));
     }
 }

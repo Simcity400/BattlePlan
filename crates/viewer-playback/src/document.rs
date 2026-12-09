@@ -3345,7 +3345,6 @@ impl Document {
                 let (defines, art_defines) = (&defines, &art_defines);
                 let map_cache = &map_cache;
                 let h_bitmaps = h_bitmaps.clone();
-                let h_rivers_disk = h_rivers_disk.clone();
                 dag.add(&[h_rivers_disk.id(), h_bitmaps.id()], move || -> io::Result<_> {
                     if let Some((mesh, trace, elapsed)) = h_rivers_disk.read()? {
                         return Ok((Arc::clone(mesh), trace.clone(), *elapsed, None));
@@ -3390,7 +3389,6 @@ impl Document {
                 };
                 let slot = Arc::clone(&prebuilt_frame_slot);
                 let h_bitmaps = h_bitmaps.clone();
-                let h_frame_models = h_frame_models.clone();
                 dag.add(&[h_frame_models.id(), h_bitmaps.id()], move || {
                     let (prepared_opt, cached_opt) = h_frame_models.read()?;
                     if let Some((frame, warnings)) = cached_opt {

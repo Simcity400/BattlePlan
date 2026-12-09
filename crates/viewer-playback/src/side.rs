@@ -172,8 +172,12 @@ impl SideThread {
             wake,
         });
         views.set_side_wake({
-            let shared = Arc::clone(&shared);
-            Arc::new(move || shared.signal.notify_all())
+            let shared = Arc::downgrade(&shared);
+            Arc::new(move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.signal.notify_all();
+                }
+            })
         });
         let thread = std::thread::Builder::new().name(THREAD.into()).spawn({
             let shared = Arc::clone(&shared);
@@ -778,8 +782,7 @@ fn advance(shared: &Shared) {
             }
             _ if !turn.framed
                 && !(turn.side.on_screen().is_none_or(|on| on.drawn.is_none())
-                    || turn.side.answers_waiting()
-                    || !shared.first_picture_shown.load(Ordering::Acquire))
+                    || shared.first_picture_shown.load(Ordering::Acquire))
                 && (turn.answered.is_some_and(|(s, _)| s >= ask.serial) || shared.want_frame.load(Ordering::Acquire) <= ask.serial) => {
                 let since = Instant::now();
                 let due = pace.late(since).is_some();

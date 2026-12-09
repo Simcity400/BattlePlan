@@ -164,41 +164,78 @@ enum WriteJob {
     Flush(mpsc::SyncSender<()>),
 }
 
-fn writer_tx() -> &'static Mutex<mpsc::Sender<WriteJob>> {
-    static TX: OnceLock<Mutex<mpsc::Sender<WriteJob>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<WriteJob>();
-        let _ = std::thread::Builder::new()
-            .name("map derived cache writer".into())
-            .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    match job {
-                        WriteJob::Write(path, bytes) => {
-                            let _ = write_atomic(&path, &bytes);
+fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
+    static SLOT: OnceLock<Mutex<Option<mpsc::Sender<WriteJob>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn handle_write_job(job: WriteJob) {
+    match job {
+        WriteJob::Write(path, bytes) => {
+            let _ = write_atomic(&path, &bytes);
+        }
+        WriteJob::Flush(done) => {
+            let _ = done.send(());
+        }
+    }
+}
+
+fn send_write_job(mut job: WriteJob) {
+    let mut slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = slot.as_ref() {
+        match tx.send(job) {
+            Ok(()) => return,
+            Err(mpsc::SendError(returned)) => {
+                job = returned;
+                *slot = None;
+            }
+        }
+    }
+    let (tx, rx) = mpsc::channel::<WriteJob>();
+    if tx.send(job).is_err() {
+        return;
+    }
+    *slot = Some(tx);
+    let _ = std::thread::Builder::new()
+        .name("map derived cache writer".into())
+        .spawn(move || {
+            let idle = std::time::Duration::from_millis(200);
+            loop {
+                match rx.recv_timeout(idle) {
+                    Ok(job) => handle_write_job(job),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let mut slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(job) = rx.try_recv() {
+                            drop(slot);
+                            handle_write_job(job);
+                            continue;
                         }
-                        WriteJob::Flush(done) => {
-                            let _ = done.send(());
-                        }
+                        *slot = None;
+                        break;
                     }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            });
-        Mutex::new(tx)
-    })
+            }
+        });
 }
 
 pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
-    if let Ok(tx) = writer_tx().lock() {
-        let _ = tx.send(WriteJob::Write(path, bytes));
-    }
+    send_write_job(WriteJob::Write(path, bytes));
 }
 
 pub fn flush_async() {
-    let (done_tx, done_rx) = mpsc::sync_channel(1);
-    if let Ok(tx) = writer_tx().lock() {
-        if tx.send(WriteJob::Flush(done_tx)).is_ok() {
-            let _ = done_rx.recv();
+    let done_rx = {
+        let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(tx) = slot.as_ref() else {
+            return;
+        };
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        if tx.send(WriteJob::Flush(done_tx)).is_err() {
+            return;
         }
-    }
+        done_rx
+    };
+    let _ = done_rx.recv();
 }
 
 pub fn read_verified_with<T>(
