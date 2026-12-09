@@ -49,7 +49,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let who = b.who("item", "Design").pinned().id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
-    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).priority(3).absent(absent.clone()).id();
+    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("Km Per Hour").priority(3).absent(absent.clone()).id();
     b.product_order();
     let mut unknown = None;
     let mut groups: BTreeMap<(usize, String), Vec<Row>> = BTreeMap::new();

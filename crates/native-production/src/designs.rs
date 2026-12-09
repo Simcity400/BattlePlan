@@ -102,7 +102,7 @@ fn table_columns() -> Vec<Column> {
         .map(|spec| match spec.key {
             "cost" => Column::new(spec.key, spec.label).format(Format::Amount),
             "reliability" => Column::new(spec.key, spec.label).format(percent.clone()),
-            "speed" => Column::new(spec.key, spec.label).format(Format::Number(NumberFormat::new(1).unit("km/h"))),
+            "speed" => Column::new(spec.key, spec.label).format(Format::Decimal1),
             "customisable" => Column::new(spec.key, spec.label).format(Format::Integer),
             _ => Column::new(spec.key, spec.label),
         })
