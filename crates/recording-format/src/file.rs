@@ -31,6 +31,9 @@ impl RecordingFile {
         let length = read.len()?;
         let mut header = vec![0; (length as usize).min(HEADER_BYTES)];
         read.read_at(0, &mut header)?;
+        if header.len() < HEADER_BYTES && crate::header::header().starts_with(&header) {
+            return Err(Refused::NoRevision);
+        }
         let format = check(&header)?;
         let (footer, root) = last_footer(&*read)?;
         let root = Root::decode(&root)?;
