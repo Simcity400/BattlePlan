@@ -153,7 +153,14 @@ fn run(args: Args) -> Result<(), String> {
             let run = crate::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
             crate::headless::run(shell, &run, &instance)
         };
-        let frames = std::thread::Builder::new().name("battleplan frames".into()).stack_size(crate::window::FRAME_STACK).spawn(headless).map_err(|error| error.to_string())?;
+        let frames = std::thread::Builder::new()
+            .name("battleplan frames".into())
+            .stack_size(crate::window::FRAME_STACK)
+            .spawn(move || {
+                viewer_runtime::worker_priority::frame_priority();
+                headless()
+            })
+            .map_err(|error| error.to_string())?;
         return frames.join().map_err(|_| "The headless run stopped unexpectedly.".to_owned())?;
     }
     let arrivals = owner.map(crate::instance::Owner::serve);

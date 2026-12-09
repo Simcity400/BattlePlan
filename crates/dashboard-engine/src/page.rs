@@ -278,6 +278,7 @@ fn update_pool() -> Option<&'static rayon::ThreadPool> {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(2)
                 .thread_name(|at| format!("page-update {at}"))
+                .start_handler(|_| job_priority::frame_thread())
                 .build()
                 .ok()
         })
@@ -881,7 +882,7 @@ impl Page {
                 }
             }
             let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
-            if tasks.len() <= 1 || (heavy == 0 && tasks.len() < 16) {
+            if tasks.len() <= 1 || (heavy == 0 && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
                 return tasks.into_iter().map(|task| run_one(task, false)).collect();
             }
             match update_pool() {

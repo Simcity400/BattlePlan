@@ -2,7 +2,7 @@
 mod turn_profile;
 
 pub fn name_shared_pool() {
-    let threads = usable_processors().clamp(2, 4);
+    let threads = usable_processors().saturating_sub(1).clamp(1, 4);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|at| format!("shared rayon {at}"))
@@ -12,7 +12,6 @@ pub fn name_shared_pool() {
 use std::sync::MutexGuard;
 use std::{
     any::Any,
-    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
         Arc, Condvar, Mutex,
@@ -29,7 +28,7 @@ where
     F: Fn(&T) -> R + Sync,
 {
     use rayon::prelude::*;
-    if items.len() <= 1 {
+    if items.len() <= 1 || usable_processors() <= 1 {
         return items.iter().map(&work).collect();
     }
     let context = job_priority::context();
@@ -40,17 +39,7 @@ where
 }
 
 pub fn usable_processors() -> usize {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
-        let (mut process, mut system) = (0usize, 0usize);
-        let read =
-            unsafe { GetProcessAffinityMask(GetCurrentProcess(), &raw mut process, &raw mut system) };
-        if read != 0 && process != 0 {
-            return process.count_ones() as usize;
-        }
-    }
-    thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    job_priority::usable_processors()
 }
 
 pub type Beside<'a> = dyn Fn(&dyn Fn() -> bool) + Sync + 'a;

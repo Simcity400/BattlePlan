@@ -437,6 +437,7 @@ impl ApplicationHandler<Back> for Main {
         self.state = Some(state);
         let (drawn, proxy, failed, close) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
+            viewer_runtime::worker_priority::frame_priority();
             if let Err(error) = frames(drawn, prepared_gpu, inputs, build, &proxy, close) {
                 *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
             }

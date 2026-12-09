@@ -482,6 +482,36 @@ pub fn worker(background: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn usable_processors() -> usize {
+    if let Some(process) = Processors::process() {
+        let count = process.mask.count_ones() as usize;
+        if count > 0 {
+            return count;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+pub fn frame_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+pub fn lowest_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
 fn enter_background_mode() {
     #[cfg(windows)]
     unsafe {
@@ -881,5 +911,28 @@ mod tests {
         let caller = confined(Caller::current);
         caller.enter();
         then();
+    }
+
+    #[test]
+    fn usable_processors_and_thread_priority_order_are_valid() {
+        assert!(usable_processors() >= 1);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+            let current = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let (frame, normal, background, lowest) = std::thread::spawn(move || {
+                let normal = current();
+                frame_thread();
+                let frame = current();
+                background_thread();
+                let background = current();
+                lowest_thread();
+                let lowest = current();
+                (frame, normal, background, lowest)
+            })
+            .join()
+            .unwrap();
+            assert!(lowest < background && background < normal && normal < frame);
+        }
     }
 }
