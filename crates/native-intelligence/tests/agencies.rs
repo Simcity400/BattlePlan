@@ -566,6 +566,7 @@ fn agency_upgrade_levels_name_mod_keys_and_the_hour_each_level_was_reached() {
         let mut rows = vec![level(0, 901, if hour >= 3 { 2 } else { 1 })];
         if hour >= 4 {
             rows.push(level(1, 902, if hour >= 8 { 2 } else { 1 }));
+            rows.push(level(3, 901, 9));
         }
         rows.push(AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: 4, identity_status: 6, ..Default::default() });
         snapshot(synthetic, TableId::AgencyUpgradeLevels, &rows);
@@ -575,16 +576,18 @@ fn agency_upgrade_levels_name_mod_keys_and_the_hour_each_level_was_reached() {
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()));
     let hour = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
     let late = |at: &State, key: &str, n: i64| matches!(cell(at, key, "reached"), Cell::Value(Value::Partial { value, .. }) if *value == Fixed::from(n));
+    let (offensive, elite) = ("KRR#0/branch_cyber/upgrade_offensive_cyber_operations", "KRR#0/branch_cyber/upgrade_cyber_elite");
     let h0 = &states[&0];
-    assert_eq!(cell(h0, "KRR#0/0", "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
-    assert_eq!(cell(h0, "KRR#0/0", "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
-    assert!(late(h0, "KRR#0/0", 0), "a level held at the branch's first hour was reached no later than it");
-    assert!(matches!(cell(h0, "KRR#0/2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
-    assert_eq!(cell(h0, "KRR#0/2", "level"), &hour(4), "a refused identity keeps its recorded level");
+    assert_eq!(cell(h0, offensive, "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
+    assert_eq!(cell(h0, offensive, "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
+    assert!(late(h0, offensive, 0), "a level held at the branch's first hour was reached no later than it");
+    assert!(matches!(cell(h0, "KRR#0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
+    assert_eq!(cell(h0, "KRR#0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
     let h4 = &states[&4];
-    assert_eq!((cell(h4, "KRR#0/0", "level"), cell(h4, "KRR#0/0", "reached")), (&hour(2), &hour(3)), "a level reached while the hour before was read is exact");
-    assert_eq!(cell(h4, "KRR#0/1", "reached"), &hour(4));
+    assert_eq!((cell(h4, offensive, "level"), cell(h4, offensive, "reached")), (&hour(2), &hour(3)), "a level reached while the hour before was read is exact");
+    assert_eq!(cell(h4, elite, "reached"), &hour(4));
+    assert_eq!(h4.table.len(), 3, "a repeated entry of an upgrade is read once, at its first level, as the game reads it");
     let h9 = &states[&9];
-    assert_eq!(cell(h9, "KRR#0/0", "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
-    assert!(late(h9, "KRR#0/1", 8), "a level first seen after the gap was reached no later than that hour");
+    assert_eq!(cell(h9, offensive, "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
+    assert!(late(h9, elite, 8), "a level first seen after the gap was reached no later than that hour");
 }

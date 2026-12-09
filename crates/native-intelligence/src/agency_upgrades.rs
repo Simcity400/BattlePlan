@@ -24,7 +24,7 @@ pub static AGENCY_UPGRADES: Descriptor = Descriptor {
     version: 1,
     title: "Agency upgrade levels",
     shape: Shape::Table,
-    key: "TAG#slot/ordinal: the holder's tag and recorded slot, then the upgrade's place in the agency's acquired list (AgencyUpgradeLevels.ordinal); one row for every acquired upgrade at the hour",
+    key: "TAG#slot/branch/upgrade: the holder's tag and recorded slot, then the game keys of the upgrade's branch and the upgrade, one row for every upgrade the agency holds at the hour, its level read from its first entry in the acquired list as the game reads it; TAG#slot/#ordinal for an entry whose identity the recorder refused",
     columns: &[
         NAME,
         PAINT,
@@ -58,6 +58,7 @@ pub static DATASET: Dataset = Dataset {
 };
 
 const AUTHENTICATED: i64 = 0;
+const REFUSED: u64 = 1 << 63;
 const FIGURES: usize = 4;
 const HELD: u8 = handover::OWN;
 const READ_BEFORE: u8 = handover::OWN + 1;
@@ -99,6 +100,11 @@ fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
     Ok(Held { identity, level: number(r.i64()?)?, reached: number(r.i64()?)?, upper_bound: r.bool()? })
 }
 
+fn identity_key(branch: &str, upgrade: &str) -> u64 {
+    let hash = branch.bytes().chain([0]).chain(upgrade.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    hash & !REFUSED
+}
+
 fn columns() -> Vec<Column> {
     AGENCY_UPGRADES
         .columns
@@ -111,8 +117,8 @@ fn columns() -> Vec<Column> {
 }
 
 pub struct AgencyUpgrades {
-    shown: Shown<u64>,
-    held: Kept<(u32, u32), Held>,
+    shown: Shown<(u32, u64)>,
+    held: Kept<(u32, u64), Held>,
     lexicon: Lexicon,
     fields: [usize; 4],
     read_before: bool,
@@ -161,10 +167,18 @@ impl AgencyUpgrades {
     fn step(&mut self, hour: i32, levels: &In<'_>, tokens: &In<'_>) {
         let level_column = self.fields[0];
         let mut present = BTreeSet::new();
-        for (slot, key) in levels.rows() {
-            let at = ((key >> 32) as u32, key as u32);
-            present.insert(at);
+        let mut rows = levels.rows();
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        for (slot, key) in rows {
+            let (country, ordinal) = ((key >> 32) as u32, key as u32);
             let identity = self.identity(levels, tokens, slot);
+            let at = match &identity {
+                Identity::Keys { branch, upgrade } => (country, identity_key(branch, upgrade)),
+                Identity::Refused(_) => (country, REFUSED | u64::from(ordinal)),
+            };
+            if !present.insert(at) {
+                continue;
+            }
             let level = levels.number(level_column, slot).map_or(0, |level| level as i32);
             let before = self.held.get(&at);
             if before.is_some_and(|held| held.identity == identity && held.level == level) {
@@ -181,12 +195,16 @@ impl AgencyUpgrades {
         let holding = holders.holding();
         let mut unplaced = 0u32;
         let mut kept = BTreeSet::new();
-        for (&(country, ordinal), held) in self.held.iter() {
+        for (&(country, identity), held) in self.held.iter() {
             let Some(place) = holding.slots_of_id(country).filter(|&slot| holding.held(slot)).find_map(|slot| holders.country(slot)) else {
                 unplaced = unplaced.saturating_add(1);
                 continue;
             };
-            let id = (u64::from(country) << 32) | u64::from(ordinal);
+            let id = (country, identity);
+            let row = match &held.identity {
+                Identity::Keys { branch, upgrade } => format!("{}/{branch}/{upgrade}", place.key.as_str()),
+                Identity::Refused(_) => format!("{}/#{}", place.key.as_str(), identity & !REFUSED),
+            };
             let (branch, upgrade, reached) = match &held.identity {
                 Identity::Keys { branch, upgrade } => {
                     let text = |key: &str| Text::new(key).map_or_else(|_| TextValue::NotRecorded(reason(KEY_MISSING)), TextValue::Known);
@@ -199,10 +217,10 @@ impl AgencyUpgrades {
             let mut cells = Vec::with_capacity(FIGURES + 4);
             cells.extend(place.cells.iter().cloned());
             cells.extend([Cell::Text(branch), Cell::Text(upgrade), Cell::Value(Value::known(Fixed::integer(i128::from(held.level)))), Cell::Value(reached)]);
-            self.shown.set(id, RowKey::new(format!("{}/{ordinal}", place.key.as_str())), cells);
+            self.shown.set(id, RowKey::new(row), cells);
             kept.insert(id);
         }
-        let stale: Vec<u64> = self.shown.ids().filter(|id| !kept.contains(id)).collect();
+        let stale: Vec<(u32, u64)> = self.shown.ids().filter(|id| !kept.contains(id)).collect();
         for id in stale {
             self.shown.remove(id);
         }
