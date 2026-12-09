@@ -3562,6 +3562,28 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     payload,
                 }))
             };
+            let research_request = frame
+                .extended
+                .records_any(
+                    &collector_governance::governance::RESEARCH
+                        .map(|index| collector_governance::governance::TABLES[index]),
+                )
+                .then(|| {
+                    let fingerprints = unsafe {
+                        &mut *shared.slice_fingerprints[collector_certificates::slicing::RESEARCH]
+                            .get()
+                    }
+                    .take()
+                    .expect("research fingerprints returned by the previous callback");
+                    frame.extended.take_research_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                        force_full,
+                        fingerprints,
+                    )
+                });
             let (governance_pending, buildings_pending) = out_of_line(|| {
                 let mut request = frame.extended.take_governance_request(
                     &country_snapshot,
@@ -3998,30 +4020,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     unsafe { (*shared.appearance_store.get()).take() },
                 )
             ));
-            let research_pending = frame
-                .extended
-                .records_any(
-                    &collector_governance::governance::RESEARCH
-                        .map(|index| collector_governance::governance::TABLES[index]),
-                )
-                .then(|| {
-                    let fingerprints = unsafe {
-                        &mut *shared.slice_fingerprints[collector_certificates::slicing::RESEARCH]
-                            .get()
-                    }
-                    .take()
-                    .expect("research fingerprints returned by the previous callback");
-                    queue!(acquisition::Job::Research(
-                        frame.extended.take_research_request(
-                            &country_snapshot,
-                            shared.base,
-                            state,
-                            clock.hour,
-                            force_full,
-                            fingerprints,
-                        )
-                    ))
-                });
+            let research_pending =
+                research_request.map(|request| queue!(acquisition::Job::Research(request)));
             let ordinary_parts_pending = out_of_line(|| {
                 let parts = frame.extended.take_ordinary_parts(
                     &country_snapshot,
