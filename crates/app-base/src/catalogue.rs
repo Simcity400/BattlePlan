@@ -511,7 +511,7 @@ pub fn view_icon(view: &views::View) -> Icon {
         Family::Breakdown if view.view == "mosaic" => Icon::Grid,
         Family::Breakdown => Icon::Sunburst,
         Family::Meter => Icon::Sliders,
-        Family::Card => Icon::Layout,
+        Family::Card | Family::Upgrades => Icon::Layout,
         Family::Flow => Icon::Flows,
         Family::HeatMatrix => Icon::Grid,
         Family::Timeline | Family::HeatLanes => Icon::Calendar,

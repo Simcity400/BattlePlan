@@ -34,6 +34,11 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
     wanted(out, shown);
 }
 
+pub fn art_toned<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, tone: crate::flag::Tone, cx: &Ctx<'_>) {
+    let shown = crate::flag::art_toned_in(&mut out.b, &look(cx), key, rect, art, radius, tone);
+    wanted(out, shown);
+}
+
 pub fn flag<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
     let shown = crate::flag::flag(&mut out.b, &look(cx), key, rect, art);
     wanted(out, shown);

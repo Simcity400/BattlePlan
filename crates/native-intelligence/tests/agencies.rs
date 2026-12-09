@@ -533,7 +533,7 @@ fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_eve
 }
 
 #[test]
-fn agency_upgrade_levels_name_mod_keys_and_the_hour_each_level_was_reached() {
+fn agency_upgrade_levels_date_every_level_and_the_level_worked_toward_by_when_its_run_began() {
     use native_intelligence::agency_upgrades::{AGENCY_UPGRADES, DATASET as UPGRADES};
     use replay_data::rows::LexicalTokenRow;
     let recording = recording(1, |synthetic, hour| {
@@ -556,25 +556,51 @@ fn agency_upgrade_levels_name_mod_keys_and_the_hour_each_level_was_reached() {
         }
         rows.push(AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: 4, identity_status: 6, ..Default::default() });
         snapshot(synthetic, TableId::AgencyUpgradeLevels, &rows);
+        let (upgrade, target) = match hour {
+            0..=2 => (901, 2),
+            3 => (902, 1),
+            4..=7 => (902, 2),
+            _ => (901, 3),
+        };
+        let agency = IntelligenceAgencyRow {
+            country: 100,
+            created: 1,
+            upgrade_token: Some(upgrade).into(),
+            upgrade_branch_token: Some(900).into(),
+            upgrade_level: Some(target).into(),
+            upgrade_identity_status: 0.into(),
+            ..Default::default()
+        };
+        snapshot(synthetic, TableId::IntelligenceAgencies, &[agency]);
     });
     let facts = Facts { identities: Arc::new(synthetic_identities()), ..Facts::default() };
     let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 5), (0, 8, 10)], span: Span::new(0, 10).unwrap(), witnessed: BTreeMap::new() };
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()));
     let hour = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
-    let late = |at: &State, key: &str, n: i64| matches!(cell(at, key, "reached"), Cell::Value(Value::Partial { value, .. }) if *value == Fixed::from(n));
-    let (offensive, elite) = ("0/branch_cyber/upgrade_offensive_cyber_operations", "0/branch_cyber/upgrade_cyber_elite");
+    let late = |at: &State, key: &str, col: &str, n: i64| matches!(cell(at, key, col), Cell::Value(Value::Partial { value, .. }) if *value == Fixed::from(n));
+    let unreached = |at: &State, key: &str| matches!(cell(at, key, "reached"), Cell::Value(Value::NotApplicable(_)));
+    let offensive = |n: u32| format!("0/branch_cyber/upgrade_offensive_cyber_operations/{n}");
+    let elite = |n: u32| format!("0/branch_cyber/upgrade_cyber_elite/{n}");
     let h0 = &states[&0];
-    assert_eq!(cell(h0, offensive, "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
-    assert_eq!(cell(h0, offensive, "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
-    assert!(late(h0, offensive, 0), "a level held at the branch's first hour was reached no later than it");
-    assert_eq!(cell(h0, offensive, "country"), &hour(0), "the holder's slot, which world.countries names");
+    assert_eq!(cell(h0, &offensive(1), "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
+    assert_eq!(cell(h0, &offensive(1), "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
+    assert!(late(h0, &offensive(1), "reached", 0), "a level held at the branch's first hour was reached no later than it");
+    assert_eq!(cell(h0, &offensive(1), "country"), &hour(0), "the holder's slot, which world.countries names");
+    assert!(unreached(h0, &offensive(2)) && late(h0, &offensive(2), "started", 0), "work already under way at the branch's first hour was started no later than it");
     assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
     assert_eq!(cell(h0, "0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
+    assert!(late(&states[&2], &offensive(2), "started", 0), "an unbroken run keeps the hour it began");
+    let h3 = &states[&3];
+    assert_eq!(cell(h3, &elite(1), "started"), &hour(3), "work begun while the hour before was read is exact");
     let h4 = &states[&4];
-    assert_eq!((cell(h4, offensive, "level"), cell(h4, offensive, "reached")), (&hour(2), &hour(3)), "a level reached while the hour before was read is exact");
-    assert_eq!(cell(h4, elite, "reached"), &hour(4));
-    assert_eq!(h4.table.len(), 3, "a repeated entry of an upgrade is read once, at its first level, as the game reads it");
+    assert!(late(h4, &offensive(1), "reached", 0), "a lower level keeps its own date when the next is reached");
+    assert_eq!(cell(h4, &offensive(2), "reached"), &hour(3), "a level reached while the hour before was read is exact");
+    assert!(matches!(cell(h4, &offensive(2), "started"), Cell::Value(Value::NotApplicable(_))), "a held level keeps no start");
+    assert_eq!(cell(h4, &elite(1), "reached"), &hour(4));
+    assert_eq!(cell(h4, &elite(2), "started"), &hour(4), "the next level of the same upgrade starts a new run");
+    assert_eq!(h4.table.len(), 5, "a repeated entry of an upgrade is read once, at its first level, as the game reads it");
     let h9 = &states[&9];
-    assert_eq!(cell(h9, offensive, "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
-    assert!(late(h9, elite, 8), "a level first seen after the gap was reached no later than that hour");
+    assert_eq!(cell(h9, &offensive(2), "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
+    assert!(late(h9, &elite(2), "reached", 8), "a level first seen after the gap was reached no later than that hour");
+    assert!(late(h9, &offensive(3), "started", 8), "work first seen after the gap was started no later than that hour");
 }
