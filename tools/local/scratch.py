@@ -22,7 +22,7 @@ def protected(env=None):
     for home in ("USERPROFILE", "OneDrive"):
         if source.get(home):
             folders.append(Path(source[home]) / "Documents" / "Paradox Interactive")
-    folders += [Path(source[name]) for name in ("BATTLEPLAN_GAME_DIR", "HOI4_GAME_DIR", "BATTLEPLAN_USER_DIR", "HOI4_USER_DIR")
+    folders += [Path(source[name]) for name in ("BATTLEPLAN_GAME_DIR", "BATTLEPLAN_USER_DIR")
                 if source.get(name)]
     return [Path(os.path.abspath(folder)) for folder in folders]
 

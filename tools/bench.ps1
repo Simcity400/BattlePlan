@@ -81,7 +81,7 @@ Requires a frozen collector built with its worker_sampler feature.
 .PARAMETER CaptureRoot
 User-selected output root; defaults to LOCALAPPDATA/BattlePlan/captures.
 .EXAMPLE
-powershell -File tools/bench.ps1 -Plan ./plan.json -GameExe "$(if (Test-Path Env:BATTLEPLAN_GAME_DIR) { $env:BATTLEPLAN_GAME_DIR } else { $env:HOI4_GAME_DIR })/hoi4.exe" -UserDirectory ./profile -Out "$env:LOCALAPPDATA/BattlePlan/captures/bench/run01" -MetricsTool ./metrics.exe -LockOwner $ownerToken
+powershell -File tools/bench.ps1 -Plan ./plan.json -GameExe "$env:BATTLEPLAN_GAME_DIR/hoi4.exe" -UserDirectory ./profile -Out "$env:LOCALAPPDATA/BattlePlan/captures/bench/run01" -MetricsTool ./metrics.exe -LockOwner $ownerToken
 #>
 [CmdletBinding()]
 param(
@@ -220,8 +220,8 @@ function Connect-Game {
     }
     $script:game = $games[0]
     if ($script:game.Path -ine $GameExe) { throw "Running game is not the pinned executable: $($script:game.Path)" }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY })) { $script:game.ProcessorAffinity = [IntPtr][Convert]::ToInt64($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }), 16); Log "game affinity $($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }))" }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY })) { $script:game.PriorityClass = [Diagnostics.ProcessPriorityClass]$(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }); Log "game priority $($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }))" }
+    if ($env:BATTLEPLAN_BENCH_AFFINITY) { $script:game.ProcessorAffinity = [IntPtr][Convert]::ToInt64($env:BATTLEPLAN_BENCH_AFFINITY, 16); Log "game affinity $($env:BATTLEPLAN_BENCH_AFFINITY)" }
+    if ($env:BATTLEPLAN_BENCH_PRIORITY) { $script:game.PriorityClass = [Diagnostics.ProcessPriorityClass]$env:BATTLEPLAN_BENCH_PRIORITY; Log "game priority $($env:BATTLEPLAN_BENCH_PRIORITY)" }
     $limit = [DateTime]::UtcNow.AddSeconds(300); $r = New-Object Hoi4ProbeInput+Rect
     do {
         $script:game.Refresh(); if ($script:game.HasExited) { throw 'The game exited during startup.' }
@@ -514,7 +514,7 @@ function Start-Candidate($candidate, [string]$runDir) {
     if (@($script:game.Modules | Where-Object { $_.ModuleName -ieq 'collector.dll' }).Count -ne 0) { throw 'A collector is already loaded; detach it first.' }
     $recording = Join-Path $runDir 'recording'
     $null = New-Item -ItemType Directory -Force -Path $recording
-    $previousSampler = $(if (Test-Path Env:BATTLEPLAN_WORKER_SAMPLER) { $env:BATTLEPLAN_WORKER_SAMPLER } else { $env:HOI4_WORKER_SAMPLER })
+    $previousSampler = $env:BATTLEPLAN_WORKER_SAMPLER
     try {
         if ($WorkerSampler) { $env:BATTLEPLAN_WORKER_SAMPLER = $WorkerSampler }
         $arguments = @('dev', 'record', '--once', '--confirm', '--out', ('"' + $recording + '"'), '--user-dir', ('"' + $userPath + '"'))
@@ -530,8 +530,8 @@ function Start-Candidate($candidate, [string]$runDir) {
     }
     $null = $process.Handle
     [void]$script:recorders.Add($process)
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY })) { try { $process.ProcessorAffinity = [IntPtr][Convert]::ToInt64($(if (Test-Path Env:BATTLEPLAN_BENCH_AFFINITY) { $env:BATTLEPLAN_BENCH_AFFINITY } else { $env:HOI4_BENCH_AFFINITY }), 16) } catch { Log "recorder affinity not set: $($_.Exception.Message)" } }
-    if ($(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY })) { try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]$(if (Test-Path Env:BATTLEPLAN_BENCH_PRIORITY) { $env:BATTLEPLAN_BENCH_PRIORITY } else { $env:HOI4_BENCH_PRIORITY }) } catch { Log "recorder priority not set: $($_.Exception.Message)" } }
+    if ($env:BATTLEPLAN_BENCH_AFFINITY) { try { $process.ProcessorAffinity = [IntPtr][Convert]::ToInt64($env:BATTLEPLAN_BENCH_AFFINITY, 16) } catch { Log "recorder affinity not set: $($_.Exception.Message)" } }
+    if ($env:BATTLEPLAN_BENCH_PRIORITY) { try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]$env:BATTLEPLAN_BENCH_PRIORITY } catch { Log "recorder priority not set: $($_.Exception.Message)" } }
     $attached = [pscustomobject]@{ process = $process; recording = $recording; status = $null; active = $null; frozen = $frozen; diagnostic = $diagnostic }
     $script:lastDiagnostic = $diagnostic
     try {

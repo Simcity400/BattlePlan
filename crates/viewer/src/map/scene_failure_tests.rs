@@ -61,7 +61,7 @@ pub(crate) struct Input {
 
 impl Input {
     pub(crate) fn load() -> io::Result<Self> {
-        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT").or_else(|| std::env::var_os("HOI4_SCENE_FAILURE_INPUT"))
+        let path = std::env::var_os("BATTLEPLAN_SCENE_FAILURE_INPUT")
             .ok_or_else(|| io::Error::other("BATTLEPLAN_SCENE_FAILURE_INPUT is required"))?;
         serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
     }

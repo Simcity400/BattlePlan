@@ -1020,8 +1020,7 @@ def plan(tier, base_ref, exact=False, everything=False):
         deleted = f_deleted.result()
         untracked = f_untracked.result()
         diff_no_renames = f_diff.result()
-    values = {"python": sys.executable, "node": shutil.which("node") or "node",
-              "npm": shutil.which("npm.cmd") or shutil.which("npm") or "npm", "base": rb or base}
+    values = {"python": sys.executable, "base": rb or base}
     reach = {job.name: job_reach(ROOT, job, crates) for job in reaching if crates}
     tree = (tracked - deleted) | untracked
     changed = diff_no_renames | untracked
@@ -1393,14 +1392,8 @@ def write_weights(timings, report, out):
         sections = {}
     table = {name: cost for name, cost in sections.get("crates", {}).items() if name in crates}
     table.update({name: {"build": round(build, 1), "test": round(test, 1)} for name, (build, test) in measured.items()})
-    costs_by_section = {"crates": table}
-    if "browser" in sections:
-        costs_by_section["browser"] = sections["browser"]
-    blocks = []
-    for section, costs in costs_by_section.items():
-        rows = ",\n".join(f"    {json.dumps(name)}: {json.dumps(costs[name], sort_keys=True)}" for name in sorted(costs))
-        blocks.append(f"  {json.dumps(section)}: {{\n{rows}\n  }}")
-    Path(out).write_text("{\n" + ",\n".join(blocks) + "\n}\n", encoding="utf-8")
+    rows = ",\n".join(f"    {json.dumps(name)}: {json.dumps(table[name], sort_keys=True)}" for name in sorted(table))
+    Path(out).write_text(f'{{\n  "crates": {{\n{rows}\n  }}\n}}\n', encoding="utf-8")
     print(f"{len(measured)} crates measured, {len(table)} in {out}; {len(crates) - len(table)} take the median")
     return 0
 

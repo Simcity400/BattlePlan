@@ -226,7 +226,7 @@ class Candidates(unittest.TestCase):
             with self.assertRaisesRegex(pr.Refused, "old single-installer candidate"):
                 pr.read_candidate(folder)
 
-    def test_every_licence_file_ships_or_is_named_retired(self):
+    def test_every_licence_file_ships_and_every_shipped_notice_exists(self):
         self.assertEqual(pr.notices_problems(), [])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -234,8 +234,8 @@ class Candidates(unittest.TestCase):
             (root / "LICENSES" / "stray-LICENSE.txt").write_text("stray")
             (root / "LICENSES" / "Lucide-LICENSE.txt").unlink()
             self.assertEqual(pr.notices_problems(root=root), [
-                "LICENSES/stray-LICENSE.txt is in no package's notices and is not named retired in tools/shipped.json",
-                "LICENSES/Lucide-LICENSE.txt is named retired but no longer exists; drop it from tools/shipped.json",
+                "LICENSES/stray-LICENSE.txt is in no package's notices",
+                "LICENSES/Lucide-LICENSE.txt is in a package's notices but missing",
             ])
 
     def test_each_platform_names_its_asset_and_listing_from_the_version(self):

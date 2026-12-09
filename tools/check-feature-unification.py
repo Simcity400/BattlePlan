@@ -52,8 +52,7 @@ PLATFORMS = (
     ("x86_64-pc-windows-msvc", "cfg(all(windows))", ""),
     ("x86_64-unknown-linux-gnu", 'cfg(all(target_os = "linux"))', "linux"),
 )
-LEGACY = "cfg(all())"
-GENERATED_CFGS = frozenset([cfg for _, cfg, _ in PLATFORMS] + [LEGACY])
+GENERATED_CFGS = frozenset(cfg for _, cfg, _ in PLATFORMS)
 
 
 def host_package(triple):
