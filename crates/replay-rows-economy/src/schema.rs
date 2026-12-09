@@ -421,12 +421,14 @@ pub struct CountryFactoriesRow {
     pub license_imports: i32,
     pub trade_imports: i32,
     pub contract_payments: i32,
+    pub sinks: CivilianFactorySinks,
 }
 typed_codec!(CountryFactoriesRow, 32, |row| row.country as u128, |key| Self { country: key as u32, ..Default::default() },
  { 0 => (military_levels): I32, 1 => (military_total_raw): I64, 2 => (military_controlled_raw): I64, 3 => (military_owned_raw): I64, 4 => (military_damaged_raw): I64, 5 => (military_used): I32, 6 => (military_unavailable): I32, 7 => (military_from_subjects): I32, 8 => (military_to_overlord): I32, 9 => (military_from_others): I32, 10 => (military_to_others): I32,
    11 => (naval_levels): I32, 12 => (naval_total_raw): I64, 13 => (naval_controlled_raw): I64, 14 => (naval_owned_raw): I64, 15 => (naval_damaged_raw): I64, 16 => (naval_used): I32, 17 => (naval_unavailable): I32, 18 => (naval_from_subjects): I32, 19 => (naval_to_overlord): I32, 20 => (naval_from_others): I32, 21 => (naval_to_others): I32,
    22 => (civilian_levels): I32, 23 => (civilian_total_raw): I64, 24 => (civilian_controlled_raw): I64, 25 => (civilian_owned_raw): I64, 26 => (civilian_damaged_raw): I64, 27 => (civilian_used): I32, 28 => (civilian_unavailable): I32, 29 => (civilian_from_subjects): I32, 30 => (civilian_to_overlord): I32, 31 => (civilian_from_others): I32, 32 => (civilian_to_others): I32,
-   33 => (civilian_license_exports): I32, 34 => (civilian_trade_exports): I32, 35 => (consumer_goods): I32, 36 => (special_projects): I32, 37 => (license_imports): I32, 38 => (trade_imports): I32, 39 => (contract_payments): I32 }, |_row| Ok(()));
+   33 => (civilian_license_exports): I32, 34 => (civilian_trade_exports): I32, 35 => (consumer_goods): I32, 36 => (special_projects): I32, 37 => (license_imports): I32, 38 => (trade_imports): I32, 39 => (contract_payments): I32,
+   40 => (sinks): Opaque }, |row| row.sinks.check());
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

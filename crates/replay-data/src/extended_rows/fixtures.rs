@@ -1323,7 +1323,7 @@ impl Sample for FuelDemandRead {
     }
 }
 fixture!(CountryFuelConsumerRow, |key| {country: (key >> 32) as u32, index: key as u32}, {priority: i32, requested_raw: i64, received_raw: i64});
-fixture!(CountryFactoriesRow, |key| {country: key as u32}, {military_levels: i32, military_total_raw: i64, military_controlled_raw: i64, military_owned_raw: i64, military_damaged_raw: i64, military_used: i32, military_unavailable: i32, military_from_subjects: i32, military_to_overlord: i32, military_from_others: i32, military_to_others: i32, naval_levels: i32, naval_total_raw: i64, naval_controlled_raw: i64, naval_owned_raw: i64, naval_damaged_raw: i64, naval_used: i32, naval_unavailable: i32, naval_from_subjects: i32, naval_to_overlord: i32, naval_from_others: i32, naval_to_others: i32, civilian_levels: i32, civilian_total_raw: i64, civilian_controlled_raw: i64, civilian_owned_raw: i64, civilian_damaged_raw: i64, civilian_used: i32, civilian_unavailable: i32, civilian_from_subjects: i32, civilian_to_overlord: i32, civilian_from_others: i32, civilian_to_others: i32, civilian_license_exports: i32, civilian_trade_exports: i32, consumer_goods: i32, special_projects: i32, license_imports: i32, trade_imports: i32, contract_payments: i32});
+fixture!(CountryFactoriesRow, |key| {country: key as u32}, {military_levels: i32, military_total_raw: i64, military_controlled_raw: i64, military_owned_raw: i64, military_damaged_raw: i64, military_used: i32, military_unavailable: i32, military_from_subjects: i32, military_to_overlord: i32, military_from_others: i32, military_to_others: i32, naval_levels: i32, naval_total_raw: i64, naval_controlled_raw: i64, naval_owned_raw: i64, naval_damaged_raw: i64, naval_used: i32, naval_unavailable: i32, naval_from_subjects: i32, naval_to_overlord: i32, naval_from_others: i32, naval_to_others: i32, civilian_levels: i32, civilian_total_raw: i64, civilian_controlled_raw: i64, civilian_owned_raw: i64, civilian_damaged_raw: i64, civilian_used: i32, civilian_unavailable: i32, civilian_from_subjects: i32, civilian_to_overlord: i32, civilian_from_others: i32, civilian_to_others: i32, civilian_license_exports: i32, civilian_trade_exports: i32, consumer_goods: i32, special_projects: i32, license_imports: i32, trade_imports: i32, contract_payments: i32, sinks: CivilianFactorySinks});
 fixture!(ResourceDefinitionRow, |key| {id: key as u32}, {token: u32, active: u8, factory_cost: i64});
 fixture!(CountryResourceRow, |key| {country: (key >> 32) as u32, resource: key as u32}, {produced: i64, adjustment: i64, imported: i64, used: i64, special_total: i64, production_demand: i64, to_export: i64, base_export: i64, exported: i64});
 fixture!(ResourceExchangeRow, |key| {id: key as u64}, {exporter: u32, importer: u32, resource: u32, import_ordinal: u32, export_ordinal: u32, convoys_assigned: i32, convoys_required: i32, efficiency_a: i64, efficiency_b: i64, delivered: i64, required_factories: i32, assigned_factories: i32, no_trade_influence: u8, no_resources: u8});
@@ -7729,6 +7729,20 @@ impl Sample for AirHistoryWindow {
             capacity: 4,
             current: (tick % 4) as u32,
             wrapped: tick > 3,
+        }
+    }
+}
+
+impl Sample for CivilianFactorySinks {
+    fn sample(tick: usize) -> Self {
+        let failed = tick % 4 == 3;
+        Self {
+            projects: if failed { Vec::new() } else { std::sync::Arc::<Vec<ModifierBreakdownNode>>::sample(tick).to_vec() },
+            projects_failure: if failed { b"national project sources unreadable".to_vec() } else { Vec::new() },
+            construction: (0..tick % 3)
+                .map(|index| ConstructionFactoryUse { kind: ((tick + index) % 3) as u8, building_type: u32::sample(tick + index), repairing: (tick + index).is_multiple_of(2), factories: i32::MAX - index as i32 })
+                .collect(),
+            construction_failure: Vec::new(),
         }
     }
 }

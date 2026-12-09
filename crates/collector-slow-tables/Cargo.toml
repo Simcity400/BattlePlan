@@ -19,6 +19,9 @@ engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-land-inputs.workspace = true
 engine-native.workspace = true
+engine-native-politics.workspace = true
+engine-executable.workspace = true
+engine-production.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }

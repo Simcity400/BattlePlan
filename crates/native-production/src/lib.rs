@@ -1,3 +1,4 @@
+pub mod civilian_use;
 pub mod construction;
 pub mod conversions;
 pub mod repairs;
@@ -33,6 +34,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&spending::DATASET),
     dataset::Registration::Chain(&repairs::DATASET),
     dataset::Registration::Chain(&construction::DATASET),
+    dataset::Registration::Chain(&civilian_use::DATASET),
     dataset::Registration::Chain(&lines::DATASET),
     dataset::Registration::Chain(&conversions::DATASET),
     dataset::Registration::Chain(&designs::DATASET),

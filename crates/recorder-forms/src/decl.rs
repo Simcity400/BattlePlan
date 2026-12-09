@@ -94,6 +94,7 @@ pub const DECLS: &[Decl] = &[
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
     decl("production.spending", Shape::Points, Carry::None, SPENDING_DISPLAY),
     decl("production.construction", Shape::Points, Carry::None, &[]),
+    decl("production.civilian-use", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),
     decl("production.produced", Shape::Total, Carry::None, &[]),

@@ -10733,6 +10733,11 @@
           "kind": "I32",
           "name": "contract_payments",
           "stored": "number"
+        },
+        {
+          "kind": "Opaque",
+          "name": "sinks",
+          "stored": "bytes"
         }
       ],
       "id": 252,
