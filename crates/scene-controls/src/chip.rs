@@ -60,6 +60,7 @@ pub struct Face {
     pub lifted: bool,
     pub lift: f32,
     pub through: Through,
+    pub blur: f32,
     pub source: GlassSource,
 }
 
@@ -85,6 +86,7 @@ pub fn face(b: &mut SceneBuilder, tokens: &Tokens, styles: &FamilyStyles, key: K
                 highlight: tokens.colour(f.panel_highlight).into(),
                 edge: tokens.colour(f.panel_edge).into(),
                 edge_width: tokens.stroke.get(scene_style::StrokeRole::Hairline),
+                blur: face.blur,
                 source: face.source,
             };
             b.glass(key, rect, radius, &glass);

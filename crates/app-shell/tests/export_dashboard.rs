@@ -180,7 +180,7 @@ impl Rig {
         let text = Arc::new(TextSystem::bundled_only());
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("scene renderer");
-        renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+        renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation));
         renderer.set_faces(&tokens.lens);
         renderer.set_tier(GlassTier::Full);
         let width = SIZE[0] as f32 / keys.len() as f32;

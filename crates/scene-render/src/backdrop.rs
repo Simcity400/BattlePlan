@@ -32,7 +32,6 @@ pub struct BackdropSpec {
     pub lights: Vec<Light>,
     pub light_blur: f32,
     pub saturation: f32,
-    pub live_margin: f32,
     pub pattern: Option<Pattern>,
     pub image: Option<BackdropImage>,
 }
@@ -74,14 +73,13 @@ const GLOW_A: [f32; 4] = [-0.06, -0.18, 0.56, 0.52];
 const GLOW_B: [f32; 4] = [0.50, 0.50, 1.08, 1.22];
 
 impl BackdropSpec {
-    pub fn ambient(backdrop: &scene_style::Backdrop, saturation: f32, live_margin: f32) -> Self {
+    pub fn ambient(backdrop: &scene_style::Backdrop, saturation: f32) -> Self {
         let [b, a] = backdrop.lights;
         BackdropSpec {
             canvas: backdrop.canvas.into(),
             lights: vec![Light { rect: GLOW_A, color: a.into() }, Light { rect: GLOW_B, color: b.into() }],
             light_blur: backdrop.bake_blur,
             saturation,
-            live_margin,
             pattern: (backdrop.pattern != scene_style::Pattern::None).then(|| Pattern { kind: backdrop.pattern, ink: backdrop.pattern_ink.into(), scale: backdrop.scale }),
             image: None,
         }
@@ -418,10 +416,6 @@ impl Backdrop {
 
     pub fn saturation(&self) -> f32 {
         self.spec.as_ref().map_or(1.0, |s| s.saturation)
-    }
-
-    pub fn live_margin(&self) -> f32 {
-        self.spec.as_ref().map_or(0.0, |s| s.live_margin)
     }
 
     pub fn bytes(&self) -> u64 {

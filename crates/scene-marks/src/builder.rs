@@ -364,6 +364,7 @@ pub struct Glass {
     pub highlight: Color,
     pub edge: Color,
     pub edge_width: f32,
+    pub blur: f32,
     pub source: GlassSource,
 }
 
@@ -1546,7 +1547,7 @@ impl SceneBuilder {
         };
         self.push(Record {
             a: rect.to_array(),
-            f: [f32::from_bits(glass.highlight.0), f32::from_bits(glass.edge.0), source, 0.0],
+            f: [f32::from_bits(glass.highlight.0), f32::from_bits(glass.edge.0), source, glass.blur.max(0.0)],
             b: [radius, glass.edge_width, 0.0, 0.0],
             kind: kind::GLASS,
             color: glass.tint.0,
@@ -1580,13 +1581,13 @@ impl SceneBuilder {
         let frost = glass.frost.max(0.0);
         let t = &glass.through;
         let wash = t.wash.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-        let (live, sigma) = match glass.source {
-            GlassSource::Backdrop => (0.0, 0.0),
-            GlassSource::Live => (1.0, frost),
+        let live = match glass.source {
+            GlassSource::Backdrop => 0.0,
+            GlassSource::Live => 1.0,
         };
         self.push(Record {
             a: rect.to_array(),
-            f: [glass.lift, f32::from_bits(crate::record::glass::pack_halves(frost, t.gain)), live, sigma],
+            f: [glass.lift, f32::from_bits(crate::record::glass::pack_halves(frost, t.gain)), live, frost],
             b: [radius, glass.fade.clamp(0.0, 1.0), t.saturation, f32::from_bits(packed)],
             kind: kind::GLASS,
             color: Color::rgba(wash[0], wash[1], wash[2], 255).0,

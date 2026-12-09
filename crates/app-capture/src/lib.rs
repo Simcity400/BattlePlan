@@ -115,6 +115,5 @@ pub fn fades(tokens: &Tokens, interval: f32) -> Fades {
 }
 
 pub fn look(tokens: &Tokens) -> Look {
-    let blur = tokens.blur.get(scene_style::BlurRole::Overlay);
-    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, blur * 2.0), tier: GlassTier::Full, text_gamma: text_gamma(), glass: tokens.lens }
+    Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation), tier: GlassTier::Full, text_gamma: text_gamma(), glass: tokens.lens }
 }

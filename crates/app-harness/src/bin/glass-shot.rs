@@ -121,8 +121,7 @@ impl Frame {
         });
         let options = RendererOptions { art_page: 2048, art_budget: 2048 * 2048 * 4, ..RendererOptions::default() };
         let mut renderer = Renderer::new(&gpu.device, FORMAT, options, text.clone()).expect("renderer options the device supports");
-        let blur = t.blur.get(scene_style::BlurRole::Overlay);
-        renderer.set_backdrop(BackdropSpec::ambient(&t.backdrop(), t.glass_saturation, blur * 2.0));
+        renderer.set_backdrop(BackdropSpec::ambient(&t.backdrop(), t.glass_saturation));
         renderer.set_tier(tier);
         renderer.set_art(&gpu.queue, MAP_ART, "map", MAP.0, MAP.1, &map_image(t.mode)).expect("the map uploads");
         Frame { renderer, texture, readback, size, widgets: Vec::new() }
@@ -597,7 +596,7 @@ fn banding(gpu: &Gpu, text: &Arc<TextSystem>, out: &Path) -> Result<(), String> 
         } else {
             let full = t.glass(GlassTier::Full, GlassSurface::Window);
             let flat = t.glass(GlassTier::Flat, GlassSurface::Window);
-            b.glass(Key::of("wide"), wide, full.radius, &Glass { tint: full.tint.into(), flat_tint: flat.tint.into(), highlight: full.highlight.into(), edge: full.edge.into(), edge_width: full.edge_width, source: GlassSource::Live });
+            b.glass(Key::of("wide"), wide, full.radius, &Glass { tint: full.tint.into(), flat_tint: flat.tint.into(), highlight: full.highlight.into(), edge: full.edge.into(), edge_width: full.edge_width, blur: t.blur.get(scene_style::BlurRole::Overlay), source: GlassSource::Live });
         }
         f.add(Layer::Window, b.finish());
         let shot = f.shot(gpu);

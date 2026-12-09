@@ -154,7 +154,7 @@ impl Shell {
                 Light { rect: [cx - rx, cy - ry, cx + rx, cy + ry], color: *color }
             })
             .collect();
-        renderer.set_backdrop(BackdropSpec { canvas: look.ground.canvas, lights, light_blur: look.ground.aurora_blur * s, saturation: 1.0, live_margin: 0.0, pattern: None, image: None });
+        renderer.set_backdrop(BackdropSpec { canvas: look.ground.canvas, lights, light_blur: look.ground.aurora_blur * s, saturation: 1.0, pattern: None, image: None });
         renderer.set_tier(tier);
         for (id, lens) in look.lenses() {
             renderer.set_lens(id, &lens);

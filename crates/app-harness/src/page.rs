@@ -358,9 +358,8 @@ impl DemoPage {
     }
 
     pub fn look(&self) -> Look {
-        let blur = self.tokens.blur.get(scene_style::BlurRole::Overlay);
         Look {
-            backdrop: BackdropSpec::ambient(&self.tokens.backdrop(), self.tokens.glass_saturation, blur * 2.0),
+            backdrop: BackdropSpec::ambient(&self.tokens.backdrop(), self.tokens.glass_saturation),
             tier: GlassTier::Full,
             text_gamma: text_gamma(),
             glass: self.tokens.lens,
@@ -497,6 +496,7 @@ fn frame(b: &mut SceneBuilder, c: &Ctx<'_>, w: &Widget, summary: &str) -> Rect {
             highlight: full.highlight.into(),
             edge: full.edge.into(),
             edge_width: full.edge_width,
+            blur: full.blur,
             source: if w.family == Family::Overlay { GlassSource::Live } else { GlassSource::Backdrop },
         },
     );

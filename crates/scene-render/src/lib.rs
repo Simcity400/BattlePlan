@@ -48,7 +48,6 @@ impl Layer {
 }
 
 const BANDS: usize = 5;
-const LEGACY_SIGMA: f32 = 16.0;
 const REGION_STEP: u32 = 64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1458,22 +1457,19 @@ impl Renderer {
     }
 
     fn page_glass(&self) -> Option<f32> {
-        let page: Vec<GlassUse> = self.live_widgets().filter(|w| w.placement.layer == Layer::Page && w.glass.any).map(|w| w.glass).collect();
-        let sigma = page.iter().map(|g| g.sigma).fold(0.0, f32::max);
-        (!page.is_empty()).then_some(if sigma > 0.0 { sigma } else { LEGACY_SIGMA })
+        let mut page = self.live_widgets().filter(|w| w.placement.layer == Layer::Page && w.glass.any).map(|w| w.glass.sigma).peekable();
+        page.peek().is_some().then(|| page.fold(0.0, f32::max))
     }
 
     fn plan_band(&self, layers: &[Layer], size: (u32, u32)) -> Option<Vec<Region>> {
         let target = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
-        let margin = self.backdrop.live_margin();
-        let legacy = if margin > 0.0 { margin * 0.5 } else { LEGACY_SIGMA };
         let mut rects: Vec<(Rect, f32)> = Vec::new();
         for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
             if !layers.contains(&w.placement.layer) || !w.glass.live {
                 continue;
             }
             for (quad, s) in live_glass(w, target) {
-                let (s, m) = if s > 0.0 { (s, (2.0 * s).ceil()) } else { (legacy, margin) };
+                let m = (2.0 * s).ceil();
                 rects.push((Rect::new(quad.x0 - m, quad.y0 - m, quad.x1 + m, quad.y1 + m), s));
             }
         }
