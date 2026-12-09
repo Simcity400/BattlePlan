@@ -324,7 +324,7 @@ pub enum Done {
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
-    Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
+    Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Fonts(Option<Arc<scene_text::Catalogue>>),
     PickedRecording(Option<PathBuf>),
@@ -2861,7 +2861,7 @@ impl Shell {
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
             let failed = folder.clone();
-            self.pool.run(move || Done::Watching { result: crate::watch::watch(&folder, wake), folder }, move |why| Done::Watching { result: Err(why), folder: failed });
+            self.pool.run(move || Done::Watching { result: if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) }, folder }, move |why| Done::Watching { result: Err(why), folder: failed });
         }
     }
 
@@ -7253,11 +7253,17 @@ impl Shell {
                 self.redraw = true;
             }
             Done::Watching { folder, result } => match result {
-                Ok(watcher) if self.watching.as_ref() == Some(&folder) => {
+                Ok(Some(watcher)) if self.watching.as_ref() == Some(&folder) => {
                     self.watcher = Some(watcher);
                     self.refreshes += 1;
                 }
-                Ok(stale) => self.retire(stale),
+                Ok(Some(stale)) => self.retire(stale),
+                Ok(None) => {
+                    if self.watching.as_ref() == Some(&folder) {
+                        self.watching = None;
+                        self.watch_failed = Some(folder);
+                    }
+                }
                 Err(why) => {
                     if self.watching.as_ref() == Some(&folder) {
                         self.watching = None;
