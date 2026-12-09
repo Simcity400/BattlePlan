@@ -200,6 +200,10 @@ const TOTALS_DARK: i32 = 1000;
 const TOTALS_STRETCHES: [(u32, i32, i32); 2] = [(0, 735, 1430), (0, 2170, 2190)];
 
 fn totals_campaign() -> Campaign {
+    totals_campaign_counting_from(0)
+}
+
+fn totals_campaign_counting_from(since: i32) -> Campaign {
     let recording = recording(4, |s, ordinal| {
         let h = ordinal as i32;
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
@@ -211,7 +215,7 @@ fn totals_campaign() -> Campaign {
             snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent)]);
         }
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
-        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(0), ..Default::default() }]);
+        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
         snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
     });
     Campaign { recording, stretches: TOTALS_STRETCHES.to_vec(), span: Span::new(735, 2190).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
@@ -259,9 +263,23 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
     assert!(states[&TOTALS_DARK].missing.is_some(), "an hour whose totals are not complete is refused");
     assert_eq!(ic(&states[&FEB_LAST], &format!("s0/m{feb}/new")), Some(672_000), "a dark hour inside the month leaves its total exact");
 
-    assert!(unknown(closed, &format!("s0/m{jan}/")).is_some_and(|why| why.contains("after the month began")), "a stretch that began mid-month leaves the month not recorded: {:?}", amount(closed, &format!("s0/m{jan}/")));
-    assert_eq!(amount(closed, &format!("s0/m{jan}/new")), None, "a month not recorded keeps no partial sum");
-    assert_eq!(amount(&states[&JAN_LAST], &format!("s0/m{jan}/new")), None);
+    let partial = |value: Option<widget_data::Value>| match value {
+        Some(widget_data::Value::Partial { value, reason, bound: widget_data::Bound::AtLeast }) => Some((value.units() * 10i128.pow(u32::from(5 - value.scale())), reason.as_str().to_owned())),
+        _ => None,
+    };
+    for since in [0, 735] {
+        let campaign = totals_campaign_counting_from(since);
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+        let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+        let first = &states[&1420];
+        let (whole, said) = partial(amount(first, &format!("s0/m{jan}/"))).unwrap_or_else(|| panic!("counting from {since}: the recording's first month is counted from its first hour, never a gap: {:?}", amount(first, &format!("s0/m{jan}/"))));
+        assert_eq!(whole, 0);
+        assert!(said.starts_with("From ") && !said.contains("not known"), "the first month names where the recording began: {said}");
+        let Held::Value(counted) = running.at(JAN_LAST, key(NEW)) else { panic!("January's spending is counted") };
+        assert_eq!(partial(amount(first, &format!("s0/m{jan}/new"))).map(|(v, _)| v), Some(i128::from(counted)), "the first month holds what the recording counted, as at least");
+        assert!(partial(amount(first, &format!("s0/m{jan}/repair"))).is_some(), "repairs counted from the first hour are at least too");
+        assert!(unknown(&states[&2175], &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")), "a stretch after a gap, with recorded hours on both sides, keeps its month not recorded");
+    }
 
     assert_eq!(ic(closed, &format!("s0/m{mar}/new")), Some(5_000), "the month in progress holds its running value");
     assert_eq!(ic(closed, &format!("s0/m{mar}/repair")), Some(50_000));
@@ -346,7 +364,8 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert_eq!(named, [Some("New"), Some("Repairs")]);
     assert_eq!((bar(&model, "new", FEB_LAST), bar(&model, "repair", FEB_LAST)), (Some(672_000), Some(6_720_000)), "February's column is its closing total");
     assert_eq!(bar(&model, "new", hour), Some(5_000), "the month in progress reads its running value at the chart's hour");
-    assert_eq!((bar(&model, "new", JAN_LAST), bar(&model, "repair", JAN_LAST)), (None, None), "January is not recorded for every part, so its year is not recorded for every part");
+    let at_least = |key: &str| matches!(model.answer(&RowKey::new(key.to_owned()), JAN_LAST), Some(widget_models::time_chart::Answer::At { value: widget_data::Value::Partial { .. }, .. }));
+    assert!(at_least("new") && at_least("repair"), "January, the recording's first month, draws what it counted from the recording's first hour as at least, never a gap");
     assert!(month_last_hour(jan) < month_last_hour(feb));
 
     let monthly = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("columns", OptionValue::Choice(Arc::from("month"))), ("time", OptionValue::Choice(Arc::from("true")))];

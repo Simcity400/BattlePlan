@@ -107,7 +107,7 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<
         let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(spec.absent)));
         months.push(month);
         let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
-            if amount.exact().is_none() {
+            if amount.measured().is_none() {
                 unread.insert(month, amount);
             }
             continue;
