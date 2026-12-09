@@ -1,7 +1,7 @@
 use scene_marks::{Fades, Patch};
 use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BreakdownState, Form, Step, Who, child_key};
+use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BreakdownState, Form, Step, Who, child_key};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};

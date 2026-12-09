@@ -350,14 +350,12 @@ game-base = { path = "crates/game-base" }
 game-model = { path = "crates/game-model" }
 unheld = { path = "crates/unheld" }
 widget-bars = { path = "crates/widget-bars" }
-widget-breakdown = { path = "crates/widget-breakdown" }
 widget-core = { path = "crates/widget-core" }
 widget-data = { path = "crates/widget-data" }
 widget-models = { path = "crates/widget-models" }
 widget-heat = { path = "crates/widget-heat" }
 widget-table = { path = "crates/widget-table" }
 widget-time-chart = { path = "crates/widget-time-chart" }
-widget-meter = { path = "crates/widget-meter" }
 widget-timeline = { path = "crates/widget-timeline" }
 widget-flow = { path = "crates/widget-flow" }
 widget-frame = { path = "crates/widget-frame" }

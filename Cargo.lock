@@ -566,13 +566,11 @@ dependencies = [
  "uuid",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
@@ -778,13 +776,11 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
@@ -5512,13 +5508,11 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
@@ -16592,15 +16586,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "widget-breakdown"
-version = "0.1.0"
-dependencies = [
- "test-unify",
- "widget-heat",
- "widget-models",
-]
-
-[[package]]
 name = "widget-card"
 version = "0.1.0"
 dependencies = [
@@ -16678,15 +16663,6 @@ dependencies = [
  "test-unify",
  "widget-core",
  "widget-frame",
- "widget-models",
-]
-
-[[package]]
-name = "widget-meter"
-version = "0.1.0"
-dependencies = [
- "test-unify",
- "widget-card",
  "widget-models",
 ]
 

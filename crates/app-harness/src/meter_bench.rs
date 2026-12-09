@@ -2,7 +2,7 @@ use app_harness::family_page::{JAN_1936, NAMES, TAGS};
 use scene_marks::{Fades, Rect, Scene};
 use widget_core::model::{Codec, Model, Valid};
 use widget_core::{Art, Body, Ctx, Family, Fixed, Format, NumberFormat, Out, Panel, Percent, Value};
-use widget_meter::{MeterBuilder, MeterDelta, MeterModel, MeterState, Meters, Who};
+use widget_card::meter::{MeterBuilder, MeterDelta, MeterModel, MeterState, Meters, Who};
 
 use super::{Bench, note};
 
