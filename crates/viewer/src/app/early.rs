@@ -62,6 +62,13 @@ impl Drop for EarlyStepper {
     }
 }
 
+struct PendingEarlyBorders {
+    branch: BranchId,
+    hour: Hour,
+    plans: Option<(ClassPlan, ZonePlan)>,
+    _warmed_borders: Vec<Arc<wgpu::Buffer>>,
+}
+
 struct EarlyReady {
     map: EarlyMap,
     scene: Scene,
@@ -70,6 +77,9 @@ struct EarlyReady {
     branch: BranchId,
     hour: Hour,
     gpu_time_seq: u64,
+    political_released: bool,
+    pending_borders: Option<PendingEarlyBorders>,
+    last_rendered: Option<(BranchId, Hour, [u32; 2], Camera, bool, bool, u64)>,
 }
 
 impl Drop for EarlyState {
@@ -121,8 +131,18 @@ impl EarlyState {
     }
 
     pub(super) fn release_political(&mut self) {
-        if let Some(ready) = self.ready.as_mut() {
+        if let Some(ready) = self.ready.as_mut()
+            && !ready.political_released
+        {
             ready.scene.release_political();
+            ready.political_released = true;
+            ready.last_rendered = None;
+        }
+    }
+
+    pub(super) fn flush_pending_submit(&mut self) {
+        if let Some(ready) = self.ready.as_mut() {
+            ready.scene.flush_pending_submit();
         }
     }
 
@@ -193,6 +213,8 @@ impl EarlyState {
         sample: Option<playback_clock::Sample>,
         graphics: dashboard_core::protocol::MapGraphics,
         postfx: bool,
+        deferred_submit: bool,
+        defer_step: bool,
         scene_target: &mut Presented,
         placed: &mut Option<Stamp>,
     ) -> bool {
@@ -208,10 +230,35 @@ impl EarlyState {
             (rect.width() * ppp).round().max(1.0) as u32,
             (rect.height() * ppp).round().max(1.0) as u32,
         ];
-        if let Some(step) = ready.stepper.latest.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = apply_snapshot(&step.regions, step.plans.as_ref(), &state.device, &state.queue, &mut ready.scene);
-            ready.branch = step.branch;
-            ready.hour = step.hour;
+        let playing = sample.is_some_and(|sample| sample.playing);
+        let has_bound_texture = scene_target.texture.is_some()
+            && !scene_target.stale(Drawer::Early, ready.scene.generation());
+        let mut hold_render_for_phase2 = false;
+        if defer_step && has_bound_texture {
+            hold_render_for_phase2 = true;
+        } else if let Some(pending) = ready.pending_borders.take() {
+            if let Some((classes, zone)) = pending.plans.as_ref() {
+                let _ = ready.scene.set_border_plans(&state.device, classes, zone);
+            }
+            ready.branch = pending.branch;
+            ready.hour = pending.hour;
+            ready.last_rendered = None;
+        } else if let Some(step) = ready.stepper.latest.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            if playing && has_bound_texture && step.plans.is_some() {
+                let _ = ready.scene.set_political(&state.device, &state.queue, &step.regions);
+                ready.pending_borders = Some(PendingEarlyBorders {
+                    branch: step.branch,
+                    hour: step.hour,
+                    plans: step.plans,
+                    _warmed_borders: step._warmed_borders,
+                });
+                hold_render_for_phase2 = true;
+            } else {
+                let _ = apply_snapshot(&step.regions, step.plans.as_ref(), &state.device, &state.queue, &mut ready.scene);
+                ready.branch = step.branch;
+                ready.hour = step.hour;
+                ready.last_rendered = None;
+            }
         }
         if let Some(sample) = sample {
             let target = (sample.branch, sample.hour());
@@ -222,41 +269,68 @@ impl EarlyState {
                 ready.stepper.req.1.notify_one();
             }
         }
-        if viewer_gpu::gpu_frame_time::requested() {
-            ready.gpu_time_seq = ready.gpu_time_seq.wrapping_add(1);
-            ready.scene.time_frame(ready.gpu_time_seq);
-        }
+        let time_gpu = viewer_gpu::gpu_frame_time::requested();
         let map_size = MapSize::of(&ready.map.map);
         let mut camera = Camera::fit(map_size, ready.map.map_defines, pixels);
         if let Some(saved) = saved_camera {
             camera.center = saved.center;
             camera.height = saved.height;
         }
-        let mut day_night = DayNight::at_hour(ready.hour);
-        if !graphics.day_night {
-            day_night.strength = 0.0;
-        }
-        let rendered = engine_executable::executable_tables::scope(ready.map.tables, || {
-            ready.scene.render(
-                &state.device,
-                &state.queue,
-                Request {
-                    size: pixels,
-                    camera,
-                    day_night,
-                    animation_time: 0.0,
-                    map_time: 0.0,
-                    transition_time: None,
-                    postfx,
-                    no_water: false,
-                    no_shadows: false,
-                    overlay: Overlay::default(),
-                    no_trees: true,
-                },
-            )
-        });
-        if rendered.is_err() {
-            return false;
+        let render_key = (
+            ready.branch,
+            ready.hour,
+            pixels,
+            camera,
+            graphics.day_night,
+            postfx,
+            ready.scene.generation(),
+        );
+        let reuse = hold_render_for_phase2
+            || (ready.last_rendered == Some(render_key)
+                && scene_target.texture.is_some()
+                && !scene_target.stale(Drawer::Early, ready.scene.generation()));
+        if !reuse {
+            if time_gpu {
+                ready.gpu_time_seq = ready.gpu_time_seq.wrapping_add(1);
+                ready.scene.time_frame(ready.gpu_time_seq);
+            }
+            let mut day_night = DayNight::at_hour(ready.hour);
+            if !graphics.day_night {
+                day_night.strength = 0.0;
+            }
+            ready.scene.set_deferred_submit(deferred_submit);
+            let rendered = engine_executable::executable_tables::scope(ready.map.tables, || {
+                ready.scene.render(
+                    &state.device,
+                    &state.queue,
+                    Request {
+                        size: pixels,
+                        camera,
+                        day_night,
+                        animation_time: 0.0,
+                        map_time: 0.0,
+                        transition_time: None,
+                        postfx,
+                        no_water: false,
+                        no_shadows: false,
+                        overlay: Overlay::default(),
+                        no_trees: true,
+                    },
+                )
+            });
+            if rendered.is_err() {
+                ready.last_rendered = None;
+                return false;
+            }
+            ready.last_rendered = Some((
+                ready.branch,
+                ready.hour,
+                pixels,
+                camera,
+                graphics.day_night,
+                postfx,
+                ready.scene.generation(),
+            ));
         }
         if scene_target.stale(Drawer::Early, ready.scene.generation()) {
             let Some(view) = ready.scene.view() else {
@@ -303,7 +377,7 @@ impl EarlyState {
         };
         scene_target.stamp = Some(stamp);
         *placed = Some(stamp);
-        if sample.is_some_and(|sample| sample.playing || sample.hour() != ready.hour) {
+        if ready.pending_borders.is_some() || sample.is_some_and(|sample| sample.playing || sample.hour() != ready.hour) {
             ui.ctx().request_repaint();
         } else {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -539,6 +613,9 @@ fn build_early(
             branch,
             hour,
             gpu_time_seq: 0,
+            political_released: false,
+            pending_borders: None,
+            last_rendered: None,
         })
     })
 }

@@ -2619,7 +2619,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.uploads", Some("other"));
         let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
-            .then_some(Duration::from_micros(1_200));
+            .then_some(Duration::from_micros(500));
         self.upload_with(budget, |layer| layer.upload(gpu))
     }
 

@@ -418,18 +418,22 @@ impl Schedule {
     fn advance_cached(&mut self, steady: bool) {
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
-        if !(self.non_admitted.is_empty() && self.in_view_matches_admitted) {
+        if !self.in_view_matches_admitted {
             self.in_view.clone_from(&self.admitted);
             self.in_view_version = self.in_view_version.wrapping_add(1);
             self.in_view_matches_admitted = true;
             self.in_view_matches_present = false;
         }
-        if self.non_admitted.is_empty() {
-            self.clean.clear();
-        } else {
-            self.clean.remove_all(&self.admitted);
+        if !self.clean.is_empty() {
+            if self.non_admitted.is_empty() {
+                self.clean.clear();
+            } else {
+                self.clean.remove_all(&self.admitted);
+            }
         }
-        self.off_screen.clear();
+        if !self.off_screen.is_empty() {
+            self.off_screen.clear();
+        }
         for &id in &self.selected {
             self.forced.insert(id, 2);
         }
@@ -552,18 +556,22 @@ impl Schedule {
         }
         self.take_pending();
         self.phase = (self.phase + 1) % 100;
-        if !(self.present_non_admitted.is_empty() && self.in_view_matches_present) {
+        if !self.in_view_matches_present {
             self.in_view.clone_from(&self.present_admitted);
             self.in_view_version = self.in_view_version.wrapping_add(1);
             self.in_view_matches_present = true;
             self.in_view_matches_admitted = false;
         }
-        if self.present_non_admitted.is_empty() {
-            self.clean.clear();
-        } else {
-            self.clean.remove_all(&self.present_admitted);
+        if !self.clean.is_empty() {
+            if self.present_non_admitted.is_empty() {
+                self.clean.clear();
+            } else {
+                self.clean.remove_all(&self.present_admitted);
+            }
         }
-        self.off_screen.clear();
+        if !self.off_screen.is_empty() {
+            self.off_screen.clear();
+        }
         for &id in &self.selected {
             self.forced.insert(id, 2);
         }
@@ -645,6 +653,21 @@ impl Schedule {
 
     pub fn all_dirty(&self) -> bool {
         self.clean.is_empty()
+    }
+
+    pub fn clean_set(&self) -> &ProvinceSet {
+        &self.clean
+    }
+
+    pub fn present_matches_bounds(&self, bounds: &BTreeMap<u32, [f32; 4]>) -> bool {
+        let key = (std::ptr::from_ref(bounds) as usize as u64)
+            ^ (bounds.len() as u64).rotate_left(32)
+            ^ 0x9e37_79b9_7f4a_7c15;
+        if self.present_for.is_some_and(|(_, _, held)| held == key) {
+            return true;
+        }
+        self.in_view_matches_admitted
+            && self.admitted.len() + self.non_admitted.len() == bounds.len()
     }
 
     pub fn take_frame(&mut self) -> Option<(ProvinceFrame, FrameRestore)> {

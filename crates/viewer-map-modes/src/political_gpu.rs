@@ -680,9 +680,13 @@ impl View {
                 fill.channels = channels;
             }
             let held = holders(channels);
-            let empty = vec![0; fill.mode.mapping.len()];
             let field = self.base.field;
             let blank = |_| [0; 3];
+            let need_empty = (!channels.contains(&Source::Country) && held.contains(&Held::Country))
+                || (regions.mode.as_ref().and_then(|draw| draw.layer.as_ref()).is_none()
+                    || !channels.contains(&Source::Mode))
+                    && (!fill.mode.initialized || held.contains(&Held::Mode));
+            let empty = if need_empty { vec![0; fill.mode.mapping.len()] } else { Vec::new() };
             let empty_layer = Layer::new(gradient::LayerKind::Country, &empty, &blank, &field);
             {
                 let _span = span("political_country");
@@ -709,7 +713,10 @@ impl View {
                     Some(layer) if channels.contains(&Source::Mode) => {
                         fill.mode.update_mode(device, queue, layer)?
                     }
-                    _ => fill.mode.update(device, queue, &empty_layer)?,
+                    _ if !fill.mode.initialized || held.contains(&Held::Mode) => {
+                        fill.mode.update(device, queue, &empty_layer)?
+                    }
+                    _ => {}
                 }
             }
             let naval_span = span("political_naval");
@@ -717,50 +724,60 @@ impl View {
                 .mode
                 .as_ref()
                 .and_then(|draw| draw.strategic.as_ref());
-            let selected_style = |key| {
-                self.strategic_styles
-                    .get(&key)
-                    .or_else(|| mode.and_then(|mode| mode.styles.get(&key)))
-            };
-            let navy = |key| {
-                selected_style(key).map_or(self.base.field.navy_neutral, |s| {
-                    [s.color[0], s.color[1], s.color[2]]
-                })
-            };
-            let attributes = |id| {
-                if mode.is_some_and(|mode| !mode.naval_fx) {
-                    return map_display_data::landscape::Attributes::default();
+            let naval_unchanged = fill.naval.initialized
+                && mode.is_none()
+                && self.strategic_styles.is_empty()
+                && fill.strategic_styles.is_empty()
+                && fill.shown.as_ref().is_some_and(|prev| {
+                    prev.mode.as_ref().and_then(|draw| draw.strategic.as_ref()).is_none()
+                        && prev.strategic_attributes == regions.strategic_attributes
+                });
+            if !naval_unchanged {
+                let selected_style = |key| {
+                    self.strategic_styles
+                        .get(&key)
+                        .or_else(|| mode.and_then(|mode| mode.styles.get(&key)))
+                };
+                let navy = |key| {
+                    selected_style(key).map_or(self.base.field.navy_neutral, |s| {
+                        [s.color[0], s.color[1], s.color[2]]
+                    })
+                };
+                let attributes = |id| {
+                    if mode.is_some_and(|mode| !mode.naval_fx) {
+                        return map_display_data::landscape::Attributes::default();
+                    }
+                    regions
+                        .strategic_attributes
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_default()
+                };
+                let style = |key| {
+                    let value = selected_style(key);
+                    gradient::RegionStyle {
+                        alpha: value.map_or(0, |s| s.color[3]),
+                        pulse: value.is_some_and(|s| s.pulse),
+                        fill: value.map_or(1.0, |s| s.fill),
+                        thickness: None,
+                    }
+                };
+                let mut layer = Layer::new(
+                    gradient::LayerKind::Fixed(self.base.field.strategic_thickness),
+                    mode.map_or(self.base.strategic_keys.as_slice(), |mode| {
+                        mode.region_of.as_slice()
+                    }),
+                    &navy,
+                    &self.base.field,
+                );
+                layer.region_opacity = 0;
+                layer.no_region_color = self.base.field.navy_neutral;
+                layer.region_attributes = Some(&attributes);
+                if mode.is_some() || !self.strategic_styles.is_empty() {
+                    layer.region_style = Some(&style);
                 }
-                regions
-                    .strategic_attributes
-                    .get(&id)
-                    .copied()
-                    .unwrap_or_default()
-            };
-            let style = |key| {
-                let value = selected_style(key);
-                gradient::RegionStyle {
-                    alpha: value.map_or(0, |s| s.color[3]),
-                    pulse: value.is_some_and(|s| s.pulse),
-                    fill: value.map_or(1.0, |s| s.fill),
-                    thickness: None,
-                }
-            };
-            let mut layer = Layer::new(
-                gradient::LayerKind::Fixed(self.base.field.strategic_thickness),
-                mode.map_or(self.base.strategic_keys.as_slice(), |mode| {
-                    mode.region_of.as_slice()
-                }),
-                &navy,
-                &self.base.field,
-            );
-            layer.region_opacity = 0;
-            layer.no_region_color = self.base.field.navy_neutral;
-            layer.region_attributes = Some(&attributes);
-            if mode.is_some() || !self.strategic_styles.is_empty() {
-                layer.region_style = Some(&style);
+                fill.naval.update(device, queue, &layer)?;
             }
-            fill.naval.update(device, queue, &layer)?;
             drop(naval_span);
             fill.strategic_styles = Arc::clone(&self.strategic_styles);
             fill.shown = Some(Arc::clone(regions));
@@ -1426,6 +1443,42 @@ impl PoliticalGpu {
             &color,
             &field,
         );
+        if self.initialized
+            && self.field == field
+            && self.kind == gradient::LayerKind::Country
+            && self.params.opacity == u32::from(layer.region_opacity)
+            && self.params.no_color == rgb(layer.no_region_color)
+            && regions.country_of.len() >= self.mapping.len()
+        {
+            let mut changed_provs = Vec::new();
+            let mut too_many = false;
+            for (province, (&old, &new)) in self
+                .source_keys
+                .iter()
+                .zip(regions.country_of.iter())
+                .enumerate()
+            {
+                if old != new {
+                    changed_provs.push(province);
+                    if changed_provs.len() > 512 {
+                        too_many = true;
+                        break;
+                    }
+                }
+            }
+            if !too_many {
+                let mut changed_keys = Vec::new();
+                for (&key, &slot) in &self.keys {
+                    if slot != 0 && rgb(regions.country_color(key)) != self.regions[slot].color {
+                        changed_keys.push(key);
+                    }
+                }
+                if changed_provs.is_empty() && changed_keys.is_empty() {
+                    return Ok(());
+                }
+                return self.update_changed(device, queue, &layer, &changed_provs, &changed_keys);
+            }
+        }
         self.update(device, queue, &layer)
     }
 
@@ -1585,15 +1638,21 @@ impl PoliticalGpu {
             } else {
                 0
             };
+            let mut filled_to = limit;
             for (d2, a) in slice[..limit].iter_mut().enumerate() {
                 let d = (d2 as f32).sqrt();
-                *a = if d <= reach {
+                let val = if d <= reach {
                     gradient::field_alpha(d, t, field.center)
                 } else {
                     0
                 };
+                *a = val;
+                if d > field.center && val == 0 {
+                    filled_to = d2 + 1;
+                    break;
+                }
             }
-            slice[limit..].fill(0);
+            slice[filled_to..].fill(0);
             self.alpha_keys.insert(bits, slot);
             alpha_changes.push(slot);
         }

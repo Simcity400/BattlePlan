@@ -238,6 +238,38 @@ class FrameCostTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("4x-cpu-p50" in line and "4x-cpu-p99" in line for line in lines))
 
+    def test_dense_compact_pages_packs_minimum_grid_cells_with_and_without_map(self):
+        import frame_cost
+        placements = [
+            {"id": 1, "view": {"kind": "scoreboard", "view": "default"}, "cell": {"x": 0, "y": 0, "w": 6, "h": 12}},
+            {"id": 2, "view": {"kind": "map", "view": "default"}, "cell": {"x": 6, "y": 0, "w": 6, "h": 12}},
+            {"id": 3, "view": {"kind": "game-score", "view": "lines"}, "cell": {"x": 0, "y": 12, "w": 6, "h": 10}},
+            {"id": 4, "view": {"kind": "eapm", "view": "table"}, "cell": {"x": 6, "y": 12, "w": 6, "h": 10}},
+            {"id": 5, "view": {"kind": "event-feed", "view": "default"}, "cell": {"x": 0, "y": 22, "w": 6, "h": 10}},
+        ]
+        doc = {"version": 16, "document": {"shown": "p1", "pages": [{"id": "p1", "current": 1, "layouts": [{"id": 1, "placements": placements}]}]}}
+        with tempfile.TemporaryDirectory() as base:
+            with_map = Path(base) / "with_map.json"
+            with_map.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(frame_cost.compact_pages_file(with_map, include_map=True), 5)
+            packed = json.loads(with_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertEqual(packed[0]["view"]["kind"], "map")
+            self.assertEqual(packed[0]["cell"], {"x": 0, "y": 0, "w": 3, "h": 8})
+            for pl in packed[1:]:
+                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), (3, 6))
+            for i, a in enumerate(packed):
+                ca = a["cell"]
+                for b in packed[i + 1:]:
+                    cb = b["cell"]
+                    overlap = ca["x"] < cb["x"] + cb["w"] and cb["x"] < ca["x"] + ca["w"] and ca["y"] < cb["y"] + cb["h"] and cb["y"] < ca["y"] + ca["h"]
+                    self.assertFalse(overlap, f"cells overlap: {ca} vs {cb}")
+
+            no_map = Path(base) / "no_map.json"
+            no_map.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(frame_cost.compact_pages_file(no_map, include_map=False), 4)
+            packed_no_map = json.loads(no_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertTrue(all(pl["view"]["kind"] != "map" for pl in packed_no_map))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,7 +33,7 @@ impl<M> Job<M> {
     }
 
     fn is(&self, content: &Content, hour: i32, sides: &[Side]) -> bool {
-        self.content.same(content) && self.hour == hour && self.sides.len() == sides.len() && self.sides.iter().zip(sides).all(|(a, b)| a.same(b))
+        self.content.same(content) && self.hour == hour && self.sides.len() == sides.len() && self.sides.iter().zip(sides).all(|(a, b)| a.same_ptr(b))
     }
 }
 
@@ -168,7 +168,7 @@ pub const NOT_A_WINDOW: &str = "This view steps through a window, and its source
 
 fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
     match (a, b) {
-        (Some((a, at)), Some((b, bt))) => at == bt && a.same(b),
+        (Some((a, at)), Some((b, bt))) => at == bt && a.same_ptr(b),
         (None, None) => true,
         _ => false,
     }
@@ -808,7 +808,7 @@ where
         let ahead = match next {
             None => None,
             Some((n, h)) => {
-                let unmoved = n.same(state) && self.next_sides(h).is_some_and(|sides| sides.iter().zip(&self.beside).all(|(a, b)| a.same(b)));
+                let unmoved = n.same(state) && self.next_sides(h).is_some_and(|sides| sides.iter().zip(&self.beside).all(|(a, b)| a.same_ptr(b)));
                 if !unmoved {
                     return false;
                 }
@@ -868,7 +868,7 @@ where
                 let fresh = self.kept.as_mut().filter(|k| k.content.same(state) && k.shows == hour).and_then(|k| k.model.take());
                 let from_next = fresh.or_else(|| {
                     let matches = self.next_ready.as_ref().is_some_and(|(nc, nh, ns)| {
-                        *nh == hour && nc.same(state) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same(b))
+                        *nh == hour && nc.same(state) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same_ptr(b))
                     });
                     matches.then(|| self.panel.next().cloned()).flatten()
                 });
@@ -887,7 +887,7 @@ where
         if let Some((n, h)) = next {
             ahead_stamped = false;
             if let Some(sides) = self.next_sides(h) {
-                let unmoved = self.projection.stamps() && n.same(state) && sides.iter().zip(&self.beside).all(|(a, b)| a.same(b));
+                let unmoved = self.projection.stamps() && n.same(state) && sides.iter().zip(&self.beside).all(|(a, b)| a.same_ptr(b));
                 match if unmoved { stamp(&self.projection, main.clone(), h) } else { None } {
                     Some(model) => {
                         ahead_stamped = true;
@@ -1019,20 +1019,30 @@ where
         let Some(&(false, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.beside.get_mut(idx) else { return };
         self.refused[at] = sided.refused;
-        let moved = self.beside_at[idx] != sided.hour || !same_next(&self.beside_next[idx], &sided.next);
+        let next_changed = !same_next(&self.beside_next[idx], &sided.next);
+        let moved = self.beside_at[idx] != sided.hour || next_changed;
         self.beside_at[idx] = sided.hour;
-        self.beside_next[idx] = sided.next;
-        if held.same(&sided.side) {
+        let old_next = std::mem::replace(&mut self.beside_next[idx], sided.next);
+        if held.same_ptr(&sided.side) {
             self.offered |= moved;
+            if next_changed
+                && let Some((Side::Read(ref state), _)) = old_next
+                && Arc::strong_count(state) == 1
+            {
+                dashboard_engine::retire::drop_bg(old_next);
+            }
             return;
         }
-        *held = sided.side;
+        let old_held = std::mem::replace(held, sided.side);
         self.offered = true;
-        self.drawn = None;
-        self.spare = None;
-        self.spare_at = None;
-        if let Some(kept) = self.kept.as_mut() {
-            kept.model = None;
+        let old_drawn = self.drawn.take();
+        let old_spare = self.spare.take();
+        let old_spare_at = self.spare_at.take();
+        let old_kept_model = self.kept.as_mut().and_then(|kept| kept.model.take());
+        let last_next = matches!(&old_next, Some((Side::Read(state), _)) if Arc::strong_count(state) == 1);
+        let last_held = matches!(&old_held, Side::Read(state) if Arc::strong_count(state) == 1);
+        if last_next || last_held || old_drawn.is_some() || old_spare.is_some() || old_kept_model.is_some() {
+            dashboard_engine::retire::drop_bg((old_next, old_held, old_drawn, old_spare, old_spare_at, old_kept_model));
         }
     }
 
@@ -1049,15 +1059,18 @@ where
         let stepped = self.projection.steps()
             && sided.side.follows(held)
             && matches!(held, WindowSide::Read(prev) if self.pictured.is_none_or(|h| prev.through >= h));
-        *held = sided.side;
+        let old_held = std::mem::replace(held, sided.side);
         self.offered = true;
+        let old_drawn = (!stepped).then(|| self.drawn.take()).flatten();
         if !stepped {
-            self.drawn = None;
             self.spare = None;
             self.spare_at = None;
             if let Some(kept) = self.kept.as_mut() {
                 kept.model = None;
             }
+        }
+        if matches!(&old_held, WindowSide::Read(_)) || old_drawn.is_some() {
+            dashboard_engine::retire::drop_bg((old_held, old_drawn));
         }
     }
 
@@ -1096,7 +1109,7 @@ where
         let shown = |content: &Content| self.kept.as_ref().is_some_and(|k| k.content.same(content)) || self.drawn.as_ref().is_some_and(|(drawn, _, _)| drawn.same(content));
         let restamp = self.projection.stamps() && shown(&reading.content);
         let ready_next = self.next_ready.as_ref().is_some_and(|(nc, nh, ns)| {
-            *nh == reading.shows && nc.same(&reading.content) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same(b))
+            *nh == reading.shows && nc.same(&reading.content) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same_ptr(b))
         });
         let model = if restamp || ready_next || self.projection.steps() || !self.consistent(reading.shows) || !self.ready(&reading.content) {
             None

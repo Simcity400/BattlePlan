@@ -1422,9 +1422,17 @@ impl Shell {
             }
         }
         self.gpu_recycle.wait_retire();
+        self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
-        recording::broadcast_workers(engine_heap::return_freed);
-        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+        recording::release_scratch();
+        recording::broadcast_workers(|| {
+            recording::release_scratch();
+            engine_heap::return_freed();
+        });
+        dashboard_engine::broadcast_workers(|| {
+            recording::release_scratch();
+            engine_heap::return_freed();
+        });
         engine_heap::purge_all();
     }
 
@@ -1624,6 +1632,9 @@ impl Shell {
         self.counts.idle_turns += 1;
         self.time += input.dt;
         self.resting += input.dt;
+        if self.resting >= 2.0 {
+            self.renderer.release_page_cache();
+        }
     }
 
     fn rested(&mut self) -> AppEvent {
@@ -1633,6 +1644,7 @@ impl Shell {
     fn hidden(&mut self, input: FrameInput) {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
+        self.renderer.release_page_cache();
         self.time += input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
@@ -1982,6 +1994,8 @@ impl Shell {
         let dt = self.resting + input.dt;
         self.time += input.dt;
         self.renderer.set_clock(self.time);
+        let playing = self.app.sample().is_some_and(|sample| sample.playing);
+        self.renderer.set_page_cache_enabled(playing || self.dashboard.turning());
         engine_heap::collect_periodic();
         self.redraw = false;
         self.deadline = f64::INFINITY;
@@ -2117,11 +2131,11 @@ impl Shell {
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
         }
-        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+        if self.last_trim.elapsed() >= std::time::Duration::from_millis(500) {
             self.last_trim = std::time::Instant::now();
             engine_heap::return_freed();
-            recording::broadcast_workers(engine_heap::return_freed);
-            dashboard_engine::broadcast_workers(engine_heap::return_freed);
+            recording::spawn_broadcast_workers(engine_heap::return_freed);
+            dashboard_engine::spawn_broadcast_workers(engine_heap::return_freed);
         }
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
@@ -3106,6 +3120,7 @@ impl Shell {
         };
         let canvas = self.tokens.colour(scene_style::ColourRole::SurfaceCanvas);
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
+        self.map.set_tile(matches!(at, MapAt::Tile(..)));
         let reveal = if self.look.reduced { 0.0 } else { self.tokens.motion.page.seconds() };
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal });
         if let Some(delay) = frame.repaint {

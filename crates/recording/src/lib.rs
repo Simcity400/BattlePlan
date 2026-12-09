@@ -60,6 +60,10 @@ pub fn broadcast_workers(work: impl Fn() + Sync) {
     rayon::broadcast(|_| work());
 }
 
+pub fn spawn_broadcast_workers(work: fn()) {
+    rayon::spawn_broadcast(move |_| work());
+}
+
 pub type Hour = i32;
 pub type BranchId = u64;
 pub type Key = u128;

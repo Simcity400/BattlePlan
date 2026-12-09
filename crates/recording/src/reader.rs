@@ -250,6 +250,12 @@ impl Reader {
 
     pub fn release_inactive_caches(&self) {
         locked(&self.inner.lanes).clear_unkept();
+        {
+            let mut priors = locked(&self.inner.carry_priors);
+            priors.entries.clear();
+            priors.entries.shrink_to_fit();
+            priors.bytes = 0;
+        }
         self.inner.cache.trim_to(1 << 20);
         self.facts().release_deferred();
         crate::release_scratch();

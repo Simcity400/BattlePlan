@@ -2830,3 +2830,14 @@ fn highlight_and_rank_changes_reach_a_views_options_beside_its_schema_and_its_ba
     assert!(!bind.emphasis && !bind.cues, "the Race's binding draws no band and no triangles");
     assert!(matches!(race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Count(None))]), Err(ViewError::Option(_))), "a value of another kind is refused by name");
 }
+
+#[test]
+fn side_same_ptr_checks_arc_identity_while_same_checks_value() {
+    let shared = Arc::new(State::new(Table::new(Vec::new())));
+    let distinct = Arc::new(State::new(Table::new(Vec::new())));
+    let a = crate::Side::Read(Arc::clone(&shared));
+    let b = crate::Side::Read(shared);
+    let c = crate::Side::Read(distinct);
+    assert!(a.same_ptr(&b) && a.same(&b), "cloned Arc shares identity and value");
+    assert!(!a.same_ptr(&c) && a.same(&c), "distinct equal Arc differs by pointer identity");
+}

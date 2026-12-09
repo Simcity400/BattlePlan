@@ -684,6 +684,10 @@ impl Map {
         self.held().canvas = Some(colour);
     }
 
+    pub fn set_tile(&mut self, tile: bool) {
+        self.held().viewer.set_tile(tile);
+    }
+
     pub fn has_apart(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.apart.is_some())
     }

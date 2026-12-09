@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 thread_local! {
     static INLINE_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -27,24 +27,12 @@ pub enum Threads {
 
 impl Threads {
     pub fn bounded() -> Self {
-        static SHARED: OnceLock<Threads> = OnceLock::new();
-        SHARED
-            .get_or_init(|| {
-                let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
-                if cores <= 1 {
-                    return Threads::Inline;
-                }
-                let workers = (cores / 2).clamp(2, 4);
-                match rayon::ThreadPoolBuilder::new()
-                    .num_threads(workers)
-                    .thread_name(|i| format!("recording-{i}"))
-                    .build()
-                {
-                    Ok(pool) => Threads::Pool(Arc::new(pool)),
-                    Err(_) => Threads::Global,
-                }
-            })
-            .clone()
+        let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
+        if cores <= 1 {
+            Threads::Inline
+        } else {
+            Threads::Global
+        }
     }
 
     pub(crate) fn spread(&self, items: usize, inline: usize) -> bool {

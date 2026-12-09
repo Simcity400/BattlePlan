@@ -51,7 +51,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
 pub const WEAKER: f64 = 4.0;
-pub const AFTER_UPDATE_NS: u64 = 2_100_000;
+pub const AFTER_UPDATE_NS: u64 = 1_250_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";

@@ -22,11 +22,12 @@ pub struct Work {
 pub struct Now {
     pub hour: Option<i32>,
     pub position: Option<f64>,
+    pub time: f64,
 }
 
 impl Now {
-    pub fn of(sample: Option<Sample>) -> Self {
-        Now { hour: sample.map(|sample| sample.hour()), position: sample.map(|sample| sample.position) }
+    pub fn of(sample: Option<Sample>, time: f64) -> Self {
+        Now { hour: sample.map(|sample| sample.hour()), position: sample.map(|sample| sample.position), time }
     }
 }
 
@@ -88,10 +89,20 @@ pub struct KnobPiece {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SpinnerPiece {
+    pub centre: Pos2,
+    pub ring: f32,
+    pub stroke: f32,
+    pub ink: Color32,
+    pub turn_seconds: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     Date(DatePiece),
     Fill(FillPiece),
     Knob(KnobPiece),
+    Spinner(SpinnerPiece),
 }
 
 pub struct Drawn {
@@ -200,6 +211,18 @@ impl Piece {
                 shapes.push(Shape::Circle(egui::epaint::CircleShape::filled(center, radius, knob.ink)));
                 Drawn { shapes, node: None }
             }
+            Piece::Spinner(spinner) => {
+                let turn = if spinner.turn_seconds > 0.0 {
+                    (now.time as f32 / spinner.turn_seconds).fract() * std::f32::consts::TAU
+                } else {
+                    0.0
+                };
+                let steps = spinner.ring.ceil().max(1.0) as usize;
+                let points: Vec<Pos2> = (0..=steps)
+                    .map(|at| spinner.centre + egui::Vec2::angled(turn - std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * at as f32 / steps as f32) * spinner.ring)
+                    .collect();
+                Drawn { shapes: vec![Shape::line(points, egui::Stroke::new(spinner.stroke, spinner.ink))], node: None }
+            }
         }
     }
 }
@@ -240,6 +263,18 @@ pub fn piece(ui: &egui::Ui, piece: Piece, now: Now) {
 pub struct Split {
     pub statics: Vec<Vec<ClippedShape>>,
     pub pieces: Vec<(Piece, Rect, Vec<Shape>)>,
+}
+
+pub fn has_animated(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr().saturating_sub(1);
+    ctx.data(|data| data.get_temp::<Recorded>(recorded_id()))
+        .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))
+}
+
+pub fn take_animated(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr().saturating_sub(1);
+    ctx.data_mut(|data| data.remove_temp::<Recorded>(recorded_id()))
+        .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))
 }
 
 pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>) -> Result<Split, Vec<ClippedShape>> {
@@ -508,6 +543,10 @@ pub struct Kept {
 }
 
 impl Kept {
+    pub fn animated(&self) -> bool {
+        self.pieces.iter().any(|piece| matches!(piece.piece, Piece::Spinner(_)))
+    }
+
     pub fn splice(&mut self, at: usize, primitives: Vec<ClippedPrimitive>, shapes: Vec<Shape>, node: Option<(egui::Id, Patch)>) {
         let range = self.pieces[at].range.clone();
         let grown = primitives.len() as isize - range.len() as isize;
@@ -639,5 +678,31 @@ mod tests {
         let later = drawn("11 Jun 1940");
         assert!(ctx.fonts(|fonts| fonts.image()) != atlas, "the same characters further along take new subpixel glyphs into the atlas");
         assert!(!seen.knows(glyphs(&later)), "a kept frame would draw them before the atlas holding them is sent, so they are not known");
+    }
+
+    #[test]
+    fn spinner_piece_animates_over_time_and_tracks_kept_animation() {
+        let ctx = egui::Context::default();
+        let spinner = Piece::Spinner(SpinnerPiece {
+            centre: Pos2::new(40.0, 40.0),
+            ring: 10.0,
+            stroke: 2.0,
+            ink: Color32::WHITE,
+            turn_seconds: 1.0,
+        });
+        let a = spinner.draw(&ctx, Now { hour: None, position: None, time: 0.0 });
+        let b = spinner.draw(&ctx, Now { hour: None, position: None, time: 0.25 });
+        assert_eq!(a.shapes.len(), 1);
+        assert_ne!(a.shapes, b.shapes, "advancing time rotates the spinner arc");
+        assert_eq!(glyphs(&a.shapes).count(), 0, "spinner emits path geometry with zero text glyphs");
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            piece(ui, spinner.clone(), Now { hour: None, position: None, time: 0.1 });
+        });
+        out.textures_delta.clear();
+        assert!(has_animated(&ctx), "recording a SpinnerPiece marks the pass animated");
+        let split = split(&ctx, out.shapes).expect("opaque spinner splits cleanly for Kept");
+        assert_eq!(split.pieces.len(), 1);
+        assert!(!has_animated(&ctx), "split consumes the recorded animation marker");
     }
 }

@@ -109,6 +109,34 @@ def _scale_hover(size: str) -> list[list[int]]:
     return [[int(x * sx), int(y * sy)] for x, y in HOVER_POINTS_1080]
 
 
+def compact_pages_file(pages_path: Path, *, include_map: bool) -> int:
+    """Pack every placement on the shown page to its minimum grid size (3x6; map 3x8)."""
+    data = json.loads(pages_path.read_text(encoding="utf-8"))
+    doc = data["document"]
+    shown_id = doc.get("shown")
+    page = next((p for p in doc["pages"] if p["id"] == shown_id), doc["pages"][0])
+    current_id = page.get("current")
+    layout = next((l for l in page["layouts"] if l["id"] == current_id), page["layouts"][0])
+    placements = list(layout["placements"])
+    if not include_map:
+        placements = [pl for pl in placements if pl.get("view", {}).get("kind") != "map"]
+    else:
+        maps = [pl for pl in placements if pl.get("view", {}).get("kind") == "map"]
+        rest = [pl for pl in placements if pl.get("view", {}).get("kind") != "map"]
+        placements = maps + rest
+
+    col_y = [0, 0, 0, 0]
+    for pl in placements:
+        is_map = pl.get("view", {}).get("kind") == "map"
+        w, h = (3, 8) if is_map else (3, 6)
+        col = min(range(4), key=lambda c: (col_y[c], c))
+        pl["cell"] = {"x": col * 3, "y": col_y[col], "w": w, "h": h}
+        col_y[col] += h
+    layout["placements"] = placements
+    pages_path.write_text(json.dumps(data), encoding="utf-8")
+    return len(placements)
+
+
 def run_case(
     *,
     exe: Path,
@@ -129,6 +157,7 @@ def run_case(
     affinity: int | None,
     low_priority: bool,
     timeout: int,
+    dense_map: bool | None = None,
 ) -> dict:
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -138,6 +167,11 @@ def run_case(
         shutil.copytree(data_template, data_dir)
     else:
         data_dir.mkdir(parents=True)
+    if dense_map is not None:
+        pages_file = data_dir / "BattlePlan" / "pages.json"
+        if not pages_file.is_file():
+            raise FileNotFoundError(f"--dense requires {pages_file}")
+        compact_pages_file(pages_file, include_map=dense_map)
 
     play_step: dict = {"name": "playback", "speeds": list(speeds), "from": from_fraction, "seconds": seconds}
     if hover:
@@ -237,6 +271,14 @@ def run_case(
             break
     if measure is None:
         raise RuntimeError(f"battleplan exited {proc.returncode} with no measure JSON; stderr tail:\n{stderr[-600:]}")
+    end_path = out_dir / "end.json"
+    if end_path.is_file():
+        end_snap = json.loads(end_path.read_text(encoding="utf-8"))
+        dash = end_snap.get("dashboard") or {}
+        if "visible" in dash:
+            measure["_visible_widgets"] = int(dash["visible"])
+        if isinstance(dash.get("widgets"), list):
+            measure["_total_widgets"] = len(dash["widgets"])
     (out_dir / "measure.json").write_text(json.dumps(measure, indent=1), encoding="utf-8")
     return measure
 
@@ -253,8 +295,14 @@ def evaluate(measure: dict, budget: dict, *, expect_igpu: bool, check_extrapolat
     max_p50_4x = float(budget["max_extrapolated_cpu_p50_ms"])
     max_p99_4x = float(budget["max_extrapolated_cpu_p99_ms"])
     max_stall = float(budget["max_stall_ms"])
+    playback = measure["steps"]["playback"]
+    page_name = playback.get("page", "?")
+    vis = measure.get("_visible_widgets")
+    tot = measure.get("_total_widgets")
+    vis_str = f" visible={vis}/{tot}" if vis is not None and tot is not None else (f" visible={vis}" if vis is not None else "")
+    lines.append(f"  page={page_name}{vis_str} gpu={gpu.get('name', '?')} ({gpu.get('deviceType', '?')})")
 
-    for run in measure["steps"]["playback"]["runs"]:
+    for run in playback["runs"]:
         frames = max(run["frames"], 1)
         fps = frames / max(run["seconds"], 1e-6)
         fm = run["frameMs"]
@@ -295,12 +343,14 @@ def add_parser(tasks) -> None:
     one.add_argument("--recording", required=True, help="recording file path, or a scratch recording name from `dev.py recordings --add`")
     one.add_argument("--data", help="page/settings template directory copied into scratch for each run")
     one.add_argument("--out", help="output directory inside scratch (default <scratch>/frame-cost/<timestamp>)")
-    one.add_argument("--size", action="append", help="viewport WxH (repeatable; default 1920x1080)")
+    one.add_argument("--size", action="append", help="viewport WxH (repeatable; default 1920x1080, or 2560x1440 + 3840x2160 with --dense)")
     one.add_argument("--scheme", choices=("dark", "light", "both"), default="dark", help="colour scheme (default dark)")
-    one.add_argument("--speeds", default="3,4,5,6,7", help="comma-separated speed indices (default 3,4,5,6,7)")
+    one.add_argument("--speeds", default=None, help="comma-separated speed indices (default 3,4,5,6,7, or 3,7 with --dense)")
     one.add_argument("--seconds", type=float, default=3.0, help="seconds per speed (default 3.0)")
     one.add_argument("--seek-hour", type=int, default=None, help="optional hour to seek before settling")
     one.add_argument("--from", dest="from_fraction", type=float, default=0.55, help="recording fraction to start playback (default 0.55)")
+    one.add_argument("--dense", action="store_true", help="worst-case drawing run: pack all widgets to minimum grid size (3x6, map 3x8) at 2560x1440 and 3840x2160")
+    one.add_argument("--dense-map", choices=("both", "with", "without"), default="both", help="for --dense: run with map tile, without map tile, or both (default both)")
     one.add_argument("--igpu", action="store_true", help="run integrated-GPU condition (WGPU_POWER_PREF=low + GPU timestamps)")
     one.add_argument("--cpu", action="store_true", help="run 4x-extrapolated CPU condition (WGPU_POWER_PREF=high)")
     one.add_argument("--hover", action="store_true", help="also run active pointer-hover sweep on CPU condition")
@@ -340,42 +390,53 @@ def run(args) -> int:
         out_root = scratch.root(args.scratch) / "frame-cost" / stamp
     out_root.mkdir(parents=True, exist_ok=True)
 
-    sizes = args.size or ["1920x1080"]
+    sizes = args.size or (["2560x1440", "3840x2160"] if args.dense else ["1920x1080"])
     schemes = ["Dark", "Light"] if args.scheme == "both" else [args.scheme.capitalize()]
-    speeds = [int(part.strip()) for part in args.speeds.split(",") if part.strip()]
+    speeds_raw = args.speeds if args.speeds is not None else ("3,7" if args.dense else "3,4,5,6,7")
+    speeds = [int(part.strip()) for part in speeds_raw.split(",") if part.strip()]
 
     want_igpu = args.igpu or not (args.igpu or args.cpu or args.hover or args.one_core)
     want_cpu = args.cpu or not (args.igpu or args.cpu or args.hover or args.one_core)
 
+    if args.dense:
+        variants: list[tuple[str, bool | None]] = []
+        if args.dense_map in ("both", "with"):
+            variants.append(("DenseMap-", True))
+        if args.dense_map in ("both", "without"):
+            variants.append(("DenseNoMap-", False))
+    else:
+        variants = [("", None)]
+
     cases: list[tuple[str, dict, bool, bool]] = []
-    for size in sizes:
-        tag = size.split("x", 1)[1] + "p" if "x" in size else size
-        for scheme in schemes:
-            if want_igpu:
-                cases.append((
-                    f"iGPU-{tag}-{scheme}",
-                    dict(size=size, scheme=scheme, power="low", gpu_timestamps=True, hover=False, affinity=None, low_priority=False),
-                    True,
-                    True,
-                ))
-            if want_cpu:
-                cases.append((
-                    f"CPU-{tag}-{scheme}",
-                    dict(size=size, scheme=scheme, power="high", gpu_timestamps=False, hover=False, affinity=None, low_priority=False),
-                    False,
-                    True,
-                ))
+    for prefix, dense_map in variants:
+        for size in sizes:
+            tag = size.split("x", 1)[1] + "p" if "x" in size else size
+            for scheme in schemes:
+                if want_igpu:
+                    cases.append((
+                        f"{prefix}iGPU-{tag}-{scheme}",
+                        dict(size=size, scheme=scheme, power="low", gpu_timestamps=True, hover=False, affinity=None, low_priority=False, dense_map=dense_map),
+                        True,
+                        False,
+                    ))
+                if want_cpu:
+                    cases.append((
+                        f"{prefix}CPU-{tag}-{scheme}",
+                        dict(size=size, scheme=scheme, power="high", gpu_timestamps=False, hover=False, affinity=None, low_priority=False, dense_map=dense_map),
+                        False,
+                        True,
+                    ))
     if args.hover:
         cases.append((
             "CPU-Hover",
-            dict(size=sizes[0], scheme=schemes[0], power="high", gpu_timestamps=False, hover=True, affinity=None, low_priority=False),
+            dict(size=sizes[0], scheme=schemes[0], power="high", gpu_timestamps=False, hover=True, affinity=None, low_priority=False, dense_map=variants[0][1]),
             False,
             True,
         ))
     if args.one_core:
         cases.append((
             "CPU-1CoreLow",
-            dict(size=sizes[0], scheme=schemes[0], power="high", gpu_timestamps=False, hover=False, affinity=1, low_priority=True),
+            dict(size=sizes[0], scheme=schemes[0], power="high", gpu_timestamps=False, hover=False, affinity=1, low_priority=True, dense_map=variants[0][1]),
             False,
             False,
         ))

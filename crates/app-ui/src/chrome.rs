@@ -375,7 +375,7 @@ impl Chrome {
         if !held.quiet || held.due.is_some_and(|due| due <= *time) || !held.inputs.same(shown, frame, ctx.pointer_hover_pos()) {
             return None;
         }
-        let now = crate::kept::Now::of(shown.app.sample());
+        let now = crate::kept::Now::of(shown.app.sample(), *time);
         let mut redrawn = Vec::new();
         for (at, piece) in held.pieces.iter().enumerate() {
             let drawn = piece.piece.draw(ctx, now);
@@ -418,7 +418,8 @@ impl Chrome {
         }
         *fresh = true;
         let platform = egui::PlatformOutput { cursor_icon: held.cursor, accesskit_update, ..Default::default() };
-        Some(Out { acts: Vec::new(), scroll: held.scroll, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, speed_keys: held.speed_keys, platform })
+        let repaint = if held.animated() { Some(0.0) } else { held.due.map(|due| (due - *time).max(0.0)) };
+        Some(Out { acts: Vec::new(), scroll: held.scroll, repaint, central: held.central, typing: held.typing, speed_keys: held.speed_keys, platform })
     }
 
     fn lay(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, scale: f32, dt: f32) {
@@ -659,11 +660,12 @@ impl Chrome {
         self.work.tessellated = u32::try_from(shapes.len()).unwrap_or(u32::MAX);
         let ppp = output.pixels_per_point;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        let animated = crate::kept::has_animated(&self.ctx);
         let kept_pieces = match crate::kept::split(&self.ctx, shapes) {
             Ok(split) => {
                 let mut primitives = Vec::new();
                 let mut pieces = Vec::new();
-                let now = crate::kept::Now::of(shown.app.sample());
+                let now = crate::kept::Now::of(shown.app.sample(), self.time);
                 let mut statics = split.statics.into_iter();
                 for (piece, clip, drawn_shapes) in split.pieces {
                     primitives.extend(self.ctx.tessellate(statics.next().unwrap_or_default(), ppp));
@@ -719,6 +721,7 @@ impl Chrome {
         if let Some(kept) = self.kept.as_mut() {
             kept.speed_keys = speed_keys;
         }
+        let repaint = if animated { Some(0.0) } else { repaint };
         Out { acts, scroll, central, typing, speed_keys, repaint, platform: output.platform_output }
     }
 
@@ -774,7 +777,9 @@ impl Chrome {
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
         self.fresh = true;
+        let animated = crate::kept::take_animated(&self.ctx);
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        let repaint = if animated { Some(0.0) } else { repaint };
         Out { acts, scroll: 0.0, central, typing: None, speed_keys: false, repaint, platform: output.platform_output }
     }
 

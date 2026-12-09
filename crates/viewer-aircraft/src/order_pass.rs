@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, io, sync::Arc};
 use viewer_runtime::errors::invalid;
 use viewer_gpu::{
     camera::Camera,
-    gpu_contract::{DEPTH_FORMAT, SCENE_FORMAT, Targets, buffer},
+    gpu_contract::{DEPTH_FORMAT, SCENE_FORMAT, Targets},
     ribbon_content::{ArrowType, Mode, OrderAssets, OrderDraw, OrderField},
     ribbon_native as native,
     textures::ColorSpace,
@@ -115,8 +115,8 @@ fn changed_runs(parts: &[Option<&OrderField>; ORDER_PARTS], placed: &[Part; ORDE
     runs
 }
 
-fn laid_out(parts: &[Option<&OrderField>; ORDER_PARTS]) -> Vec<u8> {
-    let mut bytes = Vec::new();
+fn laid_out(parts: &[Option<&OrderField>; ORDER_PARTS], size: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(size);
     for &part in &LAYOUT {
         if let Some(field) = parts[part] {
             bytes.extend_from_slice(bytemuck::cast_slice(&field.native_vertices));
@@ -282,7 +282,7 @@ impl OrderPass {
         let runs = changed_runs(&parts, &placed, &self.native_bytes);
         let fits = self.native_vertices.as_ref().is_some_and(|held| held.size() >= size as u64);
         if !runs.is_empty() || size != self.native_bytes.len() || !fits {
-            let bytes = laid_out(&parts);
+            let bytes = laid_out(&parts, size);
             if fits {
                 let held = self.native_vertices.as_ref().expect("fits");
                 for run in &runs {
@@ -291,9 +291,23 @@ impl OrderPass {
                 }
             } else {
                 let grown = (size as u64).max(self.native_vertices.as_ref().map_or(0, |held| held.size() * 2));
-                let mut padded = bytes.clone();
-                padded.resize(grown as usize, 0);
-                self.native_vertices = Some(buffer(device, "native battle-plan ribbon vertices", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, &padded)?);
+                let alloc_size = grown
+                    .max(wgpu::COPY_BUFFER_ALIGNMENT)
+                    .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+                if alloc_size > device.limits().max_buffer_size {
+                    return Err(invalid(format!(
+                        "native battle-plan ribbon vertices: {alloc_size}-byte buffer exceeds GPU limit {}",
+                        device.limits().max_buffer_size
+                    )));
+                }
+                let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("native battle-plan ribbon vertices"),
+                    size: alloc_size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                shader_pipeline::gpu::stats::write_buffer(queue, &buf, 0, &bytes);
+                self.native_vertices = Some(buf);
                 (done.bytes, done.writes) = (size, 1);
             }
             self.native_bytes = bytes.into();

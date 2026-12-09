@@ -28,7 +28,7 @@ struct Counting {
 const FOLLOWED_BYTES: usize = 3 << 20;
 const FORMED_KEPT: usize = 16;
 const FORMED_BYTES: usize = 2 << 20;
-const FORMED_CACHE_BYTES: usize = 4 << 20;
+const FORMED_CACHE_BYTES: usize = 512 << 10;
 
 struct KeptForm {
     instance: Instance,
@@ -173,6 +173,7 @@ impl OnReader {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.clear();
         kept.formed.clear();
+        kept.countries = None;
     }
 
     pub fn standings_bytes(&self) -> usize {
@@ -459,7 +460,7 @@ impl OnReader {
             }
             None => {}
         }
-        type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>);
+        type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
         let mut to_assemble: Vec<PendingForm> = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -488,6 +489,7 @@ impl OnReader {
                         }
                         let standing = read.standing();
                         let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
+                        let mut prev_state_for_dedup: Option<Arc<State>> = None;
                         let matched = kept.formed.iter_mut().find(|entry| {
                             entry.instance == *instance
                                 && entry.run == run
@@ -507,13 +509,14 @@ impl OnReader {
                                 out[position] = Ok((Arc::clone(&entry.state), entry.standing.clone()));
                                 continue;
                             }
+                            prev_state_for_dedup = Some(Arc::clone(&entry.state));
                             if read.attrs_unchanged_since(entry.hour)
                                 && let Some(cache) = entry.cache.take()
                             {
                                 prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
                             }
                         }
-                        to_assemble.push((vec![position], instance.clone(), read, prev_for_inc));
+                        to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
                     }
                 }
             }
@@ -521,7 +524,7 @@ impl OnReader {
         if !to_assemble.is_empty() {
             let tables = self.tables;
             let countries_ref = countries_state.as_deref();
-            let results = self.reader.spread(to_assemble, |(positions, instance, read, prev)| {
+            let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
                 let needs = read.needs_countries();
                 let res = tables
                     .run(|| {
@@ -530,7 +533,14 @@ impl OnReader {
                             None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
                         })
                     })
-                    .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)));
+                    .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)))
+                    .map(|(state, cache, standing)| {
+                        let state = match prev_dedup {
+                            Some(prev) if prev.as_ref() == state.as_ref() => prev,
+                            _ => state,
+                        };
+                        (state, cache, standing)
+                    });
                 (positions, instance, needs, res)
             });
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);

@@ -356,12 +356,29 @@ pub fn encode_frame(
     }
     let scene_target = |backdrop: bool| scene_render::Target { view: &view, texture: Some(target.texture), size: (size[0], size[1]), backdrop };
     let mut drawn = Vec::with_capacity(layers.len());
-    for (layer, clip) in layers.into_iter().zip(clips) {
+    let mut iter = layers.into_iter().zip(clips).peekable();
+    while let Some((layer, clip)) = iter.next() {
         let Some(clip) = clip else { continue };
         match layer {
             Layer::Backdrop { renderer } => {
-                renderers[renderer].render_backdrop(device, queue, encoder, &scene_target(true));
-                drawn.push(Drawn::Backdrop { renderer });
+                if let Some((Layer::Page { renderer: page_r, .. }, Some(page_clip))) = iter.peek()
+                    && *page_r == renderer
+                {
+                    let page_clip = *page_clip;
+                    let _ = iter.next();
+                    renderers[renderer].render_backdrop_and_page(
+                        device,
+                        queue,
+                        encoder,
+                        &scene_target(true),
+                        [page_clip.x, page_clip.y, page_clip.x + page_clip.width, page_clip.y + page_clip.height],
+                    );
+                    drawn.push(Drawn::Backdrop { renderer });
+                    drawn.push(Drawn::Page { renderer, clip: page_clip });
+                } else {
+                    renderers[renderer].render_backdrop(device, queue, encoder, &scene_target(true));
+                    drawn.push(Drawn::Backdrop { renderer });
+                }
             }
             Layer::Above { renderer } => {
                 renderers[renderer].render_above_page(device, queue, encoder, &scene_target(false));

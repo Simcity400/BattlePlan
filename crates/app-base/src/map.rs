@@ -393,6 +393,12 @@ impl MapView {
         }
     }
 
+    pub fn set_tile(&mut self, tile: bool) {
+        if let Some(held) = &mut self.held {
+            held.map.set_tile(tile);
+        }
+    }
+
     pub fn apart_bounds(&self) -> Option<egui::Rect> {
         self.held.as_ref().and_then(|held| held.map.apart_bounds())
     }

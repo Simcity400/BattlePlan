@@ -13,7 +13,7 @@ use recording_facts::{Localised, Scripting, refused};
 use replay_data::rows::TableId as Recorded;
 use replay_frame::frame::DecodedFrame;
 
-const CACHE_CAP: usize = 4096;
+const CACHE_CAP: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedScope {

@@ -787,11 +787,22 @@ impl Viewer {
         if self.game_buttons.as_ref().is_some_and(Result::is_ok) {
             return;
         }
+        let Some(key) = self
+            .document
+            .as_ref()
+            .map(|document| (std::sync::Arc::as_ptr(&document.content) as usize, self.picker.labels.is_some()))
+        else {
+            return;
+        };
+        if self.game_buttons.is_some() && self.game_buttons_for == Some(key) {
+            return;
+        }
         let Some(document) = self.document.take() else { return };
         let extent = viewer_gpu::ui_scale::extent(self.options.size, self.options.ui_scale.unwrap_or(1.0));
         let tables = document.content.tables;
         let read = engine_executable::executable_tables::scope(tables, || self.authored_buttons(&document, extent));
         self.game_buttons = Some(read);
+        self.game_buttons_for = Some(key);
         self.document = Some(document);
     }
 

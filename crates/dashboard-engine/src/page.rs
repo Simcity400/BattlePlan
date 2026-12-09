@@ -128,6 +128,12 @@ struct Hovered {
     given: bool,
 }
 
+struct HeldSide {
+    sided: Sided,
+    raw_now: Side,
+    raw_next: Option<Side>,
+}
+
 pub struct Page {
     exactly: Option<Exactly>,
     hovers: Vec<Hovered>,
@@ -137,7 +143,7 @@ pub struct Page {
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
     reduced: bool,
-    sides: Vec<(SourceId, Sided)>,
+    sides: Vec<(SourceId, HeldSide)>,
     window_sides: Vec<(SourceId, WindowSided)>,
     refilter_all: bool,
     budget: u64,
@@ -278,11 +284,20 @@ fn update_pool() -> Option<&'static rayon::ThreadPool> {
         .as_ref()
 }
 
-pub fn broadcast_workers(work: impl Fn() + Sync) {
+pub fn broadcast_workers(work: fn()) {
     crate::hosted::broadcast_projectors(&work);
     if let Some(Some(pool)) = UPDATE_POOL.get() {
         pool.broadcast(|_| work());
     }
+    crate::retire::run_if_started(work);
+}
+
+pub fn spawn_broadcast_workers(work: fn()) {
+    crate::hosted::spawn_broadcast_projectors(work);
+    if let Some(Some(pool)) = UPDATE_POOL.get() {
+        pool.spawn_broadcast(move |_| work());
+    }
+    crate::retire::spawn_if_started(work);
 }
 
 impl Page {
@@ -621,11 +636,30 @@ impl Page {
     }
 
     fn held_side(&self, source: SourceId) -> Option<&Sided> {
-        self.sides.binary_search_by_key(&source, |(held, _)| *held).ok().map(|at| &self.sides[at].1)
+        self.sides.binary_search_by_key(&source, |(held, _)| *held).ok().map(|at| &self.sides[at].1.sided)
     }
 
     fn decide_sides(&mut self, playing: bool) -> (usize, Vec<SourceId>) {
         let engine = &self.engine;
+        let mut retired_sides: Vec<Side> = Vec::new();
+        let mut retired_windows: Vec<WindowSide> = Vec::new();
+        let mut retired_decisions: Vec<Decision> = Vec::new();
+        let mut retire_side = |side: Side| {
+            if playing
+                && let Side::Read(ref state) = side
+                && Arc::strong_count(state) == 1
+            {
+                retired_sides.push(side);
+            }
+        };
+        let mut retire_decision = |decision: Decision| {
+            let last = |content: Option<&Content>| {
+                matches!(content, Some(Content::Table(state)) if Arc::strong_count(state) == 1)
+            };
+            if playing && (last(decision.now.as_ref()) || last(decision.next.as_ref())) {
+                retired_decisions.push(decision);
+            }
+        };
         self.sides.retain(|(source, _)| engine.is_live(*source));
         self.window_sides.retain(|(source, _)| engine.is_live(*source));
         let mut wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
@@ -636,13 +670,21 @@ impl Page {
             let is_window = matches!(self.engine.instance(source).descriptor.shape, Shape::Log | Shape::History);
             let decision = self.engine.decide(source, playing);
             if is_window {
-                let Some(side) = window_side(&decision) else { continue };
+                let maybe_side = window_side(&decision);
+                retire_decision(decision);
+                let Some(side) = maybe_side else { continue };
                 match self.window_sides.binary_search_by_key(&source, |(held, _)| *held) {
                     Ok(at) if self.window_sides[at].1.side.same(&side.side) => {
                         self.window_sides[at].1.hour = side.hour;
+                        if playing {
+                            retired_windows.push(side.side);
+                        }
                     }
                     Ok(at) => {
-                        self.window_sides[at].1 = side;
+                        let old = std::mem::replace(&mut self.window_sides[at].1, side);
+                        if playing {
+                            retired_windows.push(old.side);
+                        }
                         changed.push(source);
                     }
                     Err(at) => {
@@ -652,22 +694,95 @@ impl Page {
                 }
                 continue;
             }
-            let Some(side) = side(&decision) else { continue };
+            let maybe_incoming = side(&decision);
+            retire_decision(decision);
+            let Some(mut incoming) = maybe_incoming else { continue };
+            let raw_now = incoming.side.clone();
+            let raw_next = incoming.next.as_ref().map(|(next, _)| next.clone());
             match self.sides.binary_search_by_key(&source, |(held, _)| *held) {
-                Ok(at) if self.sides[at].1.side.same(&side.side) => {
-                    let held = &mut self.sides[at].1;
-                    held.hour = side.hour;
-                    held.next = side.next;
-                }
                 Ok(at) => {
-                    self.sides[at].1 = side;
-                    changed.push(source);
+                    let entry = &mut self.sides[at].1;
+                    let same = |a: &Side, b: &Side| if playing { a.same_ptr(b) } else { a.same(b) };
+                    let now_same = if entry.raw_now.same_ptr(&incoming.side) {
+                        retire_side(incoming.side);
+                        true
+                    } else if entry.raw_next.as_ref().is_some_and(|raw| raw.same_ptr(&incoming.side)) {
+                        match entry.sided.next.as_ref() {
+                            Some((canon_next, _)) if entry.sided.side.same_ptr(canon_next) => {
+                                retire_side(incoming.side);
+                                true
+                            }
+                            Some((canon_next, _)) => {
+                                retire_side(std::mem::replace(&mut entry.sided.side, canon_next.clone()));
+                                retire_side(incoming.side);
+                                false
+                            }
+                            None => {
+                                if same(&entry.sided.side, &incoming.side) {
+                                    retire_side(incoming.side);
+                                    true
+                                } else {
+                                    retire_side(std::mem::replace(&mut entry.sided.side, incoming.side));
+                                    false
+                                }
+                            }
+                        }
+                    } else if same(&entry.sided.side, &incoming.side) {
+                        retire_side(incoming.side);
+                        true
+                    } else {
+                        retire_side(std::mem::replace(&mut entry.sided.side, incoming.side));
+                        false
+                    };
+                    if !now_same {
+                        changed.push(source);
+                    }
+                    retire_side(std::mem::replace(&mut entry.raw_now, raw_now));
+                    entry.sided.hour = incoming.hour;
+                    entry.sided.refused = incoming.refused;
+                    let canonical_next = match incoming.next {
+                        None => None,
+                        Some((next_side, next_hour)) => {
+                            let resolved = if entry.raw_next.as_ref().is_some_and(|raw| raw.same_ptr(&next_side)) {
+                                match entry.sided.next.as_ref() {
+                                    Some((prev, _)) => {
+                                        retire_side(next_side);
+                                        prev.clone()
+                                    }
+                                    None => next_side,
+                                }
+                            } else if entry.raw_now.same_ptr(&next_side) || same(&entry.sided.side, &next_side) {
+                                retire_side(next_side);
+                                entry.sided.side.clone()
+                            } else if let Some((prev, _)) = entry.sided.next.as_ref().filter(|(prev, _)| same(prev, &next_side)) {
+                                retire_side(next_side);
+                                prev.clone()
+                            } else {
+                                next_side
+                            };
+                            Some((resolved, next_hour))
+                        }
+                    };
+                    if let Some((old_next, _)) = std::mem::replace(&mut entry.sided.next, canonical_next) {
+                        retire_side(old_next);
+                    }
+                    if let Some(old_raw_next) = std::mem::replace(&mut entry.raw_next, raw_next) {
+                        retire_side(old_raw_next);
+                    }
                 }
                 Err(at) => {
-                    self.sides.insert(at, (source, side));
+                    if let Some((next_side, _)) = incoming.next.as_mut()
+                        && if playing { incoming.side.same_ptr(next_side) } else { incoming.side.same(next_side) }
+                    {
+                        retire_side(std::mem::replace(next_side, incoming.side.clone()));
+                    }
+                    self.sides.insert(at, (source, HeldSide { sided: incoming, raw_now, raw_next }));
                     changed.push(source);
                 }
             }
+        }
+        if !retired_sides.is_empty() || !retired_windows.is_empty() || !retired_decisions.is_empty() {
+            crate::retire::drop_bg((retired_sides, retired_windows, retired_decisions));
         }
         (wanted.len(), changed)
     }
@@ -705,28 +820,73 @@ impl Page {
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
-        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
+        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx, true)))
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, family, .. } = *cx;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
-        self.update_with(motion, dt, admit, out, |tasks, due, _| {
-            let run_one = |task: Task<'_>| {
+        let budget = self.budget;
+        let playing = clock.playing;
+        self.update_with(motion, dt, admit, out, |mut tasks, due, _| {
+            let allow_late = !playing;
+            let room = if playing { budget } else { u64::MAX };
+            let run_one = |task: Task<'_>, collect_after: bool| {
                 let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
-                task.widget.set_room(u64::MAX);
-                let out = if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) };
-                engine_allocation::collect();
+                let collect = collect_after && task.heavy && task.admitted;
+                task.widget.set_room(room);
+                let out = if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx, allow_late) };
+                if collect {
+                    engine_allocation::collect();
+                }
                 out
             };
+            if playing && budget < u64::MAX {
+                let mut heavy_indices: Vec<(u64, usize, usize)> = tasks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, task)| task.heavy && task.admitted)
+                    .map(|(pos, task)| (task.since, task.index, pos))
+                    .collect();
+                let cap = if budget < 800_000 {
+                    0
+                } else if budget < 2_200_000 {
+                    1
+                } else {
+                    2
+                };
+                if cap == 0 {
+                    if budget == 0 {
+                        for &(_, _, pos) in &heavy_indices {
+                            tasks[pos].admitted = false;
+                        }
+                    } else {
+                        heavy_indices.sort_unstable();
+                        let mut kept = 0usize;
+                        for &(_, _, pos) in &heavy_indices {
+                            let waited = tasks[pos].frame.saturating_sub(tasks[pos].since);
+                            if waited >= 24 && kept < 1 {
+                                kept += 1;
+                            } else {
+                                tasks[pos].admitted = false;
+                            }
+                        }
+                    }
+                } else if heavy_indices.len() > cap {
+                    heavy_indices.sort_unstable();
+                    for &(_, _, pos) in &heavy_indices[cap..] {
+                        tasks[pos].admitted = false;
+                    }
+                }
+            }
             let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
-            if tasks.len() <= 1 || heavy == 0 {
-                return tasks.into_iter().map(run_one).collect();
+            if tasks.len() <= 1 || (heavy == 0 && tasks.len() < 16) {
+                return tasks.into_iter().map(|task| run_one(task, false)).collect();
             }
             match update_pool() {
-                Some(pool) => pool.install(|| tasks.into_par_iter().map(run_one).collect()),
-                None => tasks.into_iter().map(run_one).collect(),
+                Some(pool) => pool.install(|| tasks.into_par_iter().map(|task| run_one(task, true)).collect()),
+                None => tasks.into_iter().map(|task| run_one(task, false)).collect(),
             }
         })
     }
@@ -946,7 +1106,7 @@ impl Page {
             let source = widget.source();
             for at in 0..widget.sides().len() {
                 if let Ok(i) = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
-                    widget.beside(at, self.sides[i].1.clone());
+                    widget.beside(at, self.sides[i].1.sided.clone());
                 }
             }
             for at in 0..widget.sides().len() {
@@ -959,7 +1119,12 @@ impl Page {
             let first = due.partition_point(|(s, _)| *s < source);
             let readings = first..first + due[first..].partition_point(|(s, _)| *s == source);
             let key = widget.placement().key;
-            let heavy = due[readings.clone()].iter().any(|(_, reading)| widget.takes(reading)) || !widget.settled(&decision);
+            let side_changed = !changed.is_empty() && widget.sides().iter().any(|s| changed.contains(s));
+            let heavy = side_changed
+                || widget.in_flight()
+                || self.pending.iter().any(|(held, _)| *held == key)
+                || due[readings.clone()].iter().any(|(_, reading)| widget.takes(reading))
+                || !widget.settled(&decision);
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame, estimate });
@@ -1014,10 +1179,10 @@ impl Page {
         }
         if !deferred.is_empty() {
             deferred.sort_unstable();
-            let mut keep = Vec::new();
+            let mut keep: Vec<(SourceId, Reading)> = Vec::new();
             let mut drop_list = Vec::new();
             for item in due {
-                if deferred.binary_search(&item.0).is_ok() {
+                if deferred.binary_search(&item.0).is_ok() && keep.last().is_none_or(|(prev, _)| *prev != item.0) {
                     keep.push(item);
                 } else {
                     drop_list.push(item);
@@ -1106,16 +1271,16 @@ impl Task<'_> {
         Done { index, key, source, since, heavy, deferred: false, waiting, late, cost: 0, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
     }
 
-    fn defer(self, cx: &Ctx<'_>) -> Done {
+    fn defer(self, cx: &Ctx<'_>, allow_late: bool) -> Done {
         let Task { index, key, widget, pose, heavy, since, frame, .. } = self;
         let before = widget.work();
         let source = widget.source();
-        let late = widget.late(frame - since);
+        let late = allow_late && widget.late(frame - since);
         let rebuilt = late && widget.rebuild(cx, Fades::NONE);
         if late {
             widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
         }
-        let patch = widget.patch();
+        let patch = if late { widget.patch() } else { Patch::default() };
         Done { index, key, source, since, heavy, deferred: true, waiting: false, late, cost: 0, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
     }
 }

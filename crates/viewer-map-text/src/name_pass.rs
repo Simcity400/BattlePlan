@@ -790,6 +790,8 @@ struct KeyedSlot {
     gpu_chunk: Option<usize>,
     gpu_base: u32,
     gpu_len: u32,
+    gpu_cap: u32,
+    gpu_dirty: bool,
 }
 
 #[derive(Default)]
@@ -1187,56 +1189,102 @@ impl NamePass {
             return Err(invalid(format!("country names of key {key} beyond what a key holds")));
         }
         let first = keyed_source(key);
-        if let Some(slot) = keyed.keys.remove(&key) {
-            let entry = &mut keyed.slots[slot];
-            if entry.gpu_chunk.is_some() {
-                keyed.dead_vertices = keyed.dead_vertices.saturating_add(entry.gpu_len);
-                keyed.live_vertices = keyed.live_vertices.saturating_sub(entry.gpu_len);
-                entry.gpu_chunk = None;
-                entry.gpu_base = 0;
-                entry.gpu_len = 0;
-            }
-            entry.vertices.clear();
-            entry.placed.clear();
-            keyed.free.push(slot);
-            if keyed.merged_len == 1 && !keyed.merged_dirty {
-                keyed.dirty_slots.push(slot);
-            } else {
-                keyed.merged_dirty = true;
-            }
-        }
-        if !names.is_empty() {
-            let slot = keyed.free.pop().unwrap_or_else(|| {
-                keyed.slots.push(KeyedSlot::default());
-                keyed.slots.len() - 1
-            });
+        let existing_slot = keyed.keys.get(&key).copied();
+        let (new_vertices, new_placed) = if names.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
             let (mut vertices, mut placed) = (Vec::new(), Vec::new());
+            let slot_hint = existing_slot.unwrap_or_else(|| keyed.free.last().copied().unwrap_or(keyed.slots.len()));
             for (at, name) in names.iter().enumerate() {
-                name_glyphs(name, first + at, slot, &mut vertices, &mut placed);
+                name_glyphs(name, first + at, slot_hint, &mut vertices, &mut placed);
             }
             if !vertices.is_empty() {
                 let limit = device.limits().max_buffer_size;
                 if (vertices.len() * std::mem::size_of::<NameVertex>()) as u64 > limit {
-                    keyed.free.push(slot);
                     return Err(invalid(format!("country names of key {key} overflow one glyph buffer")));
                 }
                 let vertices = drawn_order(&vertices, self.country_layer);
-                let _ = queue;
-                keyed.slots[slot] = KeyedSlot {
-                    vertices,
-                    placed,
-                    gpu_chunk: None,
-                    gpu_base: 0,
-                    gpu_len: 0,
-                };
-                keyed.keys.insert(key, slot);
+                (vertices, placed)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+        let _ = queue;
+        if let Some(slot) = existing_slot {
+            if !new_vertices.is_empty() {
+                let entry = &mut keyed.slots[slot];
+                let new_len = new_vertices.len() as u32;
+                let reuse_in_place = keyed.merged_len == 1
+                    && !keyed.merged_dirty
+                    && entry.gpu_chunk == Some(0)
+                    && new_len <= entry.gpu_cap;
+                if reuse_in_place {
+                    keyed.live_vertices = keyed.live_vertices.saturating_sub(entry.gpu_len).saturating_add(new_len);
+                    entry.vertices = new_vertices;
+                    entry.placed = new_placed;
+                    entry.gpu_len = new_len;
+                    entry.gpu_dirty = true;
+                    keyed.dirty_slots.push(slot);
+                } else {
+                    if entry.gpu_chunk.is_some() {
+                        keyed.dead_vertices = keyed.dead_vertices.saturating_add(entry.gpu_cap);
+                        keyed.live_vertices = keyed.live_vertices.saturating_sub(entry.gpu_len);
+                    }
+                    *entry = KeyedSlot {
+                        vertices: new_vertices,
+                        placed: new_placed,
+                        gpu_chunk: None,
+                        gpu_base: 0,
+                        gpu_len: 0,
+                        gpu_cap: 0,
+                        gpu_dirty: true,
+                    };
+                    if keyed.merged_len == 1 && !keyed.merged_dirty {
+                        keyed.dirty_slots.push(slot);
+                    } else {
+                        keyed.merged_dirty = true;
+                    }
+                }
+            } else {
+                keyed.keys.remove(&key);
+                let entry = &mut keyed.slots[slot];
+                if entry.gpu_chunk.is_some() {
+                    keyed.dead_vertices = keyed.dead_vertices.saturating_add(entry.gpu_cap);
+                    keyed.live_vertices = keyed.live_vertices.saturating_sub(entry.gpu_len);
+                    entry.gpu_chunk = None;
+                    entry.gpu_base = 0;
+                    entry.gpu_len = 0;
+                    entry.gpu_cap = 0;
+                    entry.gpu_dirty = false;
+                }
+                entry.vertices.clear();
+                entry.placed.clear();
+                keyed.free.push(slot);
                 if keyed.merged_len == 1 && !keyed.merged_dirty {
                     keyed.dirty_slots.push(slot);
                 } else {
                     keyed.merged_dirty = true;
                 }
+            }
+        } else if !new_vertices.is_empty() {
+            let slot = keyed.free.pop().unwrap_or_else(|| {
+                keyed.slots.push(KeyedSlot::default());
+                keyed.slots.len() - 1
+            });
+            keyed.slots[slot] = KeyedSlot {
+                vertices: new_vertices,
+                placed: new_placed,
+                gpu_chunk: None,
+                gpu_base: 0,
+                gpu_len: 0,
+                gpu_cap: 0,
+                gpu_dirty: true,
+            };
+            keyed.keys.insert(key, slot);
+            if keyed.merged_len == 1 && !keyed.merged_dirty {
+                keyed.dirty_slots.push(slot);
             } else {
-                keyed.free.push(slot);
+                keyed.merged_dirty = true;
             }
         }
         keyed.generation = generation;
@@ -1259,12 +1307,22 @@ impl NamePass {
                 }
             }
             let fits = keyed.tail_vertices as usize + added_vertices <= cap_vertices
-                && keyed.dead_vertices <= keyed.live_vertices.max(512);
+                && keyed.dead_vertices <= keyed.live_vertices.saturating_mul(2).max(1024);
             if fits {
                 let dirty = std::mem::take(&mut keyed.dirty_slots);
                 for slot in dirty {
                     let entry = &mut keyed.slots[slot];
-                    if entry.gpu_chunk.is_some() || entry.vertices.is_empty() {
+                    if entry.vertices.is_empty() || !entry.gpu_dirty {
+                        continue;
+                    }
+                    entry.gpu_dirty = false;
+                    if entry.gpu_chunk == Some(0) {
+                        let byte_offset = (entry.gpu_base as usize * stride) as u64;
+                        queue.write_buffer(
+                            &keyed.merged[0].0,
+                            byte_offset,
+                            bytemuck::cast_slice(&entry.vertices),
+                        );
                         continue;
                     }
                     let base = keyed.tail_vertices;
@@ -1278,6 +1336,7 @@ impl NamePass {
                     entry.gpu_chunk = Some(0);
                     entry.gpu_base = base;
                     entry.gpu_len = len;
+                    entry.gpu_cap = len;
                     keyed.tail_vertices = base + len;
                     keyed.live_vertices = keyed.live_vertices.saturating_add(len);
                 }
@@ -1328,7 +1387,7 @@ impl NamePass {
             if reuse {
                 queue.write_buffer(&merged[chunk_index].0, 0, bytes);
             } else {
-                let cap = (need + need / 2)
+                let cap = (need * 2)
                     .next_power_of_two()
                     .max(64 * 1024)
                     .min(limit as usize)
@@ -1358,6 +1417,8 @@ impl NamePass {
                 entry.gpu_chunk = None;
                 entry.gpu_base = 0;
                 entry.gpu_len = 0;
+                entry.gpu_cap = 0;
+                entry.gpu_dirty = false;
                 continue;
             }
             if !keyed.scratch.is_empty() && keyed.scratch.len() + slot_len > max_vertices {
@@ -1370,6 +1431,8 @@ impl NamePass {
             entry.gpu_chunk = Some(keyed.merged_len);
             entry.gpu_base = slot_base;
             entry.gpu_len = slot_len as u32;
+            entry.gpu_cap = slot_len as u32;
+            entry.gpu_dirty = false;
             for name in &entry.placed {
                 let range = name.vertices.start as usize..name.vertices.end as usize;
                 let len = range.end.saturating_sub(range.start);

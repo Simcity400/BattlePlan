@@ -1,9 +1,10 @@
 pub const FRAME_STACK: usize = 64 << 20;
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 thread_local! {
@@ -52,8 +53,13 @@ pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     format!("{PANICKED}: {said}")
 }
 
+struct Queue<D> {
+    tasks: VecDeque<Task<D>>,
+    closed: bool,
+}
+
 pub struct Pool<D: Send + 'static> {
-    jobs: Option<Sender<Task<D>>>,
+    queue: Arc<(Mutex<Queue<D>>, Condvar)>,
     finished: Sender<Option<D>>,
     done: Receiver<Option<D>>,
     threads: Vec<JoinHandle<()>>,
@@ -75,10 +81,9 @@ pub const BACKGROUND: &str = "a background job";
 
 impl<D: Send + 'static> Pool<D> {
     pub fn new(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
-        let (jobs, queue) = mpsc::channel::<Task<D>>();
+        let queue = Arc::new((Mutex::new(Queue { tasks: VecDeque::new(), closed: false }), Condvar::new()));
         let (finished, done) = mpsc::channel();
         let (waiter, ringer) = platform::wait::Waiter::new()?;
-        let queue = Arc::new(Mutex::new(queue));
         let mut spawned = Vec::with_capacity(threads);
         let cpu: Arc<[AtomicU64]> = (0..threads.max(1)).map(|_| AtomicU64::new(0)).collect();
         for at in 0..threads.max(1) {
@@ -87,31 +92,28 @@ impl<D: Send + 'static> Pool<D> {
                 let mut trimmed = std::time::Instant::now();
                 let mut dirty = false;
                 loop {
-                    let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
-                    let task = match waiting {
-                        Ok(task) => task,
-                        Err(mpsc::TryRecvError::Disconnected) => return,
-                        Err(mpsc::TryRecvError::Empty) => {
-                            if dirty && trimmed.elapsed() >= std::time::Duration::from_millis(500) {
+                    let task = {
+                        let mut guard = queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(task) = guard.tasks.pop_front() {
+                            task
+                        } else if guard.closed {
+                            return;
+                        } else {
+                            drop(guard);
+                            if dirty {
+                                recording::release_scratch();
                                 engine_heap::return_freed();
                                 trimmed = std::time::Instant::now();
-                                dirty = false;
                             }
-                            if dirty {
-                                let received = queue.lock().unwrap_or_else(PoisonError::into_inner).recv_timeout(std::time::Duration::from_millis(250));
-                                match received {
-                                    Ok(task) => task,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                                        engine_heap::return_freed();
-                                        trimmed = std::time::Instant::now();
-                                        dirty = false;
-                                        continue;
-                                    }
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            let mut guard = queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+                            loop {
+                                if let Some(task) = guard.tasks.pop_front() {
+                                    break task;
                                 }
-                            } else {
-                                let Ok(task) = queue.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
-                                task
+                                if guard.closed {
+                                    return;
+                                }
+                                guard = queue.1.wait(guard).unwrap_or_else(PoisonError::into_inner);
                             }
                         }
                     };
@@ -133,7 +135,18 @@ impl<D: Send + 'static> Pool<D> {
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), finished, done, threads: spawned, sent: Arc::new(AtomicU64::new(0)), active_lanes: Arc::new(AtomicU64::new(0)), received: 0, failing: 0, doing: Arc::default(), cpu, waiter, ringer, wake, clock: platform::wait::Monotonic::new() })
+        Ok(Self { queue, finished, done, threads: spawned, sent: Arc::new(AtomicU64::new(0)), active_lanes: Arc::new(AtomicU64::new(0)), received: 0, failing: 0, doing: Arc::default(), cpu, waiter, ringer, wake, clock: platform::wait::Monotonic::new() })
+    }
+
+    fn push_task(&self, task: Task<D>) -> bool {
+        let mut guard = self.queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.closed {
+            return false;
+        }
+        guard.tasks.push_back(task);
+        drop(guard);
+        self.queue.1.notify_one();
+        true
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
@@ -154,9 +167,7 @@ impl<D: Send + 'static> Pool<D> {
             doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
             Some(done)
         };
-        if let Some(jobs) = &self.jobs
-            && jobs.send(Box::new(guarded)).is_ok()
-        {
+        if self.push_task(Box::new(guarded)) {
             self.sent.fetch_add(1, Ordering::Relaxed);
         } else {
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
@@ -186,10 +197,7 @@ impl<D: Send + 'static> Pool<D> {
             wake();
             None
         };
-        if let Some(jobs) = &self.jobs
-            && jobs.send(Box::new(guarded)).is_ok()
-        {
-        } else {
+        if !self.push_task(Box::new(guarded)) {
             self.active_lanes.fetch_sub(1, Ordering::Relaxed);
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }
@@ -275,7 +283,11 @@ impl<D: Send + 'static> Pool<D> {
 
 impl<D: Send + 'static> Drop for Pool<D> {
     fn drop(&mut self) {
-        self.jobs = None;
+        {
+            let mut guard = self.queue.0.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.closed = true;
+        }
+        self.queue.1.notify_all();
         self.threads.clear();
     }
 }

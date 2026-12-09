@@ -239,7 +239,7 @@ fn gone(ctx: &Ctx<'_>, group: &Group, planes: &[Result<Arc<Plane>, Refusal>]) ->
     Ok((0..alive.len()).filter(|&ordinal| alive.state(ordinal) == VALUE).filter_map(|ordinal| keys.key(ordinal)).collect())
 }
 
-const CARRY_PRIORS_BYTES: usize = 32 << 20;
+const CARRY_PRIORS_BYTES: usize = 512 << 10;
 
 fn take_cached_prior(ctx: &Ctx<'_>, plan: &mut Plan, key: (crate::LineId, FormId, usize)) -> bool {
     plan.prior_key = Some(key);
