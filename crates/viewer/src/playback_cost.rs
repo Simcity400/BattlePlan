@@ -276,7 +276,6 @@ fn labels(snapshot: &Value) -> BTreeMap<(String, String, String), u64> {
 
 fn parse(args: &[OsString], var: impl Fn(&str) -> Option<OsString>) -> io::Result<Request> {
     if var("BATTLEPLAN_VIEWER_PROFILE")
-        .or_else(|| var("HOI4_VIEWER_PROFILE"))
         .is_some()
     {
         return Err(invalid("--playback-cost requires unprofiled playback"));
@@ -887,7 +886,6 @@ mod lean_tests {
             "BATTLEPLAN_EXTRA_MAPS",
             "BATTLEPLAN_HOVER_FAMILY",
             "BATTLEPLAN_VIEWER_PROFILE",
-            "HOI4_VIEWER_PROFILE",
         ] {
             let set = |given: &str| (given == name).then(|| OsString::from("1"));
             assert!(refusal(&[], set).is_some(), "{name}");

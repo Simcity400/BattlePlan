@@ -79,6 +79,11 @@
       "name": "Theme fonts: Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope",
       "use": "Typefaces of the signature themes, subset to Latin and embedded in the program, under the SIL Open Font License 1.1.",
       "files": ["crates/scene-text/fonts/theme/LICENSE-Fraunces.txt", "crates/scene-text/fonts/theme/LICENSE-SourceSerif4.txt", "crates/scene-text/fonts/theme/LICENSE-IBMPlexMono.txt", "crates/scene-text/fonts/theme/LICENSE-IBMPlexSansCondensed.txt", "crates/scene-text/fonts/theme/LICENSE-SpaceGrotesk.txt", "crates/scene-text/fonts/theme/LICENSE-SpaceMono.txt", "crates/scene-text/fonts/theme/LICENSE-Manrope.txt"]
+    },
+    {
+      "name": "Lucide",
+      "use": "The refresh icon follows Lucide's refresh-cw design.",
+      "files": ["LICENSES/Lucide-LICENSE.txt"]
     }
   ]
 }

@@ -32,39 +32,3 @@ BattlePlan exports smooth, constant-frame-rate MP4 videos offline rather than sc
 8. **Reflow and layouts.** A page or widget is laid out at the output width ÷ the shape's reflow scale (390 logical px at 9:16, 540 at 1:1, the output's own width at 16:9 and View, each times Auto and the Interface Scale) and drawn scaled, so a 9:16 page takes its one-column breakpoint. A 9:16 or 1:1 page shows its chosen widgets (the first two in page order by default, at most three or four) at their own heights, shrunk only when they would overflow the frame, because a frame cannot scroll. Rows keep the widget's compact height in exports (user, 8 Dec): races and tables do not stretch over a tall frame and their type does not step up, so a Top 15 fits a 9:16 frame at the app's spacing. A map layout draws the map clipped to its region, then the slot widgets over it as panes are drawn over the map in the app, following the export's hour; the widgets take the same reflow scale. The date stamp scales with Auto and the Interface Scale and moves to bottom left when a corner widget takes bottom right.
 9. **Map stills wait for the map to load.** An export frame of the map is ready only once the viewer has finished loading the map (`map_loading` false), as well as painting the frame's hour; before this, a still taken right after the map opened came back empty.
 10. **Framing and placing in the preview.** Drag pans and the wheel zooms the map in the preview through the viewer's own camera (`Camera::pan` and the camera law's wheel step about the ground under the pointer), clamped to the recording's camera heights and the map's edge. A Fixed camera keeps one framing state, the crop over the view the dialog opened on: a gesture solves the camera from the crop, moves it, and writes it back as the crop, so Adjust Crop, Fit Aspect and Reset Crop edit the same state. A gesture that takes the framing past the opened view moves the framing's own camera instead (its crop returns to the largest frame at the preset's aspect), so a Fixed framing zooms out to the camera law's limit, and Reset Framing returns to the opened view. Scripted Move reframes the framing at the preview's date, or holds one pending framing elsewhere that Frame This Date adds and a seek drops; the export never carries the preview's date or a pending framing. Follow takes zoom only, as the ratio the camera law gives for that notch. Widgets in a map layout are dragged and resized in the preview (user, 8 Dec): each slot may carry its own rectangle as fractions of the frame, kept with the layout and cleared when another template is chosen; the date stamp moves to bottom left whenever a widget covers its corner. The unit picker lists the country's armies (with their commanders) and divisions (with their recorded names) seen at sampled hours across From–To, and marks one not seen at the last sample as "Not seen after" its last date. The dialog's size estimate comes from the same probe the export runs, started again whenever a setting that changes what is drawn changes.
-
-## Widget Export Motion (Ease-After-Change)
-
-### Status
-
-Superseded by [1415](1415-ranked-motion-and-eased-bars.md), which moves rows and bars on one rule live and in export.
-
-### Context
-
-Offline video export steps dashboard widgets and whole pages at a constant frame rate (30 or 60 fps) across recorded campaign hours. Live dashboard widgets project strictly from a bounded view at the current hour `H` (`docs/adr/1402-dashboard-family-architecture.md`) and never read future hours (`H + 1`).
-
-During live playback, only row rank positions glide (`bars` and `table`), and `glideDurationForSpeed` disables gliding above 168 hours/second. For video exports, viewers expect smooth bar and meter motion between recorded hours without inventing unrecorded values or breaking the bounded-view contract.
-
-### Decision
-
-1. **Ease-after-change (`prev -> H`) on a single opt-in `LaneBinding.motion` mechanism.**
-   - Live playback leaves `binding.motion` unset, preserving live defaults and playback cost unchanged.
-   - Offline export provides `binding.motion = { easeValues: true, glideDurationMs, nowMs, speed }` driven by the export frame's deterministic virtual clock (`frameIndex * 1000 / fps`).
-   - `glideDurationForSpeed` honors `overrideMs` when supplied so export is not constrained by the live 168 h/s cutoff.
-
-2. **Animated geometry vs. honest recorded figures.**
-   - **Bars (`bars`)** ease drawn bar widths/lengths and row rank positions from the previously rendered hour (`before`) to the current hour `H` using cubic ease-out.
-   - **Meters (`meters`)** ease drawn track and threshold fill fractions from `before` to `H`.
-   - **Tables (`table`)** glide rank-reordered rows using the supplied `glideDurationMs`.
-   - **Numeric labels and readouts always show the exact recorded value at `H`.** At high speeds, the drawn bar or meter trails its printed label by up to `glideDurationMs`.
-   - **The remaining families (`time-chart`, `timeline`, `matrix`, `cards`, `flow`, `tree`, `deck`) step on recorded hours** without geometric interpolation.
-
-3. **Strict snap boundaries.**
-   - Any transition to or from a missing value (`notRecorded` or `notApplicable`), any newly appearing row, and any continuity discontinuity (seek, load boundary, unrecorded gap card, or skip-cut card) snaps immediately to `H` without easing.
-   - Zero future reads are introduced; `BoundedReadView` and `check-future-reads.mjs` remain unchanged.
-
-### Consequences
-
-- Widget and page exports remain 100% faithful to recorded campaign hours and preserve the bounded-view invariant.
-- Bars and meters move smoothly across sub-hour frames at 30 and 60 fps while keeping numeric figures exact.
-- Live playback incurs zero extra work because `binding.motion` is absent outside export presentation mode.

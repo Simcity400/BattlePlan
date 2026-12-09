@@ -218,7 +218,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
     ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
     ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
     ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
-    ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
+    ("Intelligence", &["agency-comparison", "agency-upgrades", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
 ];
 
 const VIEW_ORDER: &[(&str, &[&str])] = &[
@@ -385,6 +385,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("occupation-trend", Icon::Globe),
     ("occupation-reserve-manpower", Icon::Flag),
     ("agency-comparison", Icon::Shield),
+    ("agency-upgrades", Icon::Shield),
     ("decryption", Icon::Lock),
     ("who-spies-on-whom", Icon::Target),
     ("operatives-roster", Icon::Shield),
@@ -511,7 +512,7 @@ pub fn view_icon(view: &views::View) -> Icon {
         Family::Breakdown if view.view == "mosaic" => Icon::Grid,
         Family::Breakdown => Icon::Sunburst,
         Family::Meter => Icon::Sliders,
-        Family::Card => Icon::Layout,
+        Family::Card | Family::Upgrades => Icon::Layout,
         Family::Flow => Icon::Flows,
         Family::HeatMatrix => Icon::Grid,
         Family::Timeline | Family::HeatLanes => Icon::Calendar,
@@ -593,7 +594,7 @@ const RANGED: &[&str] = &[
 ];
 
 const FOLLOW_AND_PIN: &[&str] = &[
-    "agency-comparison", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "agency-comparison", "agency-upgrades", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
     "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
     "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
 ];

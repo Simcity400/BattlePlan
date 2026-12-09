@@ -162,7 +162,7 @@ class Gates(unittest.TestCase):
                           "a base whose tables have the wrong shape is unreadable, so a change repairing it still plans")
 
     def test_a_changed_group_redefines_its_jobs(self):
-        changed = ci.load_pipeline(PIPELINE.replace('[group.all]\nsetup = ["python"]', '[group.all]\nsetup = ["python", "node"]'))
+        changed = ci.load_pipeline(PIPELINE.replace('[group.all]\nsetup = ["python"]', '[group.all]\nsetup = ["python", "apt"]'))
         job = next(job for job in changed.jobs if job.name == "scan")
         self.assertEqual(ci.decide(job, context(["docs/x.md"]), "check").state, "run")
 
@@ -601,12 +601,11 @@ class Sharding(unittest.TestCase):
             html, xml, weights = (Path(folder) / name for name in ("timings.html", "junit.xml", "weights.json"))
             html.write_text(timings, encoding="utf-8")
             xml.write_text(report, encoding="utf-8")
-            browser = {"ui/src/panel.dom.test.ts": 7.5}
-            weights.write_text(ci.json.dumps({"browser": browser}), encoding="utf-8")
+            weights.write_text(ci.json.dumps({"crates": {"gone": {"build": 1.0, "test": 1.0}}}), encoding="utf-8")
             with patch.object(ci, "crates_from_manifests", return_value=crates(app=[])):
                 ci.write_weights(html, xml, weights)
             self.assertEqual(ci.json.loads(weights.read_text(encoding="utf-8")),
-                             {"crates": {"app": {"build": 11.0, "test": 29.0}}, "browser": browser})
+                             {"crates": {"app": {"build": 11.0, "test": 29.0}}})
 
     def test_changes_and_each_runner_split_a_job_alike(self):
         ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])

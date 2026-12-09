@@ -771,16 +771,13 @@ fn a_campaign_set_aside_with_a_pending_gap_commits_under_its_own_name() {
 fn allocation_safety_child() {
     synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS).enter();
     let mode = std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_TEST")
-        .or_else(|_| std::env::var("HOI4_COLLECTOR_ALLOCATION_TEST"))
         .unwrap();
     let phase = Phase::parse(
         &std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_PHASE")
-            .or_else(|_| std::env::var("HOI4_COLLECTOR_ALLOCATION_PHASE"))
             .unwrap(),
     )
     .unwrap();
     let ordinal = std::env::var("BATTLEPLAN_COLLECTOR_ALLOCATION_ORDINAL")
-        .or_else(|_| std::env::var("HOI4_COLLECTOR_ALLOCATION_ORDINAL"))
         .unwrap()
         .parse::<usize>()
         .unwrap();
@@ -1284,12 +1281,10 @@ struct Exercise {
 fn case_root(phase: Phase, ordinal: usize, checked: bool) -> PathBuf {
     PathBuf::from(
         std::env::var_os("BATTLEPLAN_COLLECTOR_ALLOCATION_RUN")
-            .or_else(|| std::env::var_os("HOI4_COLLECTOR_ALLOCATION_RUN"))
             .unwrap(),
     )
     .join(
         std::env::var_os("BATTLEPLAN_COLLECTOR_ALLOCATION_TEST")
-            .or_else(|| std::env::var_os("HOI4_COLLECTOR_ALLOCATION_TEST"))
             .unwrap(),
     )
     .join(format!(

@@ -27,16 +27,15 @@ _THREAD_PARSERS = threading.local()
 LANGUAGES = {
     ".asm": "asm", ".s": "asm", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp",
     ".css": "css", ".htm": "html", ".html": "html", ".svg": "html", ".js": "javascript",
-    ".cjs": "javascript", ".mjs": "javascript", ".jsx": "javascript", ".json": "json",
+    ".cjs": "javascript", ".mjs": "javascript", ".json": "json",
     ".jsonc": "json", ".nsh": "nsis", ".nsi": "nsis", ".ps1": "powershell", ".psm1": "powershell",
     ".py": "python", ".pyi": "python", ".rs": "rust", ".sh": "bash", ".bash": "bash",
-    ".toml": "toml", ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
-    ".tsx": "tsx", ".wgsl": "wgsl", ".yaml": "yaml", ".yml": "yaml",
+    ".toml": "toml", ".wgsl": "wgsl", ".yaml": "yaml", ".yml": "yaml",
     ".gitignore": "hash", ".gitattributes": "hash", ".allow": "hash",
 }
 GENERATED = {
-    "Cargo.lock", "package-lock.json",
-    "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs", "ui/src/generated/dashboard.ts",
+    "Cargo.lock",
+    "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs",
     "crates/engine-executable/src/executable_tables/registries/pinned.rs",
     "crates/test-unify/Cargo.toml", "crates/test-unify/src/lib.rs",
     "crates/test-unify/host-windows/Cargo.toml", "crates/test-unify/host-linux/Cargo.toml",
@@ -53,8 +52,6 @@ COMMENT_NODES = {
     "rust": "(line_comment) @comment (block_comment) @comment",
     "wgsl": "(line_comment) @comment (block_comment) @comment",
     "javascript": "(comment) @comment (html_comment) @comment",
-    "typescript": "(comment) @comment (html_comment) @comment",
-    "tsx": "(comment) @comment (html_comment) @comment",
 }
 HASH_COMMENT = re.compile(rb"^[ \t]*(#[^\r\n]*)", re.MULTILINE)
 NSIS_TOKEN = re.compile(rb'''"(?:\$\\.|[^"\r\n])*"|'(?:\$\\.|[^'\r\n])*'|`(?:\$\\.|[^`\r\n])*`|(/\*[\s\S]*?\*/|[;#][^\r\n]*)''')
@@ -95,7 +92,7 @@ def has_possible_comment(language, source):
     """Cheap byte check that rejects files syntactically unable to contain a comment."""
     if language in ("rust", "c", "cpp", "wgsl", "json"):
         return b"//" in source or b"/*" in source
-    if language in ("javascript", "typescript", "tsx"):
+    if language == "javascript":
         return b"//" in source or b"/*" in source or b"<!--" in source or b"-->" in source or b"#!" in source
     if language in ("python", "toml", "yaml", "bash", "hash", "powershell"):
         return b"#" in source
@@ -207,7 +204,7 @@ def exempt(name, start, comment, source=b""):
         if name.endswith(".rs"):
             return True
         following = source[start + len(comment):].lstrip(b"\r\n").split(b"\n", 1)[0]
-        return bool(re.search(r"\.test\.[cm]?[jt]sx?$", name)) and b"test.skip(" in following
+        return bool(re.search(r"\.test\.[cm]?js$", name)) and b"test.skip(" in following
     if name.startswith(".github/workflows/") and re.fullmatch(rb"# v\d+(?:\.\d+)*", comment):
         line = source[source.rfind(b"\n", 0, start) + 1:start]
         return bool(re.fullmatch(rb"\s*(?:- )?uses: [\w.-]+/[\w./-]+@[0-9a-f]{40}\s+", line))

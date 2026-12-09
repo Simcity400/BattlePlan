@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 1,
+    version: 2,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created",
@@ -42,7 +42,6 @@ pub static AGENCIES: Descriptor = Descriptor {
         ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum Operatives"),
         ColumnSpec::new("defense-level", CellKind::Value, "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded")
             .label("Counter-Intelligence Level"),
-        ColumnSpec::new(COUNTRY_ID, CellKind::Value, "The recorded country id of the agency's holder at the hour, the id the agency belongs to").label("Country ID"),
         ColumnSpec::new("status", CellKind::Text, "Not created for a country that has not created its agency at the hour; empty for a created agency").label("Agency"),
         ColumnSpec::new(UPGRADE, CellKind::Text, "The localised name of the agency upgrade in progress at the hour, its game key looked up in the recording's localisation; not applicable when none is in progress; not recorded naming why when the recording predates this reading, the recorder refused the upgrade's identity, or its key is not in the recorded lexicon").label("Upgrade"),
         ColumnSpec::new(UPGRADE_KEY, CellKind::Text, "The game's key of the agency upgrade in progress, as common/intelligence_agency_upgrades of the recorded mod stack names it; not applicable or not recorded as upgrade is").label("Upgrade Key"),
@@ -57,7 +56,6 @@ pub static AGENCIES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing",
 };
 
-pub const COUNTRY_ID: &str = "country-id";
 pub const UPGRADE: &str = "upgrade";
 pub const UPGRADE_KEY: &str = "upgrade-key";
 pub const UPGRADE_BRANCH: &str = "upgrade-branch";
@@ -471,7 +469,6 @@ impl Agencies {
             int_cell(agency.active, ACTIVE_NOT_RECORDED),
             int_cell(agency.maximum, MAXIMUM_NOT_RECORDED),
             defense_level_cell(agency.defense_raw),
-            Cell::Value(Value::known(Fixed::integer(i128::from(id)))),
             status,
         ];
         let values: Vec<Cell> = values.into_iter().chain(self.upgrade_cells(tokens, agency)).collect();

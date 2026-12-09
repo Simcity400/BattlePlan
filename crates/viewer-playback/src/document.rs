@@ -1659,7 +1659,7 @@ impl Content {
         }
         crate::perf_log::first_complete();
         let _post_load = crate::perf_log::StartupSpan::new("content_post_load");
-        if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE").or_else(|| std::env::var_os("HOI4_CONTENT_COUNTS_FILE")) {
+        if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
             let counts = serde_json::json!({
                 "stage": "complete first hour",
                 "at": crate::perf_log::epoch_ms(),
@@ -2222,7 +2222,6 @@ impl Document {
                 }))
             };
             let eager_audio = std::env::var_os("BATTLEPLAN_VIEWER_AUDIO_LOG")
-                .or_else(|| std::env::var_os("HOI4_VIEWER_AUDIO_LOG"))
                 .is_some();
             let audio_content_slot =
                 Arc::new(std::sync::OnceLock::<Option<Arc<viewer_audio::Content>>>::new());
@@ -3857,7 +3856,7 @@ impl Document {
                 content.layers.admit_generation()?;
             }
             let loading = content.layers.loading();
-            if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE").or_else(|| std::env::var_os("HOI4_CONTENT_COUNTS_FILE")) {
+            if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
                 let counts = serde_json::json!({
                     "reads": content_reader_layers::content::io_counts::snapshot(),
                     "graph": content.layers.content_counts(),

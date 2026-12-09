@@ -44,17 +44,15 @@ pub struct Kind {
 
 pub const DESIGNER: &str = native_production::designs_view::DETAIL;
 pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
-pub const AGENCY: &str = native_intelligence::agency_comparison::DETAIL;
 pub const EVENT: &str = native_politics::feed_view::DETAIL;
 pub const DIVISION: &str = native_land::template_view::DETAIL;
-pub const ENDPOINTS: [&str; 5] = [DESIGNER, ORGANISATION, AGENCY, EVENT, DIVISION];
+pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
 pub const NO_EVENT: &str = "That row names no event the feed recorded.";
 pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
-    Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
     Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
     Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", read: template_of_row, window: &games::division_designer::DESIGNER },
 ];
@@ -1229,7 +1227,7 @@ mod tests {
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
         let reading = Reading { asked: &asked, frames: None };
-        for endpoint in [DESIGNER, ORGANISATION, AGENCY, DIVISION] {
+        for endpoint in [DESIGNER, ORGANISATION, DIVISION] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
         }
@@ -1251,7 +1249,6 @@ mod tests {
         assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
-        assert_eq!(native_intelligence::agency_comparison::SUBJECT, games::intelligence_agency::SUBJECT, "an agency row names the agency window's subject");
         assert_eq!(native_land::template_view::SUBJECT, games::division_designer::SUBJECT, "a template row names the division designer's subject");
         let template = native_land::template_view::TemplateShown { template: 41, hour: 10, stats: vec![("soft-attack".to_owned(), Ok("13.8".to_owned())), ("hp".to_owned(), Err("The recording holds no designer stats".to_owned()))] };
         let round = native_land::template_view::TemplateShown::of(&template.subject()).expect("a template row's subject reads back");

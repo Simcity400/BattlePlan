@@ -73,6 +73,7 @@ fn drawn(program: &Program) -> Family {
         Program::Card(_) => Family::Card,
         Program::Flow(_) => Family::Flow,
         Program::HeatMatrix(_) => Family::HeatMatrix,
+        Program::Upgrades(_) => Family::Upgrades,
         Program::TimeChart(_) => Family::TimeChart,
         Program::Timeline(_) => Family::Timeline,
         Program::HeatLanes(_) => Family::HeatLanes,
@@ -83,6 +84,7 @@ fn drawn(program: &Program) -> Family {
         Program::Stamped(Stamped::Card(_)) => Family::Card,
         Program::Stamped(Stamped::Flow(_)) => Family::Flow,
         Program::Stamped(Stamped::HeatMatrix(_)) => Family::HeatMatrix,
+        Program::Stamped(Stamped::Upgrades(_)) => Family::Upgrades,
         Program::Stamped(Stamped::Log(_)) => Family::Table,
     }
 }

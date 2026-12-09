@@ -627,7 +627,8 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let dims = vec2f(textureDimensions(art_tex));
             let raw = textureSampleLevel(art_tex, lin, uv / dims, i32(i.info.w), 0.0);
             let lift = select(1.0, i.g2.y, i.g2.y > 0.0);
-            let tex = vec4f(min(raw.rgb * lift, vec3f(1.0)), raw.a);
+            let grey = mix(raw.rgb, vec3f(dot(raw.rgb, vec3f(0.2126, 0.7152, 0.0722))), i.g2.w);
+            let tex = vec4f(min(grey * lift, vec3f(1.0)), raw.a);
             let d = rect_sd(i.px, rr, i.g2.x, 0u);
             let cov = clamp(0.5 - d, 0.0, 1.0);
             return premul(tex * i.c0) * cov * select(1.0, 0.0, i.g1.z <= i.g1.x);

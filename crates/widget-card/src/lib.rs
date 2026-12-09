@@ -1,4 +1,5 @@
 pub mod meter;
+pub mod upgrades;
 pub mod draw;
 mod family;
 mod layout;

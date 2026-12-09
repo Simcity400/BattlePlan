@@ -343,13 +343,14 @@ class ReleasePackWindowsTests(unittest.TestCase):
         self.assertEqual(rsrc["version"]["strings"]["FileVersion"], "0.2.0-nightly.20261202.3")
         self.assertEqual(rsrc["version"]["fixed"]["file_version"], "0.2.0.0")
 
-    def test_notices_generation_excludes_retired_web_components_and_includes_native_inter(self):
+    def test_notices_generation_excludes_retired_web_components_and_includes_native_inter_and_lucide(self):
         spec = rpw.load_shipped_spec()
         text, sources = rpw.generate_notices(ROOT, spec)
         self.assertIn("Microsoft DirectX Shader Compiler", text)
         self.assertIn("SIL OPEN FONT LICENSE Version 1.1", text)
         self.assertIn("eframe 0.36.2", text)
-        for retired in ("Tauri 2.11.5", "tao 0.35.3", "Fontsource", "Lucide", "Roboto", "Cascadia Code"):
+        self.assertIn("Lucide Icons and Contributors", text)
+        for retired in ("Tauri 2.11.5", "tao 0.35.3", "Fontsource", "Roboto", "Cascadia Code"):
             self.assertNotIn(retired, text)
         paths = [entry["path"] for entry in sources]
         self.assertIn("crates/scene-text/fonts/LICENSE-Inter.txt", paths)

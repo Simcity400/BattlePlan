@@ -104,10 +104,7 @@ pub struct View {
     pub scroll: BTreeMap<String, f32>,
 }
 
-pub type Intelligence = Result<super::intelligence_agency::AgencyContent, String>;
-
 pub struct Art {
-    pub intelligence: std::sync::OnceLock<Intelligence>,
     pub source_id: String,
     pub revision: String,
     pub content: Arc<ResolvedContent>,
@@ -155,7 +152,6 @@ impl Art {
             warnings.extend(plan.warnings);
         }
         Ok(Self {
-            intelligence: std::sync::OnceLock::new(),
             source_id: source_id.to_owned(),
             revision: revision.to_owned(),
             content,
@@ -241,7 +237,6 @@ pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Resu
         decode: art.decode,
         admitted_gen: service.capture_generation(&facts.asked().recording),
         extra_warnings,
-        intelligence: &art.intelligence,
     })
 }
 

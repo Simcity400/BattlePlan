@@ -235,7 +235,7 @@ pub mod check {
     pub fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            std::env::var_os("BATTLEPLAN_VIEWER_CHECK_BUDGET").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_BUDGET")).is_some_and(|value| !value.is_empty() && value != "0")
+            std::env::var_os("BATTLEPLAN_VIEWER_CHECK_BUDGET").is_some_and(|value| !value.is_empty() && value != "0")
         })
     }
 

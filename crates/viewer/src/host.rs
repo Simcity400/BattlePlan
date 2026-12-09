@@ -162,7 +162,7 @@ pub(crate) fn dump_window(
     options: Options,
     config_error: Option<String>,
 ) -> io::Result<()> {
-    let background = crate::background_window(std::env::var_os("BATTLEPLAN_VIEWER_PROFILE_BACKGROUND").or_else(|| std::env::var_os("HOI4_VIEWER_PROFILE_BACKGROUND")).as_deref());
+    let background = crate::background_window(std::env::var_os("BATTLEPLAN_VIEWER_PROFILE_BACKGROUND").as_deref());
     let size = options.size;
     windowed("BattlePlan", size, background, "map (window dump)", move |window, inputs, lost| {
         let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));

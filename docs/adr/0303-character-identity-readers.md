@@ -10,7 +10,7 @@ Trait names resolve to the first case-insensitive definition in the applicable c
 
 Division history reads the same description keys, date argument and province separators for the map tooltip and service record. A custom entry names its own key, and an unsupported kind is named by number. Dates follow the game's fixed 365-day calendar.
 
-The cryptology threshold and progress arithmetic are shared between dashboard and raid tooltips. A recorded active bonus answers even if the otherwise required threshold is missing. Fixed-point division reports unavailable for an invalid result, rounds to a percentage and clamps the meter frame. Rust and frontend tests consume the same decimal-string inputs to preserve the full integer range.
+The cryptology threshold and progress arithmetic are shared between dashboard and raid tooltips. A recorded active bonus answers even if the otherwise required threshold is missing. Fixed-point division reports unavailable for an invalid result, rounds to a percentage and clamps the meter frame.
 
 [Character scopes](../../crates/dashboard-text/src/character_scope.rs) · [Division history](../../crates/dashboard-text/src/division_history.rs) · [Cryptology](../../crates/dashboard-text/src/cryptology.rs)
 

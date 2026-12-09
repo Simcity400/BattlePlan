@@ -4,7 +4,7 @@ Recorded power and factory IC values with their precision and observation time, 
 
 ## Keep recorded precision and observation time through dashboard projections
 
-Power and factory IC retain recorded fixed-point values for totals, ordering, shares, and geometry. Formatting can reduce displayed precision, and political and command power daily rates retain the game's two decimal places by default. Read the exact integer when present because a JavaScript number cannot hold every recorded integer. A recorded territory area counts cells of its own province raster, whose projection enlarges the poles.
+Power and factory IC retain recorded fixed-point values for totals, ordering, shares, and geometry. Formatting can reduce displayed precision, and political and command power daily rates retain the game's two decimal places by default. Read the exact integer when present, because a float cannot hold every recorded integer. A recorded territory area counts cells of its own province raster, whose projection enlarges the poles.
 
 Political history distinguishes gaps and hours when an individual part was unread. Merge both kinds of unknown span before attributing starts and ends. A missing run offers no value, and a holder does not acquire a tag from an entry after the displayed hour. Followed state keeps the answer's structural hour apart from the changing values painted by its live cells. An intelligence label without a tag uses its recorded identity.
 
