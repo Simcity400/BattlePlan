@@ -596,7 +596,7 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_com
         }
     }
     let full = writer.into_sink();
-    let mut cuts: Vec<usize> = (HEADER_BYTES..full.len()).step_by(97).collect();
+    let mut cuts: Vec<usize> = (0..HEADER_BYTES).chain((HEADER_BYTES..full.len()).step_by(97)).collect();
     for (revision, _) in &revisions {
         let length = revision.length as usize;
         cuts.extend([length - 1, length, (length + 1).min(full.len())]);

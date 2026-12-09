@@ -91,100 +91,38 @@ fn bucket_distance(x: u32, y: u32, column: u32, row: u32) -> u32 {
     if y < y0 || y > y1 { dy = min(u32(abs(i32(y) - i32(y0))), u32(abs(i32(y) - i32(y1)))); }
     return dx * dx + dy * dy;
 }
-fn scan_cell(x: u32, y: u32, column: u32, row: u32, best_in: u32) -> u32 {
-    let cell = row * p.columns + column;
-    if distance_at(cell) != 0u { return best_in; }
-    var best = best_in;
-    let x0 = column * 16u;
-    let x1 = min((column + 1u) * 16u, p.width) - 1u;
-    var dx_min = 0u;
-    if x < x0 || x > x1 { dx_min = min(wrapped(x, x0), wrapped(x, x1)); }
-    let dx_sq = dx_min * dx_min;
-    if best != 0xffffffffu {
-        let y0 = row * 16u;
-        let y1 = y0 + 15u;
-        var dy_min = 0u;
-        if y < y0 { dy_min = y0 - y; }
-        else if y > y1 { dy_min = y - y1; }
-        if dx_sq + dy_min * dy_min >= best { return best; }
-    }
-    for (var word = 0u; word < 8u; word++) {
-        let wy0 = row * 16u + word * 2u;
-        if best != 0xffffffffu {
-            var dy_w = 0u;
-            if y < wy0 { dy_w = wy0 - y; }
-            else if y > wy0 + 1u { dy_w = y - (wy0 + 1u); }
-            if dx_sq + dy_w * dy_w >= best { continue; }
-        }
-        var bits = cells[cell].bits[word];
-        while bits != 0u {
-            let bit = firstTrailingBit(bits);
-            bits &= bits - 1u;
-            let index = word * 32u + bit;
-            let dx = wrapped(x, x0 + index % 16u);
-            let dy = u32(abs(i32(y) - i32(row * 16u + index / 16u)));
-            let d = dx * dx + dy * dy;
-            if d < best { best = d; if best == 0u { return 0u; } }
-        }
-    }
-    return best;
-}
 fn nearest(x: u32, y: u32, radius: u32, limit: u32) -> u32 {
     let cx = i32(x / 16u); let cy = i32(y / 16u); let r = i32(radius);
     let cell_dist = distance_at(u32(cy) * p.columns + u32(cx));
     if cell_dist > radius { return limit; }
-    let aligned = (p.width % 16u) == 0u;
-    if aligned && cell_dist >= 2u {
+    if (p.width % 16u) == 0u && cell_dist >= 2u {
         let min_edge = (cell_dist - 1u) * 16u + 1u;
         if min_edge * min_edge >= limit { return limit; }
     }
-    if 2u * radius + 1u >= p.columns {
-        var best = limit;
-        for (var row = max(cy - r, 0); row <= min(cy + r, i32(p.rows) - 1); row++) {
-            for (var col = 0; col < i32(p.columns); col++) {
-                best = scan_cell(x, y, u32(col), u32(row), best);
-                if best == 0u { return 0u; }
+    var first = cx - r; var last = cx + r;
+    if 2u * radius + 1u >= p.columns { first = 0; last = i32(p.columns) - 1; }
+    var best = 0xffffffffu;
+    for (var row = max(cy - r, 0); row <= min(cy + r, i32(p.rows) - 1); row++) {
+        for (var col = first; col <= last; col++) {
+            let column = u32((col + i32(p.columns)) % i32(p.columns));
+            let cell = u32(row) * p.columns + column;
+            if distance_at(cell) != 0u { continue; }
+            if best != 0xffffffffu && bucket_distance(x, y, column, u32(row)) >= best { continue; }
+            var stop = false;
+            for (var word = 0u; word < 8u; word++) {
+                var bits = cells[cell].bits[word];
+                while bits != 0u {
+                    let bit = firstTrailingBit(bits);
+                    bits &= bits - 1u;
+                    let index = word * 32u + bit;
+                    let dx = wrapped(x, column * 16u + index % 16u);
+                    let dy = u32(abs(i32(y) - (row * 16 + i32(index / 16u))));
+                    let d = dx * dx + dy * dy;
+                    if d < best { best = d; if best == 0u { return 0u; } }
+                    else if best + 512u < d { stop = true; break; }
+                }
+                if stop { break; }
             }
-        }
-        return best;
-    }
-    var best = limit;
-    var start_ring = i32(cell_dist);
-    if cell_dist == 0u {
-        best = scan_cell(x, y, u32(cx), u32(cy), best);
-        if best == 0u { return 0u; }
-        start_ring = 1;
-    }
-    let cols = i32(p.columns);
-    let rows = i32(p.rows);
-    for (var ring = start_ring; ring <= r; ring++) {
-        if aligned && best != 0xffffffffu {
-            let min_edge = u32(ring - 1) * 16u + 1u;
-            if best <= min_edge * min_edge { break; }
-        }
-        let top = cy - ring;
-        if top >= 0 {
-            for (var col = cx - ring; col <= cx + ring; col++) {
-                best = scan_cell(x, y, u32((col + cols) % cols), u32(top), best);
-                if best == 0u { return 0u; }
-            }
-        }
-        let bot = cy + ring;
-        if bot < rows {
-            for (var col = cx - ring; col <= cx + ring; col++) {
-                best = scan_cell(x, y, u32((col + cols) % cols), u32(bot), best);
-                if best == 0u { return 0u; }
-            }
-        }
-        let r0 = max(top + 1, 0);
-        let r1 = min(bot - 1, rows - 1);
-        let left = u32((cx - ring + cols) % cols);
-        let right = u32((cx + ring + cols) % cols);
-        for (var row = r0; row <= r1; row++) {
-            best = scan_cell(x, y, left, u32(row), best);
-            if best == 0u { return 0u; }
-            best = scan_cell(x, y, right, u32(row), best);
-            if best == 0u { return 0u; }
         }
     }
     return best;

@@ -711,7 +711,8 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
         return Err(error);
     }
     drop(src);
-    if in_place && std::fs::rename(&tmp, path).is_ok() {
+    let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
+    if in_place && !read_only && std::fs::rename(&tmp, path).is_ok() {
         return Ok(RefreshOutcome::ReplacedInPlace);
     }
     Ok(RefreshOutcome::TempFallback(tmp))

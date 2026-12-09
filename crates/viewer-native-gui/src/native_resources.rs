@@ -648,11 +648,16 @@ impl GuiResources {
                         uploads.insert(texture.image)
                     }
                 } else {
+                    let source_layers = match stack {
+                        Stack::Recorded => self.recorded.clone(),
+                        Stack::Retried | Stack::Shown => self.shared_layers.clone(),
+                    }
+                    .unwrap_or_else(|| Arc::new(layers.clone()));
                     let id = images.len();
                     if need_alpha {
                         record_alpha_mask(&mut self.alpha, id, &texture.image);
                     }
-                    images.push(GuiSource::held(texture.image));
+                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));
                     id
                 };
                 Loaded {

@@ -465,7 +465,7 @@ impl SharedInterface {
     ) -> Result<Self, GameWindowError> {
         let art_layers = layers.presentation();
         let guis =
-            native::read_layers_at(art_layers, viewport.map(|value| value as i32)).map_err(
+            native::read_layers_kept_at(art_layers, viewport.map(|value| value as i32)).map_err(
                 |error| {
                     GameWindowError::failed(format!("Could not load interface definitions: {error}"))
                 },

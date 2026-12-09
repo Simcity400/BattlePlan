@@ -118,7 +118,7 @@ impl Sink for Vec<u8> {
 const SINK_BUF_CAP: usize = 4 << 20;
 
 pub struct FileSink {
-    file: Option<std::fs::File>,
+    file: std::fs::File,
     length: u64,
     disk_length: u64,
     buf: Vec<u8>,
@@ -127,7 +127,7 @@ pub struct FileSink {
 impl FileSink {
     pub fn new(file: std::fs::File) -> io::Result<FileSink> {
         let length = file.metadata()?.len();
-        Ok(FileSink { file: Some(file), length, disk_length: length, buf: Vec::new() })
+        Ok(FileSink { file, length, disk_length: length, buf: Vec::new() })
     }
 
     fn flush_buf(&mut self) -> io::Result<()> {
@@ -135,11 +135,8 @@ impl FileSink {
             return Ok(());
         }
         use std::io::{Seek, SeekFrom, Write};
-        let Some(file) = self.file.as_mut() else {
-            return Ok(());
-        };
-        file.seek(SeekFrom::Start(self.disk_length))?;
-        file.write_all(&self.buf)?;
+        self.file.seek(SeekFrom::Start(self.disk_length))?;
+        self.file.write_all(&self.buf)?;
         self.disk_length += self.buf.len() as u64;
         self.buf.clear();
         Ok(())
@@ -151,13 +148,7 @@ impl FileSink {
 
     pub fn into_inner(mut self) -> io::Result<std::fs::File> {
         self.flush_buf()?;
-        Ok(self.file.take().expect("FileSink holds its file"))
-    }
-}
-
-impl Drop for FileSink {
-    fn drop(&mut self) {
-        let _ = self.flush_buf();
+        Ok(self.file)
     }
 }
 
@@ -173,9 +164,8 @@ impl Sink for FileSink {
         if bytes.len() >= SINK_BUF_CAP {
             self.flush_buf()?;
             use std::io::{Seek, SeekFrom, Write};
-            let file = self.file.as_mut().expect("FileSink holds its file");
-            file.seek(SeekFrom::Start(self.disk_length))?;
-            file.write_all(bytes)?;
+            self.file.seek(SeekFrom::Start(self.disk_length))?;
+            self.file.write_all(bytes)?;
             self.disk_length += bytes.len() as u64;
             self.length = self.disk_length;
             return Ok(());
@@ -190,7 +180,7 @@ impl Sink for FileSink {
 
     fn sync(&mut self) -> io::Result<()> {
         self.flush_buf()?;
-        self.file.as_ref().expect("FileSink holds its file").sync_data()
+        self.file.sync_data()
     }
 
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
@@ -198,7 +188,7 @@ impl Sink for FileSink {
         if out.is_empty() {
             return Ok(());
         }
-        let file = self.file.as_ref().expect("FileSink holds its file");
+        let file = &self.file;
         let end = at + out.len() as u64;
         if end <= self.disk_length {
             return ReadAt::read_at(file, at, out);
@@ -217,15 +207,14 @@ impl Sink for FileSink {
         use std::io::{Seek, SeekFrom, Write};
         within(at, bytes.len(), self.length)?;
         self.flush_buf()?;
-        let file = self.file.as_mut().expect("FileSink holds its file");
-        file.seek(SeekFrom::Start(at))?;
-        file.write_all(bytes)?;
+        self.file.seek(SeekFrom::Start(at))?;
+        self.file.write_all(bytes)?;
         Ok(())
     }
 
     fn set_len(&mut self, length: u64) -> io::Result<()> {
         self.flush_buf()?;
-        self.file.as_ref().expect("FileSink holds its file").set_len(length)?;
+        self.file.set_len(length)?;
         self.length = length;
         self.disk_length = length;
         Ok(())

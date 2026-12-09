@@ -366,7 +366,7 @@ fn split_outcomes_and_rows_equal_the_unsplit_walk_at_every_boundary() {
         }
     }
     let [TableView::Complete(replay_data::rows::TableRows::ShipModels(rows))] =
-        captured(2049, 4, None).1
+        captured(2049, parts_for(2049), None).1
     else {
         panic!("complete")
     };

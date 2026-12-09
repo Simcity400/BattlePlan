@@ -3359,6 +3359,7 @@ pub(crate) type Setup = Box<dyn Fn(&mut Instance, &Element) -> Result<(), String
 struct Slot {
     instance: Option<Instance>,
     live: Option<usize>,
+    registration: Registration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3578,6 +3579,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
             self.slots.push(Slot {
                 instance: None,
                 live: None,
+                registration: Registration::next(),
             });
         }
         Ok(())
@@ -3596,8 +3598,9 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         for _ in 0..count {
             if self.slots[at].live.is_none() {
                 if self.slots[at].instance.is_none() {
-                    let prototype = self.prototype.as_ref().expect("pool prototype constructed");
-                    self.slots[at].instance = Some(prototype.clone());
+                    let mut instance = self.prototype.clone().expect("pool prototype constructed");
+                    instance.registration = self.slots[at].registration;
+                    self.slots[at].instance = Some(instance);
                 }
                 self.slots[at].live = Some(self.live.len());
                 self.cursor = if at + 1 >= count { 0 } else { at + 1 };
@@ -3683,13 +3686,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     }
 
     pub fn instance(&self, slot: SlotId) -> Option<&Instance> {
-        self.slots.get(slot.0).map(|entry| {
-            entry
-                .instance
-                .as_ref()
-                .or(self.prototype.as_ref())
-                .expect("pool prototype constructed")
-        })
+        self.slots.get(slot.0).and_then(|entry| entry.instance.as_ref())
     }
 
     pub fn get(&mut self, slot: SlotId) -> Option<&mut Instance> {
@@ -3796,15 +3793,10 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
     }
 
     pub fn registrations(&self) -> impl Iterator<Item = (Registration, SlotId)> + '_ {
-        let fallback = self.prototype.as_ref();
-        self.slots.iter().enumerate().map(move |(index, slot)| {
-            let instance = slot
-                .instance
-                .as_ref()
-                .or(fallback)
-                .expect("pool prototype constructed");
-            (instance.registration(), SlotId(index))
-        })
+        self.slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| (slot.registration, SlotId(index)))
     }
 
     pub fn tick_transitions_of(&mut self, template: &Element, slot: SlotId) -> Result<(), String> {

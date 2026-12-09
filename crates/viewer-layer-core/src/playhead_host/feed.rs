@@ -444,8 +444,6 @@ impl ReaderFeed {
 
     fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         let (shown, epoch) = applied;
-        let deadline = (!self.blocking && !self.strict && shown.is_some() && self.clock.playing())
-            .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let (decided, held) = self.clock.state(Instant::now());
         let mut head = match held {
             Some(sought) if sought > head => return Ok(Fed::Nothing),
@@ -472,6 +470,8 @@ impl ReaderFeed {
                 }
             }
         }
+        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| self.clock.playing() || shown != head))
+            .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
