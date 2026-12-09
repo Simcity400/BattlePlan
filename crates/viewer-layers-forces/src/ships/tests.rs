@@ -314,6 +314,22 @@ fn a_task_force_changed_in_a_step_is_marked_once_and_settled_to_the_composed_val
 }
 
 #[test]
+fn a_table_widened_by_another_reader_at_the_same_hour_fetches_no_roster_again() {
+    let naval = fake();
+    let mut side = side_with("ships-widened", View::default(), Arc::clone(&naval));
+    to(&mut side, 40);
+    let asked = [201, 202].map(|force| naval.asked(force));
+    let other = side.views().reader("wider", &[]);
+    other.declare_only(&[TableId::TaskForceMapMotion]);
+    frames_at(&mut side, 40, |side, frame| frame.reset_tables.contains(&TableId::TaskForceMapMotion.index()) && !side.composing());
+    settled(&mut side, 40);
+    assert_eq!(side.applied(), Some(40));
+    assert_eq!([201, 202].map(|force| naval.asked(force)), asked, "composed again over the same hour's rows, the ships layer keeps every roster it held");
+    assert_eq!(drawn(&side).len(), 3);
+    composed_equal(&side);
+}
+
+#[test]
 fn a_ship_changed_twice_before_it_settles_shows_its_newest_values() {
     let naval = fake();
     let mut side = side_with("ships-twice", View::default(), Arc::clone(&naval));
