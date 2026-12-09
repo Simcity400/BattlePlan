@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use app_shell::chrome::{Act, Chrome, Shown};
 use app_shell::details::aircraft::{
-    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origin_tab_id, row_id,
+    Action as AircraftAction, AircraftPicker, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origins_id, row_id,
     trigger_id,
 };
 use app_shell::settings_page::DraftRefused;
@@ -406,7 +406,7 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
         .count();
     assert!(rendered_rows > 0 && rendered_rows < 30, "virtual list renders only the visible slice, not all 180 rows (rendered {rendered_rows})");
 
-    let mod_tab = origin_tab_id(Some(&OriginFilter::Mod("cloud-mod".into())));
+    let mod_tab = origins_id().with(2_usize);
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(mod_tab)]);
     apply_acts(&mut app, &mut picker, acts);
     assert_eq!(picker.origin(), Some(&OriginFilter::Mod("cloud-mod".into())));

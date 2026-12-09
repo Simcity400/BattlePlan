@@ -308,7 +308,7 @@ mod tests {
     fn the_folders_that_moved_to_the_shared_store_leave_this_file_on_its_next_write() {
         let root = scratch("moved-folders");
         let path = root.join("settings.json");
-        fs::write(&path, br#"{"saveFolder":"D:\Recordings","earlierSaveFolders":["C:\Old"],"userFolder":"captures","autoSave":false}"#).unwrap();
+        fs::write(&path, br#"{"saveFolder":"D:\\Recordings","earlierSaveFolders":["C:\\Old"],"userFolder":"captures","autoSave":false}"#).unwrap();
         let saved = RecorderSettings::update_at(&path, |settings| settings.record_every_campaign = false).unwrap().value;
         assert!(!saved.auto_save, "the other fields are kept");
         let written = fs::read_to_string(&path).unwrap();

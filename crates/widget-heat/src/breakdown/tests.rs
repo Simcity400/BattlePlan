@@ -17,6 +17,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
@@ -66,7 +67,6 @@ fn level_of(m: &BreakdownModel, path: &[Step], opened: &[RowKey]) -> level::Leve
 
 fn panel(kit: &Kit, model: Valid<BreakdownModel>, size: (f32, f32)) -> Panel<Breakdown> {
     let cx = kit.cx();
-    widget_frame::install();
     let mut p = Panel::<Breakdown>::new(FrameContent { title: "Military Factory Spending".into(), ..FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, size);
     p.set_body(widget_core::Body::Picture);
     p.set_model(model, None);
@@ -539,7 +539,6 @@ fn an_export_keeps_the_foots_path_and_total_only_when_asked() {
     let said = |withheld: &[&str]| {
         let cx = kit.cx().withholding(withheld);
         let state = p.state().clone();
-        widget_frame::install();
         let mut q = Panel::<Breakdown>::new(FrameContent { title: "Military Factory Spending".into(), ..FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
         q.set_body(widget_core::Body::Picture);
         q.set_state(state);
@@ -619,7 +618,6 @@ fn an_export_draws_the_drill_it_was_opened_with_and_holds_it_through_every_readi
     let shown = |withheld: &[&str], model: Valid<BreakdownModel>| {
         let cx = kit.cx().withholding(withheld);
         let content = FrameContent { title: "Military Factory Spending".into(), exported: Some(widget_core::Exported { title: true, country: true }), ..FrameContent::default() };
-        widget_frame::install();
         let mut q = Panel::<Breakdown>::new(content, widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
         q.set_body(widget_core::Body::Picture);
         q.hold_drill(&drill);

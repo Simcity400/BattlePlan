@@ -322,7 +322,8 @@ fn what_is_only_painted_is_also_said() {
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
     assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Not recorded; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
-    assert!(nodes.iter().any(|n| n.name == "Counted at noon, per day"), "the end note is said with the sorted column's unit");
+    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| s.text);
+    assert_eq!(scope.as_deref(), Some("Counted at noon \u{b7} per day"), "the end note goes to the frame's foot, which speaks it, with the sorted column's unit");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
     assert_eq!(zero, cx.ink(cx.styles.table.tertiary_ink), "a recorded zero in a shaded column is drawn in the muted ink");
@@ -486,7 +487,8 @@ proptest! {
                 let item = item.unwrap();
                 let t = item.text();
                 prop_assert_eq!(x.shown, item.shown(), "{} is drawn in another state than its fact", &x.fact);
-                prop_assert!(speech.contains(&t.spoken), "{} ({:?}) is not spoken: {}", x.fact, t.spoken, speech);
+                let unread_whole = item.field == Field::Of && t.look.is_missing();
+                prop_assert!(unread_whole || speech.contains(&t.spoken), "{} ({:?}) is not spoken: {}", x.fact, t.spoken, speech);
                 prop_assert!(copied.contains(&t.spoken), "{} ({:?}) is not copied: {}", x.fact, t.spoken, copied);
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let tipped = tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);

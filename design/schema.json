@@ -77,6 +77,7 @@
   "timeChart.overlayStroke": "stroke",
   "timeChart.thresholdStroke": "stroke",
   "meter.thresholdTick": "colour:mark",
+  "chrome.lineLoadDotInk": "colour:mark",
   "breakdown.fillInkDark": "colour",
   "card.badgeEdgeInk": "colour",
   "card.badgeFaceInk": "colour",

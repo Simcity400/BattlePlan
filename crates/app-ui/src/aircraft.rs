@@ -63,14 +63,6 @@ pub fn origins_id() -> Id {
     Id::new("aircraft origins")
 }
 
-pub fn origin_tab_id(filter: Option<&OriginFilter>) -> Id {
-    match filter {
-        None => Id::new(("aircraft_origin", "all")),
-        Some(OriginFilter::Game) => Id::new(("aircraft_origin", "game")),
-        Some(OriginFilter::Mod(id)) => Id::new(("aircraft_origin", "mod", id.as_str())),
-    }
-}
-
 pub fn row_id(model_name: &str) -> Id {
     Id::new(("aircraft_row", model_name))
 }

@@ -202,7 +202,6 @@ fn an_unchanged_month_frame_builds_nothing_and_a_step_at_1500_lines_rebuilds_onl
     let m = b.build().unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "losses".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Losses".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 360.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(m.clone(), None);

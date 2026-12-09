@@ -22,6 +22,10 @@ pub mod snapshot;
 pub mod update_host;
 pub mod window;
 
+#[cfg(test)]
+#[path = "../../dashboard-host/src/widgets.rs"]
+mod widgets;
+
 pub(crate) use app_base::{
     access, args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, publish, shield_flag, style, table_choices, theme_file, watch,
 };

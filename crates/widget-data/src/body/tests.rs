@@ -37,7 +37,7 @@ fn reports_missing(input: &DecisionInput) -> bool {
 #[test]
 fn every_input_combination_decides_exactly_one_honest_state() {
     let table = decision_table();
-    assert_eq!(table.len(), 2 * 7 * 3 * 8 * 3 * 3);
+    assert_eq!(table.len(), 2 * 6 * 3 * 8 * 3 * 3);
     let mut seen = std::collections::HashSet::new();
     for row in &table {
         assert!(seen.insert(row.input), "duplicate row {:?}", row.input);

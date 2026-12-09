@@ -1246,7 +1246,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "chrome.speedStepOnMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Chrome), &[])], opacity: 1.0 },
         Pairing { name: "chrome.speedDotMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Chrome), &[])], opacity: 1.0 },
         Pairing { name: "chrome.shellTintInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::AccentSoft, 1.0)])], opacity: 1.0 },
-        Pairing { name: "chrome.lineLoadDotInk", ink: Ink::Role(ColourRole::Warning), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[])], opacity: 1.0 },
+        Pairing { name: "chrome.lineLoadDotInk", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Chrome), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.secondaryOpacity", ink: Ink::Series, text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.65 },
         Pairing { name: "timeChart.stackFillOpacity", ink: Ink::Series, text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.92 },
         Pairing { name: "focusRing.colour", ink: Ink::Role(ColourRole::FocusRing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },

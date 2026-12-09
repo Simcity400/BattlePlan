@@ -405,6 +405,8 @@ fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> 
 
 impl Run {
     fn new(case: &Case) -> Self {
+        crate::install();
+        widget_frame::install();
         let race = crate::tests::view("factories", "race");
         let country = crate::tests::view("factories", "country");
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap()), (&CHART, CHART.options(Vec::new()).unwrap())];
@@ -1240,8 +1242,6 @@ fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
 }
 #[test]
 fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
-    crate::install();
-    widget_frame::install();
     for pacing in [Pacing::Sixty, Pacing::Thirty, Pacing::Uneven] {
         for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
             let case = Case { floor: late, late, pace, pacing, from: FIRST + 23, ..quiet(1_010, LAST, LAST) };
@@ -1252,15 +1252,11 @@ fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_la
 
 #[test]
 fn a_reading_ahead_is_due_by_the_hour_it_shows() {
-    crate::install();
-    widget_frame::install();
     assert_eq!(play(&quiet(1_010, 1_005, 1_006), &[Op::Play { advance: 0.0, speed: 1, playing: true }, Op::Deliver { pick: 1 }]), Ok(()));
 }
 
 #[test]
 fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
-    crate::install();
-    widget_frame::install();
     let case = quiet(1_010, LAST, LAST);
     let failed = [Op::Frame, Op::Deliver { pick: 0 }, Op::Seek { to: 1_100, playing: false }, Op::Fail { pick: 0 }, Op::Frame, Op::Frame];
     assert_eq!(play(&case, &failed), Ok(()), "stopped on the failure");
@@ -1270,15 +1266,11 @@ fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
 
 #[test]
 fn a_widget_without_a_next_model_is_posed_at_its_own_hour() {
-    crate::install();
-    widget_frame::install();
     assert_eq!(play(&quiet(1_003, 1_010, 1_010), &[Op::Play { advance: 0.5, speed: 1, playing: true }, Op::DeliverAll]), Ok(()));
 }
 
 #[test]
 fn a_tentative_reading_one_widget_cannot_draw_does_not_hide_a_lower_one_it_can() {
-    crate::install();
-    widget_frame::install();
     let ops = [Op::Deliver { pick: 0 }, Op::Seek { to: 1_003, playing: false }, Op::Play { advance: 2.0, speed: 1, playing: true }, Op::Deliver { pick: 2 }, Op::Deliver { pick: 0 }];
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()), "one at a time");
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &[&ops[..3], &[Op::DeliverAll]].concat()), Ok(()), "in one frame");
@@ -1287,8 +1279,6 @@ fn a_tentative_reading_one_widget_cannot_draw_does_not_hide_a_lower_one_it_can()
 
 #[test]
 fn a_cut_settles_what_an_earlier_transition_left_moving() {
-    crate::install();
-    widget_frame::install();
     let ops = [
         Op::Fail { pick: 0 },
         Op::Play { advance: 26.75, speed: 0, playing: false },
@@ -1305,8 +1295,6 @@ fn a_cut_settles_what_an_earlier_transition_left_moving() {
 
 #[test]
 fn an_ask_the_bound_forgot_is_not_the_hour_a_stride_is_read_at() {
-    crate::install();
-    widget_frame::install();
     let ops = [
         Op::Seek { to: 960, playing: false },
         Op::Seek { to: 1_076, playing: false },
@@ -1322,8 +1310,6 @@ fn an_ask_the_bound_forgot_is_not_the_hour_a_stride_is_read_at() {
 
 #[test]
 fn a_kept_reading_survives_a_failure_and_its_retry() {
-    crate::install();
-    widget_frame::install();
     let ops = [
         Op::Deliver { pick: 0 },
         Op::Play { advance: 5.0, speed: 0, playing: false },

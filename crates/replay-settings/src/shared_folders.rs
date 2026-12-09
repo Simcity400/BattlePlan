@@ -244,9 +244,11 @@ mod tests {
         assert_eq!(read.folders, SharedFolders::default());
         assert!(read.warnings.iter().any(|warning| warning.starts_with("BattlePlan Recorder’s settings") && warning.contains("were unreadable")), "{:?}", read.warnings);
         fs::remove_file(&store.path).unwrap();
-        fs::write(&store.recorder, br#"{"saveFolder":"captures","userFolder":"C:\\Users\\Player\\Paradox","earlierSaveFolders":["relative"]}"#).unwrap();
+        let paradox = root.join("Paradox");
+        let recorder = serde_json::json!({ "saveFolder": "captures", "userFolder": paradox, "earlierSaveFolders": ["relative"] });
+        fs::write(&store.recorder, recorder.to_string()).unwrap();
         let read = store.read_under(&Exit::new()).unwrap();
-        assert_eq!((read.folders.recordings, read.folders.user.as_deref()), (None, Some(Path::new(r"C:\Users\Player\Paradox"))));
+        assert_eq!((read.folders.recordings, read.folders.user.as_deref()), (None, Some(paradox.as_path())));
         assert!(read.folders.earlier_recordings.is_empty());
         assert!(read.warnings.iter().any(|warning| warning.contains("save folder captures is not a full path")), "{:?}", read.warnings);
         assert!(read.warnings.iter().any(|warning| warning.contains("earlier save folder relative is not a full path")), "{:?}", read.warnings);
@@ -325,7 +327,9 @@ mod tests {
         assert_eq!(store.read_under(&exit).unwrap().folders, back, "a refused choice writes nothing");
         let mut kept = back.clone();
         assert!(kept.keep_session_root(root.join("other"), &default));
-        assert!(!kept.keep_session_root(root.join("OTHER"), &default) || !cfg!(windows));
+        if cfg!(windows) {
+            assert!(!kept.keep_session_root(root.join("OTHER"), &default), "a folder differing only in case is the same folder on Windows");
+        }
         kept.forget_recordings(&root.join("other"));
         assert_eq!(kept, back);
         fs::remove_dir_all(root).unwrap();

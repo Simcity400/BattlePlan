@@ -1546,6 +1546,14 @@
             "description": "in a range, one reading every this many hours (24 = daily); --to is always read",
             "type": "integer"
           },
+          "format": {
+            "description": "csv returns the reading as CSV text in result.csv (default json)",
+            "enum": [
+              "json",
+              "csv"
+            ],
+            "type": "string"
+          },
           "from": {
             "description": "with --to, read every hour from this one",
             "type": [
@@ -6606,7 +6614,10 @@
       "example": [
         "dev",
         "oracle",
-        "--help"
+        "spain.battleplan",
+        "spain.hoi4",
+        "--hour",
+        "1000"
       ],
       "name": "dev oracle",
       "positional": [
@@ -6666,7 +6677,8 @@
       "example": [
         "dev",
         "movement-oracle",
-        "--help"
+        "--report",
+        "movement.json"
       ],
       "name": "dev movement-oracle",
       "positional": [
@@ -6726,7 +6738,11 @@
       "example": [
         "dev",
         "ship-name-witness",
-        "--help"
+        "--paused",
+        "--hour",
+        "1000",
+        "--branch",
+        "0"
       ],
       "name": "dev ship-name-witness",
       "positional": [

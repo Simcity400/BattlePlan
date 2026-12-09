@@ -23,6 +23,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         let theme = Theme::built_in(Mode::Dark);
         Kit { tokens: Tokens::resolve(theme, Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
@@ -1008,7 +1009,6 @@ fn steps_of(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: boo
 fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
     let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut p = widget_core::Panel::new(frame, subject, size);
     p.set_body(widget_core::Body::Picture);
     let _ = kit;
@@ -1785,7 +1785,8 @@ fn every_drawn_fact_is_spoken_and_in_the_tooltip() {
     let m = b.build().unwrap();
     let tip = tip_of(&m, "navy", BarTarget::Row(RowKey::from("navy")));
     let all: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
-    assert!(all.contains("a day") && all.contains("\u{2212}11"), "the race tooltip carries the note and the shortfall: {:?}", tip.rows);
+    let shortfall = tip.rows.iter().find(|r| r.label == crate::facts::SHORTFALL).map(|r| &r.value);
+    assert!(matches!(shortfall, Some(TipValue::Figure(f)) if f == "11") && !all.contains("31 / 42"), "the race tooltip lists the shortfall as a row and does not repeat the readout whose figures are rows: {:?}", tip.rows);
 }
 
 #[test]
@@ -2035,7 +2036,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     use widget_core::Panel;
     let first = split(["a", "b"]);
-    widget_frame::install();
     let mut probe = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);
     probe.set_model(first.clone(), None);
@@ -2059,7 +2059,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     let unread_whole = shares_of(Value::NotRecorded(reason("whole unread")), known(40), known(60));
     let over_row = {
-        widget_frame::install();
         let mut p = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
         p.set_body(widget_core::Body::Picture);
         p.set_model(unread_whole.clone(), None);
@@ -2743,8 +2742,8 @@ fn paired_bars_keep_every_country_name_and_shorten_one_that_overflows_never_to_i
     );
     let untagged = "Extraordinarily Long Non Country Category Row Name";
     assert!(
-        shown_of("untagged").is_none_or(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| untagged.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ')))),
-        "an untagged row is cut after a whole word, or left to its hover: {:?}",
+        shown_of("untagged").is_some_and(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| untagged.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ') || !cut.contains(' ')))),
+        "an untagged row is cut after a whole word, or by letter when not even its first word fits: {:?}",
         shown_of("untagged")
     );
 

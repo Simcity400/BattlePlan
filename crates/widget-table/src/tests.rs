@@ -71,6 +71,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
@@ -199,7 +200,7 @@ fn a_missing_value_prints_its_state_and_never_a_digit() {
     assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
     let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
     let cell = fra.cells().find(|c| c.column == 3).unwrap();
-    assert_eq!(cell.spoken, "\u{2014}");
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("\u{2014}", "Not applicable"), "an inapplicable figure prints a dash and speaks its own state");
     assert_eq!(cell_of(tib, 2).printed, "\u{2014}", "a missing figure is a dash");
     let usa = d.layout.placed(&RowKey::from("USA")).unwrap();
     let cell = usa.cells().find(|c| c.column == 2).unwrap();
@@ -488,9 +489,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[2];
-    assert!(gap.name.starts_with("Recording gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
+    assert!(gap.name.starts_with("Recording Gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording gap", None));
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
 }
@@ -1607,7 +1608,7 @@ fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
-    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with("Recording gap · ") && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
+    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with("Recording Gap · ") && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
     assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Group));
 }
 
@@ -2499,7 +2500,6 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     use widget_core::testing::Poke;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
-    widget_frame::install();
     let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
     p.set_body(widget_core::Body::Picture);
     for (k, step) in steps.iter().enumerate() {
@@ -2510,7 +2510,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
         }
         p.rebuild(&cx, Fades::NONE);
         for (i, poke) in step.pokes.iter().enumerate() {
-            let before = p.layout().map(|l| (l.scroll, l.extent - l.viewport, l.scroll_x, l.max_scroll_x));
+            let before = p.layout().zip(p.model()).map(|(l, m)| (l.scroll, widget_core::list::track(&l.rows(m)).end(), l.scroll_x, l.max_scroll_x));
             match poke {
                 Poke::Key(nav) => {
                     p.key(&cx, *nav, Mods::default(), (k + i) as u64);
@@ -2537,7 +2537,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
             }
             p.rebuild(&cx, Fades::NONE);
             if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
-                let want = (scroll + d.y).clamp(0.0, room.max(0.0));
+                let want = (scroll + d.y).clamp(0.0, room);
                 if l.scroll != want {
                     return Err(format!("step {k}: a wheel of {} from the shown {scroll} reached {} not {want}", d.y, l.scroll));
                 }
@@ -3004,7 +3004,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
     assert_eq!(d.layout.order.unplaced, [0], "the missing span is said once for the table");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with("Recording gap · ")), "and spoken");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with("Recording Gap · ")), "and spoken");
 
     let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
@@ -3258,6 +3258,7 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
         p.set_model(widget_core::model::Valid::new(big(n, 1, None)).unwrap(), None);
         p.rebuild(&cx, Fades::NONE);
         p.key(&cx, Nav::End, Mods::default(), 0);
+        p.pose(&cx, &Clock { reduced: true, ..Clock::still(0.0) });
         p.rebuild(&cx, Fades::NONE);
         p.pose(&cx, &Clock::still(0.0));
         let l = p.layout().unwrap();

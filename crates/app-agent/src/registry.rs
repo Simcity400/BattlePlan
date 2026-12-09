@@ -520,9 +520,9 @@ fn developer() -> Vec<Command> {
         dev("dev derived", "Rebuilds and checks a recording's derived forms.", UNSTABLE, "dev derived spain.battleplan"),
         dev("dev sizes", "Reports what each part of a recording costs on disk.", UNSTABLE, "dev sizes spain.battleplan"),
         dev("dev metrics", "Reports a recording's capture metrics.", UNSTABLE, "dev metrics spain.battleplan"),
-        dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle --help"),
-        dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --help"),
-        dev("dev ship-name-witness", "Runs the ship-name witness.", UNSTABLE, "dev ship-name-witness --help"),
+        dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle spain.battleplan spain.hoi4 --hour 1000"),
+        dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --report movement.json"),
+        dev("dev ship-name-witness", "Runs the ship-name witness.", UNSTABLE, "dev ship-name-witness --paused --hour 1000 --branch 0"),
     ]
 }
 
@@ -636,7 +636,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::Read,
             confirm: Confirm::Never,
             runs: Runs::SessionOptional,
-            args: reading_args(true),
+            args: [reading_args(true), vec![Arg::flag("format", Kind::Choice(&["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")]].concat(),
             actions: &[],
             result: || json!({ "anyOf": [
                 obj(&[

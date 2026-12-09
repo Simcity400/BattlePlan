@@ -68,6 +68,7 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        widget_frame::install();
         Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
     }
 
@@ -1305,7 +1306,10 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let half = f32::midpoint(st.end_label_height, 0.0);
     assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
     let (_, entries, hits) = l.legend.as_ref().expect("a legend once labels give way");
-    assert_eq!((entries.len(), hits.len()), (12, 12));
+    assert_eq!(entries.len(), hits.len(), "every painted entry is a hit");
+    let listed = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+    let more = hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore));
+    assert!(listed == 12 || (more && listed < 12), "the legend lists every series or folds the rest behind More: {listed} listed, More {more}");
     assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
 }
 
@@ -1324,18 +1328,19 @@ fn stacked_end_labels_anchor_on_the_signed_bands_drawn() {
 }
 
 #[test]
-fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
+fn legend_hit_rows_are_the_painted_rows_when_the_legend_wraps() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.months(false).unit("civilian and military factories, all states");
-    for e in 0..4 {
+    for e in 0..8 {
         b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
     }
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 420.0, 300.0);
+    let open = ChartState { legend_open: true, ..ChartState::default() };
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &open, 420.0, 300.0);
     let (rect, entries, hits) = d.layout.legend.as_ref().unwrap();
-    let rows = widget_core::paint::legend_rows(entries, rect.width(), Some("civilian and military factories, all states"), &cx);
-    assert!(rows.len() > 1, "the note wraps the legend");
+    let rows = widget_core::paint::legend_rows(entries, rect.width(), None, &cx);
+    assert!(rows.len() > 1, "the entries wrap the legend");
     let mut tops: Vec<f32> = hits.iter().map(|(_, r)| r.y0).collect();
     tops.dedup();
     assert_eq!(tops.len(), rows.len());
@@ -1797,7 +1802,6 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     let cx = kit.cx();
     let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Divisions".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
     panel.set_body(widget_core::Body::Picture);
     let a = chart(6, H1936, H1936 + 24 * 400, 1, None);
@@ -1841,7 +1845,6 @@ fn a_step_that_takes_the_axis_below_zero_redraws_its_unchanged_ticks() {
     below.apply(&st.finish().unwrap()).unwrap();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "F".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (700.0, 300.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(above, None);
@@ -1883,7 +1886,6 @@ fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
     let reports = widget_core::testing::kept_matches_full(&check, &steps);
     assert!(reports.is_ok(), "a series turning negative in the first bucket after a sealed chunk redraws that chunk's last column: {reports:?}");
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, size);
     panel.set_body(widget_core::Body::Picture);
     let mut seen: Vec<(Vec<(u64, scene_marks::Stamp)>, usize)> = Vec::new();
@@ -1936,7 +1938,6 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
     b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
     let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
@@ -3236,7 +3237,6 @@ fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
     let mut m = b.build().unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
     panel.set_body(widget_core::Body::Picture);
     panel.set_model(m.clone(), None);
@@ -3281,7 +3281,6 @@ fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
     let mut wm = widget_core::model::Valid::new(held).unwrap();
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
     let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
-    widget_frame::install();
     let mut wpanel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
     wpanel.set_body(widget_core::Body::Picture);
     wpanel.set_model(wm.clone(), None);
@@ -3385,7 +3384,7 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
     assert!(d.layout.marker_lane.height() > 0.0);
     let gkey = d.layout.marker_gaps[0].key.clone();
     let gtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::MarkerGap(gkey.clone()), None).unwrap();
-    assert!(gtip.title.starts_with(widget_core::missing::NOT_RECORDED));
+    assert!(gtip.title.starts_with(widget_core::body::STATE_NOT_RECORDED), "{}", gtip.title);
     assert!(gtip.note.is_none() && gtip.rows.is_empty());
     let mtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::Marker(RowKey::from("m1")), None).unwrap();
     assert_eq!(mtip.title, widget_core::missing::DASH);

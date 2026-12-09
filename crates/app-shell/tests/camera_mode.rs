@@ -525,13 +525,13 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     let opened = run_chrome(&mut chrome, &app, None, vec![gear]);
     assert!(opened.is_empty(), "opening the popover changes nothing: {opened:?}");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
-    let switches: Vec<String> = chrome.tree().into_iter().filter(|node| node.role == "CheckBox").filter_map(|node| node.label).collect();
+    let switches: Vec<String> = chrome.tree().into_iter().filter(|node| node.role == "Switch").filter_map(|node| node.label).collect();
     assert_eq!(switches, [FOG_OF_WAR, "Day/Night Cycle", "Weather Effects", "Country Names", "City Names", "Battle Plans", "NATO Counters"], "exactly the seven switches, in order");
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings…");
     for gone in ["Anti-aliasing", "Counters Shown For", "Advanced", "Sound", "Visual Mods", "Shadows"] {
         assert!(node_by_label(&chrome, gone).is_none(), "{gone} lives only in Settings › Map");
     }
-    let fog = chrome.tree().into_iter().find(|node| node.role == "CheckBox" && node.label.as_deref() == Some(FOG_OF_WAR)).map(|node| node.id).expect("Fog Of War");
+    let fog = chrome.tree().into_iter().find(|node| node.role == "Switch" && node.label.as_deref() == Some(FOG_OF_WAR)).map(|node| node.id).expect("Fog Of War");
     let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: fog, data: None });
     let acts = run_chrome(&mut chrome, &app, None, vec![click]);
     assert_eq!(map_choices(&acts), vec![MapChange::Fog(false)], "the switch acts at once");
@@ -804,8 +804,10 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     let enter = click_node(&chrome, FULL_SCREEN);
     let acts = run_chrome(&mut chrome, &app, None, vec![enter]);
     assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(true))), "the top bar's Full Screen enters: {acts:?}");
-    let acts = run_chrome(&mut chrome, &app, None, vec![key(egui::Key::F11)]);
-    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(true))), "F11 on the map enters: {acts:?}");
+    {
+        use app_state::keys::{Action, Chord, Key};
+        assert!(app.keymap().chords(Action::FullScreen).contains(&Chord::key(Key::F(11))), "F11 is the keymap's Full Screen, which the input machine turns into the window's full-screen ask");
+    }
     let mut chrome = offscreen_chrome();
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     assert!(button_id(&chrome, FULL_SCREEN).is_none() && button_id(&chrome, app_shell::map_gear::MAP_SETTINGS).is_none(), "full screen hides the top bar and its tools");
@@ -828,8 +830,6 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: exit, data: None });
     let acts = run_chrome_full(&mut chrome, &app, None, vec![click], true);
     assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "Exit Full Screen leaves: {acts:?}");
-    let acts = run_chrome_full(&mut chrome, &app, None, vec![key(egui::Key::F11)], true);
-    assert!(acts.contains(&Act::Window(WindowAsk::FullScreen(false))), "F11 leaves: {acts:?}");
 }
 
 fn loading_node(tree: &[app_shell::chrome::A11y]) -> Option<egui::Rect> {

@@ -135,7 +135,8 @@ fn notices(snapshot: &Value) -> Vec<String> {
 }
 
 fn said(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr).lines().filter(|line| line.starts_with("battleplan: ")).collect::<Vec<_>>().join("\n")
+    const STAGES: [&str; 3] = ["battleplan: headless run started", "battleplan: device ready", "battleplan: shell ready"];
+    String::from_utf8_lossy(&out.stderr).lines().filter(|line| line.starts_with("battleplan: ") && !STAGES.contains(line)).collect::<Vec<_>>().join("\n")
 }
 
 fn config(run: &Run) -> PathBuf {
@@ -1146,7 +1147,7 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
     let select_all = json!({ "key": { "name": "A", "ctrl": true } });
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Logistics" }), frames(1), json!({ "press": SAVE }), frames(2), json!({ "snapshot": run.path("added.json") })],
+        vec![json!({ "press": ADD_PAGE }), frames(2), select_all, json!({ "text": "Logistics" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!({ "snapshot": run.path("added.json") })],
         vec![json!({ "press": "Logistics" }), frames(2), json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
@@ -1185,7 +1186,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
         vec![json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowLeft" } }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
-        vec![json!({ "press": app_shell::frame::input::SAVE_OPTIONS }), frames(2), json!({ "press": SAVE_AS_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
+        vec![json!({ "press": app_shell::frame::input::SAVE_OPTIONS }), frames(2), json!({ "press": SAVE_AS_PAGE }), frames(2), select_all, json!({ "text": "Tall" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
         vec![json!({ "press": probe["app"]["page"]["label"].as_str().unwrap() }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
@@ -4850,7 +4851,7 @@ fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     let recording = run.recording("campaign");
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": SAVE }), frames(3), json!({ "snapshot": run.path("empty.json") })],
+        vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "key": { "name": "Enter" } }), frames(3), json!({ "snapshot": run.path("empty.json") })],
         vec![json!({ "press": ADD_WIDGET }), frames(3)],
     ]);
     let end = run.play(steps, &[]);

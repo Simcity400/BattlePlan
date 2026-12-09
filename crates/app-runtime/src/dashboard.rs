@@ -1536,6 +1536,11 @@ impl Export {
 
 #[cfg(test)]
 mod tests {
+    fn page(placement: dashboard_engine::Placement, last: i32) -> dashboard_engine::Page {
+        widget_frame::install();
+        crate::widgets::install();
+        dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, last).unwrap()).unwrap()
+    }
 
         #[test]
     fn the_newest_revision_of_the_shown_history_keeps_the_page_and_its_pictures() {
@@ -1555,7 +1560,7 @@ mod tests {
             revision: 3,
             compared: Vec::new(),
         };
-        let dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 100).unwrap()).unwrap()), content: Some(content(1, 100)), ..super::Dashboard::default() };
+        let dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
         assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
         assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
@@ -1566,7 +1571,7 @@ mod tests {
         let view = ::catalogue::view("game-score", "lines").expect("the game score chart is listed");
         let rect = |width: f32| scene_marks::Rect::new(0.0, 0.0, width, 300.0);
         let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: rect(640.0) };
-        let mut dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 5_000).unwrap()).unwrap()), ..super::Dashboard::default() };
+        let mut dashboard = super::Dashboard { page: Some(page(placement, 5_000)), ..super::Dashboard::default() };
         let clock = dashboard_engine::Clock { position: 4_000.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         for turn in 0..20 {
             dashboard.page.as_mut().unwrap().place(0, rect(if turn % 2 == 0 { 1_400.0 } else { 640.0 }));
@@ -1581,7 +1586,7 @@ mod tests {
         use dashboard_engine::{Content, Delivery, Found, Request};
         let view = ::catalogue::view("army-size", "table").expect("the army table is listed");
         let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
-        let mut dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 5_000).unwrap()).unwrap()), ..super::Dashboard::default() };
+        let mut dashboard = super::Dashboard { page: Some(page(placement, 5_000)), ..super::Dashboard::default() };
         let sample = |hour: i32| playback_clock::Sample { branch: 1, position: f64::from(hour) + 0.5, playing: false, hours_per_second: 1.0, generation: 3 };
         let answer = |request: &Request| Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: timeline::Quality::Exact, content: Content::Table(std::sync::Arc::new(dataset::State::default())) } };
         let mut in_flight: Vec<Request> = Vec::new();
