@@ -1006,8 +1006,9 @@ impl Shell {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
                     lists += 1;
                     let cache_dir = folders.data.clone();
+                    let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
                     pool.run(
-                        move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, &cache_dir) },
+                        move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
                         move |why| Done::Listed { token, born: None, result: Err(why) },
                     );
                 }
@@ -5959,8 +5960,9 @@ impl Shell {
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
         self.lists += 1;
         let cache_dir = self.folders.data.clone();
+        let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &self.folders.shared.default_recordings);
         self.pool.run(
-            move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, &cache_dir) },
+            move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
             move |why| Done::Listed { token, born: None, result: Err(why) },
         );
     }
@@ -6695,13 +6697,14 @@ impl Shell {
             }
             AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
+                let pictured = self.map.showing().is_some_and(|showing| showing.shown.is_some());
                 let Some(teardown) = self.map.destroy_async(token) else { return };
                 for reader in self.readers.values() {
                     reader.native().release_map_caches();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
-                if !self.map.is_open() {
+                if pictured && !self.map.is_open() {
                     let cache_path = self.folders.data.join(crate::gpu_startup::PIPELINE_CACHE_FILE);
                     self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
                 } else {

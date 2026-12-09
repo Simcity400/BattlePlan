@@ -1139,9 +1139,10 @@ def changes(args):
     table = committed_weights()
     load_weights({}, table)
     matrix = matrix_legs(ctx.pipeline, decisions, ctx.crates, table)
-    if args.draft:
-        matrix = [leg for leg in matrix if not set(leg["jobs"].split()) & DRAFT_SKIPS]
-        print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review")
+    held = [leg for leg in matrix if set(leg["jobs"].split()) & DRAFT_SKIPS] if args.draft else []
+    if held:
+        matrix = [leg for leg in matrix if leg not in held]
+        print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review, and its check fails until they run")
     for leg in matrix:
         print(f"leg {leg['name']}: {leg['jobs']}")
     print(f"legs: {len(matrix) or 'none'}")
@@ -1153,6 +1154,7 @@ def changes(args):
         with open(args.github_output, "a", encoding="utf-8") as out:
             out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
             out.write(f"any={'true' if matrix else 'false'}\n")
+            out.write(f"held={'true' if held else 'false'}\n")
             out.write(f"base={base}\n")
     return 0
 

@@ -271,16 +271,17 @@ fn write_library_cache(path: &Path, cache: &LibraryIndexCache) {
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
     off_frame();
-    dashboard_base::stamps::span("library: list", || list_inner(folder, None, recording_id))
+    dashboard_base::stamps::span("library: list", || list_inner(folder, false, None, recording_id))
 }
 
-pub fn list_cached(folder: &Path, cache_dir: &Path) -> Result<Vec<Entry>, String> {
+pub fn list_cached(folder: &Path, made_when_needed: bool, cache_dir: &Path) -> Result<Vec<Entry>, String> {
     off_frame();
-    dashboard_base::stamps::span("library: list", || list_inner(folder, Some(&cache_dir.join(LIBRARY_INDEX_FILE)), recording_id))
+    dashboard_base::stamps::span("library: list", || list_inner(folder, made_when_needed, Some(&cache_dir.join(LIBRARY_INDEX_FILE)), recording_id))
 }
 
 fn list_inner(
     folder: &Path,
+    made_when_needed: bool,
     cache_path: Option<&Path>,
     mut read_id: impl FnMut(&Path) -> io::Result<RecordingId>,
 ) -> Result<Vec<Entry>, String> {
@@ -294,6 +295,7 @@ fn list_inner(
     while let Some(directory) = pending.pop() {
         let listing = match std::fs::read_dir(&directory) {
             Ok(listing) => listing,
+            Err(error) if directory == folder && made_when_needed && error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) if directory == folder => return Err(unread(error)),
             Err(error) => {
                 entries.push(skipped(directory, error.to_string()));
@@ -473,6 +475,16 @@ mod scan_tests {
     }
 
     #[test]
+    fn a_missing_folder_made_when_needed_lists_empty_and_a_missing_chosen_folder_is_unread() {
+        let folder = folder("missing");
+        let missing = folder.join("captures");
+        assert_eq!(list_cached(&missing, true, &folder).expect("a folder made when needed lists before it is made").len(), 0);
+        let why = list_cached(&missing, false, &folder).expect_err("a chosen folder that is gone cannot be listed");
+        assert!(why.starts_with(app_state::library::UNREAD), "{why}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn recording_details_show_the_format_the_file_header_declares() {
         let folder = folder("declared-format");
         let path = folder.join("declared.battleplan");
@@ -506,7 +518,7 @@ mod scan_tests {
         std::fs::write(&bad, b"not-a-recording").unwrap();
 
         let mut reads = 0usize;
-        let first = list_inner(&folder, Some(&cache_file), |p| {
+        let first = list_inner(&folder, false, Some(&cache_file), |p| {
             reads += 1;
             recording_id(p)
         })
@@ -515,7 +527,7 @@ mod scan_tests {
         assert_eq!(first.iter().filter(|e| e.unread.is_none()).count(), 1);
 
         reads = 0;
-        let second = list_inner(&folder, Some(&cache_file), |p| {
+        let second = list_inner(&folder, false, Some(&cache_file), |p| {
             reads += 1;
             recording_id(p)
         })
@@ -526,7 +538,7 @@ mod scan_tests {
         std::fs::remove_file(&one).unwrap();
         dashboard_base::test_fixtures::fixture_recording(&one, b"campaign-two", 5);
         reads = 0;
-        let third = list_inner(&folder, Some(&cache_file), |p| {
+        let third = list_inner(&folder, false, Some(&cache_file), |p| {
             reads += 1;
             recording_id(p)
         })
@@ -536,7 +548,7 @@ mod scan_tests {
 
         std::fs::write(&cache_file, b"{corrupt").unwrap();
         reads = 0;
-        let fourth = list_inner(&folder, Some(&cache_file), |p| {
+        let fourth = list_inner(&folder, false, Some(&cache_file), |p| {
             reads += 1;
             recording_id(p)
         })
@@ -545,7 +557,7 @@ mod scan_tests {
         assert_eq!(fourth[1].id, third[1].id);
 
         std::fs::remove_file(&one).unwrap();
-        let fifth = list_cached(&folder, &cache_dir).unwrap();
+        let fifth = list_cached(&folder, false, &cache_dir).unwrap();
         assert_eq!(fifth.iter().filter(|e| e.unread.is_none()).count(), 0);
 
         let _ = std::fs::remove_dir_all(&folder);

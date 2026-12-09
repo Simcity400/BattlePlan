@@ -829,6 +829,10 @@ mod open_refresh_tests {
     }
 
     fn write_stale_recording(path: &Path) -> String {
+        write_recording_changing(path, |decl| decl.version = 0)
+    }
+
+    fn write_recording_changing(path: &Path, change: impl FnOnce(&mut recording_format::FormDecl)) -> String {
         let records = vec![
             session(),
             branch(),
@@ -847,7 +851,7 @@ mod open_refresh_tests {
             .find(|form| form.derived)
             .expect("fixture has at least one derived form");
         let stale_name = decl.name.clone();
-        decl.version = 0;
+        change(decl);
         root.revision += 1;
         drop(src);
         let encoded = root.encode();
@@ -892,6 +896,26 @@ mod open_refresh_tests {
         assert!(recorder_forms::cache::stale_forms(&after).is_empty(), "refreshed file has no stale forms");
         drop(after);
         drop(recorded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_adds_a_derived_form_the_recording_lacks() {
+        let dir = scratch_dir("lacking");
+        let path = dir.join("campaign.battleplan");
+        let lacking = write_recording_changing(&path, |decl| decl.name = "retired.form-no-build-writes".into());
+        let before = file::open_reading(&path).expect("open the lacking recording");
+        assert!(before.root().forms.iter().all(|decl| decl.name != lacking), "the fixture lacks {lacking}");
+        assert!(recorder_forms::cache::stale_forms(&before).groups.iter().any(|group| lacking.starts_with(group.as_str())), "the form it lacks reads as stale");
+        drop(before);
+
+        let recorded = Recorded::open_path(&path).expect("open brings the recording's forms up to date");
+        drop(recorded);
+        let after = file::open_reading(&path).expect("reopen the refreshed recording");
+        assert!(after.root().forms.iter().any(|decl| decl.name == lacking && decl.derived), "open wrote {lacking}");
+        assert!(after.root().forms.iter().all(|decl| decl.name != "retired.form-no-build-writes"), "open dropped the form no build writes");
+        assert!(recorder_forms::cache::stale_forms(&after).is_empty(), "nothing is stale after open");
+        drop(after);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
