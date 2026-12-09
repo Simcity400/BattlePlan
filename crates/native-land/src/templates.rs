@@ -8,7 +8,7 @@ use replay_data::rows::{DivisionEquipmentCountRow, TableId, TemplateGrids, Templ
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
-use crate::template;
+use crate::{template, template_stats};
 
 const NULL_DATE: i32 = game_model::calendar::HOUR_EPOCH + game_model::calendar::DAYS_PER_YEAR * game_model::calendar::HOURS_PER_DAY;
 const NOT_OBSOLETE: &str = "The template is not obsolete";
@@ -37,7 +37,21 @@ pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKin
 pub const PRIORITY_LEVEL: ColumnSpec = ColumnSpec::new("priority-level", CellKind::Value, "The template's reinforcement priority as the game holds it: 0 reserves, 1 default, 2 elite").label("Priority Level");
 pub const TRAINING_TIME: ColumnSpec = ColumnSpec::new("training-time", CellKind::Value, "The days one division of the template takes to train, as the game holds it").label("Training Time").unit("Days");
 
-pub const COLUMNS: [ColumnSpec; 19] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE, PRIORITY_LEVEL, TRAINING_TIME];
+const OWN_COLUMNS: [ColumnSpec; 19] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE, PRIORITY_LEVEL, TRAINING_TIME];
+
+pub const COLUMNS: [ColumnSpec; OWN_COLUMNS.len() + template_stats::COLUMNS.len()] = {
+    let mut all = [COUNTRY; OWN_COLUMNS.len() + template_stats::COLUMNS.len()];
+    let mut at = 0;
+    while at < OWN_COLUMNS.len() {
+        all[at] = OWN_COLUMNS[at];
+        at += 1;
+    }
+    while at < all.len() {
+        all[at] = template_stats::COLUMNS[at - OWN_COLUMNS.len()];
+        at += 1;
+    }
+    all
+};
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
@@ -49,11 +63,11 @@ pub static TEMPLATES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[ParamSpec { name: "count", choices: &["owner", "host"], default: "owner", meaning: "Whether expeditionary divisions count for the country that owns them or the one hosting them" }],
-    missing: "A reading the recording does not hold is not recorded with its reason, never zero: fielded divisions while the division counts are not complete or some division's country has no recorded link, composition, width, priority, roster order and obsolete mark while the template's composition or settings were not read. A template whose owner has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DivisionTemplates or CountryLinks is not complete or who holds each tag is not known",
+    missing: "A reading the recording does not hold is not recorded with its reason, never zero: fielded divisions while the division counts are not complete or some division's country has no recorded link, composition, width, priority, roster order and obsolete mark while the template's composition or settings were not read, and designer stats while SubunitDesigns or the designs, rosters and DLC mask they combine with are not complete or a sub-unit's stat block cannot be resolved. A template whose owner has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DivisionTemplates or CountryLinks is not complete or who holds each tag is not known",
 };
 
 const OWNER_FIELDS: [&str; 3] = ["owner", "name", "name_key"];
-const ICON_FIELDS: [&str; 7] = ["priority_unit", "priority_unit_name", "custom_icon", "base_width", "grids", "model_unreadable", "settings"];
+const ICON_FIELDS: [&str; 10] = ["priority_unit", "priority_unit_name", "custom_icon", "base_width", "grids", "model_unreadable", "settings", template_stats::ICON_FIELDS[0], template_stats::ICON_FIELDS[1], template_stats::ICON_FIELDS[2]];
 
 const LINKS: usize = 2;
 const ROSTER: usize = 3;
@@ -61,6 +75,7 @@ const ICONS: usize = 4;
 const COUNTS: usize = 5;
 const BY_TEMPLATE: usize = 6;
 const LEXICAL: usize = 7;
+const DESIGNER: usize = 8;
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &TEMPLATES,
@@ -73,13 +88,20 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionEquipmentCounts, columns: &["unresolved"], keyed: true },
         Input { table: TableId::DivisionEquipmentByTemplate, columns: &["divisions"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        template_stats::INPUTS[0],
+        template_stats::INPUTS[1],
+        template_stats::INPUTS[2],
+        template_stats::INPUTS[3],
+        template_stats::INPUTS[4],
+        template_stats::INPUTS[5],
+        template_stats::INPUTS[6],
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {
         let side = if instance.params.get("count") == Some("host") { DivisionEquipmentCountRow::HOST } else { DivisionEquipmentCountRow::OWNER };
-        fold::lent(Templates::counting(side, Arc::clone(&facts.names)), facts, DATASET.inputs)
+        fold::lent(Templates::counting(side, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -166,7 +188,8 @@ pub struct Templates {
     unplaced: BTreeSet<u64>,
     link: usize,
     owner: usize,
-    icon: [usize; 7],
+    icon: [usize; 10],
+    designer: template_stats::Designer,
     unresolved: usize,
     divisions: usize,
     literal: usize,
@@ -176,13 +199,15 @@ pub struct Templates {
 }
 
 impl Templates {
-    pub fn new(names: Arc<Names>) -> Self {
-        Self::counting(DivisionEquipmentCountRow::OWNER, names)
+    pub fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
+        Self::counting(DivisionEquipmentCountRow::OWNER, names, definitions)
     }
 
-    pub fn counting(side: u8, names: Arc<Names>) -> Self {
+    pub fn counting(side: u8, names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
+        let designer: Vec<(&str, Format)> = template_stats::formats().collect();
         let columns = COLUMNS.iter().map(|c| match c.key {
             "width" => Column::new(c.key, c.label).format(Format::Width),
+            key if designer.iter().any(|(shown, _)| *shown == key) => Column::new(c.key, c.label).format(designer.iter().find(|(shown, _)| *shown == key).map(|(_, format)| format.clone()).unwrap_or_default()),
             _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         });
@@ -196,6 +221,7 @@ impl Templates {
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             owner: fold::column(TableId::DivisionTemplates, "owner"),
             icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
+            designer: template_stats::Designer::new(definitions),
             unresolved: fold::column(TableId::DivisionEquipmentCounts, "unresolved"),
             divisions: fold::column(TableId::DivisionEquipmentByTemplate, "divisions"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
@@ -336,6 +362,11 @@ impl Templates {
         let [battalions, line, support] = battalions;
         let mut cells = vec![tag_cell, Cell::Text(name), counter.map_or(Cell::Empty, Cell::Art), Cell::Value(fielded), Cell::Text(battalions), Cell::Value(width), Cell::Text(priority), Cell::Value(ordinal), Cell::Value(obsolete), Cell::Text(line), Cell::Text(support)];
         cells.extend(kept);
+        let designer = template_stats::Inputs::of(at, DESIGNER, LINKS, LEXICAL);
+        cells.extend(match read {
+            Some(row) => self.designer.stats(&designer, &icons, row, raw as u32),
+            None => template_stats::COLUMNS.iter().map(|_| Cell::Value(Value::NotRecorded(reason(&unread)))).collect(),
+        });
         self.shown.set(template, RowKey::new(template.to_string()), cells);
     }
 
@@ -345,6 +376,7 @@ impl Templates {
     }
 
     fn refuse(&mut self, why: &str) {
+        self.designer.forget();
         self.shown.clear();
         self.unplaced.clear();
         self.owners.clear();
@@ -381,7 +413,10 @@ impl Fold for Templates {
             let table = at.input(input);
             table.whole || table.moved
         };
-        let all = self.refused || changed(&links) || changed(&at.input(LEXICAL)) || [ROSTER, ICONS, COUNTS, BY_TEMPLATE].into_iter().any(whole) || held.renamed() || holding.version() != self.seen;
+        let designer = template_stats::Inputs::of(at, DESIGNER, LINKS, LEXICAL);
+        let designer_moved = designer.moved();
+        self.designer.refresh(&designer);
+        let all = designer_moved || self.refused || changed(&links) || changed(&at.input(LEXICAL)) || [ROSTER, ICONS, COUNTS, BY_TEMPLATE].into_iter().any(whole) || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
         if self.refused {
             self.shown.refuse(None);

@@ -1075,6 +1075,10 @@ sample_struct!(UnitBonusGrant {
     display_as_percentage: u8,
     stats: Vec<UnitBonusStat>
 });
+sample_struct!(ArchetypeWeight {
+    archetype_token: u32,
+    weight_raw: i64
+});
 sample_struct!(UnitBonusTarget {
     category: bool,
     token: u32,
@@ -1083,6 +1087,29 @@ sample_struct!(UnitBonusTarget {
     grants: Vec<UnitBonusGrant>
 });
 fixture!(CountryUnitBonusRow, |key| {country: (key >> 32) as u32, ordinal: key as u32}, {source_kind: u8, source_id: u32, source_number: i32, label: Vec<u8>, targets: Vec<UnitBonusTarget>});
+impl Fixture for SubunitDesignRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        let stats = engine_reference_values::native_values::equipment_variant::STAT_COUNT;
+        Self {
+            scope: (key >> 32) as u32,
+            token: key as u32,
+            design: SubunitDesign {
+                stats: (0..stats).map(|index| i64::sample(tick + index)).collect(),
+                transport: u32::sample(tick),
+                fuel_factor: i64::sample(tick),
+                combat_width: i64::sample(tick + 1),
+                group: u32::sample(tick + 1),
+                types: u64::sample(tick),
+                affects_speed: u8::sample(tick),
+                requirements: Vec::sample(tick),
+                essentials: Vec::sample(tick + 1),
+                categories: Vec::sample(tick),
+                battalion_mults: Vec::sample(tick),
+                fill_weights: Vec::sample(tick + 1),
+            },
+        }
+    }
+}
 fixture!(VariantModuleRow, |key| {variant: (key >> 32) as u64, source_ordinal: key as u32}, {slot: u32, definition_token: u32, definition_active: u8});
 impl Sample for VariantDesignState {
     fn sample(tick: usize) -> Self {
@@ -4330,6 +4357,7 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         TableId::CountryLocalSubunits => {
             TableRows::CountryLocalSubunits(rows::<CountryLocalSubunitRow>(tick))
         }
+        TableId::SubunitDesigns => TableRows::SubunitDesigns(rows::<SubunitDesignRow>(tick)),
         TableId::AvailableEquipmentVariants => {
             TableRows::AvailableEquipmentVariants(rows::<AvailableEquipmentVariantRow>(tick))
         }
@@ -6264,6 +6292,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<SliceReadRow>(TableId::SliceReads);
     check_table::<FactionTheatreRow>(TableId::FactionTheatres);
     check_table::<CountryLocalSubunitRow>(TableId::CountryLocalSubunits);
+    check_table::<SubunitDesignRow>(TableId::SubunitDesigns);
     check_table::<AvailableEquipmentVariantRow>(TableId::AvailableEquipmentVariants);
     check_table::<CountryUnitBonusRow>(TableId::CountryUnitBonuses);
     check_table::<DivisionEquipmentRow>(TableId::NewDivisionEquipment);

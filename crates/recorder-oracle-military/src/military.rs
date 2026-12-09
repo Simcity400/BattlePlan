@@ -21,11 +21,13 @@ mod air_transport;
 mod division_history;
 mod movement_operands;
 mod ship_names;
+mod subunit_designs;
 #[cfg(test)]
 mod tests;
 mod unit_bonuses;
 pub use air_transport::compare as compare_air_transport_inputs;
 pub use movement_operands::compare as compare_movement_operands;
+pub use subunit_designs::compare as compare_subunit_designs;
 pub use unit_bonuses::compare as compare_country_unit_bonuses;
 
 pub fn compare_land_combats(

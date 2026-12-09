@@ -217,7 +217,7 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(keys[3..3 + designer.len()], designer[..], "the designer's stats follow the name, led by production cost, soft and hard attack, breakthrough and organisation");
     assert_eq!(keys[3 + designer.len()..], ["fielded", "width", "manpower", "training-time"], "the composition is not a column");
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
-    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == crate::template_view::NO_DESIGNER_STATS), "a stat the recording does not hold is not recorded, with the reason");
+    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("SubunitDesigns")), "a stat whose inputs the recording does not hold is not recorded, naming the missing table");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");

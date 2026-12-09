@@ -215,6 +215,69 @@ typed_codec!(CountryLocalSubunitRow, 64, |row| (row.country as u128) << 32 | row
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitDesignRow {
+    pub scope: u32,
+    pub token: u32,
+    pub design: SubunitDesign,
+}
+impl SubunitDesignRow {
+    pub const GLOBAL: u32 = 0;
+}
+typed_codec!(SubunitDesignRow, 64, |row| (row.scope as u128) << 32 | row.token as u128,
+ |key| Self { scope: (key >> 32) as u32, token: key as u32, ..Default::default() },
+ { 0 => (design): Opaque }, |row| {
+    if row.design.stats.len() != engine_reference_values::native_values::equipment_variant::STAT_COUNT {
+        return Err(invalid("a sub-unit design holds the whole stat block"));
+    }
+    Ok(())
+ });
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct SubunitDesign {
+    pub stats: Vec<i64>,
+    pub transport: u32,
+    pub fuel_factor: i64,
+    pub combat_width: i64,
+    pub group: u32,
+    pub types: u64,
+    pub affects_speed: u8,
+    pub requirements: Vec<LocalSubunitRequirement>,
+    pub essentials: Vec<u32>,
+    pub categories: Vec<u32>,
+    pub battalion_mults: Vec<UnitBonusGrant>,
+    pub fill_weights: Vec<ArchetypeWeight>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct ArchetypeWeight {
+    pub archetype_token: u32,
+    pub weight_raw: i64,
+}
+value_struct!(ArchetypeWeight {
+    archetype_token: u32,
+    weight_raw: i64
+});
+
+value_struct!(SubunitDesign {
+    stats: Vec<i64>,
+    transport: u32,
+    fuel_factor: i64,
+    combat_width: i64,
+    group: u32,
+    types: u64,
+    affects_speed: u8,
+    requirements: Vec<LocalSubunitRequirement>,
+    essentials: Vec<u32>,
+    categories: Vec<u32>,
+    battalion_mults: Vec<UnitBonusGrant>,
+    fill_weights: Vec<ArchetypeWeight>
+});
+opaque_value!(SubunitDesign);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct AvailableEquipmentVariantRow {
     pub country: u32,
     pub roster_kind: u8,
