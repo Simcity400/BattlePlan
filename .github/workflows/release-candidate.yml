@@ -99,7 +99,7 @@ jobs:
         id: xwin-cache
         uses: actions/cache/restore@v6
         with:
-          path: ${{ runner.temp }}/xwin
+          path: .xwin-sdk
           key: release-xwin-sdk-v1-x86_64
           enableCrossOsArchive: true
 
@@ -121,13 +121,13 @@ jobs:
       - name: Stage Windows CRT and SDK
         if: steps.xwin-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python tools/release_cache.py stage-xwin --out "$RUNNER_TEMP/xwin"
+        run: python tools/release_cache.py stage-xwin --out "$GITHUB_WORKSPACE/.xwin-sdk"
 
       - name: Save Windows SDK cache
         if: steps.xwin-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ runner.temp }}/xwin
+          path: .xwin-sdk
           key: release-xwin-sdk-v1-x86_64
           enableCrossOsArchive: true
 
@@ -208,13 +208,13 @@ jobs:
           chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
           echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
           echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
-          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin" >> "$GITHUB_ENV"
+          echo "XWIN_CACHE_DIR=$GITHUB_WORKSPACE/.xwin-sdk" >> "$GITHUB_ENV"
 
       - name: Restore Windows SDK cache
         id: xwin-cache
         uses: actions/cache/restore@v6
         with:
-          path: ${{ runner.temp }}/xwin
+          path: .xwin-sdk
           key: release-xwin-sdk-v1-x86_64
           enableCrossOsArchive: true
 

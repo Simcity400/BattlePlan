@@ -143,9 +143,17 @@ def summarize_timings(target: Path, top: int = 12) -> list[str]:
     return lines
 
 
-def _copy_tree_filtered(src: Path, dst: Path, *, skip_suffixes: tuple[str, ...] = ()) -> int:
+def _copy_tree_filtered(
+    src: Path,
+    dst: Path,
+    *,
+    skip_suffixes: tuple[str, ...] = (),
+    top_level_only: bool = False,
+) -> int:
     count = 0
-    for root, _, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        if top_level_only:
+            dirs.clear()
         rel = Path(root).relative_to(src)
         target_dir = dst / rel
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -196,13 +204,13 @@ def stage_xwin(out_dir: Path, msvc: Path | None = None, sdk_include: Path | None
         shutil.rmtree(xwin)
     copied = 0
     copied += _copy_tree_filtered(msvc / "include", xwin / "crt" / "include")
-    copied += _copy_tree_filtered(msvc / "lib" / "x64", xwin / "crt" / "lib" / "x86_64", skip_suffixes=(".pdb",))
+    copied += _copy_tree_filtered(msvc / "lib" / "x64", xwin / "crt" / "lib" / "x86_64", skip_suffixes=(".pdb",), top_level_only=True)
     for sub in ("ucrt", "um", "shared"):
         src = sdk_include / sub
         if src.is_dir():
             copied += _copy_tree_filtered(src, xwin / "sdk" / "include" / sub)
     for sub in ("ucrt", "um"):
-        copied += _copy_tree_filtered(sdk_lib / sub / "x64", xwin / "sdk" / "lib" / sub / "x86_64", skip_suffixes=(".pdb",))
+        copied += _copy_tree_filtered(sdk_lib / sub / "x64", xwin / "sdk" / "lib" / sub / "x86_64", skip_suffixes=(".pdb",), top_level_only=True)
     (xwin / "DONE").write_text("x86_64\n", encoding="utf-8")
     return copied
 
