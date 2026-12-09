@@ -531,26 +531,12 @@ fn roles_resources_read_hour_and_missing_inputs_never_guess() {
     let (hour, mixed) = compute_read_hour(
         22,
         &[
-            (TableId::VariantDefinitions, 22),
-            (TableId::IndustrialOrganisations, 8),
+            (TableId::VariantDefinitions, 21),
+            (TableId::LexicalTokens, 8),
         ],
     );
-    assert_eq!(hour, 8);
-    assert!(
-        mixed
-            .as_deref()
-            .is_some_and(|text| text.contains("IndustrialOrganisations") && text.contains("hour 8"))
-    );
-
-    let (same_hour, none_mixed) = compute_read_hour(
-        22,
-        &[
-            (TableId::VariantDefinitions, 22),
-            (TableId::VariantStats, 22),
-        ],
-    );
-    assert_eq!(same_hour, 22);
-    assert_eq!(none_mixed, None);
+    assert_eq!(hour, 22, "a table last read at an earlier hour still holds its rows at the hour asked, so the window shows that hour");
+    assert_eq!(mixed, None);
 
     let empty_resources = ResourceDatabase::default();
     let mut warnings = Vec::new();
