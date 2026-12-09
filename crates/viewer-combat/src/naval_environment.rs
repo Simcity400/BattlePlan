@@ -1593,7 +1593,7 @@ fn convoy_weapon_bound_for_frame(
         if !state.named_bonuses.is_empty() {
             let mut cached = [0_i64; STAT_COUNT];
             let mut seen = [false; STAT_COUNT];
-            for entry in &state.unresolved_stats {
+            for entry in &state.stat_cache {
                 let index = entry.index as usize;
                 if index >= STAT_COUNT {
                     return Ok(Err(format!(

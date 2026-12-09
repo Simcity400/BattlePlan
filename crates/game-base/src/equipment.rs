@@ -73,7 +73,7 @@ pub struct VariantDesignState<S = VariantBonusSource> {
     pub bonus_sources: Vec<S>,
     pub named_sources: Vec<S>,
     pub mission_stats: Vec<VariantMissionStats>,
-    pub unresolved_stats: Vec<VariantStatEntry>,
+    pub stat_cache: Vec<VariantStatEntry>,
 }
 
 impl<S> VariantDesignState<S> {
@@ -109,7 +109,7 @@ impl<S> VariantDesignState<S> {
             bonus_sources,
             named_sources,
             mission_stats: self.mission_stats,
-            unresolved_stats: self.unresolved_stats,
+            stat_cache: self.stat_cache,
         }
     }
 }

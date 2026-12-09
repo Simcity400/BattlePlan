@@ -903,10 +903,10 @@ fn extract_unresolved_residuals(
     let Some(state) = design_state else {
         return map;
     };
-    if state.named_bonuses.is_empty() || state.unresolved_stats.is_empty() {
+    if state.named_bonuses.is_empty() || state.stat_cache.is_empty() {
         return map;
     }
-    for entry in &state.unresolved_stats {
+    for entry in &state.stat_cache {
         let index = entry.index as usize;
         if index < STAT_COUNT {
             map.insert(index, entry.value);

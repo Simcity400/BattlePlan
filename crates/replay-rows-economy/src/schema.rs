@@ -284,6 +284,13 @@ impl VariantStatsRow {
         "fuel_consumption",
         "build_cost_ic",
     ];
+    pub const LANE_STATS: [u32; 10] = [0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d];
+
+    pub const CACHE_STAT_COUNT: usize = engine_reference_values::native_values::equipment_variant::STAT_COUNT - Self::LANE_STATS.len();
+
+    pub fn cache_stats() -> impl Iterator<Item = u32> {
+        (0..engine_reference_values::native_values::equipment_variant::STAT_COUNT as u32).filter(|index| !Self::LANE_STATS.contains(index))
+    }
 
     pub fn stat(&self, lane: usize) -> Result<i64, String> {
         let name = Self::LANE_NAMES.get(lane).copied().unwrap_or("unknown");

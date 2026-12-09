@@ -1779,6 +1779,7 @@ fn variant_version_oracle_matches_raw_byte_zero_omission_and_old_absence() {
                 origin_link: 1,
                 append_variant_name: 1,
                 version,
+                design: cached_design(),
                 ..Default::default()
             }]));
         *frame.tables[TableId::VariantStats.index()] =
@@ -1807,6 +1808,15 @@ fn variant_version_oracle_matches_raw_byte_zero_omission_and_old_absence() {
             .keys()
             .any(|reason| reason == "VariantDefinitions.version not recorded")
     );
+}
+
+fn cached_design() -> Recorded<replay_data::rows::VariantDesignState> {
+    Recorded::Value(replay_data::rows::VariantDesignState {
+        stat_cache: VariantStatsRow::cache_stats()
+            .map(|index| replay_data::rows::VariantStatEntry { index, value: 0 })
+            .collect(),
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -1869,13 +1879,7 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
                     role_icon_index: 8,
                     division_names_group: Some(b"synthetic_group\0trailing".to_vec()),
                     named_bonuses: vec![9],
-                    unresolved_stats: (0..78)
-                        .filter(|index| {
-                            ![0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d]
-                                .contains(index)
-                        })
-                        .map(|index| replay_data::rows::VariantStatEntry { index, value: 0 })
-                        .collect(),
+                    stat_cache: cached_design().require("design").unwrap().stat_cache.clone(),
                     bonus_sources: vec![bonus_id, bonus_id],
                     design_team: team,
                     design_team_serialized: live,
@@ -1923,6 +1927,18 @@ fn variant_design_oracle_compares_saved_state_and_reference_admission_without_wa
         compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
         assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
         assert!(report.differences[0].contains("can_upgrade_modules"));
+        let TableView::Complete(TableRows::VariantDefinitions(rows)) =
+            &mut *frame.tables[TableId::VariantDefinitions.index()]
+        else {
+            unreachable!()
+        };
+        let design = rows[0].design.require_mut("design").unwrap();
+        design.can_upgrade_modules = 1;
+        design.stat_cache.clear();
+        let mut report = Report::default();
+        compare_variants(&frame, &saved, &links, &tokens, &mut report).unwrap();
+        assert_eq!(report.differences.len(), 1, "{:?}", report.differences);
+        assert!(report.differences[0].contains(".stat_cache"));
     }
 }
 
@@ -1954,6 +1970,7 @@ fn typed_variants_keep_independent_checks_when_lexical_tokens_are_unavailable() 
             variant_name: b"II".to_vec(),
             classifier_flags: u64::MAX,
             mission_mask: u32::MAX,
+            design: cached_design(),
             ..Default::default()
         }]));
     *frame.tables[TableId::VariantModules.index()] =
@@ -2549,6 +2566,7 @@ fn variant_stats_oracle_checks_published_invariants_and_reports_withheld_lanes()
             origin_link: 1,
             append_variant_name: 1,
             classifier_flags: 1 << 20,
+            design: cached_design(),
             ..Default::default()
         }]));
     let mut values = [Some(100_000); 10];

@@ -251,6 +251,12 @@ pub struct SubUnit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquipmentStat {
+    pub keyword: String,
+    pub label_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
     pub mask: u64,
     pub names: Vec<String>,
@@ -499,6 +505,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn equipment_category(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_stat(&self, _index: u32) -> Result<Option<EquipmentStat>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -846,6 +856,10 @@ impl Definitions {
 
     pub fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
         self.source()?.equipment_category(token)
+    }
+
+    pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
+        self.source()?.equipment_stat(index)
     }
 
     pub fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
