@@ -1798,3 +1798,40 @@ fn rebuild_run(
     let extra_lexicon = shared_lexicon.lock().unwrap_or_else(PoisonError::into_inner).take_block();
     Ok((shards, extra_lexicon))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recording_format::{RunStart, StartReason};
+
+    #[test]
+    fn a_row_born_in_a_rebuild_reads_a_column_the_file_does_not_hold_as_not_recorded() {
+        let table = RecordedTable::CountryFactories;
+        let columns: Vec<usize> = (0..recording_writer::spec::store_kinds()[table.index()].len()).collect();
+        let (&trailing, held) = columns.split_last().expect("the table has value columns");
+        let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None };
+        let mut worker = ShardWorker {
+            kind: WorkerKind::Datasets { datasets: Vec::new(), driver: Box::new(Driver::new_serial(&[], &Facts::default())) },
+            run_id: RunId(1),
+            branch: 1,
+            store: make_store(&[(table, columns.clone(), false)], 0),
+            tables: vec![WorkerTable { stream_idx: 0, table, needed_cols: columns.clone(), ord_to_slot: Vec::new(), read_flags: Vec::new(), current_status: Status::NotRecorded, log_forgotten: 0, log_appended: 0 }],
+            writer: ShardWriter::new(RunId(1), start, Arc::new(Mutex::new(LexiconWriter::new()))),
+        };
+        let chunk = TableChunk::State(StateChunk {
+            keys: Arc::new(vec![7]),
+            standings: Vec::new(),
+            alive_events: vec![(0, 0, true)],
+            slot_events: vec![(0, 0, 3)],
+            read_events: Vec::new(),
+            has_slot: true,
+            has_read: false,
+            val_cols: held.iter().map(|&col| ValColChunk { col, data: ValChunkData::Numbers(Vec::new()) }).collect(),
+        });
+        worker.apply_chunk(&[chunk], &Lexicon::default(), 0, 0, 1, None).expect("the chunk applies");
+        let slot = worker.tables[0].ord_to_slot[0];
+        let view = worker.store.view(table.index());
+        assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
+        assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+}
