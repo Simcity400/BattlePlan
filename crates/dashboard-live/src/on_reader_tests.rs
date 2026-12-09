@@ -429,8 +429,9 @@ struct Unfilled {
 const CONTENT_ONLY: &str = "a list read only from the recording's content definitions, which the generated campaign does not record";
 const NEVER_LIT: &str = "a series the generated campaign leaves dark at every hour, so it is never charted either (NEVER_CHARTED)";
 
-const NEVER_FILLED: [Unfilled; 7] = [
+const NEVER_FILLED: [Unfilled; 8] = [
     Unfilled { dataset: "politics.idea-categories", reason: CONTENT_ONLY },
+    Unfilled { dataset: "intelligence.agency-upgrade-definitions", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.folders", reason: CONTENT_ONLY },
     Unfilled { dataset: "research.doctrine-folders", reason: CONTENT_ONLY },
     Unfilled { dataset: "land.leader-trait-values", reason: CONTENT_ONLY },
@@ -606,7 +607,7 @@ fn same_occurrence(registration: Registration, got: &dataset::log::Occurrence, w
     cells.or_else(|| got.children.iter().zip(&want.children).find_map(|(now, was)| same_child(registration, now, was, child_names).map(|what| format!("occurrence {}: {what}", want.id))))
 }
 
-fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState, resolved: &mut usize, child_names: &mut usize) -> Option<String> {
+fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState, opening: bool, resolved: &mut usize, child_names: &mut usize) -> Option<String> {
     let Base::Log(page) = &answer.slice.window.base else { return Some("a log window is not a page".to_owned()) };
     if page.total != want.occurrences.len() as u64 {
         return Some(format!("the page counts {} occurrences where today holds {}", page.total, want.occurrences.len()));
@@ -619,7 +620,8 @@ fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState,
     if let Some(what) = got.iter().zip(&wanted).find_map(|((_, now), (_, was))| same_occurrence(registration, now, was, resolved, child_names)) {
         return Some(what);
     }
-    (page.light != want.light).then(|| format!("the page's light {:?} where today's is {:?}", page.light, want.light))
+    let light = if opening { None } else { want.light.clone() };
+    (page.light != light).then(|| format!("the page's light {:?} where today's, complete at the line's first hour, is {light:?}", page.light))
 }
 
 fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
@@ -680,6 +682,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 let formed = matches!(back::route(registration), Route::Form(_));
                 let counted = recorder_forms::decl::written_of(registration.name()).is_some_and(|decl| decl.shape == recorder_forms::decl::Shape::Counts);
                 let mut filters: Vec<dataset::log::Filter> = Vec::new();
+                let opening = first_stretch.1;
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
@@ -691,7 +694,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                         *rows += state.occurrences.len().min(PAGE as usize);
                         shown.entry(instance.to_string()).or_default().values += state.occurrences.iter().rev().take(PAGE as usize).filter(|occurrence| !occurrence.children.is_empty()).count();
                         let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                            Ok(answer) => same_page(registration, &answer, state, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
+                            Ok(answer) => same_page(registration, &answer, state, hour == opening, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                             Err(refusal) => Some(format!("refused {refusal:?}")),
                         };
                         if let Some(what) = found {
@@ -701,7 +704,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                             let want = LogState { light: state.light.clone(), occurrences: state.occurrences.iter().filter(|occurrence| filter.matches_pairs(&occurrence.index)).cloned().collect() };
                             sifted[usize::from(filter.values().len() > 1)] += want.occurrences.len().min(PAGE as usize);
                             let found = match ask_window(new_live, instance, &filtered_scope(filter), hour) {
-                                Ok(answer) => same_page(registration, &answer, &want, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
+                                Ok(answer) => same_page(registration, &answer, &want, hour == opening, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                                 Err(refusal) => Some(format!("refused {refusal:?}")),
                             };
                             if let Some(what) = found {

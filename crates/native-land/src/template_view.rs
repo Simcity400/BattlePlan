@@ -28,7 +28,7 @@ pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer st
 const PRIORITY_SPRITE: &str = "GFX_division_priority_icon_strip";
 const DEFAULT_PRIORITY: i128 = 1;
 
-pub const DESIGNER_STATS: [(&str, &str); 15] = [
+pub const DESIGNER_STATS: [(&str, &str); 26] = [
     ("production-cost", "Production Cost"),
     ("soft-attack", "Soft Attack"),
     ("hard-attack", "Hard Attack"),
@@ -44,6 +44,17 @@ pub const DESIGNER_STATS: [(&str, &str); 15] = [
     ("reliability", "Reliability"),
     ("fuel-usage", "Fuel Usage"),
     ("weight", "Weight"),
+    ("recovery-rate", "Recovery Rate"),
+    ("suppression", "Suppression"),
+    ("supply-use", "Supply Use"),
+    ("reliability-factor", "Reliability Factor"),
+    ("trickleback", "Trickleback"),
+    ("experience-loss", "Experience Loss"),
+    ("air-attack", "Air Attack"),
+    ("initiative", "Initiative"),
+    ("entrenchment", "Entrenchment"),
+    ("equipment-capture", "Equipment Capture"),
+    ("fuel-capacity", "Fuel Capacity"),
 ];
 const LEAD: usize = 5;
 const NARROWING: [u16; LEAD] = [4, 1, 5, 6, 3];

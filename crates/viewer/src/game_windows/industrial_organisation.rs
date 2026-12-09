@@ -4556,7 +4556,6 @@ fn made(
         decode,
         admitted_gen,
         mut extra_warnings,
-        intelligence: _,
     } = ctx;
     let sub_view = SubView::from_request(request.sub_view.as_deref())?;
     let target: Target = serde_json::from_value(request.target.clone()).map_err(|error| {

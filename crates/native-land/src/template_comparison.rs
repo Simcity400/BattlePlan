@@ -63,8 +63,8 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
     let templates = read(beside)?;
     let labels = Labels::of(beside);
     let items: Vec<Item> = options.rows(TEMPLATES_OPTION.name).iter().map(|key| item(templates, &labels, key)).collect();
-    let rows = compare::stats(panels, DIVISION_ROW)?;
     let t = &templates.table;
+    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
     let keys: Vec<Arc<str>> = items.iter().map(|item| Arc::clone(&item.key)).collect();
     let value = |i: usize, stat: &Stat| -> Value {
         let Some(row) = t.position(&RowKey::from(&*keys[i])) else { return Value::NotRecorded(reason(NOT_READ)) };
@@ -96,11 +96,15 @@ mod tests {
     use dataset::State;
     use dataset::stat_panels::{HIGHER, NAME as STAT_NAME, ORDER, PANEL, PERCENT};
     use views::{OptionValue, Side};
+    use widget_data::format::format_shown;
     use widget_data::model::{Cell, Column, RowKey, Table};
-    use widget_data::{Fixed, Reason, Text, TextValue, Value};
-    use widget_models::table::{TableCell, Tone};
+    use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
+    use widget_models::table::{BandPart, TableCell, Tone};
 
     use super::*;
+    use crate::template_stats;
+
+    const DESIGNER: [&str; 5] = ["speed", "hardness", "soft-attack", "production-cost", "fuel-usage"];
 
     fn text(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))
@@ -110,38 +114,49 @@ mod tests {
         Cell::Value(Value::known(Fixed::from(n)))
     }
 
+    fn fixed(raw: i64) -> Cell {
+        Cell::Value(Value::known(Fixed::from_i64(raw, 5).unwrap()))
+    }
+
+    fn missing() -> Cell {
+        Cell::Value(Value::NotRecorded(Reason::new("The template needs equipment its owner has no design of").unwrap()))
+    }
+
     fn panels() -> State {
         let mut t = Table::new([STAT_NAME, PANEL, ORDER, HIGHER, PERCENT].iter().map(|c| Column::new(c.key, c.label)).collect());
-        let rows: [(&str, &str, &str, Option<i64>, i64); 4] = [("production-cost", "Production Cost", "Equipment Cost", Some(0), 0), ("manpower", "Manpower", "Base Stats", None, 0), ("soft-attack", "Soft Attack", "Combat Stats", Some(1), 0), ("hardness", "Hardness", "Combat Stats", Some(1), 1)];
-        for (order, (key, name, panel, higher, percent)) in rows.into_iter().enumerate() {
+        let rows: [(&str, &str, &str, i64, Option<i64>, i64); 6] = [
+            ("speed", "Speed", "Base Stats", 0, Some(1), 0),
+            ("hardness", "Hardness", "Combat Stats", 12, Some(1), 1),
+            ("soft-attack", "Soft Attack", "Combat Stats", 13, Some(1), 0),
+            ("production-cost", "Production Cost", "Equipment Cost", 24, Some(0), 0),
+            ("manpower", "Manpower", "Equipment Cost", 25, None, 0),
+            ("fuel-usage", "Fuel Usage", "Equipment Cost", 28, Some(0), 0),
+        ];
+        for (key, name, panel, order, higher, percent) in rows {
             let higher = higher.map_or_else(|| Cell::Value(Value::NotApplicable(Reason::new("no direction").unwrap())), number);
-            t.push(RowKey::new(format!("{DIVISION_ROW}{key}")), vec![text(name), text(panel), number(order as i64), higher, number(percent)]).unwrap();
+            t.push(RowKey::new(format!("{DIVISION_ROW}{key}")), vec![text(name), text(panel), number(order), higher, number(percent)]).unwrap();
         }
         State::new(t)
     }
 
-    fn templates(filled: bool) -> State {
+    fn templates() -> State {
+        let formats: Vec<(&str, Format)> = template_stats::formats().collect();
+        let format = |key: &str| formats.iter().find(|(shown, _)| *shown == key).map(|(_, format)| format.clone()).unwrap();
         let mut columns = vec![Column::new(COUNTRY.key, COUNTRY.label), Column::new(NAME.key, NAME.label), Column::new(COUNTER.key, "counter"), Column::new("manpower", "Manpower")];
-        if filled {
-            columns.extend([Column::new("production-cost", "Production Cost"), Column::new("soft-attack", "Soft Attack"), Column::new("hardness", "Hardness")]);
-        }
+        columns.extend(DESIGNER.map(|key| Column::new(key, key).format(format(key))));
         let mut t = Table::new(columns);
-        let row = |tag: &str, name: &str, manpower: i64, cost: i64, soft: i64, hard: i64| {
-            let mut cells = vec![text(tag), text(name), Cell::Empty, number(manpower)];
-            if filled {
-                cells.extend([number(cost), number(soft), Cell::Value(Value::known(Fixed::from_i64(hard, 2).unwrap()))]);
-            }
-            cells
-        };
-        t.push(RowKey::from("101"), row("KQA", "Line Division", 17_200, 4_186, 512, 79)).unwrap();
-        t.push(RowKey::from("202"), row("KQB", "Panzer Division", 17_040, 4_812, 455, 81)).unwrap();
+        let row = |tag: &str, name: &str, manpower: i64, designer: [Cell; 5]| [vec![text(tag), text(name), Cell::Empty, number(manpower)], designer.to_vec()].concat();
+        t.push(RowKey::from("101"), row("KQA", "Infantry Division", 10_000, [fixed(400_000), fixed(4_500), fixed(6_176_470), missing(), missing()])).unwrap();
+        t.push(RowKey::from("202"), row("KQB", "Panzer Division", 12_000, [fixed(800_000), fixed(79_012), fixed(5_512_345), fixed(123_456_789), missing()])).unwrap();
+        t.push(RowKey::from("303"), row("D01", "Dynamic Division", 9_000, [missing(), missing(), missing(), missing(), missing()])).unwrap();
         State::new(t)
     }
 
-    fn project(filled: bool) -> widget_data::model::Valid<TableModel> {
-        let sides = [Side::Read(Arc::new(templates(filled))), Side::Without(Arc::from("no countries"))];
+    fn project() -> widget_data::model::Valid<TableModel> {
+        let sides = [Side::Read(Arc::new(templates())), Side::Without(Arc::from("no countries"))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT.options([(TEMPLATES_OPTION.name.to_owned(), OptionValue::Rows(vec![Arc::from("101"), Arc::from("202"), Arc::from("303")]))]).unwrap();
+        let picked = ["101", "202", "303", "404"].map(Arc::from).to_vec();
+        let options = DEFAULT.options([(TEMPLATES_OPTION.name.to_owned(), OptionValue::Rows(picked))]).unwrap();
         let Program::Stamped(views::Stamped::Table(f)) = DEFAULT.program else { panic!("a table view") };
         f(&options, &panels(), &Population::default(), &beside, 0).unwrap()
     }
@@ -155,28 +170,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn designer_stats_the_recording_lacks_fold_into_one_not_recorded_band() {
-        let model = project(false);
-        let band = model.rows().position(&RowKey::new("band:production-cost")).expect("the unrecorded stats fold into a band row");
-        assert!(model.rows().info(band).band.is_some());
-        assert!(model.rows().position(&RowKey::new("stat:production-cost")).is_none(), "never a row of zeros");
-        let manpower = figure(&model, "stat:manpower", "202");
-        assert_eq!(manpower.note_tone, Tone::Secondary, "a stat the game gives no direction has a neutral difference");
-        assert!(!figure(&model, "stat:manpower", "101").strong && !manpower.strong, "and no best");
-        assert!(matches!(figure(&model, "stat:manpower", "303").value, Value::NotApplicable(_)), "a template not in the recording at the hour reads Not At This Date");
+    fn shown(figure: &widget_models::table::Figure) -> String {
+        format_shown(figure.value.measured().unwrap(), figure.format.as_ref().unwrap()).unwrap()
     }
 
     #[test]
-    fn designer_stats_drop_into_the_columns_the_recorder_writes() {
-        let model = project(true);
-        assert!(model.rows().position(&RowKey::new("band:production-cost")).is_none(), "recorded stats are no longer banded");
+    fn designer_stats_run_in_the_games_panels_and_read_as_the_game_shows_them() {
+        let model = project();
+        let at = |row: &str| model.rows().position(&RowKey::new(row)).unwrap_or_else(|| panic!("no row {row}"));
+        assert!(at("stat:speed") < at("stat:hardness") && at("stat:soft-attack") < at("stat:production-cost") && at("stat:production-cost") < at("stat:manpower"), "base, combat, then equipment cost, as the designer lists them");
         let (line, panzer) = (figure(&model, "stat:soft-attack", "101"), figure(&model, "stat:soft-attack", "202"));
+        assert_eq!(shown(&line), "61.7", "five recorded decimals are cut to the one the game shows");
         assert!(line.strong && !panzer.strong, "higher soft attack wins");
-        assert_eq!(panzer.note_tone, Tone::Negative);
-        assert_eq!(panzer.note.as_ref().map(|n| n.as_str()), Some("\u{2212}57"));
+        assert_eq!((panzer.note.as_ref().map(|n| n.as_str()), panzer.note_tone), (Some("\u{2212}6.6"), Tone::Negative));
+        assert_eq!(figure(&model, "stat:hardness", "202").note.as_ref().map(|n| n.as_str()), Some("+74.5%"), "a percent stat's difference is shown in percent");
+        let manpower = figure(&model, "stat:manpower", "202");
+        assert_eq!(manpower.note_tone, Tone::Secondary, "a stat the game gives no direction has a neutral difference");
+        assert!(!figure(&model, "stat:manpower", "101").strong && !manpower.strong, "and no best");
+        assert!(matches!(figure(&model, "stat:manpower", "404").value, Value::NotApplicable(_)), "a template not in the recording at the hour reads Not At This Date");
+    }
+
+    #[test]
+    fn stats_the_recording_lacks_fold_into_not_recorded_bands_and_never_read_zero() {
+        let model = project();
         let cost = figure(&model, "stat:production-cost", "101");
-        assert!(cost.strong, "lower production cost wins");
-        assert_eq!(figure(&model, "stat:hardness", "202").note.as_ref().map(|n| n.as_str()), Some("+2%"), "a percent stat's difference is shown in percent");
+        assert!(matches!(cost.value, Value::NotRecorded(_)) && cost.band.map(|band| band.part) == Some(BandPart::Single), "a cost with an undesigned equipment type is a band of one");
+        assert!(figure(&model, "stat:production-cost", "202").note.is_none(), "nothing is subtracted from a missing baseline");
+        let dynamic = ["stat:hardness", "stat:soft-attack"].map(|row| figure(&model, row, "303").band.map(|band| band.part));
+        assert_eq!(dynamic, [Some(BandPart::First), Some(BandPart::Last)], "a dynamic template's combat stats fold into one column band");
+        assert!(matches!(figure(&model, "stat:speed", "303").value, Value::NotRecorded(_)));
+        assert!(figure(&model, "stat:manpower", "303").band.is_none(), "its recorded manpower is still compared");
+        let band = model.rows().position(&RowKey::new("band:fuel-usage")).expect("a stat no template records folds into a band row");
+        assert!(model.rows().info(band).band.is_some());
+        assert!(model.rows().position(&RowKey::new("stat:fuel-usage")).is_none(), "never a row of zeros");
     }
 }

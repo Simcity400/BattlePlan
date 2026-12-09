@@ -16,6 +16,7 @@ pub const NAME: usize = 0x18;
 pub const HULL_SPRITE: usize = 0x118;
 pub const SLOTS: usize = 0x70;
 pub const SLOTS_COUNT: usize = 0x7c;
+pub const FILL_WEIGHT: usize = 0x3b0;
 pub const ARCHETYPE_ID: usize = 0x478;
 pub const ARCHETYPE: usize = 0x538;
 pub const PARENT: usize = 0x540;

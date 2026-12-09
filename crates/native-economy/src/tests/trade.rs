@@ -181,8 +181,8 @@ fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gap
         ("part:zq_amber", "Zeqq Amber"),
         ("part:zq_cobalt", "Zeqq Cobalt"),
         ("part:zq_amber#2", "Zeqq Amber (2)"),
-        ("part:resource:4", "Resource 4"),
-        ("part:resource:5", "Resource 5"),
+        ("part:resource:4", dataset::resources::RESOURCE_NAME_NOT_RECORDED),
+        ("part:resource:5", dataset::resources::RESOURCE_NAME_NOT_RECORDED),
     ]);
 
     assert_eq!(cell(h0, "0>1", COL_DELIVERED), &value(850_000, 5), "deals sharing a slot pair and resource sum before totalling");
@@ -234,8 +234,8 @@ fn trade_flows_price_each_deal_at_the_importers_civilian_factory_output() {
         ("ic:zq_amber", "Zeqq Amber"),
         ("ic:zq_cobalt", "Zeqq Cobalt"),
         ("ic:zq_amber#2", "Zeqq Amber (2)"),
-        ("ic:resource:4", "Resource 4"),
-        ("ic:resource:5", "Resource 5"),
+        ("ic:resource:4", dataset::resources::RESOURCE_NAME_NOT_RECORDED),
+        ("ic:resource:5", dataset::resources::RESOURCE_NAME_NOT_RECORDED),
     ]);
     for slot in ["0", "1", "2"] {
         assert_eq!(cell(h0, slot, COL_IC), &Cell::Value(Value::Zero));

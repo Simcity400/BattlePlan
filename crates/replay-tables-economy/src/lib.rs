@@ -44,6 +44,7 @@ replay_rows::row_ops! {
     DeploymentEquipment => DeploymentEquipmentRow,
     ProductionLicenseRecords => ProductionLicenseRecordRow,
     CountryLocalSubunits => CountryLocalSubunitRow,
+    SubunitDesigns => SubunitDesignRow,
     AvailableEquipmentVariants => AvailableEquipmentVariantRow,
     NewDivisionEquipment => DivisionEquipmentRow,
     CountryFuelConsumers => CountryFuelConsumerRow,

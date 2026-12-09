@@ -44,12 +44,11 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).chain(&projects::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 23] = [
+pub const NATIVE_ONLY: [&str; 22] = [
     game::ENDPOINTS[0],
     game::ENDPOINTS[1],
     game::ENDPOINTS[2],
     game::ENDPOINTS[3],
-    game::ENDPOINTS[4],
     research::ENDPOINTS[0],
     research::ENDPOINTS[1],
     production::ENDPOINTS[0],

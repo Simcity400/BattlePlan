@@ -22220,6 +22220,19 @@
       "key_bits": 96,
       "name": "ProductionLineConversions",
       "shape": "state"
+    },
+    {
+      "columns": [
+        {
+          "kind": "Opaque",
+          "name": "design",
+          "stored": "bytes"
+        }
+      ],
+      "id": 530,
+      "key_bits": 64,
+      "name": "SubunitDesigns",
+      "shape": "state"
     }
   ]
 }

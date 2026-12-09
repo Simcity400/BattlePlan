@@ -7,6 +7,7 @@ use widget_models::flow::{FlowDelta, FlowModel};
 use widget_models::heat::{MatrixDelta, MatrixModel};
 use widget_models::meter::{MeterDelta, MeterModel};
 use widget_models::table::{TableModel, TableModelDelta};
+use widget_models::upgrades::{UpgradesDelta, UpgradesModel};
 
 use crate::{Beside, Options, PerHour, Population};
 
@@ -55,6 +56,12 @@ impl Stamp for FlowModel {
 impl Stamp for MatrixModel {
     fn at(hour: i32) -> MatrixDelta {
         MatrixDelta { hour: Some(hour), ..MatrixDelta::default() }
+    }
+}
+
+impl Stamp for UpgradesModel {
+    fn at(hour: i32) -> UpgradesDelta {
+        UpgradesDelta { hour: Some(hour), ..UpgradesDelta::default() }
     }
 }
 

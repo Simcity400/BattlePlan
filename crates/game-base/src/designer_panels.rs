@@ -85,12 +85,14 @@ pub fn percent(keyword: &str) -> bool {
 }
 
 pub fn division_percent(key: &str) -> bool {
-    matches!(key, "reliability" | "hardness")
+    DIVISION.iter().any(|line| line.key == key && line.percent)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DivisionSource {
-    Designer,
+    Listed,
+    Headline,
+    Production,
     Manpower,
     Training,
     Width,
@@ -102,36 +104,72 @@ pub struct DivisionStat {
     pub label_key: &'static str,
     pub panel: Panel,
     pub source: DivisionSource,
+    pub percent: bool,
 }
 
-const fn stat(key: &'static str, label_key: &'static str, panel: Panel) -> DivisionStat {
-    DivisionStat { key, label_key, panel, source: DivisionSource::Designer }
+impl DivisionStat {
+    pub const fn listed(&self) -> bool {
+        !matches!(self.source, DivisionSource::Headline | DivisionSource::Production)
+    }
+
+    pub const fn designer(&self) -> bool {
+        matches!(self.source, DivisionSource::Listed | DivisionSource::Headline | DivisionSource::Production)
+    }
 }
 
-pub const DIVISION: [DivisionStat; 18] = [
-    stat("production-cost", PRODUCTION_COST, Panel::Cost),
-    stat("hp", "STAT_COMMON_MAX_STRENGTH", Panel::Base),
-    stat("organisation", "STAT_COMMON_MAX_ORG", Panel::Base),
-    stat("reconnaissance", "STAT_ARMY_RECON", Panel::Base),
-    stat("speed", "STAT_COMMON_MAXIMUM_SPEED", Panel::Base),
-    stat("reliability", "STAT_COMMON_RELIABILITY", Panel::Base),
-    stat("weight", "STAT_COMMON_WEIGHT", Panel::Base),
-    stat("fuel-usage", "STAT_ARMY_FUEL_CONSUMPTION", Panel::Base),
-    DivisionStat { key: "manpower", label_key: "DESIGNER_MANPOWER", panel: Panel::Base, source: DivisionSource::Manpower },
-    DivisionStat { key: "training-time", label_key: "DESIGNER_TRAINING_TIME", panel: Panel::Base, source: DivisionSource::Training },
-    stat("soft-attack", "STAT_ARMY_SOFT_ATTACK", Panel::Combat),
-    stat("hard-attack", "STAT_ARMY_HARD_ATTACK", Panel::Combat),
-    stat("defense", "STAT_ARMY_DEFENSE", Panel::Combat),
-    stat("breakthrough", "STAT_ARMY_BREAKTHROUGH", Panel::Combat),
-    stat("armor", "STAT_COMMON_ARMOR", Panel::Combat),
-    stat("piercing", "STAT_COMMON_PIERCING", Panel::Combat),
-    stat("hardness", "STAT_ARMY_HARDNESS", Panel::Combat),
-    DivisionStat { key: "width", label_key: "DESIGNER_COMBATWIDTH", panel: Panel::Combat, source: DivisionSource::Width },
+const fn stat(key: &'static str, label_key: &'static str, panel: Panel, percent: bool) -> DivisionStat {
+    DivisionStat { key, label_key, panel, source: DivisionSource::Listed, percent }
+}
+
+const fn own(key: &'static str, label_key: &'static str, panel: Panel, source: DivisionSource) -> DivisionStat {
+    DivisionStat { key, label_key, panel, source, percent: false }
+}
+
+pub const DIVISION: [DivisionStat; 29] = [
+    stat("speed", "STAT_COMMON_MAXIMUM_SPEED", Panel::Base, false),
+    stat("hp", "STAT_COMMON_MAX_STRENGTH", Panel::Base, false),
+    stat("organisation", "STAT_COMMON_MAX_ORG", Panel::Base, false),
+    stat("recovery-rate", "STAT_ARMY_DEFAULT_MORALE", Panel::Base, true),
+    stat("reconnaissance", "STAT_ARMY_RECON", Panel::Base, false),
+    stat("suppression", "STAT_ARMY_SUPRESSION", Panel::Base, false),
+    stat("weight", "STAT_COMMON_WEIGHT", Panel::Base, false),
+    stat("supply-use", "STAT_ARMY_SUPPLY_CONSUMPTION", Panel::Base, false),
+    stat("reliability", "STAT_COMMON_RELIABILITY", Panel::Base, true),
+    stat("reliability-factor", "STAT_COMMON_RELIABILITY_FACTOR", Panel::Base, true),
+    stat("trickleback", "STAT_ARMY_CASUALTY_TRICKLEBACK", Panel::Base, true),
+    stat("experience-loss", "STAT_ARMY_EXPERIENCE_LOSS_FACTOR", Panel::Base, true),
+    DivisionStat { key: "hardness", label_key: "STAT_ARMY_HARDNESS", panel: Panel::Combat, source: DivisionSource::Headline, percent: true },
+    stat("soft-attack", "STAT_ARMY_SOFT_ATTACK", Panel::Combat, false),
+    stat("hard-attack", "STAT_ARMY_HARD_ATTACK", Panel::Combat, false),
+    stat("air-attack", "STAT_AIR_ATTACK", Panel::Combat, false),
+    stat("defense", "STAT_ARMY_DEFENSE", Panel::Combat, false),
+    stat("breakthrough", "STAT_ARMY_BREAKTHROUGH", Panel::Combat, false),
+    stat("armor", "STAT_COMMON_ARMOR", Panel::Combat, false),
+    stat("piercing", "STAT_COMMON_PIERCING", Panel::Combat, false),
+    stat("initiative", "STAT_ARMY_INITIATIVE", Panel::Combat, true),
+    stat("entrenchment", "STAT_ARMY_ENTRENCHMENT", Panel::Combat, false),
+    stat("equipment-capture", "STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", Panel::Combat, true),
+    own("width", "DESIGNER_COMBATWIDTH", Panel::Combat, DivisionSource::Width),
+    own("production-cost", PRODUCTION_COST, Panel::Cost, DivisionSource::Production),
+    own("manpower", "DESIGNER_MANPOWER", Panel::Cost, DivisionSource::Manpower),
+    own("training-time", "DESIGNER_TRAINING_TIME", Panel::Cost, DivisionSource::Training),
+    stat("fuel-capacity", "STAT_ARMY_FUEL_CAPACITY", Panel::Cost, false),
+    stat("fuel-usage", "STAT_COMMON_FUEL_CONSUMPTION", Panel::Cost, false),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_division_designer_lists_its_three_panels_in_the_games_order() {
+        let listed = |panel: Panel| DIVISION.iter().filter(|line| line.panel == panel && line.listed()).map(|line| line.key).collect::<Vec<_>>();
+        assert_eq!(listed(Panel::Base).len(), 12);
+        assert_eq!(listed(Panel::Combat).last(), Some(&"width"), "combat width closes the combat panel");
+        assert_eq!(listed(Panel::Cost), ["manpower", "training-time", "fuel-capacity", "fuel-usage"], "the equipment panel");
+        assert_eq!(DIVISION.iter().filter(|line| line.designer()).count(), 26, "every designer stat the recorder writes");
+        assert!(!DIVISION.iter().any(|line| line.key == "hardness" && line.listed()), "hardness heads the window, outside the panels");
+    }
 
     #[test]
     fn a_stat_takes_the_first_designer_panel_that_lists_it_and_others_fall_to_misc() {

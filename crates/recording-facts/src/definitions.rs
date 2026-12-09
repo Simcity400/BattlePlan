@@ -1218,6 +1218,26 @@ impl Decoded {
         })
     }
 
+    pub fn equipment_rank(&self, from: &dyn Holder, query: &dataset::definitions::EquipmentRankQuery<'_>) -> Result<Option<dataset::definitions::EquipmentRank>, String> {
+        use content_reader_key_names::equipment::{Assignment, modular_categories};
+        let db = self.equipment(from)?;
+        let Some(at) = db.get(query.equipment) else { return Ok(None) };
+        let equipment = &db.equipment[at];
+        scoped(from, || {
+            let modular = !equipment.module_slots.is_empty() && db.category(equipment) & modular_categories(query.dlc_mask)? != 0;
+            let assignments: Vec<Assignment<'_>> = query.modules.iter().map(|&(slot, module, active)| Assignment { slot: slot.as_bytes(), module: module.as_bytes(), active }).collect();
+            let validity = db.validate_modules(equipment, &assignments)?;
+            Ok(Some(dataset::definitions::EquipmentRank { depth: equipment.depth, modular, failures: validity.failures }))
+        })
+    }
+
+    pub fn unit_category_mask(&self, from: &dyn Holder, name: &str) -> Result<Option<u64>, String> {
+        scoped(from, || {
+            let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+            Ok(table.iter().find(|(key, _)| name.eq_ignore_ascii_case(key)).map(|&(_, mask)| mask))
+        })
+    }
+
     pub fn equipment_reworkable(&self, from: &dyn Holder, token: &str, target: dataset::definitions::ReworkTarget) -> Result<Option<bool>, String> {
         let db = self.equipment(from)?;
         scoped(from, || db.reworkable(token, target))
@@ -1696,6 +1716,14 @@ mod source {
 
         fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {
             self.decoded.equipment_reworkable(&*self.content, token, target)
+        }
+
+        fn equipment_rank(&self, query: &dataset::definitions::EquipmentRankQuery<'_>) -> Result<Option<dataset::definitions::EquipmentRank>, String> {
+            self.decoded.equipment_rank(&*self.content, query)
+        }
+
+        fn unit_category_mask(&self, name: &str) -> Result<Option<u64>, String> {
+            self.decoded.unit_category_mask(&*self.content, name)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

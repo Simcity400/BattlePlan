@@ -29,7 +29,6 @@ const UNIT_ICON_FRAME: i32 = 1;
 const NOT_READ: &str = "The template's composition was not read at this hour";
 const NO_SETTINGS: &str = "The template's settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";
-const NO_EQUIPMENT: &str = "The equipment each division of the template needs is not recorded";
 const HIDDEN: [&str; 25] = [
     "select_model",
     "toggle_model_selector_button",
@@ -61,7 +60,7 @@ const HQ_HIDDEN: [&str; 10] = ["division_title", "division_composition_label", "
 const PRIORITY_BUTTONS: [&str; 4] = ["division_priority_bg", "priority_button_1", "priority_button_2", "priority_button_3"];
 const HEADLINE: [(&str, &str); 4] = [("hardness_stat/stat_text", "hardness"), ("org_stat/stat_text", "organisation"), ("strength_stat/stat_text", "hp"), ("speed_stat/stat_text", "speed")];
 
-const COST: &str = DIVISION[0].key;
+const COST: &str = "production-cost";
 const OTHER_HOUR: &str = "The table showed this template's designer stats at another date; open the template from the table again to read them at this date";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -202,7 +201,7 @@ fn stat<'a>(shown: &'a Shown, hour: i32, key: &str) -> Result<&'a str, String> {
 
 fn value(line: &DivisionStat, template: &Template, shown: &Shown, hour: i32) -> Result<String, String> {
     match line.source {
-        DivisionSource::Designer => stat(shown, hour, line.key).map(str::to_owned),
+        DivisionSource::Listed | DivisionSource::Headline | DivisionSource::Production => stat(shown, hour, line.key).map(str::to_owned),
         DivisionSource::Manpower => template.manpower.clone(),
         DivisionSource::Training => template.training.clone(),
         DivisionSource::Width => template.width.clone(),
@@ -264,7 +263,6 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             if let Err(why) = &sheets {
                 plan.warnings.push(why.to_string());
             }
-            plan.text(&format!("{}/stats_grid", "info/equipment_stats"), "Equipment", Err(NO_EQUIPMENT.to_owned()));
             match &template.grids {
                 Ok([regiments, support, regimental]) => {
                     let (lead, rest) = regiments_split(regiments, template.hq);
@@ -280,8 +278,8 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
                 Err(why) => plan.text(if template.hq { "subunits_hq" } else { "subunits" }, "Composition", Err(why.clone())),
             }
-            for (path, panel) in [("info/base_stats", Panel::Base), ("info/combat_stats", Panel::Combat)] {
-                let lines: Vec<DivisionStat> = DIVISION.into_iter().filter(|line| line.panel == panel).collect();
+            for (path, panel) in [("info/base_stats", Panel::Base), ("info/combat_stats", Panel::Combat), ("info/equipment_stats", Panel::Cost)] {
+                let lines: Vec<DivisionStat> = DIVISION.into_iter().filter(|line| line.panel == panel && line.listed()).collect();
                 stats(plan, layout, root, guis, resources, localisation, path, &lines, &template, shown, hour)?;
             }
             Ok(())

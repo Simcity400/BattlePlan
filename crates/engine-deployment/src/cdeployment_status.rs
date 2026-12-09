@@ -427,7 +427,7 @@ fn same_requirements(
     Ok(true)
 }
 
-fn archetype_token(
+pub(crate) fn archetype_token(
     memory: &impl Memory,
     base: usize,
     archetype: usize,

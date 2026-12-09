@@ -17,7 +17,7 @@ pub const DIVISION_ROW: &str = "division/";
 
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The stat's name as the game labels it, through the recording's localisation, with the label's trailing colon removed; the localisation key where the localisation has none").label("Stat");
 pub const PANEL: ColumnSpec = ColumnSpec::new("panel", CellKind::Text, "The title of the designer panel the game lists the stat under, through the recording's localisation: equipment stats as the equipment designers place them (a stat no designer panel lists falls under the misc panel), template stats as the division designer places them").label("Panel");
-pub const ORDER: ColumnSpec = ColumnSpec::new("order", CellKind::Value, "The stat's place in the designers' panels: panels in the game's order, stats in the order the designers list them, then the executable stat table's order").label("Order");
+pub const ORDER: ColumnSpec = ColumnSpec::new("order", CellKind::Value, "The stat's place in the designers' panels: equipment stats by panel in the game's order, then the order the designers list them, then the executable stat table's order; template stats in the order the division designer lists them").label("Order");
 pub const HIGHER: ColumnSpec = ColumnSpec::new("higher", CellKind::Value, "One when the game's designers count a higher value of the stat as better, zero when they count a lower value as better, from the recording's executable stat table; not applicable for a template stat the table does not hold").label("Higher Is Better");
 
 pub const PERCENT: ColumnSpec = ColumnSpec::new("percent", CellKind::Value, "One when the game's designers show the stat as a percentage of a fraction, zero when they show the number").label("Percent");
@@ -92,7 +92,7 @@ impl StatPanels {
         }
         for (at, line) in DIVISION.iter().enumerate() {
             let higher = stats.iter().find(|stat| stat.label_key == line.label_key).map_or_else(|| Cell::Value(Value::NotApplicable(reason(NO_DIRECTION))), |stat| direction(stat.higher_is_better));
-            rows.push((format!("{DIVISION_ROW}{}", line.key), vec![Cell::Text(label(&self.names, line.label_key)), Cell::Text(title(line.panel)), order(line.panel, at as i64), higher, direction(division_percent(line.key))]));
+            rows.push((format!("{DIVISION_ROW}{}", line.key), vec![Cell::Text(label(&self.names, line.label_key)), Cell::Text(title(line.panel)), Cell::Value(Value::known(Fixed::from(at as i64))), higher, direction(division_percent(line.key))]));
         }
         self.shown.clear();
         for (id, (key, cells)) in rows.into_iter().enumerate() {

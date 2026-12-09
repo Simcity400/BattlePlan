@@ -445,7 +445,7 @@ fn read_target(
     Ok(fits)
 }
 
-fn category_token(memory: &impl Memory, category: usize) -> Result<u32, &'static str> {
+pub(crate) fn category_token(memory: &impl Memory, category: usize) -> Result<u32, &'static str> {
     category
         .checked_add(CATEGORY_TOKEN)
         .and_then(|at| read::<u32>(memory, at))

@@ -31,11 +31,12 @@ pub struct Stat {
     pub order: i64,
     pub higher: Option<bool>,
     pub percent: bool,
+    pub format: Option<Format>,
 }
 
 impl Stat {
-    pub fn format(&self) -> Format {
-        if self.percent { Format::Number(NumberFormat::new(1).percent(Percent::Fraction)) } else { Format::Amount }
+    pub fn shown(&self) -> Format {
+        self.format.clone().unwrap_or_else(|| if self.percent { Format::Number(NumberFormat::new(1).percent(Percent::Fraction)) } else { Format::Amount })
     }
 }
 
@@ -86,6 +87,7 @@ pub fn stats(state: &dataset::State, prefix: &str) -> Result<Vec<Stat>, String> 
                 order: number(row, order).map_or(i64::MAX, |n| n.approx_f64() as i64),
                 higher: number(row, higher).map(|n| !n.is_zero()),
                 percent: number(row, percent).is_some_and(|n| !n.is_zero()),
+                format: None,
             })
         })
         .collect();
@@ -151,7 +153,7 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
     let facts = row_facts(&present.iter().map(|&i| values[i].clone()).collect::<Vec<_>>(), stat.higher);
     let baseline = present.first().copied();
     let scale = largest(values);
-    let format = stat.format();
+    let format = stat.shown();
     let figures = values
         .iter()
         .enumerate()
@@ -179,6 +181,21 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
         })
         .collect();
     (figures, facts.equal)
+}
+
+fn runs(block: &[(&Stat, Vec<Value>)], present: &[usize], items: usize) -> Vec<Vec<Option<Band>>> {
+    let mut banded = vec![vec![None; items]; block.len()];
+    for &i in present {
+        let mut at = 0;
+        while at < block.len() {
+            let end = (at..block.len()).find(|&k| !matches!(block[k].1[i], Value::NotRecorded(_))).unwrap_or(block.len());
+            for (k, band) in Band::run(end - at).into_iter().enumerate() {
+                banded[at + k][i] = Some(band);
+            }
+            at = end + 1;
+        }
+    }
+    banded
 }
 
 fn printed(figure: &Figure, format: &Format) -> String {
@@ -226,11 +243,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
             }
             let end = (at..rows.len()).find(|&k| none(&rows[k].1)).unwrap_or(rows.len());
             let block = &rows[at..end];
-            let banded: Vec<Vec<Option<Band>>> = {
-                let runs = Band::run(block.len());
-                let whole: Vec<bool> = (0..sheet.items.len()).map(|i| sheet.items[i].present && block.len() > 1 && block.iter().all(|r| r.1[i].measured().is_none())).collect();
-                (0..block.len()).map(|k| whole.iter().map(|&w| w.then_some(runs[k])).collect()).collect()
-            };
+            let banded = runs(block, &present, sheet.items.len());
             for (k, (stat, values)) in block.iter().enumerate() {
                 let (figures, equal) = figures(stat, values, &present, &banded[k]);
                 lines.push((p, Line::Stat { stat, figures, equal }));
@@ -246,7 +259,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
         let widest = lines
             .iter()
             .filter_map(|(_, line)| match line {
-                Line::Stat { stat, figures, .. } => Some(printed(&figures[i], &stat.format())),
+                Line::Stat { stat, figures, .. } => Some(printed(&figures[i], &stat.shown())),
                 Line::Band(_) => None,
             })
             .max_by_key(|text| text.chars().count())
@@ -314,6 +327,8 @@ fn band_row(b: &mut TableBuilder, (who, columns): Columns<'_>, group: widget_mod
 
 #[cfg(test)]
 mod tests {
+    use widget_models::table::BandPart;
+
     use super::*;
 
     fn v(raw: i64) -> Value {
@@ -352,9 +367,20 @@ mod tests {
         assert_eq!(tone(d, Some(true)), Tone::Negative);
         assert_eq!(tone(d, Some(false)), Tone::Positive);
         assert_eq!(tone(d, None), Tone::Secondary, "a difference the game gives no direction stays neutral");
-        let pct = Stat { key: "reliability".into(), name: TextValue::Known(widget_data::Text::new("Reliability").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: true };
-        assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.format()).as_deref(), Some("+18.7%"));
+        let pct = Stat { key: "reliability".into(), name: TextValue::Known(widget_data::Text::new("Reliability").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: true, format: None };
+        assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.shown()).as_deref(), Some("+18.7%"));
         assert_eq!(difference(&v(5), &v(5)), None, "an equal value has no difference");
         assert_eq!(difference(&nr(), &v(5)), None, "nothing is subtracted from a missing value");
+    }
+
+    #[test]
+    fn every_unrecorded_run_of_an_item_folds_into_one_column_band() {
+        let stat = Stat { key: String::new(), name: TextValue::Known(widget_data::Text::new("Speed").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: None, percent: false, format: None };
+        let block = [(&stat, vec![v(1), nr()]), (&stat, vec![nr(), nr()]), (&stat, vec![v(1), v(0)]), (&stat, vec![v(1), nr()])];
+        let banded = runs(&block, &[0, 1], 2);
+        let parts = |i: usize| banded.iter().map(|row| row[i].map(|band| band.part)).collect::<Vec<_>>();
+        assert_eq!(parts(0), [None, Some(BandPart::Single), None, None], "a lone missing cell is a band of one");
+        assert_eq!(parts(1), [Some(BandPart::First), Some(BandPart::Last), None, Some(BandPart::Single)], "a recorded zero breaks the run");
+        assert_eq!(runs(&block, &[0], 2)[0][1], None, "an absent item reads Not At This Date, not a band");
     }
 }

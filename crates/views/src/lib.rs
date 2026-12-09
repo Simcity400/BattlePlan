@@ -55,6 +55,7 @@ pub enum Family {
     TimeChart,
     Timeline,
     HeatLanes,
+    Upgrades,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +197,7 @@ pub enum Program {
     Card(PerHour<widget_models::card::CardModel>),
     Flow(PerHour<widget_models::flow::FlowModel>),
     HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
+    Upgrades(PerHour<widget_models::upgrades::UpgradesModel>),
     TimeChart(Stepping<widget_models::time_chart::TimeChartModel>),
     Timeline(Stepping<widget_models::timeline::TimelineModel>),
     HistoryTable(Stepping<widget_models::table::TableModel>),
@@ -213,6 +215,7 @@ pub enum Stamped {
     Card(PerHour<widget_models::card::CardModel>),
     Flow(PerHour<widget_models::flow::FlowModel>),
     HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
+    Upgrades(PerHour<widget_models::upgrades::UpgradesModel>),
     Log(log::LogProgram),
 }
 
@@ -231,7 +234,7 @@ impl Program {
             Program::HistoryTable(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
             Program::Log(_) | Program::Stamped(Stamped::Log(_)) => Some(None),
-            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
+            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Upgrades(_) | Program::Stamped(_) => None,
         }
     }
 }
@@ -247,6 +250,7 @@ impl fmt::Debug for Program {
             Program::Card(_) => "Card",
             Program::Flow(_) => "Flow",
             Program::HeatMatrix(_) => "HeatMatrix",
+            Program::Upgrades(_) => "Upgrades",
             Program::TimeChart(_) => "TimeChart",
             Program::Timeline(_) => "Timeline",
             Program::HistoryTable(_) => "HistoryTable",
@@ -259,6 +263,7 @@ impl fmt::Debug for Program {
             Program::Stamped(Stamped::Card(_)) => "Stamped(Card)",
             Program::Stamped(Stamped::Flow(_)) => "Stamped(Flow)",
             Program::Stamped(Stamped::HeatMatrix(_)) => "Stamped(HeatMatrix)",
+            Program::Stamped(Stamped::Upgrades(_)) => "Stamped(Upgrades)",
             Program::Stamped(Stamped::Log(_)) => "Stamped(Log)",
         })
     }

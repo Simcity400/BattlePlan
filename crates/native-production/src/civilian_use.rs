@@ -62,7 +62,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED }), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED, descriptor: &CIVILIAN_USE }), facts, DATASET.inputs),
 };
 
 pub const CONSTRUCTION: &str = "construction";

@@ -424,6 +424,15 @@ impl ProducedModels {
         (key, cells, recorded)
     }
 
+    fn active_ids(&self) -> BTreeSet<u32> {
+        let mut ids: BTreeSet<u32> = self.recorded_countries.iter().copied().collect();
+        ids.extend(self.now_designs.keys().map(|&(id, ..)| id));
+        ids.extend(self.designs_bank.banked_keys().map(|&(id, ..)| id));
+        ids.extend(self.now_rockets.keys().map(|&(id, _)| id));
+        ids.extend(self.rockets_bank.banked_keys().map(|&(id, _)| id));
+        ids
+    }
+
     fn id_active(&self, id: u32) -> bool {
         self.recorded_countries.contains(&id)
             || self.now_designs.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
@@ -699,12 +708,7 @@ impl ProducedModels {
             self.rockets_bank.stale();
         }
 
-        let mut all_ids: BTreeSet<u32> = self.recorded_countries.iter().copied().collect();
-        all_ids.extend(self.now_designs.keys().map(|&(id, ..)| id));
-        all_ids.extend(self.designs_bank.banked_keys().map(|&(id, ..)| id));
-        all_ids.extend(self.now_rockets.keys().map(|&(id, _)| id));
-        all_ids.extend(self.rockets_bank.banked_keys().map(|&(id, _)| id));
-
+        let all_ids = self.active_ids();
         self.emitted.clear();
         self.look_cache.clear();
         self.arch_tokens.clear();
@@ -964,9 +968,8 @@ impl Fold for ProducedModels {
             }
         }
         if !holders.changed().is_empty() {
-            for id in self.unplaced.iter().copied().collect::<Vec<_>>() {
-                dirty_ids.insert(id);
-            }
+            dirty_ids.extend(self.unplaced.iter().copied());
+            dirty_ids.extend(self.active_ids().into_iter().filter(|&id| !holders.holding().slots_of_id(id).any(|slot| holders.country(slot).is_some())));
         }
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;

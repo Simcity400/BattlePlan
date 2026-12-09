@@ -1280,8 +1280,11 @@ mod tests {
         assert_eq!(pieces, [b"456789".to_vec(), b"abcdefghij".to_vec(), b"KLMNOP".to_vec()]);
         assert!(read.kept.lock().unwrap().is_empty(), "a piecewise read keeps no chunk");
         assert_eq!(read.read_payload(0).unwrap().0, pieces.concat());
-        assert_eq!(read.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(read.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [2]);
         assert_eq!(read.read_payload(0).unwrap().0, pieces.concat());
+        let roomy = pack(&raws, 4, 26, None).keeping(3);
+        assert_eq!(roomy.read_payload(0).unwrap().0, pieces.concat());
+        assert_eq!(roomy.kept.lock().unwrap().iter().map(|(index, _)| *index).collect::<Vec<_>>(), [0, 2]);
         let aligned = pack(&raws, 10, 20, None);
         assert_eq!(aligned.read_payload(0).unwrap().0, raws[1]);
         assert!(aligned.kept.lock().unwrap().is_empty());

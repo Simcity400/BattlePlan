@@ -29,16 +29,26 @@ pub fn panel_luminance(tokens: &Tokens) -> f32 {
 }
 
 pub fn flag(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art) -> Wanted {
-    art_in(b, look, key, rect, art, radius(&look.styles.chrome))
+    art_in(b, look, key, rect, art, radius(&look.styles.chrome), Tone::FULL)
 }
 
-pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32) -> Wanted {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub grey: f32,
+    pub opacity: f32,
+}
+
+impl Tone {
+    pub const FULL: Tone = Tone { grey: 0.0, opacity: 1.0 };
+}
+
+pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32, tone: Tone) -> Wanted {
     let Look { tokens, styles, atlas } = *look;
     let edge = tokens.stroke.get(StrokeRole::Hairline);
     let size = pixels(rect);
     let rect = snapped(rect);
     let sprite = atlas.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
-    let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX);
+    let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, (tone.opacity.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
     let edged = RectStyle::fill(Color::TRANSPARENT).stroke(edge, tokens.colour(styles.frame.art_edge).into());
     match sprite.filter(|&sprite| !atlas.placeholder(sprite)) {
         Some(sprite) => {
@@ -47,13 +57,13 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
                     let fitted = contained(rect, seen.size);
                     let lifted = lift(seen.luminance, panel_luminance(tokens), scene_style::mark_floor()).unwrap_or(0.0);
                     let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
-                    b.art_lifted(key, fitted, sprite, radius, white, lifted);
+                    b.art_toned(key, fitted, sprite, radius, white, lifted, tone.grey);
                     if seen.opaque {
                         b.rect(key.child("edge"), fitted, &edged.radius(radius));
                     }
                 }
                 None => {
-                    b.art(key, rect, sprite, radius, white);
+                    b.art_toned(key, rect, sprite, radius, white, 0.0, tone.grey);
                     b.rect(key.child("edge"), rect, &edged.radius(radius));
                 }
             }

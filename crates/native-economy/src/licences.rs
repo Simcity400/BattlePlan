@@ -123,7 +123,7 @@ pub static TOTALS_DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Licences::new(facts)), crate::totals::Spec { measured: |key| key == COL_PRODUCTION || key == COL_PAID_IC, named: &[COL_DESIGN, COL_ART, COL_UNLINKED] }), facts, TOTALS_DATASET.inputs),
+    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Licences::new(facts)), crate::totals::Spec { measured: |key| key == COL_PRODUCTION || key == COL_PAID_IC, named: &[COL_DESIGN, COL_ART, COL_UNLINKED], descriptor: &LICENCE_TOTALS }), facts, TOTALS_DATASET.inputs),
 };
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {

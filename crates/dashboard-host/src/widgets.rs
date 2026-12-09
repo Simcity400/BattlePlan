@@ -10,7 +10,7 @@ use dataset::log_read::Page;
 use dataset::rows::Population;
 use views::{Beside, Gain, Options, Program, Slice, Stamped, View};
 use widget_bars::{Bars, BarsModel, Bind};
-use widget_card::{Card, meter::Meters};
+use widget_card::{Card, meter::Meters, upgrades::Upgrades};
 use widget_core::{Panel, model::Valid};
 use widget_flow::Flow;
 use widget_heat::{HeatLanes, HeatMatrix, breakdown::Breakdown};
@@ -31,6 +31,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source, &Controls),
         Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source, &Controls),
         Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source, &Controls),
+        Program::Upgrades(program) => Widget::boxed(PerHour::<Upgrades>(program), placement, source, &Controls),
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source, &Controls),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source, &Controls),
         Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source, &Controls),
@@ -43,6 +44,7 @@ pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Stamped(Stamped::Card(program)) => Widget::boxed(StampedProj::<Card>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Flow(program)) => Widget::boxed(StampedProj::<Flow>(program), placement, source, &Controls),
         Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(StampedProj::<HeatMatrix>(program), placement, source, &Controls),
+        Program::Stamped(Stamped::Upgrades(program)) => Widget::boxed(StampedProj::<Upgrades>(program), placement, source, &Controls),
         Program::Stamped(Stamped::Log(program)) => Widget::boxed(Logs::stamped(program), placement, source, &Controls),
     }
 }

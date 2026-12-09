@@ -265,6 +265,19 @@ pub struct SubUnit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquipmentRank {
+    pub depth: i32,
+    pub modular: bool,
+    pub failures: Vec<String>,
+}
+
+pub struct EquipmentRankQuery<'a> {
+    pub equipment: &'a str,
+    pub dlc_mask: u32,
+    pub modules: &'a [(&'a str, &'a str, bool)],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EquipmentStat {
     pub keyword: String,
     pub label_key: String,
@@ -524,6 +537,14 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn equipment_stat(&self, _index: u32) -> Result<Option<EquipmentStat>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_rank(&self, _query: &EquipmentRankQuery<'_>) -> Result<Option<EquipmentRank>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn unit_category_mask(&self, _name: &str) -> Result<Option<u64>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -879,6 +900,14 @@ impl Definitions {
 
     pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
         self.source()?.equipment_stat(index)
+    }
+
+    pub fn equipment_rank(&self, query: &EquipmentRankQuery<'_>) -> Result<Option<EquipmentRank>, String> {
+        self.source()?.equipment_rank(query)
+    }
+
+    pub fn unit_category_mask(&self, name: &str) -> Result<Option<u64>, String> {
+        self.source()?.unit_category_mask(name)
     }
 
     pub fn equipment_reworkable(&self, token: &str, target: ReworkTarget) -> Result<Option<bool>, String> {

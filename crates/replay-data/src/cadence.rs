@@ -161,7 +161,8 @@ pub const fn cadence(table: TableId) -> Cadence {
         | TableId::VariantStats
         | TableId::VariantUpgrades
         | TableId::AvailableEquipmentVariants
-        | TableId::CountryUnitBonuses => Daily(22),
+        | TableId::CountryUnitBonuses
+        | TableId::SubunitDesigns => Daily(22),
         TableId::SunkConvoys | TableId::LendLeaseEquipment => Daily(23),
         TableId::Operations | TableId::OperationAssignments => Hourly,
         TableId::SimulationFeatures => Cadence::Hourly,

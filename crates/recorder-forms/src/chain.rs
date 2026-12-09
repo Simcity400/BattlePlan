@@ -314,10 +314,10 @@ impl ChainWriter {
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, first: bool) -> io::Result<()> {
         if first {
-            self.whole(tables, state, keys.as_ref(), labels)?;
+            self.whole(tables, state, keys.as_ref(), labels, true)?;
         } else if changed {
             if self.delta.reset {
-                self.whole(tables, state, keys.as_ref(), labels)?;
+                self.whole(tables, state, keys.as_ref(), labels, false)?;
             } else {
                 let delta = std::mem::take(&mut self.delta);
                 self.write_attrs(tables, state, None, delta.missing, delta.population);
@@ -557,16 +557,48 @@ impl ChainWriter {
         Ok(())
     }
 
-    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>, labels: &Labels<'_>) -> io::Result<()> {
+    fn ranks(&self, shown: &[widget_data::model::Row], fresh: bool) -> Vec<u64> {
+        if fresh {
+            return spread(shown.len()).collect();
+        }
+        let held: std::collections::HashMap<Key, u64, FastHash> = self.rows.iter().map(|row| (row.id, row.rank)).collect();
+        let kept: Vec<Option<u64>> = shown.iter().map(|row| held.get(&row_id(row.key.as_str())).copied()).collect();
+        let mut next = vec![u64::MAX; shown.len() + 1];
+        for at in (0..shown.len()).rev() {
+            next[at] = kept[at].unwrap_or(next[at + 1]);
+        }
+        let mut ranks = Vec::with_capacity(shown.len());
+        let mut low = 0;
+        for (at, rank) in kept.iter().enumerate() {
+            let rank = match *rank {
+                Some(rank) if rank > low => rank,
+                Some(_) => return spread(shown.len()).collect(),
+                None => {
+                    let high = next[at + 1];
+                    let rank = low + high.saturating_sub(low) / 2;
+                    if rank == low {
+                        return spread(shown.len()).collect();
+                    }
+                    rank
+                }
+            };
+            ranks.push(rank);
+            low = rank;
+        }
+        ranks
+    }
+
+    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>, labels: &Labels<'_>, fresh: bool) -> io::Result<()> {
         let columns = self.column_ids(state);
         let shown = state.table.rows();
+        let ranks = self.ranks(shown, fresh);
         self.write_attrs(tables, state, Some(labels), true, true);
         if !self.totals {
             let old_ids: Vec<Key> = self.rows.iter().map(|row| row.id).collect();
             self.columns = columns;
             self.ids.clear();
             let mut rows = Vec::with_capacity(shown.len());
-            for (row, rank) in shown.iter().zip(spread(shown.len())) {
+            for (row, &rank) in shown.iter().zip(&ranks) {
                 let id = row_id(row.key.as_str());
                 if !self.ids.insert(id) {
                     self.shared(&format!("row {}", row.key.as_str()), id);
@@ -600,7 +632,7 @@ impl ChainWriter {
         self.columns = columns;
         self.ids.clear();
         let mut rows = Vec::with_capacity(shown.len());
-        for (row, rank) in shown.iter().zip(spread(shown.len())) {
+        for (row, &rank) in shown.iter().zip(&ranks) {
             let id = row_id(row.key.as_str());
             if !self.ids.insert(id) {
                 self.shared(&format!("row {}", row.key.as_str()), id);

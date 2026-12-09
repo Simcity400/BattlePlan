@@ -7,3 +7,4 @@ pub mod meter;
 pub mod table;
 pub mod time_chart;
 pub mod timeline;
+pub mod upgrades;
