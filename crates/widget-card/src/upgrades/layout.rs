@@ -223,15 +223,15 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             for (b, branch) in branches.iter().enumerate() {
                 let row_top = top + b as f32 * height;
                 let below = st.pip_drop + st.pip;
-                let centre = row_top + (height - d.medallion - below) * 0.5 + d.medallion * 0.5;
+                let centre = row_top + f32::midpoint(height - below, 0.0);
                 let slots = (0..branch.upgrades.len())
                     .map(|u| {
                         let left = x0 + u as f32 * pitch;
-                        let art = Rect::new(left, centre - d.medallion * 0.5, left + d.medallion, centre + d.medallion * 0.5);
+                        let art = Rect::new(left, centre - f32::midpoint(d.medallion, 0.0), left + d.medallion, centre + f32::midpoint(d.medallion, 0.0));
                         let name = if size == Size::Wide { (art.x1 + st.name_gap, (left + pitch - st.slot_gap).max(art.x1 + st.name_gap)) } else { (art.x1, art.x1) };
                         let hit = match size {
-                            Size::Wide => Rect::new(left, row_top, left + pitch - st.slot_gap * 0.5, row_top + height),
-                            Size::Standard | Size::Compact => Rect::new(left - (pitch - d.medallion) * 0.5, row_top, left + d.medallion + (pitch - d.medallion) * 0.5, row_top + height),
+                            Size::Wide => Rect::new(left, row_top, left + pitch - f32::midpoint(st.slot_gap, 0.0), row_top + height),
+                            Size::Standard | Size::Compact => Rect::new(left - f32::midpoint(pitch - d.medallion, 0.0), row_top, left + d.medallion + f32::midpoint(pitch - d.medallion, 0.0), row_top + height),
                         };
                         Slot { upgrade: u, art, name, hit }
                     })

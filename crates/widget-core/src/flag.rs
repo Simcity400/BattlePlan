@@ -29,7 +29,7 @@ fn panel_luminance(tokens: &Tokens) -> f32 {
 }
 
 pub fn flag(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art) -> Wanted {
-    art_in(b, look, key, rect, art, radius(&look.styles.chrome))
+    art_in(b, look, key, rect, art, radius(&look.styles.chrome), Tone::FULL)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,11 +42,7 @@ impl Tone {
     pub const FULL: Tone = Tone { grey: 0.0, opacity: 1.0 };
 }
 
-pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32) -> Wanted {
-    art_toned_in(b, look, key, rect, art, radius, Tone::FULL)
-}
-
-pub fn art_toned_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32, tone: Tone) -> Wanted {
+pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32, tone: Tone) -> Wanted {
     let Look { tokens, styles, atlas } = *look;
     let edge = tokens.stroke.get(StrokeRole::Hairline);
     let size = pixels(rect);

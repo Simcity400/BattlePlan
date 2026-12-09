@@ -87,24 +87,24 @@ fn draw_pieces<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, pieces: &
 
 fn partial_dot<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: (f32, f32), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.upgrades;
-    let cy = row.0 + row.1 * 0.5;
-    let r = st.partial_dot * 0.5;
+    let cy = row.0 + f32::midpoint(row.1, 0.0);
+    let r = f32::midpoint(st.partial_dot, 0.0);
     let left = x + st.partial_dot_gap;
     out.b.rect(key, Rect::new(left, cy - r, left + st.partial_dot, cy + r), &RectStyle::fill(cx.ink(st.partial_mark)).radius(r));
     left + st.partial_dot
 }
 
 fn circle(rect: Rect) -> f32 {
-    rect.width().min(rect.height()) * 0.5
+    f32::midpoint(rect.width().min(rect.height()), 0.0)
 }
 
 fn centre(rect: Rect) -> Point {
-    Point::new((rect.x0 + rect.x1) * 0.5, (rect.y0 + rect.y1) * 0.5)
+    Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1))
 }
 
 fn grown(rect: Rect, ratio: f32) -> Rect {
     let c = centre(rect);
-    let (hw, hh) = (rect.width() * ratio * 0.5, rect.height() * ratio * 0.5);
+    let (hw, hh) = (f32::midpoint(rect.width() * ratio, 0.0), f32::midpoint(rect.height() * ratio, 0.0));
     Rect::new(c.x - hw, c.y - hh, c.x + hw, c.y + hh)
 }
 
@@ -149,7 +149,7 @@ fn ring<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, fract
     let st = &cx.styles.upgrades;
     let c = centre(art);
     let reach = l.dims.ring(st);
-    let half = l.dims.ring_stroke * 0.5;
+    let half = f32::midpoint(l.dims.ring_stroke, 0.0);
     let radii = ((reach - half).max(0.0), reach + half);
     out.b.sector(key.child("track"), c, radii, (0.0, TAU), 0.0, cx.ink(st.ring_track));
     let start = -FRAC_PI_2;
@@ -165,16 +165,16 @@ fn ring<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, fract
 
 fn pips<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, upgrade: &Upgrade, fraction: Option<Tween<f32>>, cx: &Ctx<'_>) {
     let st = &cx.styles.upgrades;
-    if upgrade.levels < 2 {
+    if upgrade.levels <= 1 {
         return;
     }
     let held = upgrade.held.count().unwrap_or(0);
     let target = upgrade.work.as_ref().and_then(|w| w.target());
     let n = upgrade.levels as f32;
     let row = n * st.pip + (n - 1.0) * st.pip_gap;
-    let x0 = centre(art).x - row * 0.5;
+    let x0 = centre(art).x - f32::midpoint(row, 0.0);
     let y0 = art.y1 + st.pip_drop;
-    let r = st.pip * 0.5;
+    let r = f32::midpoint(st.pip, 0.0);
     for level in 1..=upgrade.levels {
         let left = x0 + (level - 1) as f32 * (st.pip + st.pip_gap);
         let pip = Rect::new(left, y0, left + st.pip, y0 + st.pip);
@@ -203,8 +203,12 @@ pub fn progress_words(upgrade: &Upgrade) -> Option<String> {
 
 fn row_pair(top: f32, height: f32, lines: usize, line: f32, gap: f32) -> Vec<(f32, f32)> {
     let total = lines as f32 * line + (lines.saturating_sub(1)) as f32 * gap;
-    let start = top + (height - total) * 0.5;
+    let start = top + f32::midpoint(height - total, 0.0);
     (0..lines).map(|i| (start + i as f32 * (line + gap), line)).collect()
+}
+
+fn lines(st: &scene_style::UpgradesStyle) -> usize {
+    usize::try_from(st.name_lines_count).unwrap_or(usize::MAX)
 }
 
 fn line_height(font: TypeRole, cx: &Ctx<'_>) -> f32 {
@@ -312,13 +316,13 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
     let tally_h = line_height(st.tally_font, cx);
     match l.size {
         Size::Wide => {
-            let lines = row_pair(label.y0, label.height(), 2, name_h.max(tally_h), cx.styles.upgrades.lead_line_gap);
+            let lines = row_pair(label.y0, label.height(), lines(st), name_h.max(tally_h), cx.styles.upgrades.lead_line_gap);
             let t = cx.fit_label(&name, st.branch_font, label.width());
             out.b.text(k.child("name"), Point::new(label.x0.round(), baseline(lines[0].0, lines[0].1, &t)), &t, cx.ink(st.name_ink));
             draw_pieces(out, k.child("tally"), &tally_pieces(&held, &of, cx), label.x0, lines[1], cx);
         }
         Size::Standard | Size::Compact => {
-            let lines = cx.wrap_clamped(&name, st.branch_font, label.width(), 2);
+            let lines = cx.wrap_clamped(&name, st.branch_font, label.width(), lines(st));
             let rows = row_pair(label.y0, label.height(), lines.len().max(1), name_h, 0.0);
             for (i, (t, at)) in lines.iter().zip(rows).enumerate() {
                 out.b.text(k.child(("name", i)), Point::new(label.x0.round(), baseline(at.0, at.1, t)), t, cx.ink(st.name_ink));
@@ -364,14 +368,14 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
             let h = line_height(st.name_font, cx);
             match progress_words(upgrade).filter(|_| created) {
                 Some(words) => {
-                    let at = row_pair(band.0, band.1, 2, h, 0.0);
+                    let at = row_pair(band.0, band.1, lines(st), h, 0.0);
                     let t = cx.fit_label(&name, st.name_font, x1 - x0);
                     out.b.text(uk.child("name"), Point::new(x0.round(), baseline(at[0].0, at[0].1, &t)), &t, cx.ink(ink));
                     let p = cx.fit_label(&words, st.progress_font, x1 - x0);
                     out.b.text(uk.child("progress"), Point::new(x0.round(), baseline(at[1].0, at[1].1, &p)), &p, cx.ink(st.progress_ink));
                 }
                 None => {
-                    let lines = cx.wrap_clamped(&name, st.name_font, x1 - x0, 2);
+                    let lines = cx.wrap_clamped(&name, st.name_font, x1 - x0, lines(st));
                     let at = row_pair(band.0, band.1, lines.len().max(1), h, 0.0);
                     for (i, (t, a)) in lines.iter().zip(at).enumerate() {
                         out.b.text(uk.child(("name", i)), Point::new(x0.round(), baseline(a.0, a.1, t)), t, cx.ink(ink));
@@ -396,7 +400,7 @@ fn lead(model: &UpgradesModel, l: &UpgradesLayout, cx: &Ctx<'_>, out: &mut Out<U
     let rect = l.placed(l.lead);
     let k = Key::of(("upgrades", "lead"));
     let (fw, fh) = l.dims.flag;
-    let fy = rect.y0 + (rect.height() - fh) * 0.5;
+    let fy = rect.y0 + f32::midpoint(rect.height() - fh, 0.0);
     let flag_rect = Rect::new(rect.x0, fy, rect.x0 + fw, fy + fh);
     if let Some(art) = &lead.flag {
         flag(out, k.child("flag"), flag_rect, art, cx);
@@ -411,7 +415,7 @@ fn lead(model: &UpgradesModel, l: &UpgradesLayout, cx: &Ctx<'_>, out: &mut Out<U
         let t = cx.fit_label(&name, st.lead_font, room);
         out.b.text(k.child("name"), Point::new(text_x.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(st.name_ink));
     } else {
-        let lines = row_pair(rect.y0, rect.height(), 2, name_h.max(sub_h), st.lead_line_gap);
+        let lines = row_pair(rect.y0, rect.height(), lines(st), name_h.max(sub_h), st.lead_line_gap);
         let t = cx.fit_label(&name, st.lead_font, room);
         out.b.text(k.child("name"), Point::new(text_x.round(), baseline(lines[0].0, lines[0].1, &t)), &t, cx.ink(st.name_ink));
         let s = cx.fit_label(&text_of(&lead.sub).drawn, st.sub_font, room);
@@ -487,7 +491,7 @@ fn wide_kpis(model: &UpgradesModel, l: &UpgradesLayout, rect: Rect, cx: &Ctx<'_>
     let k = Key::of(("upgrades", "lead", "kpis"));
     let label_h = line_height(st.label_font, cx);
     let figure_h = line_height(st.figure_font, cx);
-    let lines = row_pair(rect.y0, rect.height(), 2, label_h.max(figure_h), st.kpi_label_gap);
+    let lines = row_pair(rect.y0, rect.height(), lines(st), label_h.max(figure_h), st.kpi_label_gap);
     let latest = l.latest.and_then(|at| {
         let branches = model.tree.0.branches.as_ref().ok()?;
         let upgrade = &branches[at.branch].upgrades[at.upgrade];
@@ -507,8 +511,8 @@ fn wide_kpis(model: &UpgradesModel, l: &UpgradesLayout, rect: Rect, cx: &Ctx<'_>
         let left = x - w;
         let label = cx.shape(LATEST, st.label_font, None);
         out.b.text(k.child("latest-label"), Point::new(left.round(), baseline(lines[0].0, lines[0].1, &label)), &label, cx.ink(st.label_ink));
-        let cy = lines[1].0 + lines[1].1 * 0.5;
-        let art = Rect::new(left, cy - st.kpi_art * 0.5, left + st.kpi_art, cy + st.kpi_art * 0.5);
+        let cy = lines[1].0 + f32::midpoint(lines[1].1, 0.0);
+        let art = Rect::new(left, cy - f32::midpoint(st.kpi_art, 0.0), left + st.kpi_art, cy + f32::midpoint(st.kpi_art, 0.0));
         medallion(out, k.child("latest-art"), art, upgrade, State::Held, cx);
         let end = draw_pieces(out, k.child("latest"), &pieces, art.x1 + st.kpi_art_gap, lines[1], cx);
         if *partial {
@@ -516,7 +520,7 @@ fn wide_kpis(model: &UpgradesModel, l: &UpgradesLayout, rect: Rect, cx: &Ctx<'_>
         }
         out.area(UpgradesTarget::Latest, Rect::new(left, rect.y0, x, rect.y1));
         x = left - st.kpi_gap;
-        out.b.line(k.child("latest-rule"), (Point::new(x, rect.y0 + label_h * 0.5), Point::new(x, rect.y1 - label_h * 0.5)), cx.hairline(), cx.ink(st.kpi_divider));
+        out.b.line(k.child("latest-rule"), (Point::new(x, rect.y0 + f32::midpoint(label_h, 0.0)), Point::new(x, rect.y1 - f32::midpoint(label_h, 0.0))), cx.hairline(), cx.ink(st.kpi_divider));
         x -= st.kpi_gap;
     }
     for (i, (label, pieces, partial, w)) in blocks.iter().enumerate().rev() {
@@ -529,7 +533,7 @@ fn wide_kpis(model: &UpgradesModel, l: &UpgradesLayout, rect: Rect, cx: &Ctx<'_>
         }
         x = left - st.kpi_gap;
         if i > 0 {
-            out.b.line(k.child(("rule", i)), (Point::new(x, rect.y0 + label_h * 0.5), Point::new(x, rect.y1 - label_h * 0.5)), cx.hairline(), cx.ink(st.kpi_divider));
+            out.b.line(k.child(("rule", i)), (Point::new(x, rect.y0 + f32::midpoint(label_h, 0.0)), Point::new(x, rect.y1 - f32::midpoint(label_h, 0.0))), cx.hairline(), cx.ink(st.kpi_divider));
         }
         x -= st.kpi_gap;
     }

@@ -7349,6 +7349,7 @@ pub struct UpgradesStyle {
     pub row_standard_floor: f32,
     pub row_compact_floor: f32,
     pub slot_gap: f32,
+    pub name_lines_count: u32,
     pub name_gap: f32,
     pub name_min: f32,
     pub tally_gap: f32,
@@ -7437,6 +7438,7 @@ impl UpgradesStyle {
         row_standard_floor: 30.0,
         row_compact_floor: 34.0,
         slot_gap: 10.0,
+        name_lines_count: 2,
         name_gap: 7.0,
         name_min: 64.0,
         tally_gap: 8.0,
@@ -7525,6 +7527,7 @@ impl UpgradesStyle {
             row_standard_floor: scale.px(d.row_standard_floor),
             row_compact_floor: scale.px(d.row_compact_floor),
             slot_gap: scale.px(d.slot_gap),
+            name_lines_count: d.name_lines_count,
             name_gap: scale.px(d.name_gap),
             name_min: scale.px(d.name_min),
             tally_gap: scale.px(d.tally_gap),
@@ -7578,7 +7581,7 @@ impl UpgradesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "sectionTop", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "rowWideFloor", "rowStandardFloor", "rowCompactFloor", "slotGap", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "pip", "pipGap", "pipDrop", "pipStroke", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "hoverScaleRatio", "hoverStroke", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "hoverBand", "rowDivider", "ringTrack", "pipLine", "hoverLine", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill", "pipFill"])?;
+        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "sectionTop", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "rowWideFloor", "rowStandardFloor", "rowCompactFloor", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "pip", "pipGap", "pipDrop", "pipStroke", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "hoverScaleRatio", "hoverStroke", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "hoverBand", "rowDivider", "ringTrack", "pipLine", "hoverLine", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill", "pipFill"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             wide_min: t.real("wideMin")?,
@@ -7615,6 +7618,7 @@ impl UpgradesStyle {
             row_standard_floor: t.real("rowStandardFloor")?,
             row_compact_floor: t.real("rowCompactFloor")?,
             slot_gap: t.real("slotGap")?,
+            name_lines_count: t.whole("nameLinesCount")?,
             name_gap: t.real("nameGap")?,
             name_min: t.real("nameMin")?,
             tally_gap: t.real("tallyGap")?,

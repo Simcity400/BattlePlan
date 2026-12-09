@@ -1428,6 +1428,7 @@
    "rowStandardFloor",
    "rowCompactFloor",
    "slotGap",
+   "nameLinesCount",
    "nameGap",
    "nameMin",
    "tallyGap",
