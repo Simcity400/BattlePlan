@@ -49,8 +49,8 @@ impl Role {
 
     fn installer_arguments(self) -> &'static str {
         match self {
-            Self::Dashboard => "/P /UPDATE /R",
-            Self::Recorder => "/P /UPDATE /BATTLEPLANRECORDER",
+            Self::Dashboard => "/P /R",
+            Self::Recorder => "/P /BATTLEPLANRECORDER",
         }
     }
 }
@@ -342,7 +342,7 @@ mod tests {
         });
         assert_eq!(target.install(Role::Recorder, "0.2.0", b"payload").unwrap_err(), "simulated launch failure");
         let (path, args, bytes) = observed.lock().unwrap().take().unwrap();
-        assert_eq!(args, "/P /UPDATE /BATTLEPLANRECORDER");
+        assert_eq!(args, "/P /BATTLEPLANRECORDER");
         assert_eq!(bytes, b"payload");
         assert!(!path.exists(), "failed launch cleans up staged installer");
         assert!(!path.parent().unwrap().exists(), "failed launch cleans up private stage dir");

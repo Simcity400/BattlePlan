@@ -91,7 +91,7 @@ Set-ItemProperty -LiteralPath $runKey -Name 'BattlePlan Recorder' -Value "`"$leg
 $legacyDesktopLink = Join-Path $desktop 'BattlePlan (Alpha).lnk'
 New-ShortcutFile -Path $legacyDesktopLink -Target (Join-Path $legacyDir 'replay-desktop.exe')
 
-$proc = Start-Process -FilePath $Installer -ArgumentList '/S /P /UPDATE' -Wait -PassThru
+$proc = Start-Process -FilePath $Installer -ArgumentList '/S /P' -Wait -PassThru
 Assert-Condition ($proc.ExitCode -eq 0) "Legacy upgrade failed with exit $($proc.ExitCode)"
 
 Assert-Condition (Test-Path -LiteralPath (Join-Path $installDir 'battleplan.exe')) "Native W1 missing in $installDir"

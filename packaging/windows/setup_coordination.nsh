@@ -4,7 +4,6 @@
 !define BP_LEGACY_APP_EXE "replay-desktop.exe"
 !define BP_LEGACY_APP_NAME "Battle Plan"
 !define BP_LEGACY_RECORDER_NAME "the game Recorder"
-!define BP_SETUP_STATE_ENV "BATTLEPLAN_SETUP_STATE"
 !define BP_DEFAULT_INSTALL_DIR "$LOCALAPPDATA\Programs\BattlePlan"
 !define BP_LEGACY_TAURI_INSTALL_DIR "$LOCALAPPDATA\BattlePlan"
 !define BP_LEGACY_TAURI_REG_KEY "Software\BattlePlan\BattlePlan"
@@ -12,7 +11,6 @@
 
 Var BpGuardHandle
 Var BpClosing
-Var BpStateFile
 Var BpMyPid
 Var BpMySession
 Var BpMySidBuf
@@ -281,6 +279,7 @@ Function ${un}BpWaitFileWritable
   Push $1
   Push $2
   ${If} ${FileExists} "$0"
+  ${AndIf} $0 != $EXEPATH
     StrCpy $2 0
     ${Do}
       System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r1'
@@ -429,16 +428,6 @@ FunctionEnd
     Delete "$BpBackupDir\${BP_LEGACY_APP_EXE}"
     RMDir "$BpBackupDir"
     StrCpy $BpBackupDir ""
-  ${EndIf}
-!macroend
-
-!macro BP_READ_STATE
-  ${If} $BpStateFile != ""
-    ReadINIStr $0 "$BpStateFile" "closed" "recorder"
-    ${IfThen} $0 == 1 ${|} StrCpy $BpRecorderClosed 1 ${|}
-    ReadINIStr $0 "$BpStateFile" "closed" "app"
-    ${IfThen} $0 == 1 ${|} StrCpy $BpReplayClosed 1 ${|}
-    Delete "$BpStateFile"
   ${EndIf}
 !macroend
 
@@ -690,7 +679,6 @@ FunctionEnd
 !macro BP_HOOK_INIT
   StrCpy $BpGuardHandle ""
   StrCpy $BpClosing 0
-  StrCpy $BpStateFile ""
   StrCpy $BpMySidBuf ""
   StrCpy $BpMySid ""
   StrCpy $BpRecorderClosed 0
@@ -701,20 +689,10 @@ FunctionEnd
   !insertmacro BP_DETECT_LEGACY_INSTALL
 !macroend
 
-!macro BP_HOOK_GUIINIT
-  System::Call 'kernel32::GetCurrentProcessId() i .r1'
-  StrCpy $BpStateFile "$TEMP\BattlePlan-setup-$1.ini"
-  System::Call 'kernel32::SetEnvironmentVariableW(w "${BP_SETUP_STATE_ENV}", w "$BpStateFile") i .r2'
-!macroend
-
 !macro BP_HOOK_ABORT
   !insertmacro BP_CLEANUP_BACKUP
   !insertmacro BP_RELEASE_GUARD
   !insertmacro BP_FREE_IDENTITY
-  ${If} $BpStateFile != ""
-    Delete "$BpStateFile"
-    StrCpy $BpStateFile ""
-  ${EndIf}
 !macroend
 
 !macro BP_HOOK_PREINSTALL
@@ -724,7 +702,6 @@ FunctionEnd
   !insertmacro BP_TAKE_GUARD
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
-  !insertmacro BP_READ_STATE
 
   StrCpy $0 ""
   ${If} $BpLegacyInstallDir != ""
@@ -828,7 +805,6 @@ FunctionEnd
     !insertmacro BP_CLEANUP_BACKUP
     !insertmacro BP_RELEASE_GUARD
     !insertmacro BP_FREE_IDENTITY
-    !insertmacro BP_READ_STATE
 
     StrCpy $0 "$INSTDIR"
     ${If} $BpLegacyInstallDir != ""
@@ -864,33 +840,22 @@ FunctionEnd
 !macro BP_HOOK_UN_INIT
   StrCpy $BpGuardHandle ""
   StrCpy $BpClosing 0
-  StrCpy $BpStateFile ""
   StrCpy $BpMySidBuf ""
   StrCpy $BpMySid ""
   StrCpy $BpRecorderClosed 0
   StrCpy $BpReplayClosed 0
-  StrCpy $BpReplayWasLegacy 0
   StrCpy $BpUnMigratedProgId ""
 !macroend
 
 !macro BP_HOOK_PREUNINSTALL
-  ReadEnvStr $BpStateFile "${BP_SETUP_STATE_ENV}"
   ReadRegStr $BpUnMigratedProgId HKCU "${BP_UNINST_KEY}" "MigratedProgId"
   !insertmacro BP_TAKE_GUARD
   !insertmacro BP_INIT_IDENTITY
   StrCpy $BpClosing 1
 
   !insertmacro BP_CLOSE_OWNED "un." "recorder" "${BP_RECORDER_NAME}" "${BP_RECORDER_NAME} is recording, saving a recording or attached to the game, so uninstall stopped. Run it again once ${BP_RECORDER_NAME} is idle." $BpRecorderClosed "" "$INSTDIR\${BP_RECORDER_EXE}" "" "" ""
-  ${If} $BpRecorderClosed == 1
-  ${AndIf} $BpStateFile != ""
-    WriteINIStr "$BpStateFile" "closed" "recorder" "1"
-  ${EndIf}
 
-  !insertmacro BP_CLOSE_OWNED "un." "dashboard" "${BP_APP_NAME}" "${BP_APP_NAME} has unsaved changes, so uninstall stopped. Save or discard them in ${BP_APP_NAME}, then run uninstall again." $BpReplayClosed $BpReplayWasLegacy "$INSTDIR\${BP_APP_EXE}" "" "$INSTDIR\${BP_LEGACY_APP_EXE}" ""
-  ${If} $BpReplayClosed == 1
-  ${AndIf} $BpStateFile != ""
-    WriteINIStr "$BpStateFile" "closed" "app" "1"
-  ${EndIf}
+  !insertmacro BP_CLOSE_OWNED "un." "dashboard" "${BP_APP_NAME}" "${BP_APP_NAME} has unsaved changes, so uninstall stopped. Save or discard them in ${BP_APP_NAME}, then run uninstall again." $BpReplayClosed "" "$INSTDIR\${BP_APP_EXE}" "" "" ""
 
   !insertmacro BP_WAIT_INSTALLED_FILES "un." "$INSTDIR"
 !macroend
@@ -922,10 +887,6 @@ FunctionEnd
   ${If} $BpClosing == 1
     !insertmacro BP_RELEASE_GUARD
     !insertmacro BP_FREE_IDENTITY
-    ${If} $BpStateFile != ""
-      DeleteINIStr "$BpStateFile" "closed" "recorder"
-      DeleteINIStr "$BpStateFile" "closed" "app"
-    ${EndIf}
     ${If} $BpRecorderClosed == 1
       Push "$INSTDIR"
       Push "$INSTDIR\${BP_RECORDER_EXE}"

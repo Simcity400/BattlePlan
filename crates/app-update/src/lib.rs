@@ -1054,7 +1054,7 @@ mod tests {
                 let launched = launched.lock().unwrap();
                 assert_eq!(launched.len(), 1, "the setup started once");
                 let (path, args, bytes) = &launched[0];
-                assert_eq!((args.as_str(), bytes), ("/P /UPDATE /R", &expected));
+                assert_eq!((args.as_str(), bytes), ("/P /R", &expected));
                 assert!(path.starts_with(&stage), "the setup runs from the profile’s private stage");
             }),
             _scratch: Box::new(()),
