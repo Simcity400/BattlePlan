@@ -168,10 +168,10 @@ impl Gpu {
         Self::from_embed(map, None, Some(format))
     }
 
-    pub fn open_for_window(window: Arc<winit::window::Window>) -> Result<(Self, wgpu::Surface<'static>), String> {
+    pub fn open_for_window(window: impl Into<wgpu::SurfaceTarget<'static>> + Clone) -> Result<(Self, wgpu::Surface<'static>), String> {
         let (map, surface) = embed::Gpu::open_with(|instance| {
             dashboard_base::stamps::span("window: surface", || {
-                instance.create_surface(Arc::clone(&window)).map(Some).map_err(|error| error.to_string())
+                instance.create_surface(window.clone()).map(Some).map_err(|error| error.to_string())
             })
         })?;
         let surface = surface.ok_or_else(|| "No window surface was created.".to_owned())?;

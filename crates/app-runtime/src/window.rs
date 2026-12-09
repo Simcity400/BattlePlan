@@ -14,6 +14,41 @@ use winit::window::{CursorGrabMode, Window as Winit, WindowId};
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
 pub use app_base::pool::FRAME_STACK;
+
+#[derive(Clone)]
+struct Drawable {
+    window: Arc<Winit>,
+    handle: winit::raw_window_handle::RawWindowHandle,
+    display: winit::raw_window_handle::RawDisplayHandle,
+}
+
+impl Drawable {
+    fn of(window: &Arc<Winit>) -> Result<Self, String> {
+        use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+        let handle = window.window_handle().map_err(|error| error.to_string())?.as_raw();
+        let display = window.display_handle().map_err(|error| error.to_string())?.as_raw();
+        Ok(Self { window: Arc::clone(window), handle, display })
+    }
+}
+
+// SAFETY: the handles were read on the event-loop thread from the window this holds, which keeps it alive for as long as any surface made from them; the frame thread only makes and presents surfaces from them, as it did with surfaces made on the event-loop thread.
+unsafe impl Send for Drawable {}
+// SAFETY: as for Send; the handles are plain values only read.
+unsafe impl Sync for Drawable {}
+
+impl winit::raw_window_handle::HasWindowHandle for Drawable {
+    fn window_handle(&self) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError> {
+        // SAFETY: the window the handle names lives as long as self, which holds it.
+        Ok(unsafe { winit::raw_window_handle::WindowHandle::borrow_raw(self.handle) })
+    }
+}
+
+impl winit::raw_window_handle::HasDisplayHandle for Drawable {
+    fn display_handle(&self) -> Result<winit::raw_window_handle::DisplayHandle<'_>, winit::raw_window_handle::HandleError> {
+        // SAFETY: the display outlives the window self holds.
+        Ok(unsafe { winit::raw_window_handle::DisplayHandle::borrow_raw(self.display) })
+    }
+}
 pub const LONGEST_WAIT: f64 = 1.0;
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
@@ -246,7 +281,7 @@ enum Message {
     Redraw,
     Wake,
     Open(std::path::PathBuf),
-    PopOutMade(app_state::Token, Arc<Winit>),
+    PopOutMade(app_state::Token, Drawable),
     PopOutNotMade(app_state::Token, String),
     PopOutMoved(app_state::Token, Result<(), String>),
     PopOutEvents(Vec<egui::Event>),
@@ -277,6 +312,7 @@ enum Back {
 struct Popped {
     token: app_state::Token,
     window: Arc<Winit>,
+    drawable: Drawable,
     surface: wgpu::Surface<'static>,
     state: Window,
     configured: [u32; 2],
@@ -435,7 +471,14 @@ impl ApplicationHandler<Back> for Main {
         crate::update_host::follow_window(&window, Arc::clone(&self.close));
         window.set_visible(true);
         self.state = Some(state);
-        let (drawn, proxy, failed, close) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
+        let drawn = match Drawable::of(&window) {
+            Ok(drawn) => drawn,
+            Err(why) => {
+                fail(&self.failed, why);
+                return event_loop.exit();
+            }
+        };
+        let (proxy, failed, close) = (self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
             viewer_runtime::worker_priority::frame_priority();
             if let Err(error) = frames(drawn, prepared_gpu, inputs, build, &proxy, close) {
@@ -710,6 +753,10 @@ impl Main {
             Ok(window) => Arc::new(window),
             Err(error) => return drop(sender.send(Message::PopOutNotMade(token, error.to_string()))),
         };
+        let drawable = match Drawable::of(&window) {
+            Ok(drawable) => drawable,
+            Err(why) => return drop(sender.send(Message::PopOutNotMade(token, why))),
+        };
         let monitors: Vec<_> = event_loop.available_monitors().collect();
         let at = self.window.as_ref().and_then(|main| main.current_monitor()).and_then(|current| monitors.iter().position(|monitor| *monitor == current));
         if placeable(&window)
@@ -723,7 +770,7 @@ impl Main {
         window.set_visible(true);
         window.focus_window();
         self.popout = Some((Arc::clone(&window), state));
-        drop(sender.send(Message::PopOutMade(token, window)));
+        drop(sender.send(Message::PopOutMade(token, drawable)));
     }
 
     fn move_popout(&mut self, event_loop: &ActiveEventLoop, token: app_state::Token) {
@@ -795,9 +842,10 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool
     Ok(())
 }
 
-fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
+fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
+    let window = Arc::clone(&drawable.window);
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
-    let (gpu, mut surface) = Gpu::open_for_window(Arc::clone(&window))?;
+    let (gpu, mut surface) = Gpu::open_for_window(drawable.clone())?;
     let mut instance = gpu.instance().clone();
     dashboard_base::stamps::mark("device ready");
     let mut state = window_state(&window, false);
@@ -855,15 +903,16 @@ fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 Message::Redraw | Message::Wake => *redraw = true,
                 Message::Open(path) => app.push(AppEvent::Open(path)),
                 Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
-                Message::PopOutMade(token, window) => {
-                    let made = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string()).and_then(|surface| {
+                Message::PopOutMade(token, drawable) => {
+                    let window = Arc::clone(&drawable.window);
+                    let made = instance.create_surface(drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
                         let size = window_state(&window, false);
                         configure_popout(&surface, shell.gpu(), size.size).map(|()| (surface, size))
                     });
                     match made {
                         Ok((surface, made_state)) => {
                             let scale = window.scale_factor() as f32;
-                            popped = Some(Popped { token, window, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
+                            popped = Some(Popped { token, window, drawable, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
                             app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
                         }
                         Err(why) => {
@@ -1024,11 +1073,11 @@ fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 let gpu = Gpu::open_recycled(shell.gpu().format)?;
                 let (old, prev_shared) = shell.replace_gpu(gpu, None)?;
                 let next_instance = shell.gpu().instance().clone();
-                surface = next_instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
+                surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                 configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 configured = (state.size, shell.vsync());
                 if let Some(held) = popped.as_mut() {
-                    let remade = next_instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                    let remade = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
                     match remade {
                         Ok(remade) => {
                             held.surface = remade;
@@ -1044,11 +1093,11 @@ fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 if let Some((gpu, cache)) = recycled {
                     let (old, prev_shared) = shell.replace_gpu(gpu, cache.as_deref())?;
                     let next_instance = shell.gpu().instance().clone();
-                    surface = next_instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
+                    surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                     configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                     configured = (state.size, shell.vsync());
                     if let Some(held) = popped.as_mut() {
-                        let remade = next_instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                        let remade = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
                         match remade {
                             Ok(remade) => {
                                 held.surface = remade;
@@ -1065,7 +1114,7 @@ fn frames(window: Arc<Winit>, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 SurfaceAction::Draw | SurfaceAction::Skip => {}
                 SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => configure(&surface, shell.gpu(), state.size, shell.vsync())?,
                 SurfaceAction::Recreate => {
-                    surface = instance.create_surface(Arc::clone(&window)).map_err(|error| error.to_string())?;
+                    surface = instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                     configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 }
                 SurfaceAction::End(why) => return Err(format!("The window can’t be drawn any more: {why}")),
@@ -1150,7 +1199,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
         SurfaceAction::Draw | SurfaceAction::Skip => {}
         SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => held.configured = [0, 0],
         SurfaceAction::Recreate => {
-            held.surface = instance.create_surface(Arc::clone(&held.window)).map_err(|error| error.to_string())?;
+            held.surface = instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string())?;
             held.configured = [0, 0];
         }
         SurfaceAction::End(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why: format!("{}: {why}", crate::map::POPOUT_STOPPED) })),
