@@ -488,10 +488,12 @@ pub fn standings(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusi
             runs.push(StandingRun { first, last, stood: Stood::NotHeld { run } });
             continue;
         };
+        let opening = index == 0 && info.log && first == stretch.first;
         let mut start = first;
-        let mut standing = info.standing_at(first);
+        let mut standing = if opening { Standing::Complete } else { info.standing_at(first) };
+        let reopened = opening.then(|| (first + 1, info.standing_at(first + 1)));
         let from = info.standing.partition_point(|&(hour, _)| hour <= first);
-        for (hour, next) in info.standing[from..].iter().take_while(|(hour, _)| *hour <= last) {
+        for (hour, next) in reopened.iter().chain(&info.standing[from..]).take_while(|(hour, _)| *hour <= last) {
             if *next == standing {
                 continue;
             }
