@@ -3,6 +3,7 @@ pub mod breakdown;
 pub mod chart;
 pub mod choices;
 pub mod common;
+pub mod compare;
 pub mod flow;
 pub mod factories;
 pub mod history;
@@ -83,7 +84,7 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions")];
+pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions"), ("designs", "Designs"), ("templates", "Templates")];
 pub const COUNTRY_FOLLOWING_ROWS: &[&str] = &["faction"];
 pub const LANE_ROWS: &str = "Regions";
 

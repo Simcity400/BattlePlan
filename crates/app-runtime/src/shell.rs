@@ -2440,7 +2440,8 @@ impl Shell {
                 }
                 Act::ActivateWidget { placement, key, stamp: _ } => {
                     if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
-                        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details());
+                        let collected = self.collected();
+                        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
                         let intents = self.dashboard.activate(at, &cx, key);
                         self.redraw = true;
                         self.keep_table();
@@ -3538,7 +3539,8 @@ impl Shell {
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.look.reduced;
         let fades = if dt > 0.0 && !reduced { app_capture::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
         self.passes.end(Pass::Dashboard);
         let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
@@ -3774,7 +3776,8 @@ impl Shell {
         }
         let tier = self.renderer.tier();
         let s = self.pixels_per_point;
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let Some(built) = self.chrome.build_frame(&cx, dt, self.look.reduced, s, tier) else { return };
         if built.easing {
             self.redraw = true;
@@ -3847,7 +3850,8 @@ impl Shell {
         let (s, tier) = (self.pixels_per_point, self.renderer.tier());
         let revision = self.revision ^ PROBE_REVISION;
         let probe = widget_core::Ctx::new(&probe_tokens, &self.styles, &*self.text, revision).with_art(&self.art);
-        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let mut out = Vec::new();
         for (plane, build) in self.chrome.probe_frame(&probe, s, tier) {
             let Some((_, _, scene, _)) = self.frame_scenes.iter().find(|(held, ..)| *held == plane) else { continue };
@@ -3922,7 +3926,8 @@ impl Shell {
         let probe_tokens = app_base::usage::probing(&self.tokens, &[app_base::chrome_host::Paint::Role(role)]);
         let (s, tier) = (self.pixels_per_point, self.renderer.tier());
         let probe = widget_core::Ctx::new(&probe_tokens, &self.styles, &*self.text, self.revision ^ PROBE_REVISION).with_art(&self.art);
-        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let live = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let (before, after) = match marked {
             Marked::Frame(plane) => {
                 let Some((_, _, scene, _)) = self.frame_scenes.iter().find(|(held, ..)| *held == plane) else { return false };
@@ -3950,7 +3955,8 @@ impl Shell {
         if !has && (self.menu_scene.is_none() || self.menu_empty) {
             return;
         }
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let (build, wants) = self.chrome.build_menus(&cx, self.pixels_per_point);
         let full = scene_marks::Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
         let placement = scene_render::Placement { rect: full, layer: scene_render::Layer::Overlay };
@@ -4084,7 +4090,8 @@ impl Shell {
         if !chrome.has_menus() && self.popout_menu_scene.is_none() {
             return;
         }
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let (build, wants) = chrome.build_menus(&cx, pixels_per_point);
         let placement = scene_render::Placement { rect: scene_marks::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32), layer: scene_render::Layer::Detached };
         if self.popout_menu_scene.is_none()
@@ -5188,6 +5195,18 @@ impl Shell {
         self.redraw = true;
     }
 
+    fn collected(&self) -> Vec<Arc<str>> {
+        let mut keys = Vec::new();
+        for placement in self.app.pages().placements() {
+            for (option, value) in &placement.options {
+                if let app_state::layout::OptionValue::Rows(rows) = value {
+                    keys.extend(rows.iter().map(|key| Arc::from(widget_core::ctx::collected_key(&placement.view.kind, option, key))));
+                }
+            }
+        }
+        keys
+    }
+
     fn withheld_details(&self) -> &'static [&'static str] {
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some();
         crate::details::withheld_from_rows(native)
@@ -5558,7 +5577,8 @@ impl Shell {
             && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == old)
         {
             let intents = {
-                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
+                let collected = self.collected();
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
                 self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(false)).intents
             };
             self.intents(Some(at), intents);
@@ -5567,7 +5587,8 @@ impl Shell {
             && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == next)
         {
             let intents = {
-                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
+                let collected = self.collected();
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
                 self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(true)).intents
             };
             self.intents(Some(at), intents);
@@ -5682,7 +5703,8 @@ impl Shell {
             Surface::Widget(placement) => self.dashboard.widgets().iter().position(|widget| widget.placement == placement),
             _ => None,
         };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details());
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
         let mut intents = Vec::new();
         let mut scroll = None;
         let mut used_wheel = false;
@@ -5940,11 +5962,16 @@ impl Shell {
                     self.detail_modal = Some(crate::chrome::FailureDetail { title, detail: technical });
                     self.redraw = true;
                 }
+                IntentAction::Collect { into, option, key } => {
+                    if let Some(source) = placement {
+                        self.act(AppEvent::Pages(app_state::pages::PagesEvent::Collect { source, kind: into.to_string(), option: option.to_string(), key: key.to_string() }));
+                    }
+                }
                 IntentAction::Rows(option, keys) => {
                     if let Some(placement) = placement {
                         let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
-                        let value = if option == views::common::COUNTRIES.name { app_state::layout::OptionValue::Countries(keys) } else { app_state::layout::OptionValue::Rows(keys) };
-                        self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_owned(), value))));
+                        let value = if &*option == views::common::COUNTRIES.name { app_state::layout::OptionValue::Countries(keys) } else { app_state::layout::OptionValue::Rows(keys) };
+                        self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::Option(option.to_string(), value))));
                     }
                 }
                 IntentAction::Expand => {
@@ -7372,7 +7399,8 @@ enum IntentAction {
     OpenIconMenu { at: Option<(i32, i32)> },
     Retry,
     ShowDetails(String),
-    Rows(&'static str, Vec<Arc<str>>),
+    Rows(Arc<str>, Vec<Arc<str>>),
+    Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
     Expand,
     ChromeOnly,
 }
@@ -7389,6 +7417,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::Announce(text) => IntentAction::Announce(text),
         Intent::Drill(_) => IntentAction::ChromeOnly,
         Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
+        Intent::Collect { into, option, key } => IntentAction::Collect { into, option, key },
         Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
         Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
         Intent::Control(control) => match control {

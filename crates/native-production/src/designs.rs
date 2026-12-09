@@ -24,11 +24,14 @@ pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "The design c
 pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known");
 pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed in km/h as the game caches it (VariantStats maximum speed); not recorded for a ship, whose speed the game keeps outside the cached lanes").label("Speed");
 
-const COLUMNS: [ColumnSpec; 14] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED, MIO, MIO_ART];
+pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that created the design, as world.countries shows it").label("Country");
+pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that created the design, as world.countries draws it");
+
+const COLUMNS: [ColumnSpec; 16] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED, MIO, MIO_ART, COUNTRY, FLAG];
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
-    version: 1,
+    version: 2,
     title: "Equipment designs",
     shape: Shape::Table,
     key: "Creator country tag, holder slot and variant id (TAG#slot/variant); one row for every country-created equipment design at the hour",
@@ -89,6 +92,8 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
+const COUNTRY_FLAG: usize = 2;
+const COUNTRY_TAG: usize = 3;
 const TYPE_MISSING: &str = "Equipment type not recorded";
 const UNPLACED: &str = "Some equipment designs could not be placed on a country because no tag holds their creator at this hour";
 
@@ -234,6 +239,8 @@ impl EquipmentDesigns {
             };
             cells.push(Cell::Text(mio));
             cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
+            cells.push(country.cells[COUNTRY_TAG].clone());
+            cells.push(country.cells[COUNTRY_FLAG].clone());
             by_key.insert((country_slot, variant), (row_key, cells));
         }
         self.shown.clear();

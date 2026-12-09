@@ -1034,7 +1034,7 @@ fn dragging_a_row_or_a_column_moves_its_country_on_both_axes_and_saves_the_order
     assert!(p.state().dragging() && diagonal_holds(l, &model), "while dragging, the row and its column move together");
     let intents = p.release(&cx, to, widget_core::Button::Primary);
     let saved = intents.iter().find_map(|i| match i {
-        widget_core::Intent::Rows { option, keys } if *option == crate::MATRIX_ORDER => Some(keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()),
+        widget_core::Intent::Rows { option, keys } if &**option == crate::MATRIX_ORDER => Some(keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()),
         _ => None,
     });
     assert_eq!(saved.as_deref(), Some(&["ITA#2".to_owned(), "SOV#3".to_owned(), "GER#1".to_owned(), "ENG#4".to_owned()][..]), "the drop saves the order by country key: {intents:?}");
@@ -1051,7 +1051,7 @@ fn dragging_a_row_or_a_column_moves_its_country_on_both_axes_and_saves_the_order
     let intents = p.release(&cx, to, widget_core::Button::Primary);
     p.rebuild(&cx, Fades::NONE);
     assert!(diagonal_holds(p.layout().unwrap(), &model));
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::Rows { option, keys } if *option == crate::MATRIX_ORDER && keys.first().map(|k| &**k) == Some("ENG#4"))), "a column dragged to the front leads both axes: {intents:?}");
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::Rows { option, keys } if &**option == crate::MATRIX_ORDER && keys.first().map(|k| &**k) == Some("ENG#4"))), "a column dragged to the front leads both axes: {intents:?}");
 }
 
 #[test]
@@ -1067,7 +1067,7 @@ fn the_cross_removes_a_country_from_both_axes_and_add_opens_the_countries_picker
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     let intents = p.release(&cx, at, widget_core::Button::Primary);
     let kept = intents.iter().find_map(|i| match i {
-        widget_core::Intent::Rows { option, keys } if *option == crate::MATRIX_SHOWN => Some(keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()),
+        widget_core::Intent::Rows { option, keys } if &**option == crate::MATRIX_SHOWN => Some(keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()),
         _ => None,
     });
     assert_eq!(kept.as_deref(), Some(&["GER".to_owned(), "ITA".to_owned(), "ENG".to_owned()][..]), "the shown countries less the removed one become the chosen ones: {intents:?}");
@@ -1142,7 +1142,7 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     let _ = p.pointer_move(&cx, at);
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     let intents = p.release(&cx, at, widget_core::Button::Primary);
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::Rows { option, keys } if *option == widget_core::legend_toggle::OPTION && keys.iter().map(|k| &**k).eq([&*id]))), "{intents:?}");
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::Rows { option, keys } if &**option == widget_core::legend_toggle::OPTION && keys.iter().map(|k| &**k).eq([&*id]))), "{intents:?}");
     let hidden = panel_of(build(&["broken"]), (900.0, 420.0), &cx);
     let l = hidden.layout().unwrap();
     assert_eq!(look(l, "B"), CellLook::Empty, "a hidden band's cells draw empty");

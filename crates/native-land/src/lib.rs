@@ -7,6 +7,7 @@ pub mod generals;
 pub mod leaders;
 pub mod template;
 pub mod template_equipment;
+pub mod template_comparison;
 pub mod template_view;
 pub mod templates;
 pub mod template_stats;
@@ -68,6 +69,7 @@ pub static VIEWS: &[&views::View] = &[
     &generals::LAND,
     &decorated_view::TABLE,
     &template_view::TABLE,
+    &template_comparison::DEFAULT,
     &equipment_view::EQUIPMENT,
     &equipment_view::TEMPLATE,
     &training_view::TABLE,

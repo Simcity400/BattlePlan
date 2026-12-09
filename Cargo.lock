@@ -14215,6 +14215,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "game-base",
  "getrandom 0.4.3",
  "job-priority",
  "libc",

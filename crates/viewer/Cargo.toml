@@ -67,6 +67,7 @@ map-snow.workspace = true
 replay-columnar.workspace = true
 playhead = { path = "../playhead" }
 engine-executable.workspace = true
+game-base.workspace = true
 content-reader-abilities.workspace = true
 content-reader-country-names.workspace = true
 content-reader-division-names.workspace = true

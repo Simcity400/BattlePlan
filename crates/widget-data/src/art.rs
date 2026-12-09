@@ -29,13 +29,27 @@ pub struct ArtLook {
     pub size: ArtSize,
     pub luminance: f32,
     pub opaque: bool,
+    pub content: scene_style::ArtContent,
 }
 
 impl ArtLook {
     pub fn of(size: ArtSize, rgba: &[u8]) -> Option<Self> {
         let luminance = luminance_of(rgba)?;
-        Some(Self { size, luminance, opaque: scene_style::art_opaque(rgba) })
+        Some(Self { size, luminance, opaque: scene_style::art_opaque(rgba), content: scene_style::art_content(size, rgba) })
     }
+}
+
+pub fn trimmed(rect: Rect, look: &ArtLook) -> Rect {
+    let [x0, y0, x1, y1] = look.content;
+    let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if cw == 0 || ch == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return contained(rect, look.size);
+    }
+    let scale = (rect.width() / cw as f32).min(rect.height() / ch as f32);
+    let centre = rect.centre();
+    let left = centre.x - (x0 as f32 + f32::midpoint(cw as f32, 0.0)) * scale;
+    let top = centre.y - (y0 as f32 + f32::midpoint(ch as f32, 0.0)) * scale;
+    Rect::from_size(left, top, look.size[0] as f32 * scale, look.size[1] as f32 * scale)
 }
 
 pub use scene_style::{art_lift as lift, art_luminance as luminance_of};

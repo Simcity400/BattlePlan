@@ -5,16 +5,16 @@ use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentSta
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{ART, Facts, Identities, Identity, NAME, Names, Registration, State};
 use game_model::industrial_organisations::State as OrgState;
-use native_production::{design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
+use native_production::{design_comparison, design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
 };
 use timeline::Span;
-use views::{Beside, OptionValue, Population, Program, View};
+use views::{Beside, OptionValue, Population, Program, Side, View};
 use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
-use widget_models::table::TableModel;
+use widget_models::table::{TableCell, TableModel, Tone};
 
 const KQA: u32 = 200;
 const KQB: u32 = 201;
@@ -25,6 +25,7 @@ const CANNON: u64 = 5002;
 const GENERIC: u64 = 5003;
 const NO_TOKEN_VAR: u64 = 5004;
 const UNPLACED_VAR: u64 = 5005;
+const PLAIN: u64 = 5006;
 
 const FOUNDRY: u64 = 7001;
 const DOCKYARD_GUILD: u64 = 7002;
@@ -91,7 +92,7 @@ impl DefinitionSource for SpriteDefs {
     }
 
     fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
-        Ok((index < 78).then(|| EquipmentStat { keyword: format!("zq_stat_{index}"), label_key: format!("ZQ_STAT_{index}") }))
+        Ok((index < 78).then(|| EquipmentStat { keyword: format!("zq_stat_{index}"), label_key: format!("ZQ_STAT_{index}"), higher_is_better: index != 77 }))
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -110,6 +111,7 @@ fn names() -> Names {
     names.insert("zq_mass_tooling", "Mass Tooling Policy");
     names.insert("zq_orphan_org", "Orphan Works");
     names.insert("ZQ_STAT_3", "Zeqq Bite");
+    names.insert("ZQ_STAT_77", " Zeqq Cost: ");
     names
 }
 
@@ -183,6 +185,15 @@ fn campaign_of(loaded: bool) -> Campaign {
             VariantDefinitionRow { id: GENERIC, equipment_token: 11, archetype_token: 11, creator_link: 0, ..Default::default() },
             VariantDefinitionRow { id: NO_TOKEN_VAR, equipment_token: 99, archetype_token: 99, creator_link: KQB, display_name: b"Nameless Type".to_vec(), ..Default::default() },
             VariantDefinitionRow { id: UNPLACED_VAR, equipment_token: 11, archetype_token: 11, creator_link: STRAY, display_name: b"Stray Gun".to_vec(), ..Default::default() },
+            VariantDefinitionRow {
+                id: PLAIN,
+                equipment_token: 11,
+                archetype_token: 11,
+                creator_link: KQB,
+                display_name: b"Plain Carbine".to_vec(),
+                design: replay_data::rows::Recorded::Value(VariantDesignState::default()),
+                ..Default::default()
+            },
         ];
         if h != 3 {
             snapshot(synthetic, TableId::VariantDefinitions, &variants);
@@ -192,7 +203,7 @@ fn campaign_of(loaded: bool) -> Campaign {
         let mut lanes = [Some(1_250_000); 10];
         lanes[VariantStatsRow::RELIABILITY] = None;
         if h != 6 {
-            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, organisation: FOUNDRY, ..Default::default() }]);
+            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, organisation: FOUNDRY, ..Default::default() }, VariantStatsRow { variant: PLAIN, values: [Some(0); 10], ..Default::default() }]);
         }
 
         let org_rows = [
@@ -341,9 +352,13 @@ fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
 
 fn project(view: &'static View, tag: Option<&str>, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
     let given: Vec<(String, OptionValue)> = tag.into_iter().map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))).collect();
+    project_with(view, given, state, &Beside::NONE, hour)
+}
+
+fn project_with(view: &'static View, given: Vec<(String, OptionValue)>, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let options = view.options(given).unwrap();
     let (Program::Table(f) | Program::Stamped(views::Stamped::Table(f))) = view.program else { panic!("expected table view") };
-    f(&options, state, &Population::default(), &Beside::NONE, hour)
+    f(&options, state, &Population::default(), beside, hour)
 }
 
 #[test]
@@ -481,6 +496,18 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let carbine_row = model.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
     assert!(matches!(model.rows().cell(carbine_row, company), widget_models::table::TableCell::Mark(_)), "a design built by a design company shows its icon");
     assert_eq!(model.spec().end_note.as_deref(), Some("1 Current \u{b7} 1 Obsolete \u{b7} 1 By An MIO, 1 Not Recorded"), "the foot counts the designs by a design company and names those it cannot tell");
+
+    let all = |tag: &str| project_with(view, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))), (designs_view::SHOW_ALL.name.to_owned(), OptionValue::Toggle(true))], h2, &Beside::NONE, BASE_HOUR + 2).unwrap();
+    assert!(designs_view::DEFAULT.options.iter().any(|o| o.name == designs_view::SHOW_ALL.name && o.kind == views::OptionKind::Toggle { default: false }), "Show All Equipment is a gear switch, off by default");
+    let every = all("KQB");
+    let plain_key = format!("KQB#1/{PLAIN}");
+    assert!(every.rows().position(&RowKey::from(plain_key.as_str())).is_some(), "with Show All Equipment a design the game does not let the country customise is listed");
+    assert_eq!(linked(&every, &plain_key), None, "a design the game has no designer for opens no designer window");
+    assert!(every.spec().end_note.as_deref().is_some_and(|note| note.contains("0 Customisable")), "the foot counts the customisable designs while every design shows: {:?}", every.spec().end_note);
+    let kqa = all("KQA");
+    assert_eq!(linked(&kqa, &carbine_key), Some((designs_view::DETAIL.to_owned(), format!("design:{CARBINE}"))), "a customisable design still opens its designer");
+    let row = kqa.rows().position(&RowKey::from(carbine_key.as_str())).unwrap();
+    assert_eq!(kqa.rows().info(row).collect.as_ref().map(|c| (&*c.into, &*c.option)), Some((design_comparison::KIND, design_comparison::DESIGNS_OPTION.name)), "every design row can be added to the page's design comparison");
 }
 
 #[test]
@@ -499,6 +526,10 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no VariantStats row")));
     assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
     assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+    let lane = VariantStatsRow::LANE_STATS[0];
+    let plain = |stat: u32| cell(h0, &format!("KQB#1/{PLAIN}/zq_stat_{stat}"), design_stats::VALUE.key);
+    assert!(matches!(plain(lane), Cell::Value(v) if v.measured().is_some_and(Fixed::is_zero)), "a lane the game holds as zero is zero: {:?}", plain(lane));
+    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no stat cache")), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
     let h6 = &by_hour[&(BASE_HOUR + 6)];
     assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
     assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
@@ -593,4 +624,59 @@ fn an_organisation_named_by_scripted_text_is_evaluated_for_its_owner() {
     let foundry = format!("KQA#0/{FOUNDRY}");
     let by_hour = states(&campaign, &organisations::DATASET);
     assert_eq!(cell(&by_hour[&BASE_HOUR], &foundry, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa State Foundry (0)").unwrap())));
+}
+
+#[test]
+fn stat_panels_carry_the_games_polarity_names_and_panels() {
+    let by_hour = states(&campaign(), &dataset::stat_panels::DATASET);
+    let h0 = &by_hour[&BASE_HOUR];
+    let higher = |key: &str| cell(h0, key, dataset::stat_panels::HIGHER.key).clone();
+    assert_eq!(higher("equipment/zq_stat_3"), Cell::Value(Value::known(Fixed::from(1))), "the recorded stat table says a higher value is better");
+    assert!(matches!(higher("equipment/zq_stat_77"), Cell::Value(v) if v.measured().is_some_and(Fixed::is_zero)), "and here that a lower value is better");
+    assert!(matches!(higher("division/manpower"), Cell::Value(Value::NotApplicable(_))), "a template stat the table does not hold has no direction, never a guessed one");
+    assert_eq!(cell(h0, "equipment/zq_stat_77", dataset::stat_panels::NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Cost").unwrap())), "the game's trailing colon is trimmed");
+    assert_eq!(cell(h0, "equipment/zq_stat_4", dataset::stat_panels::NAME.key), &Cell::Text(TextValue::Known(Text::new("ZQ_STAT_4").unwrap())), "an unlocalised stat shows its localisation key");
+}
+
+#[test]
+fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
+    let campaign = campaign();
+    let stats = states(&campaign, &design_stats::DATASET);
+    let designs = states(&campaign, &designs::DATASET);
+    let panels = states(&campaign, &dataset::stat_panels::DATASET);
+    let countries = states(&campaign, &dataset::countries::DATASET);
+    let sides = [Side::Read(Arc::new(designs[&BASE_HOUR].clone())), Side::Read(Arc::new(panels[&BASE_HOUR].clone())), Side::Read(Arc::new(countries[&BASE_HOUR].clone()))];
+    let beside = Beside::new(design_comparison::DEFAULT.beside(), &sides);
+    let picked = [format!("KQA#0/{CARBINE}"), format!("KQB#1/{PLAIN}"), format!("KQA#0/{GENERIC}")];
+    let given = vec![(design_comparison::DESIGNS_OPTION.name.to_owned(), OptionValue::Rows(picked.iter().map(|key| Arc::from(key.as_str())).collect()))];
+    let model = project_with(&design_comparison::DEFAULT, given, &stats[&BASE_HOUR], &beside, BASE_HOUR).unwrap();
+    let columns: Vec<(&str, &str)> = model.columns().iter().zip(model.spec().looks.iter()).filter(|(_, look)| look.subject.is_some()).map(|(c, _)| (&*c.key, &*c.label)).collect();
+    assert_eq!(columns.iter().map(|(key, _)| (*key).to_owned()).collect::<Vec<_>>(), picked.to_vec(), "one column per picked design, from either country, in the order they were added");
+    assert_eq!(columns[2].1, views::compare::NOT_AT_THIS_DATE, "a design not in the recording at the hour keeps its column and says so");
+    let marks: Vec<Option<&str>> = model.spec().looks.iter().filter_map(|look| look.subject.as_ref()).map(|s| s.mark.as_deref()).collect();
+    assert_eq!(marks, [Some(views::compare::BASELINE), None, None], "the first design present is the baseline");
+    assert_eq!(model.spec().picks.as_deref(), Some(design_comparison::DESIGNS_OPTION.name), "head buttons rewrite the widget's own picks");
+    let stat = |keyword: &str, column: usize| {
+        let row = model.rows().position(&RowKey::new(format!("stat:{keyword}"))).unwrap_or_else(|| panic!("no row for {keyword}"));
+        let col = model.columns().iter().position(|c| *c.key == picked[column]).unwrap();
+        match model.rows().cell(row, col) {
+            TableCell::Figure(f) => f.clone(),
+            other => panic!("expected a figure, got {other:?}"),
+        }
+    };
+    let lane = VariantStatsRow::LANE_STATS[VariantStatsRow::RELIABILITY + 1];
+    let carbine = stat(&format!("zq_stat_{lane}"), 0);
+    let plain = stat(&format!("zq_stat_{lane}"), 1);
+    assert!(plain.value.measured().is_some_and(Fixed::is_zero), "a lane the recording holds as zero shows zero");
+    assert!(carbine.strong && !plain.strong, "the larger value is best where the game counts higher as better");
+    assert_eq!(plain.note_tone, Tone::Negative, "the difference from the baseline is toned by the game's polarity");
+    let cost = stat("zq_stat_77", 1);
+    assert!(cost.strong, "a lower value wins where the game counts lower as better");
+    assert_eq!(cost.note_tone, Tone::Positive);
+    let absent = stat("zq_stat_77", 2);
+    assert!(matches!(absent.value, Value::NotApplicable(_)), "an absent design has no values at the hour, never zeros");
+    let cache = model.rows().position(&RowKey::new("stat:zq_stat_3")).unwrap();
+    let col = model.columns().iter().position(|c| *c.key == picked[1]).unwrap();
+    assert!(matches!(model.rows().cell(cache, col), TableCell::Figure(f) if matches!(f.value, Value::NotRecorded(_))), "a design with no stat cache reads not recorded outside its lanes, never zero");
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.contains("2 Countries") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
 }

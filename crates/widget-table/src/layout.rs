@@ -24,7 +24,9 @@ pub enum TableTarget {
     Row(RowKey),
     Cell(RowKey, Arc<str>),
     Toggle(RowKey),
+    Collect(RowKey),
     Head(Arc<str>),
+    HeadTool(Arc<str>, HeadTool),
     Edge(Arc<str>),
     Group { pane: u16, group: Option<Arc<str>> },
     Gap { pane: u16, first: i32 },
@@ -42,18 +44,38 @@ impl TableTarget {
 
     pub fn row(&self) -> Option<&RowKey> {
         match self {
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => Some(k),
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => Some(k),
             _ => None,
         }
     }
 
     pub fn column(&self) -> Option<&Arc<str>> {
         match self {
-            TableTarget::Cell(_, c) | TableTarget::Head(c) | TableTarget::Edge(c) => Some(c),
+            TableTarget::Cell(_, c) | TableTarget::Head(c) | TableTarget::HeadTool(c, _) | TableTarget::Edge(c) => Some(c),
             _ => None,
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeadTool {
+    Baseline,
+    Remove,
+}
+
+impl HeadTool {
+    pub const fn label(self) -> &'static str {
+        match self {
+            HeadTool::Baseline => SET_AS_BASELINE,
+            HeadTool::Remove => REMOVE,
+        }
+    }
+}
+
+pub const SET_AS_BASELINE: &str = "Set As Baseline";
+pub const REMOVE: &str = "Remove";
+pub const COMPARE: &str = "Compare";
+pub const COMPARING: &str = "Comparing";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableState {
@@ -106,6 +128,7 @@ pub enum Mark {
     Focus { rect: Rect },
     Rule { rect: Rect, role: ColourRole },
     Hatch { rect: Rect },
+    Patch { rect: Rect },
     Art { rect: Rect, art: Art, radius: f32 },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
@@ -173,6 +196,7 @@ pub struct Placed {
     pub stamp: Stamp,
     pub selected: Option<Rect>,
     pub view: Option<Rect>,
+    pub collect: Option<(Rect, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -444,10 +468,10 @@ impl Rows<TableTarget> for TableRows<'_> {
     fn position(&self, target: &TableTarget) -> Option<usize> {
         let l = self.layout;
         let line = match target {
-            TableTarget::Head(k) | TableTarget::Edge(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
+            TableTarget::Head(k) | TableTarget::Edge(k) | TableTarget::HeadTool(k, _) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
             TableTarget::Fresh => return l.fresh.is_some().then_some(0),
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
             TableTarget::Gap { pane, first } => l.special(&LineId::Gap { pane: *pane, first: *first })?,
         };
@@ -654,9 +678,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     if !spec.panes.is_empty() {
         y += st.pane_title_height;
     }
+    let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) { st.subject_head_height } else { st.column_head_height };
     let head = spec.head.then(|| {
-        let r = Rect::new(body.x0, y, body.x1, y + st.column_head_height);
-        y += st.column_head_height;
+        let r = Rect::new(body.x0, y, body.x1, y + head_height);
+        y += head_height;
         r
     });
     let rows_top = y;
@@ -978,6 +1003,67 @@ pub fn view_width(cx: &Ctx<'_>) -> f32 {
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
 }
 
+pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let count = usize::from(opens(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
+    if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 + st.action_fade }
+}
+
+fn who_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
+    let st = &g.cx.styles.table;
+    let c = g.fit.cols.iter().find(|c| g.model.look(c.column).kind == Kind::Who)?;
+    let shift = if c.pinned { 0.0 } else { g.scroll_x };
+    Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
+}
+
+fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
+    let st = &cx.styles.table;
+    let w = view_width(cx);
+    let s = st.glyph_size;
+    let count = usize::from(view) + usize::from(collect.is_some());
+    let span = w * count as f32 + st.action_gap * count.saturating_sub(1) as f32;
+    let fade = st.action_fade;
+    let plate = cx.ink(st.action_plate);
+    let x0 = end - span;
+    let steps = st.action_fade_count.max(1) as f32;
+    for k in 0..st.action_fade_count {
+        let k = k as f32;
+        let from = x0 - fade + fade * k / steps;
+        let strength = (k + 1.0) / (steps + 1.0);
+        marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(from, 0.0, from + fade / steps, height)), colour: plate.with_alpha(f32::from(plate.a()) / f32::from(u8::MAX) * strength), radius: 0.0, eased: false }));
+    }
+    marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, end, height)), colour: plate, radius: 0.0, eased: false }));
+    marks.push((ROW, Mark::Band { rect: Rect::new(x0 - fade, 0.0, end, height), role: st.hover_band }));
+    let mut x = x0;
+    let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, marks: &mut Vec<(u16, Mark)>| {
+        let room = Rect::new(x, 0.0, x + w, height);
+        let glyph = Rect::from_size((room.x0 + f32::midpoint(w, -s)).round(), f32::midpoint(height, -s).round(), s, s);
+        marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
+        areas.push((target, room));
+        x += w + st.action_gap;
+        room
+    };
+    let collect_rect = collect.map(|on| {
+        let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, cx.ink(st.secondary_ink)) };
+        button(icon, ink, TableTarget::Collect(key.clone()), marks)
+    });
+    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, cx.ink(st.secondary_ink), TableTarget::Row(key.clone()), marks));
+    (view_rect, collect_rect)
+}
+
+fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Placed) {
+    let cx = g.cx;
+    let st = &cx.styles.table;
+    let figures: Vec<&Col> = g.fit.cols.iter().filter(|c| g.model.look(c.column).kind != Kind::Who).collect();
+    let (Some(first), Some(last)) = (figures.first(), figures.last()) else { return };
+    let inset = cx.hairline() + cx.hairline();
+    let band = Rect::new(x0 + first.x + st.cell_pad_x - g.scroll_x, inset, x0 + last.x + last.width - st.cell_pad_x - g.scroll_x, height - inset);
+    p.scrolled.push((ROW, Mark::Hatch { rect: band }));
+    let words = if names.is_empty() { widget_core::missing::NOT_RECORDED.to_owned() } else { format!("{} \u{b7} {names}", widget_core::missing::NOT_RECORDED) };
+    let text = cx.fit_label(&words, st.missing_font, (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0));
+    p.scrolled.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
+}
+
 pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
     let st = &cx.styles.table;
     let (top, height) = band;
@@ -1054,6 +1140,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         stamp: Stamp::fresh(),
         selected: None,
         view: None,
+        collect: None,
     };
     if crate::feed::of(g.model).is_some() && kind != PlacedKind::Group {
         feed_line(g, pane, line, &mut p);
@@ -1310,8 +1397,22 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.areas.push((TableTarget::Row(l.key.clone()), band));
-    if (r.hovered || r.focused) && opens(model, row, cx) {
-        p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas));
+    if let Some(names) = &info.band {
+        band_marks(g, x0, height, names, p);
+    }
+    if r.hovered || r.focused {
+        let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
+        let view = opens(model, row, cx);
+        match who_end(g, x0) {
+            Some((end, pinned)) if view || collect.is_some() => {
+                let own = if pinned { &mut p.marks } else { &mut p.scrolled };
+                let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), cx, own, &mut p.areas);
+                p.view = view_rect;
+                p.collect = collect_rect.zip(collect);
+            }
+            _ if view => p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas)),
+            _ => {}
+        }
     }
     if r.unranked {
         let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
@@ -1396,6 +1497,13 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
             cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
         }
         cc.indent = indent + lane;
+    }
+    let kind = model.look(c.column).kind;
+    if info.band.is_some() && kind != Kind::Who {
+        return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new() };
+    }
+    if kind == Kind::Who && (r.hovered || r.focused) {
+        cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);
     }
     let placed = cells::place(&mut cc);
     let CellCx { marks, mut areas, .. } = cc;

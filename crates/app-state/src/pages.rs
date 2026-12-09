@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef, DEFAULT_LAYOUT, NEW_PAGE};
+use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, OptionValue, PageId, PagesDocument, Placement, PlacementId, PresetEntry, PresetId, ViewRef, DEFAULT_LAYOUT, NEW_PAGE};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub enum PagesEvent {
     #[serde(skip)]
     Change(PlacementId, Change),
     AddRooted { source: PlacementId, root: Vec<String>, title: String },
+    Collect { source: PlacementId, kind: String, option: String, key: String },
     #[serde(skip)]
     CommitAll,
     AddPreset(PresetId),
@@ -105,6 +106,7 @@ impl Kind for PagesEvent {
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
             PagesEvent::AddRooted { .. } => "add-rooted",
+            PagesEvent::Collect { .. } => "collect",
             PagesEvent::CommitAll => "commit-all",
             PagesEvent::AddPreset(_) => "add-preset",
         }
@@ -469,6 +471,57 @@ impl Pages {
         })
     }
 
+    fn collected(&mut self, source: PlacementId, kind: &str, option: String, key: String) -> Outcome<PagesEffect> {
+        let placements = self.placements().to_vec();
+        let mut gathering: Vec<&Placement> = placements.iter().filter(|placed| placed.view.kind == kind).collect();
+        gathering.sort_by_key(|placed| (placed.cell.y, placed.cell.x));
+        if let Some(target) = gathering.first() {
+            let mut keys = match target.options.get(&option) {
+                Some(OptionValue::Rows(keys)) => keys.clone(),
+                _ => Vec::new(),
+            };
+            match keys.iter().position(|held| *held == key) {
+                Some(at) => {
+                    keys.remove(at);
+                }
+                None => keys.push(key),
+            }
+            return self.changed(target.id, Change::Option(option, OptionValue::Rows(keys)));
+        }
+        let catalogue = self.catalogue.clone();
+        let Some(view) = catalogue.views.iter().find(|entry| entry.view.kind == kind).map(|entry| entry.view.clone()) else {
+            return Outcome::Refused(Refusal(layout::not_installed(kind)));
+        };
+        self.added_at(|placements| {
+            let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
+            let mut placement = catalogue.placement(&view, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::not_installed(&view.kind)))?;
+            placement.options.insert(option.clone(), OptionValue::Rows(vec![key.clone()]));
+            Ok((placement, from.cell))
+        })
+    }
+
+    fn added_at(&mut self, make: impl Fn(&[Placement]) -> Result<(Placement, Cell), Refusal>) -> Outcome<PagesEffect> {
+        let place = |placements: &[Placement]| make(placements).map(|(placement, source)| layout::add_beside(placements.to_vec(), placement, source));
+        if let Some((draft, _)) = self.draft_mut() {
+            return match place(draft) {
+                Err(refusal) => Outcome::Refused(refusal),
+                Ok(next) => {
+                    *draft = next;
+                    Outcome::none()
+                }
+            };
+        }
+        let mut doc = self.document().clone();
+        let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
+        match place(&layout.placements) {
+            Err(refusal) => Outcome::Refused(refusal),
+            Ok(next) => {
+                layout.placements = next;
+                self.save(doc)
+            }
+        }
+    }
+
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let draft = match self.edits.get(&page) {
@@ -616,6 +669,7 @@ impl Pages {
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ResetOverrides(_))) => self.page_event(event),
             (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
+            (_, PagesEvent::Collect { source, kind, option, key }) => self.collected(source, &kind, option, key),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
             (Edit::Viewing, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Picker { query: String::new(), chosen: None } }),

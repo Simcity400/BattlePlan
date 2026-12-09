@@ -79,7 +79,7 @@ impl Family for HeatLanes {
                 if let Some(d) = s.drag.take().filter(|d| d.moved) {
                     let dropped = layout::layout(model, None, &LanesState { drag: Some(d), ..state.clone() }, layout.geo.body, cx);
                     let order = layout::dropped_order(model, &dropped);
-                    intents.push(Intent::Rows { option: ORDER, keys: arcs(order.iter().cloned()) });
+                    intents.push(Intent::Rows { option: ORDER.into(), keys: arcs(order.iter().cloned()) });
                     s.order = Some(order);
                 }
             }
@@ -92,7 +92,7 @@ impl Family for HeatLanes {
                 ListEvent::Menu { target, at } => intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.and_then(|t| t.lane().map(|k| k.0.clone())), hour: None }),
                 ListEvent::Activate(LaneTarget::Remove(key)) => {
                     let keys = lane_keys(model, layout).into_iter().filter(|k| *k != key);
-                    intents.push(Intent::Rows { option: PICKS, keys: arcs(keys) });
+                    intents.push(Intent::Rows { option: PICKS.into(), keys: arcs(keys) });
                 }
                 ListEvent::Activate(LaneTarget::Add) => intents.push(Intent::Control(FrameControl::Measure)),
                 ListEvent::Activate(LaneTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => s.legend_open = !s.legend_open,

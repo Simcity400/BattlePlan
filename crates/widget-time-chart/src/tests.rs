@@ -574,7 +574,7 @@ fn a_legend_entry_hides_its_series_from_the_plot_and_stays_in_the_legend_dimmed(
     let all = model(&[]);
     let d = draw(&kit, &all, None, &ChartState::default(), 800.0, 300.0);
     let (_, intents) = TimeChart::reduce(&all, &d.layout, &ChartState::default(), &released(ChartTarget::Legend(RowKey::from("A"))), &kit.cx());
-    assert_eq!(intents, [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("A")] }], "hiding saves the series' key");
+    assert_eq!(intents, [Intent::Rows { option: widget_core::legend_toggle::OPTION.into(), keys: vec![Arc::from("A")] }], "hiding saves the series' key");
     let hidden = model(&["A"]);
     assert!(!hidden.has_line(&RowKey::from("A")), "the hidden series leaves the plotted data, so the stack and axis are what is left");
     let d = draw(&kit, &hidden, None, &ChartState::default(), 800.0, 300.0);

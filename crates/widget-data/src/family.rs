@@ -66,5 +66,6 @@ pub enum Intent {
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
     Drill(crate::drill::Into),
-    Rows { option: &'static str, keys: Vec<Arc<str>> },
+    Rows { option: Arc<str>, keys: Vec<Arc<str>> },
+    Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
 }

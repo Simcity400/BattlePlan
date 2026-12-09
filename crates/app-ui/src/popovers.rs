@@ -603,7 +603,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
         name_missing: row.missing.as_deref(),
         tag: None,
         accessible: std::borrow::Cow::Borrowed(label),
-        search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
+        search: format!("{} {} {}", label.to_lowercase(), row.key.to_lowercase(), row.group.as_deref().unwrap_or_default().to_lowercase()),
         art: row.art.as_ref().map(|art| &art.handle),
         leading_icon: None,
         note: None,

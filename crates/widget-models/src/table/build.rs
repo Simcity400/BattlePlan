@@ -230,6 +230,11 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn subject(mut self, subject: Subject) -> Self {
+        self.look().subject = Some(subject);
+        self
+    }
+
     pub fn not_recorded(mut self, reason: Reason) -> Self {
         self.look().missing = Some(reason.clone());
         let i = self.col.index();
@@ -465,6 +470,14 @@ impl RowMut<'_> {
 
     pub fn tips(self, lines: Vec<TipLine>) -> Self {
         self.info(|i| i.tips = lines.into())
+    }
+
+    pub fn band(self, names: &str) -> Self {
+        self.info(|i| i.band = Some(names.into()))
+    }
+
+    pub fn collect(self, into: &str, option: &str) -> Self {
+        self.info(|i| i.collect = Some(Collect { into: into.into(), option: option.into() }))
     }
 }
 
@@ -750,6 +763,11 @@ impl TableBuilder {
 
     pub fn title(&mut self, title: &str) -> &mut Self {
         self.spec.title = Some(title.into());
+        self
+    }
+
+    pub fn picks(&mut self, option: &str) -> &mut Self {
+        self.spec.picks = Some(option.into());
         self
     }
 

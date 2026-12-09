@@ -281,6 +281,7 @@ pub struct EquipmentRankQuery<'a> {
 pub struct EquipmentStat {
     pub keyword: String,
     pub label_key: String,
+    pub higher_is_better: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

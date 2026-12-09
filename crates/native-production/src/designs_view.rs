@@ -4,7 +4,7 @@ use dataset::State;
 use dataset::categories::{CATEGORY, CATEGORY_ART, CATEGORY_KEY, Category};
 use dataset::rows::reason;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
 use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
@@ -12,7 +12,9 @@ use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
 use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, MIO, MIO_ART, RELIABILITY, SPEED, STATE};
 use crate::organisations::{filter_country_rows, id_after_slot};
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equipment", kind: OptionKind::Toggle { default: false } };
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY, SHOW_ALL];
 const READS: &[Read] = &[Read { dataset: &DESIGNS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its designs.";
 const MISSING: &str = "The dataset holds no equipment design readings";
@@ -27,6 +29,7 @@ pub const SUBJECT: &str = "design:";
 struct Row {
     at: usize,
     current: bool,
+    editable: bool,
 }
 
 fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -53,21 +56,24 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
     let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("Km Per Hour").priority(3).absent(absent.clone()).id();
     b.product_order();
+    let all = options.toggle(SHOW_ALL.name);
     let mut unknown = None;
     let mut groups: BTreeMap<(usize, String), Vec<Row>> = BTreeMap::new();
     for at in 0..t.len() {
-        match value(at, customisable) {
+        let editable = match value(at, customisable) {
+            Value::Known(_) => true,
+            Value::Zero if all => false,
             Value::Zero => continue,
-            Value::Known(_) => {}
+            _ if all => false,
             other => {
                 unknown.get_or_insert_with(|| other.reason().map_or_else(|| NOT_CUSTOMISABLE.to_owned(), |why| why.as_str().to_owned()));
                 continue;
             }
-        }
+        };
         let token = text(at, category_key).text().map(|key| key.as_str().to_owned()).unwrap_or_default();
         let order = Category::ORDER.iter().position(|known| known.token() == token).unwrap_or(Category::ORDER.len());
         let current = text(at, state_col).text().is_some_and(|state| state.as_str() == CURRENT);
-        groups.entry((order, token)).or_default().push(Row { at, current });
+        groups.entry((order, token)).or_default().push(Row { at, current, editable });
     }
     if let Some(why) = unknown {
         b.warn(&why);
@@ -78,9 +84,10 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let by_company = listed().filter(|name| matches!(name, TextValue::Known(_) | TextValue::Partial { .. })).count();
     let not_known = listed().filter(|name| matches!(name, TextValue::NotRecorded(_) | TextValue::Pending(_))).count();
     let unknown_companies = if not_known > 0 { format!(", {not_known} Not Recorded") } else { String::new() };
-    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete \u{b7} {by_company} By An MIO{unknown_companies}"));
+    let editable = if all { format!(" \u{b7} {} Customisable", groups.values().flatten().filter(|row| row.editable).count()) } else { String::new() };
+    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO{unknown_companies}"));
     if groups.is_empty() {
-        b.empty("No Customisable Designs", None);
+        b.empty(if all { "No Designs" } else { "No Customisable Designs" }, None);
     }
     let na = || Value::NotApplicable(reason(HEADING));
     let heading = |b: &mut TableBuilder, key: &str, who_cell: Who, parent: Option<&str>| {
@@ -132,7 +139,8 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             if !row.current {
                 r = r.muted();
             }
-            if let Some(id) = id_after_slot(key) {
+            r = r.collect(crate::design_comparison::KIND, crate::design_comparison::DESIGNS_OPTION.name);
+            if let Some(id) = id_after_slot(key).filter(|_| row.editable) {
                 r.detail(DETAIL, &format!("{SUBJECT}{id}"));
             }
         }

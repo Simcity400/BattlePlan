@@ -31,6 +31,7 @@ pub mod parts;
 pub mod resources;
 pub mod rows;
 pub mod sided;
+pub mod stat_panels;
 mod state;
 mod store;
 pub mod source;

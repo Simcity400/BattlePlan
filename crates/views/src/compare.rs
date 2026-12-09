@@ -1,0 +1,386 @@
+use std::sync::Arc;
+
+use dataset::stat_panels::{HIGHER, NAME, ORDER, PANEL, PERCENT, STAT_PANELS};
+use widget_data::format::{NumberFormat, Percent, format_shown};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
+use widget_models::table::{Band, BarsMode, Figure, Subject, TableBuilder, TableModel, Tone, Who};
+
+use crate::{Beside, Side};
+
+pub const BASELINE: &str = "Baseline";
+pub const NOT_AT_THIS_DATE: &str = "Not At This Date";
+pub const STAT: &str = "Stat";
+const MINUS: char = '\u{2212}';
+
+pub struct Item {
+    pub key: Arc<str>,
+    pub name: TextValue,
+    pub art: Option<Art>,
+    pub flag: Option<Art>,
+    pub tag: Option<Arc<str>>,
+    pub country: Option<Arc<str>>,
+    pub present: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stat {
+    pub key: String,
+    pub name: TextValue,
+    pub panel: TextValue,
+    pub order: i64,
+    pub higher: Option<bool>,
+    pub percent: bool,
+    pub format: Option<Format>,
+}
+
+impl Stat {
+    pub fn shown(&self) -> Format {
+        self.format.clone().unwrap_or_else(|| if self.percent { Format::Number(NumberFormat::new(1).percent(Percent::Fraction)) } else { Format::Amount })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    NonZero,
+    Every,
+}
+
+pub struct Sheet<'a> {
+    pub hour: i32,
+    pub option: &'static str,
+    pub noun: (&'static str, &'static str),
+    pub choose: &'static str,
+    pub items: Vec<Item>,
+    pub stats: Vec<Stat>,
+    pub shows: Shows,
+    pub value: &'a dyn Fn(usize, &Stat) -> Value,
+}
+
+pub fn panels<'s>(beside: &Beside<'s>) -> Result<&'s dataset::State, String> {
+    match beside.of(&STAT_PANELS) {
+        Some(Side::Read(state)) => Ok(state.as_ref()),
+        Some(Side::Without(why)) => Err(why.to_string()),
+        None => Err(format!("This view reads no stat names from {}", STAT_PANELS.name)),
+    }
+}
+
+pub fn stats(state: &dataset::State, prefix: &str) -> Result<Vec<Stat>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let t = &state.table;
+    let column = |key: &str| t.column(key).ok_or_else(|| format!("{} holds no {key} column", STAT_PANELS.name));
+    let (name, panel, order, higher, percent) = (column(NAME.key)?, column(PANEL.key)?, column(ORDER.key)?, column(HIGHER.key)?, column(PERCENT.key)?);
+    let text = |row: usize, at: usize| match t.cell(row, at) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::Known(widget_data::Text::new(t.rows()[row].key.as_str()).expect("a row key is text")),
+    };
+    let number = |row: usize, at: usize| t.cell(row, at).value().and_then(Value::measured);
+    let mut out: Vec<Stat> = (0..t.len())
+        .filter_map(|row| {
+            let key = t.rows()[row].key.as_str().strip_prefix(prefix)?;
+            Some(Stat {
+                key: key.to_owned(),
+                name: text(row, name),
+                panel: text(row, panel),
+                order: number(row, order).map_or(i64::MAX, |n| n.approx_f64() as i64),
+                higher: number(row, higher).map(|n| !n.is_zero()),
+                percent: number(row, percent).is_some_and(|n| !n.is_zero()),
+                format: None,
+            })
+        })
+        .collect();
+    out.sort_by_key(|stat| stat.order);
+    Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowFacts {
+    pub best: Vec<bool>,
+    pub equal: bool,
+}
+
+pub fn row_facts(values: &[Value], higher: Option<bool>) -> RowFacts {
+    let known: Vec<Fixed> = values.iter().filter_map(Value::measured).collect();
+    let equal = known.len() == values.len() && known.windows(2).all(|pair| pair[0] == pair[1]);
+    let target = match higher {
+        Some(higher) if !equal && known.len() > 1 => known.iter().copied().reduce(|a, b| if (b.approx_f64() > a.approx_f64()) == higher { b } else { a }),
+        _ => None,
+    };
+    RowFacts { best: values.iter().map(|v| target.is_some() && v.measured() == target).collect(), equal }
+}
+
+pub fn difference(value: &Value, baseline: &Value) -> Option<Fixed> {
+    value.measured()?.checked_sub(baseline.measured()?).ok().filter(|d| !d.is_zero())
+}
+
+pub fn signed(difference: Fixed, format: &Format) -> Option<String> {
+    let magnitude = format_shown(difference.abs().ok()?, format).ok()?;
+    Some(if difference.is_negative() { format!("{MINUS}{magnitude}") } else { format!("+{magnitude}") })
+}
+
+pub fn tone(difference: Fixed, higher: Option<bool>) -> Tone {
+    match higher {
+        Some(higher) if (!difference.is_negative()) == higher => Tone::Positive,
+        Some(_) => Tone::Negative,
+        None => Tone::Secondary,
+    }
+}
+
+fn largest(values: &[Value]) -> Option<f64> {
+    values.iter().filter_map(Value::measured).map(|v| v.approx_f64().abs()).reduce(f64::max).filter(|&m| m > 0.0)
+}
+
+fn shown(values: &[Value], shows: Shows) -> bool {
+    shows == Shows::Every || values.iter().any(|v| v.measured().is_some_and(|v| !v.is_zero()))
+}
+
+fn unrecorded(values: &[Value]) -> bool {
+    values.iter().any(|v| v.measured().is_none())
+}
+
+fn text(value: &TextValue) -> String {
+    value.text().map_or_else(String::new, |t| t.as_str().to_owned())
+}
+
+enum Line<'s> {
+    Stat { stat: &'s Stat, figures: Vec<Figure>, equal: bool },
+    Band(Vec<(&'s Stat, Vec<Value>)>),
+}
+
+fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Band>]) -> (Vec<Figure>, bool) {
+    let facts = row_facts(&present.iter().map(|&i| values[i].clone()).collect::<Vec<_>>(), stat.higher);
+    let baseline = present.first().copied();
+    let scale = largest(values);
+    let format = stat.shown();
+    let figures = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let mut figure = Figure::of(value.clone()).formatted(format.clone());
+            if let Some(band) = banded[i] {
+                return figure.banded(band);
+            }
+            let Some(m) = value.measured() else { return figure };
+            let best = present.iter().position(|&p| p == i).is_some_and(|at| facts.best[at]);
+            if let Some(max) = scale {
+                figure = figure.bar(Value::known(Fixed::from_f64(m.approx_f64().abs() / max).unwrap_or(Fixed::ZERO)));
+            }
+            figure = figure.marked(if best { Tone::Accent } else { Tone::Grey });
+            if best {
+                figure = figure.strong();
+            }
+            if let (Some(base), false) = (baseline.filter(|&base| base != i), facts.equal)
+                && let Some(d) = difference(value, &values[base])
+                && let Some(words) = signed(d, &format)
+            {
+                figure = figure.toned_note(&words, tone(d, stat.higher));
+            }
+            figure
+        })
+        .collect();
+    (figures, facts.equal)
+}
+
+fn runs(block: &[(&Stat, Vec<Value>)], present: &[usize], items: usize) -> Vec<Vec<Option<Band>>> {
+    let mut banded = vec![vec![None; items]; block.len()];
+    for &i in present {
+        let mut at = 0;
+        while at < block.len() {
+            let end = (at..block.len()).find(|&k| !matches!(block[k].1[i], Value::NotRecorded(_))).unwrap_or(block.len());
+            for (k, band) in Band::run(end - at).into_iter().enumerate() {
+                banded[at + k][i] = Some(band);
+            }
+            at = end + 1;
+        }
+    }
+    banded
+}
+
+fn printed(figure: &Figure, format: &Format) -> String {
+    let value = figure.value.measured().and_then(|m| format_shown(m, figure.format.as_ref().unwrap_or(format)).ok()).unwrap_or_default();
+    match &figure.note {
+        Some(note) => format!("{value} {}", note.as_str()),
+        None => value,
+    }
+}
+
+pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, String> {
+    let mut b = TableBuilder::new(sheet.hour);
+    b.noun(sheet.noun.0, sheet.noun.1);
+    b.picks(sheet.option);
+    b.product_order();
+    b.bars(BarsMode::All);
+    b.scroll_when_narrow();
+    let present: Vec<usize> = (0..sheet.items.len()).filter(|&i| sheet.items[i].present).collect();
+    let mut unshown: Vec<&Stat> = Vec::new();
+    let mut panels: Vec<(TextValue, Vec<(&Stat, Vec<Value>)>)> = Vec::new();
+    for stat in &sheet.stats {
+        let values: Vec<Value> = (0..sheet.items.len()).map(|i| if sheet.items[i].present { (sheet.value)(i, stat) } else { Value::NotApplicable(widget_data::Reason::new(NOT_AT_THIS_DATE).expect("fixed reason")) }).collect();
+        let live: Vec<Value> = present.iter().map(|&i| values[i].clone()).collect();
+        if !shown(&live, sheet.shows) {
+            if unrecorded(&live) {
+                unshown.push(stat);
+            }
+            continue;
+        }
+        match panels.last_mut() {
+            Some((panel, rows)) if *panel == stat.panel => rows.push((stat, values)),
+            _ => panels.push((stat.panel.clone(), vec![(stat, values)])),
+        }
+    }
+    let none = |values: &[Value]| present.len() > 1 && present.iter().all(|&i| values[i].measured().is_none());
+    let mut lines: Vec<(usize, Line<'_>)> = Vec::new();
+    for (p, (_, rows)) in panels.iter().enumerate() {
+        let mut at = 0;
+        while at < rows.len() {
+            if none(&rows[at].1) {
+                let end = (at..rows.len()).find(|&k| !none(&rows[k].1)).unwrap_or(rows.len());
+                lines.push((p, Line::Band(rows[at..end].to_vec())));
+                at = end;
+                continue;
+            }
+            let end = (at..rows.len()).find(|&k| none(&rows[k].1)).unwrap_or(rows.len());
+            let block = &rows[at..end];
+            let banded = runs(block, &present, sheet.items.len());
+            for (k, (stat, values)) in block.iter().enumerate() {
+                let (figures, equal) = figures(stat, values, &present, &banded[k]);
+                lines.push((p, Line::Stat { stat, figures, equal }));
+            }
+            at = end;
+        }
+    }
+    let who = b.who("stat", STAT).pinned().unsortable().fixed().id();
+    let baseline = present.first().copied();
+    let mut columns = Vec::with_capacity(sheet.items.len());
+    for (i, item) in sheet.items.iter().enumerate() {
+        let label = if item.present { text(&item.name) } else { NOT_AT_THIS_DATE.to_owned() };
+        let widest = lines
+            .iter()
+            .filter_map(|(_, line)| match line {
+                Line::Stat { stat, figures, .. } => Some(printed(&figures[i], &stat.shown())),
+                Line::Band(_) => None,
+            })
+            .max_by_key(|text| text.chars().count())
+            .unwrap_or_default();
+        let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: item.tag.clone(), mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
+        columns.push(b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().bars().grow().widest(&[&widest, &label]).id());
+    }
+    if sheet.items.is_empty() {
+        b.empty(sheet.choose, None);
+        return b.build().map_err(|e| e.to_string());
+    }
+    let groups: Vec<_> = panels.iter().enumerate().map(|(p, (panel, _))| b.group(&format!("panel:{p}"), panel.clone(), p as i64)).collect();
+    let mut counted = 0usize;
+    for (p, line) in lines {
+        match line {
+            Line::Band(rows) => band_row(&mut b, (who, &columns), groups[p], &rows),
+            Line::Stat { stat, figures, equal } => {
+                counted += 1;
+                let mut r = b.row(&format!("stat:{}", stat.key)).who(who, Who::new(stat.name.clone())).group(groups[p]);
+                for (&column, figure) in columns.iter().zip(figures) {
+                    r = r.figure(column, figure);
+                }
+                if equal {
+                    r.muted();
+                }
+            }
+        }
+    }
+    if !unshown.is_empty() {
+        let group = b.group(&format!("panel:{}", panels.len()), TextValue::Known(widget_data::Text::new(OTHER_STATS).expect("fixed label")), panels.len() as i64);
+        band_row(&mut b, (who, &columns), group, &unshown.iter().map(|stat| (*stat, Vec::new())).collect::<Vec<_>>());
+    }
+    let countries = sheet.items.iter().filter_map(|item| item.tag.as_deref()).collect::<std::collections::BTreeSet<_>>().len();
+    let absent = sheet.items.len() - present.len();
+    let mut foot = format!("{} {} \u{b7} {countries} {}", sheet.items.len(), if sheet.items.len() == 1 { sheet.noun.0 } else { sheet.noun.1 }, if countries == 1 { COUNTRY } else { COUNTRIES });
+    if absent > 0 {
+        foot.push_str(&format!(" \u{b7} {absent} {NOT_AT_THIS_DATE}"));
+    }
+    if counted == 0 && unshown.is_empty() {
+        b.empty(NO_STATS, None);
+    }
+    b.end_note(&foot);
+    b.build().map_err(|e| e.to_string())
+}
+
+const OTHER_STATS: &str = "Other Stats";
+const COUNTRY: &str = "Country";
+const COUNTRIES: &str = "Countries";
+const NO_STATS: &str = "No Stats Recorded";
+const STATS: &str = "Stats";
+
+type Columns<'c> = (widget_models::table::Col<widget_models::table::kind::Who>, &'c [widget_models::table::Col<widget_models::table::kind::Figure>]);
+
+fn band_row(b: &mut TableBuilder, (who, columns): Columns<'_>, group: widget_models::table::GroupId, rows: &[(&Stat, Vec<Value>)]) {
+    let names: Vec<String> = rows.iter().map(|(stat, _)| text(&stat.name)).collect();
+    let label = if rows.len() == 1 { rows[0].0.name.clone() } else { TextValue::Known(widget_data::Text::new(format!("{} {STATS}", rows.len()).as_str()).expect("a count is text")) };
+    let key = format!("band:{}", rows.first().map_or("", |(stat, _)| stat.key.as_str()));
+    let why = rows.iter().flat_map(|(_, values)| values.iter()).find_map(|v| v.reason().cloned()).unwrap_or_else(|| widget_data::Reason::new(widget_data::missing::NOT_RECORDED).expect("fixed reason"));
+    let listed = if rows.len() == 1 { String::new() } else { names.join(" \u{b7} ") };
+    let mut row = b.row(&key).who(who, Who::new(label)).band(&listed).group(group);
+    for &column in columns {
+        row = row.value(column, Value::NotRecorded(why.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use widget_models::table::BandPart;
+
+    use super::*;
+
+    fn v(raw: i64) -> Value {
+        Value::known(Fixed::from_i64(raw, 5).unwrap())
+    }
+
+    fn nr() -> Value {
+        Value::NotRecorded(widget_data::Reason::new("not recorded").unwrap())
+    }
+
+    #[test]
+    fn the_best_value_follows_the_games_polarity_and_ties_all_count() {
+        let row = [v(3_000_000), v(2_205_000), v(3_622_500)];
+        assert_eq!(row_facts(&row, Some(true)).best, [false, false, true], "higher is better: the largest wins");
+        assert_eq!(row_facts(&row, Some(false)).best, [false, true, false], "lower is better: the smallest wins");
+        assert_eq!(row_facts(&row, None).best, [false, false, false], "a stat the game gives no direction has no best");
+        let tied = [v(95_000), v(95_000), v(89_300)];
+        assert_eq!(row_facts(&tied, Some(true)).best, [true, true, false], "every value equal to the best is marked");
+        let equal = [v(95_000), v(95_000)];
+        assert!(row_facts(&equal, Some(true)).equal);
+        assert_eq!(row_facts(&equal, Some(true)).best, [false, false], "when all agree there is no best");
+    }
+
+    #[test]
+    fn a_not_recorded_value_never_wins_and_is_never_zero() {
+        let row = [nr(), v(0), v(100_000)];
+        assert_eq!(row_facts(&row, Some(false)).best, [false, true, false], "a recorded zero can be the best; a missing value is not a zero");
+        assert!(!row_facts(&[nr(), nr()], Some(true)).equal, "two missing values do not agree");
+        assert_eq!(row_facts(&[nr(), v(5)], Some(true)).best, [false, false], "one recorded value has nothing to beat");
+    }
+
+    #[test]
+    fn a_difference_is_signed_in_the_stats_own_format_and_toned_by_polarity() {
+        let d = difference(&v(2_205_000), &v(3_036_000)).unwrap();
+        assert_eq!(signed(d, &Format::Amount).as_deref(), Some("\u{2212}8.31"));
+        assert_eq!(tone(d, Some(true)), Tone::Negative);
+        assert_eq!(tone(d, Some(false)), Tone::Positive);
+        assert_eq!(tone(d, None), Tone::Secondary, "a difference the game gives no direction stays neutral");
+        let pct = Stat { key: "reliability".into(), name: TextValue::Known(widget_data::Text::new("Reliability").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: true, format: None };
+        assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.shown()).as_deref(), Some("+18.7%"));
+        assert_eq!(difference(&v(5), &v(5)), None, "an equal value has no difference");
+        assert_eq!(difference(&nr(), &v(5)), None, "nothing is subtracted from a missing value");
+    }
+
+    #[test]
+    fn every_unrecorded_run_of_an_item_folds_into_one_column_band() {
+        let stat = Stat { key: String::new(), name: TextValue::Known(widget_data::Text::new("Speed").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: None, percent: false, format: None };
+        let block = [(&stat, vec![v(1), nr()]), (&stat, vec![nr(), nr()]), (&stat, vec![v(1), v(0)]), (&stat, vec![v(1), nr()])];
+        let banded = runs(&block, &[0, 1], 2);
+        let parts = |i: usize| banded.iter().map(|row| row[i].map(|band| band.part)).collect::<Vec<_>>();
+        assert_eq!(parts(0), [None, Some(BandPart::Single), None, None], "a lone missing cell is a band of one");
+        assert_eq!(parts(1), [Some(BandPart::First), Some(BandPart::Last), None, Some(BandPart::Single)], "a recorded zero breaks the run");
+        assert_eq!(runs(&block, &[0], 2)[0][1], None, "an absent item reads Not At This Date, not a band");
+    }
+}
