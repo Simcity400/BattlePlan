@@ -640,6 +640,14 @@ impl ParkedPacks {
     }
 }
 
+/// # Safety
+/// `slot` must be valid for writes of `T` and hold no value that needs dropping.
+#[inline(never)]
+unsafe fn park_pack<T>(slot: *mut T, field: &mut T, vacant: impl FnOnce() -> T) {
+    // SAFETY: as this function's own contract.
+    unsafe { slot.write(std::mem::replace(field, vacant())) };
+}
+
 impl Captured {
             #[cfg(any(test, feature = "test-support"))]
             pub fn set_intel_shadow_fixture(&mut self, value: i64) {
@@ -864,8 +872,11 @@ impl Captured {
                         // SAFETY: `ptr` points to uniquely owned writable `ParkedPacks` storage,
                         // and each field is written exactly once before `assume_init`.
                         unsafe {
-                            std::ptr::addr_of_mut!((*ptr).$field)
-                                .write(std::mem::replace(&mut self.$field, $vacant));
+                            park_pack(
+                                std::ptr::addr_of_mut!((*ptr).$field),
+                                &mut self.$field,
+                                || $vacant,
+                            );
                         }
                     };
                 }
