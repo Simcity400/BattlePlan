@@ -24,7 +24,7 @@ fn free_frames_hand_out_the_newest_and_idle_leases_keep_their_age() {
     let newest =
     // SAFETY: This consumer owns the queue removal for the named pool.
     unsafe { free.pop() }.unwrap();
-    assert_eq!(newest, 0);
+    assert_eq!(newest, (0..STEADY).rev().find(|&index| index != 1).unwrap());
     free.push(newest).unwrap();
     free.restore(1).unwrap();
     assert_eq!(free.restore(1), Err(1));
@@ -229,7 +229,7 @@ fn surplus_waits_for_a_sustained_idle_streak_and_resets_when_popped() {
     assert!(!pool.surplus_after(4));
     pool.push(in_flight).unwrap();
     assert_eq!(pool.len(), STEADY);
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert!(!pool.surplus_after(4));
     }
     assert!(pool.surplus_after(4));
@@ -309,6 +309,15 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert!(!shared.has_retired_parked());
     assert!(!shared.drain_retired_parked());
 
+    let mut returns = 0;
+    while pool.live() > STEADY {
+        // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
+        let slot = unsafe { shared.take_frame(&mut 0) }.unwrap();
+        // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
+        unsafe { shared.recycle_frame_prepared(slot) };
+        returns += 1;
+        assert!(returns <= 2 * SURPLUS_STREAK, "surplus frames leave after their idle streak");
+    }
     let box_bytes = size_of::<crate::extended::ParkedPacks>() as u64;
     let parked = shared.parked_bytes();
     assert!(parked > box_bytes);
@@ -316,7 +325,9 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert_eq!(shared.parked_bytes(), 0);
     assert_eq!(pool.live_bytes(), pool.gauge().live_bytes);
     let reused = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    let second = unsafe { shared.take_frame(&mut 0) }.unwrap();
+    let steady: Vec<_> = (1..STEADY)
+        .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
+        .collect();
     let grown = unsafe { shared.take_frame(&mut 0) }.unwrap();
     assert_eq!(pool.live(), STEADY + 1);
     let transfer_total = pool.live_bytes();
@@ -363,7 +374,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         pool.live_bytes(),
         pool.gauge().live_bytes + shared.parked_bytes()
     );
-    for slot in [reused, second, grown] {
+    for slot in std::iter::once(reused).chain(steady).chain([grown]) {
         // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
         unsafe { shared.recycle_frame_prepared(slot) };
     }

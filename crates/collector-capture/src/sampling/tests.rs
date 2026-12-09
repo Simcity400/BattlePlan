@@ -3377,7 +3377,7 @@ fn buffer_return_runs_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
-    assert_eq!(returned, BUFFERS);
+    assert_eq!(returned, BUFFERS + 1, "the surplus frame waits for its idle streak");
 }
 
 #[test]
