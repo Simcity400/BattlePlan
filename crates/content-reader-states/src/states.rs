@@ -19,7 +19,7 @@ use crate::{
     tokens::{self, Token},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MisreadCause {
     InvalidImpassable,
     OffMapProvince,
@@ -28,7 +28,7 @@ pub enum MisreadCause {
     NonBlockBuildings,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub kind: crate::DiagnosticKind,
     pub message: String,
@@ -51,13 +51,13 @@ impl From<crate::Diagnostic> for Diagnostic {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingLevel {
     pub level: i32,
     pub conditional: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StateDefinition {
     pub id: u32,
     pub name_key: Result<String, String>,
@@ -582,7 +582,7 @@ fn read_resources(bytes: &[u8], path: &str, resources: &mut Resources) {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct States {
     definitions: Arc<BTreeMap<u32, StateDefinition>>,
     sources: Arc<BTreeMap<u32, script_files::ScriptPath>>,
@@ -629,31 +629,23 @@ pub fn read_with_diagnostics(
     let counted = province_count(provinces);
     let parameters = [maximum.to_le_bytes(), counted.to_le_bytes()].concat();
     layers.recorded_product("state templates", 1, &parameters, |layers| {
-        read_templates(layers, maximum, counted)
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("states/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_bytes(&parameters);
+        let key = hasher.finish();
+        content_reader_layers::disk_cache::load_or_build_serde(
+            layers.cache_dir().as_deref(),
+            "states",
+            "templates",
+            1,
+            key,
+            || read_templates(layers, maximum, counted),
+        )
     }).map(|value| value.as_ref().clone())
 }
 
 fn read_templates(layers: &ResolvedLayers, max_building_levels: i32, counted: u32) -> io::Result<(States, Vec<Diagnostic>)> {
-    let cache_dir = layers.cache_dir();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("states/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_i32(max_building_levels);
-    hasher.update_u32(counted);
-    let key = hasher.finish();
-    content_reader_layers::disk_cache::load_or_build(
-        cache_dir.as_deref(),
-        "states-v1",
-        "states",
-        1,
-        key,
-        || read_templates_uncached(layers, max_building_levels, counted),
-        encode_states_result,
-        decode_states_result,
-    )
-}
-
-fn read_templates_uncached(layers: &ResolvedLayers, max_building_levels: i32, counted: u32) -> io::Result<(States, Vec<Diagnostic>)> {
     let resources = resources(layers)?;
     let names = layers.key_names()?;
     let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
@@ -702,234 +694,6 @@ fn read_templates_uncached(layers: &ResolvedLayers, max_building_levels: i32, co
         }
     }
     Ok((states, conflicts))
-}
-
-fn encode_states_result(
-    (states, conflicts): &(States, Vec<Diagnostic>),
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.usize(states.definitions.len());
-    for (&id, def) in states.definitions.as_ref() {
-        out.u32(id);
-        out.u32(def.id);
-        match &def.name_key {
-            Ok(v) => {
-                out.bool(true);
-                out.str(v);
-            }
-            Err(v) => {
-                out.bool(false);
-                out.str(v);
-            }
-        }
-        out.opt_str(def.category.as_deref());
-        out.bool(def.impassable);
-        match def.manpower {
-            Some(v) => {
-                out.bool(true);
-                out.i32(v);
-            }
-            None => out.bool(false),
-        }
-        out.u32_slice(&def.provinces);
-        match &def.resources {
-            Ok(items) => {
-                out.bool(true);
-                out.usize(items.len());
-                for (name, amount) in items {
-                    out.str(name);
-                    out.i32(*amount);
-                }
-            }
-            Err(reason) => {
-                out.bool(false);
-                out.str(reason);
-            }
-        }
-        out.usize(def.victory_points.len());
-        for &(prov, val) in &def.victory_points {
-            out.i32(prov);
-            out.i32(val);
-        }
-        out.usize(def.buildings.len());
-        for (name, level) in &def.buildings {
-            out.str(name);
-            out.i32(level.level);
-            out.bool(level.conditional);
-        }
-        out.usize(def.province_buildings.len());
-        for (&prov, bmap) in &def.province_buildings {
-            out.u32(prov);
-            out.usize(bmap.len());
-            for (name, level) in bmap {
-                out.str(name);
-                out.i32(level.level);
-                out.bool(level.conditional);
-            }
-        }
-        out.usize(def.skipped_history.len());
-        for s in &def.skipped_history {
-            out.str(s);
-        }
-    }
-    out.usize(states.sources.len());
-    for (&id, src) in states.sources.as_ref() {
-        out.u32(id);
-        out.bytes(src.as_bytes());
-    }
-    out.usize(states.diagnostics.len());
-    for (&id, diags) in states.diagnostics.as_ref() {
-        out.u32(id);
-        out.usize(diags.len());
-        for d in diags {
-            out.str(d);
-        }
-    }
-    out.usize(conflicts.len());
-    for note in conflicts {
-        out.diagnostic_kind(note.kind);
-        out.str(&note.message);
-        out.u8(match note.cause {
-            None => 0,
-            Some(MisreadCause::InvalidImpassable) => 1,
-            Some(MisreadCause::OffMapProvince) => 2,
-            Some(MisreadCause::NonStrategicResource) => 3,
-            Some(MisreadCause::InvalidVictoryPoints) => 4,
-            Some(MisreadCause::NonBlockBuildings) => 5,
-        });
-    }
-}
-
-fn decode_states_result(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<(States, Vec<Diagnostic>)> {
-    let def_len = input.usize()?;
-    let mut definitions = BTreeMap::new();
-    for _ in 0..def_len {
-        let key = input.u32()?;
-        let id = input.u32()?;
-        let name_key = if input.bool()? {
-            Ok(input.string()?)
-        } else {
-            Err(input.string()?)
-        };
-        let category = input.opt_string()?;
-        let impassable = input.bool()?;
-        let manpower = if input.bool()? {
-            Some(input.i32()?)
-        } else {
-            None
-        };
-        let provinces = input.vec_u32()?;
-        let resources = if input.bool()? {
-            let r_len = input.usize()?;
-            let mut items = Vec::with_capacity(r_len);
-            for _ in 0..r_len {
-                items.push((input.string()?, input.i32()?));
-            }
-            Ok(items)
-        } else {
-            Err(input.string()?)
-        };
-        let vp_len = input.usize()?;
-        let mut victory_points = Vec::with_capacity(vp_len);
-        for _ in 0..vp_len {
-            victory_points.push((input.i32()?, input.i32()?));
-        }
-        let b_len = input.usize()?;
-        let mut buildings = BTreeMap::new();
-        for _ in 0..b_len {
-            buildings.insert(
-                input.string()?,
-                BuildingLevel {
-                    level: input.i32()?,
-                    conditional: input.bool()?,
-                },
-            );
-        }
-        let pb_len = input.usize()?;
-        let mut province_buildings = BTreeMap::new();
-        for _ in 0..pb_len {
-            let prov = input.u32()?;
-            let inner_len = input.usize()?;
-            let mut bmap = BTreeMap::new();
-            for _ in 0..inner_len {
-                bmap.insert(
-                    input.string()?,
-                    BuildingLevel {
-                        level: input.i32()?,
-                        conditional: input.bool()?,
-                    },
-                );
-            }
-            province_buildings.insert(prov, bmap);
-        }
-        let skip_len = input.usize()?;
-        let mut skipped_history = Vec::with_capacity(skip_len);
-        for _ in 0..skip_len {
-            skipped_history.push(input.string()?);
-        }
-        definitions.insert(
-            key,
-            StateDefinition {
-                id,
-                name_key,
-                category,
-                impassable,
-                manpower,
-                provinces,
-                resources,
-                victory_points,
-                buildings,
-                province_buildings,
-                skipped_history,
-            },
-        );
-    }
-    let src_len = input.usize()?;
-    let mut sources = BTreeMap::new();
-    for _ in 0..src_len {
-        sources.insert(input.u32()?, script_files::ScriptPath::new(input.vec_u8()?));
-    }
-    let diag_len = input.usize()?;
-    let mut diagnostics = BTreeMap::new();
-    for _ in 0..diag_len {
-        let id = input.u32()?;
-        let len = input.usize()?;
-        let mut list = Vec::with_capacity(len);
-        for _ in 0..len {
-            list.push(input.string()?);
-        }
-        diagnostics.insert(id, list);
-    }
-    let conf_len = input.usize()?;
-    let mut conflicts = Vec::with_capacity(conf_len);
-    for _ in 0..conf_len {
-        let kind = input.diagnostic_kind()?;
-        let message = input.string()?;
-        let cause = match input.u8()? {
-            0 => None,
-            1 => Some(MisreadCause::InvalidImpassable),
-            2 => Some(MisreadCause::OffMapProvince),
-            3 => Some(MisreadCause::NonStrategicResource),
-            4 => Some(MisreadCause::InvalidVictoryPoints),
-            5 => Some(MisreadCause::NonBlockBuildings),
-            _ => return None,
-        };
-        conflicts.push(Diagnostic {
-            kind,
-            message,
-            cause,
-        });
-    }
-    Some((
-        States {
-            definitions: Arc::new(definitions),
-            sources: Arc::new(sources),
-            diagnostics: Arc::new(diagnostics),
-        },
-        conflicts,
-    ))
 }
 
 #[cfg(test)]

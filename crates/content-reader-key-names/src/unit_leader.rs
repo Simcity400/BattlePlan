@@ -459,7 +459,7 @@ fn leader_category(keyword: Option<&[u8]>) -> Option<i32> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Conditional {
     pub modifier: String,
     pub place: String,
@@ -475,7 +475,7 @@ impl std::fmt::Display for Conditional {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TraitReference {
     Name(String),
     Null(String),
@@ -496,7 +496,7 @@ impl TraitReference {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Adjuster {
     pub key: String,
     pub attack: i64,
@@ -504,13 +504,13 @@ pub struct Adjuster {
     pub movement: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubUnitModifiers {
     pub adjuster: Adjuster,
     pub block: Modifiers,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitEffects {
     pub name: String,
     pub army_only: bool,
@@ -540,7 +540,7 @@ impl TraitEffects {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Traits {
     traits: BTreeMap<Vec<u8>, TraitEffects>,
     order: Vec<Vec<u8>>,
@@ -639,13 +639,23 @@ impl Traits {
     }
 
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.retained_product("registered unit leader traits", 1, &[], |layers| {
-            let mut traits = Self::default();
-            for (path, bytes) in files(layers)? {
-                traits.register(&bytes, &path);
-            }
-            Ok(traits)
-        }).map(|traits| traits.as_ref().clone())
+        layers
+            .retained_product("registered unit leader traits", 1, &[], |layers| {
+                content_reader_layers::disk_cache::cached_content(
+                    layers,
+                    "combat",
+                    "unit_leader_traits",
+                    1,
+                    || {
+                        let mut traits = Self::default();
+                        for (path, bytes) in files(layers)? {
+                            traits.register(&bytes, &path);
+                        }
+                        Ok(traits)
+                    },
+                )
+            })
+            .map(|traits| traits.as_ref().clone())
     }
 
     pub fn contains(&self, name: &[u8]) -> bool {

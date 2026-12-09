@@ -21,7 +21,7 @@ const CURRENCY_ADVANCE: f32 = viewer_native_gui::native_text::CURRENCY_ADVANCE a
 
 use viewer_gpu::province_map::ProvinceMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceBounds {
     pub min_x: u32,
     pub min_y: u32,

@@ -201,7 +201,7 @@ impl CounterAssets {
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
     ) -> io::Result<Self> {
-        Self::load_with_small_flags(
+        Self::load_with_prebuilt_flags_alongside(
             shared,
             (layouts, windows, window_cache),
             defines,
@@ -209,8 +209,10 @@ impl CounterAssets {
             (language, map_size, decode),
             images,
             lazy,
-            None,
+            || Self::load_flags(shared, defines, lazy, None),
+            |_| Ok(()),
         )
+        .map(|(counters, ())| counters)
     }
 }
 
@@ -291,55 +293,6 @@ impl CounterAssets {
 }
 
 impl CounterAssets {
-    pub fn load_with_small_flags(
-        shared: &Arc<ResolvedLayers>,
-        (layouts, windows, window_cache): (Layouts, SharedNativeWindows, Arc<WindowCache>),
-        defines: &Defines,
-        (sprites, registry): (&SpriteSet, &Arc<native::resources::Registry>),
-        (language, map_size, decode): (&str, [u32; 2], content_reader_image::native::Decode),
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-        lazy: &Arc<LazyTextures>,
-        prebuilt_small_flags: Option<Arc<viewer_native_gui::lazy_icons::LazyFlags>>,
-    ) -> io::Result<Self> {
-        let (counters, ()) = Self::load_with_small_flags_alongside(
-            shared,
-            (layouts, windows, window_cache),
-            defines,
-            (sprites, registry),
-            (language, map_size, decode),
-            images,
-            lazy,
-            prebuilt_small_flags,
-            |_| Ok(()),
-        )?;
-        Ok(counters)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "The content stack plus the prebuilt small flags, textures, and concurrent image-producing task.")]
-    pub fn load_with_small_flags_alongside<R: Send>(
-        shared: &Arc<ResolvedLayers>,
-        (layouts, windows, window_cache): (Layouts, SharedNativeWindows, Arc<WindowCache>),
-        defines: &Defines,
-        (sprites, registry): (&SpriteSet, &Arc<native::resources::Registry>),
-        (language, map_size, decode): (&str, [u32; 2], content_reader_image::native::Decode),
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-        lazy: &Arc<LazyTextures>,
-        prebuilt_small_flags: Option<Arc<viewer_native_gui::lazy_icons::LazyFlags>>,
-        alongside: impl FnOnce(&mut Vec<viewer_gpu::textures::GuiSource>) -> io::Result<R> + Send,
-    ) -> io::Result<(Self, R)> {
-        Self::load_with_prebuilt_flags_alongside(
-            shared,
-            (layouts, windows, window_cache),
-            defines,
-            (sprites, registry),
-            (language, map_size, decode),
-            images,
-            lazy,
-            || Self::load_flags(shared, defines, lazy, prebuilt_small_flags),
-            alongside,
-        )
-    }
-
     #[expect(clippy::too_many_arguments, reason = "The content stack plus prebuilt flags provider, textures, and concurrent image-producing task.")]
     pub fn load_with_prebuilt_flags_alongside<R: Send>(
         shared: &Arc<ResolvedLayers>,
@@ -395,10 +348,8 @@ impl CounterAssets {
             let h_gui_prefetch = {
                 let windows_ref = &windows;
                 content_reader_layers::parallel::spawn(scope, move || {
-                    let _s = viewer_runtime::load_record::stage("counters.gui_prefetch");
                     let map_assets = windows_ref.assets(&Default::default());
-                    let mut gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
-                    gui.prefetch(layers, &map_assets);
+                    let gui = GuiResources::new(Arc::clone(registry), language.as_bytes(), map_size, decode);
                     (gui, map_assets)
                 })
             };
@@ -704,42 +655,21 @@ impl CounterContent {
         ) = std::thread::scope(|scope| -> io::Result<_> {
             let h_geo = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                 let _s = viewer_runtime::load_record::stage("counters.geo");
-                layers.retained_product("counter-geo-v2", 1, &geo_key.0, |layers| {
-                    if let Some(cache_dir) = layers.cache_dir() {
-                        let path = content_reader_layers::disk_cache::entry_path(
-                            &cache_dir,
-                            "counter-geo-v2",
-                            geo_key,
-                            "geo",
-                        );
-                        if let Some(cached) = content_reader_layers::disk_cache::read_verified_with(
-                            &path,
-                            COUNTER_GEO_CACHE_VERSION,
-                            geo_key,
-                            decode_counter_geo,
-                        ) {
-                            return Ok(cached);
-                        }
-                    }
-                    let built =
-                        build_counter_geo(products, layers, artwork, map, defines, &provinces, offsets)?;
-                    if let Some(cache_dir) = layers.cache_dir()
-                        && let Some(payload) = encode_counter_geo(&built)
-                    {
-                        let path = content_reader_layers::disk_cache::entry_path(
-                            &cache_dir,
-                            "counter-geo-v2",
-                            geo_key,
-                            "geo",
-                        );
-                        let frame = content_reader_layers::disk_cache::encode_frame(
-                            COUNTER_GEO_CACHE_VERSION,
-                            geo_key,
-                            &payload,
-                        );
-                        content_reader_layers::disk_cache::write_async(path, frame);
-                    }
-                    Ok(built)
+                layers.retained_product("counter-geo-v3", 1, &geo_key.0, |layers| {
+                    let wire = content_reader_layers::disk_cache::load_or_build_serde(
+                        layers.cache_dir().as_deref(),
+                        "counters",
+                        "geo",
+                        COUNTER_GEO_CACHE_VERSION,
+                        geo_key,
+                        || {
+                            let built = build_counter_geo(
+                                products, layers, artwork, map, defines, &provinces, offsets,
+                            )?;
+                            Ok(CounterGeoWire::from_cache(&built))
+                        },
+                    )?;
+                    Ok(wire.into_cache())
                 })
             });
             let h_regions = content_reader_layers::parallel::spawn(scope, move || {
@@ -2948,7 +2878,7 @@ impl CounterAssets {
     }
 }
 
-const COUNTER_GEO_CACHE_VERSION: u32 = 2;
+const COUNTER_GEO_CACHE_VERSION: u32 = 3;
 
 struct CounterGeoCache {
     anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
@@ -3019,16 +2949,17 @@ fn build_counter_geo(
             let roster = content_reader_layers::parallel::join(h_roster)?;
             let sites_out = {
                 let _s = viewer_runtime::load_record::stage("counters.sites");
-                let admitter = viewer_foundation::building_facts::SlotAdmitter::new(
-                    map,
-                    states.definitions(),
-                    &roster,
-                    &definitions,
-                );
                 let admit = |spawn: &content_reader_key_names::buildings::SpawnPoint,
                              slot: &content_reader_map::positions::BuildingPosition,
                              province: Option<u32>| {
-                    admitter.admit(spawn, slot, province)
+                    viewer_foundation::building_facts::admit_slot(
+                        spawn,
+                        slot,
+                        province,
+                        map,
+                        states.definitions(),
+                        &roster,
+                    )
                 };
                 std::thread::scope(|inner| {
                     let h_icons = content_reader_layers::parallel::spawn(inner, || {
@@ -3088,279 +3019,91 @@ fn build_counter_geo(
     })
 }
 
-fn encode_counter_geo(geo: &CounterGeoCache) -> Option<Vec<u8>> {
-    if geo.air_base_first_provinces.values().any(Result::is_err) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(512 * 1024);
-    out.resize(6 * 4, 0u8);
-    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
-    let push_f32 = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
-    let push_str = |buf: &mut Vec<u8>, s: &str| {
-        buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
-    };
-    let s0 = out.len() as u32;
-    push_u32(&mut out, geo.anchors.len() as u32);
-    for (&(a, b), &p) in geo.anchors.iter() {
-        push_u32(&mut out, a);
-        push_u32(&mut out, b);
-        for v in p {
-            push_f32(&mut out, v);
-        }
-    }
-    let s1 = out.len() as u32;
-    push_u32(&mut out, geo.stack_scales.len() as u32);
-    for (&(a, b), &s) in &geo.stack_scales {
-        push_u32(&mut out, a);
-        push_u32(&mut out, b);
-        push_f32(&mut out, s);
-    }
-    let s2 = out.len() as u32;
-    for map in geo.site_icons.iter() {
-        push_u32(&mut out, map.len() as u32);
-        for (&key, icon) in map {
-            push_u32(&mut out, key);
-            push_u32(&mut out, icon.state);
-            match &icon.anchor {
-                Ok(building_facts::IconAnchor::Record(p)) => {
-                    out.push(0);
-                    for v in p {
-                        push_f32(&mut out, *v);
-                    }
-                }
-                Ok(building_facts::IconAnchor::Province) => out.push(1),
-                Err(why) => {
-                    out.push(2);
-                    push_str(&mut out, why);
-                }
-            }
-        }
-    }
-    let s3 = out.len() as u32;
-    push_u32(&mut out, geo.air_base_first_provinces.len() as u32);
-    for (&(state, kind), res) in geo.air_base_first_provinces.iter() {
-        let Ok(&province) = res.as_ref() else {
-            return None;
-        };
-        push_u32(&mut out, state);
-        push_u32(&mut out, kind as u32);
-        push_u32(&mut out, province);
-    }
-    let s4 = out.len() as u32;
-    push_u32(&mut out, geo.building_records.len() as u32);
-    for ((province, bucket), &p) in &geo.building_records {
-        push_u32(&mut out, *province);
-        push_str(&mut out, bucket);
-        for v in p {
-            push_f32(&mut out, v);
-        }
-    }
-    let s5 = out.len() as u32;
-    push_u32(&mut out, geo.ports.len() as u32);
-    for (&province, &p) in &geo.ports {
-        push_u32(&mut out, province);
-        for v in p {
-            push_f32(&mut out, v);
-        }
-    }
-    push_u32(&mut out, geo.bounds.len() as u32);
-    for (&province, &b) in geo.bounds.iter() {
-        push_u32(&mut out, province);
-        for v in b {
-            push_f32(&mut out, v);
-        }
-    }
-    for (idx, off) in [s0, s1, s2, s3, s4, s5].into_iter().enumerate() {
-        out[idx * 4..idx * 4 + 4].copy_from_slice(&off.to_le_bytes());
-    }
-    Some(out)
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireAnchor {
+    Record([f32; 3]),
+    Province,
+    Err(String),
 }
 
-fn decode_counter_geo(bytes: &[u8]) -> Option<CounterGeoCache> {
-    if bytes.len() < 24 {
-        return None;
-    }
-    let offs: [usize; 6] = std::array::from_fn(|i| {
-        u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()) as usize
-    });
-    if offs[0] != 24
-        || offs.windows(2).any(|w| w[0] > w[1])
-        || offs[5] > bytes.len()
-    {
-        return None;
-    }
-    let sec0 = &bytes[offs[0]..offs[1]];
-    let sec1 = &bytes[offs[1]..offs[2]];
-    let sec2 = &bytes[offs[2]..offs[3]];
-    let sec3 = &bytes[offs[3]..offs[4]];
-    let sec4 = &bytes[offs[4]..offs[5]];
-    let sec5 = &bytes[offs[5]..];
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CounterGeoWire {
+    anchors: Vec<((u32, u32), [f32; 3])>,
+    stack_scales: Vec<((u32, u32), f32)>,
+    site_icons: [Vec<(u32, u32, WireAnchor)>; 4],
+    air_base_first_provinces: Vec<((u32, usize), Option<u32>)>,
+    building_records: Vec<((u32, String), [f32; 3])>,
+    ports: Vec<(u32, [f32; 3])>,
+    bounds: Vec<(u32, [f32; 4])>,
+}
 
-    fn read_u32(cur: &mut &[u8]) -> Option<u32> {
-        let head = cur.get(..4)?;
-        *cur = &cur[4..];
-        Some(u32::from_le_bytes(head.try_into().ok()?))
-    }
-    fn read_f32(cur: &mut &[u8]) -> Option<f32> {
-        let head = cur.get(..4)?;
-        *cur = &cur[4..];
-        Some(f32::from_le_bytes(head.try_into().ok()?))
-    }
-    fn read_str(cur: &mut &[u8]) -> Option<String> {
-        let len = read_u32(cur)? as usize;
-        let slice = cur.get(..len)?;
-        *cur = &cur[len..];
-        std::str::from_utf8(slice).ok().map(str::to_owned)
+impl CounterGeoWire {
+    fn from_cache(geo: &CounterGeoCache) -> Self {
+        Self {
+            anchors: geo.anchors.iter().map(|(&k, &v)| (k, v)).collect(),
+            stack_scales: geo.stack_scales.iter().map(|(&k, &v)| (k, v)).collect(),
+            site_icons: std::array::from_fn(|i| {
+                geo.site_icons[i]
+                    .iter()
+                    .map(|(&k, icon)| {
+                        let anchor = match &icon.anchor {
+                            Ok(building_facts::IconAnchor::Record(p)) => WireAnchor::Record(*p),
+                            Ok(building_facts::IconAnchor::Province) => WireAnchor::Province,
+                            Err(why) => WireAnchor::Err(why.clone()),
+                        };
+                        (k, icon.state, anchor)
+                    })
+                    .collect()
+            }),
+            air_base_first_provinces: geo
+                .air_base_first_provinces
+                .iter()
+                .map(|(&k, res)| (k, res.ok()))
+                .collect(),
+            building_records: geo
+                .building_records
+                .iter()
+                .map(|(k, &v)| (k.clone(), v))
+                .collect(),
+            ports: geo.ports.iter().map(|(&k, &v)| (k, v)).collect(),
+            bounds: geo.bounds.iter().map(|(&k, &v)| (k, v)).collect(),
+        }
     }
 
-    let (anchors, stack_scales, rest) = std::thread::scope(|scope| {
-        let h_anchors = scope.spawn(move || -> Option<BTreeMap<(u32, u32), [f32; 3]>> {
-            let mut cur = sec0;
-            let n = read_u32(&mut cur)? as usize;
-            if cur.len() != n.checked_mul(20)? {
-                return None;
-            }
-            let map: BTreeMap<(u32, u32), [f32; 3]> = cur
-                .chunks_exact(20)
-                .map(|c| {
-                    let a = u32::from_le_bytes(c[0..4].try_into().unwrap());
-                    let b = u32::from_le_bytes(c[4..8].try_into().unwrap());
-                    let x = f32::from_le_bytes(c[8..12].try_into().unwrap());
-                    let y = f32::from_le_bytes(c[12..16].try_into().unwrap());
-                    let z = f32::from_le_bytes(c[16..20].try_into().unwrap());
-                    ((a, b), [x, y, z])
-                })
-                .collect();
-            Some(map)
-        });
-        let h_scales = scope.spawn(move || -> Option<BTreeMap<(u32, u32), f32>> {
-            let mut cur = sec1;
-            let n = read_u32(&mut cur)? as usize;
-            if cur.len() != n.checked_mul(12)? {
-                return None;
-            }
-            let map: BTreeMap<(u32, u32), f32> = cur
-                .chunks_exact(12)
-                .map(|c| {
-                    let a = u32::from_le_bytes(c[0..4].try_into().unwrap());
-                    let b = u32::from_le_bytes(c[4..8].try_into().unwrap());
-                    let s = f32::from_le_bytes(c[8..12].try_into().unwrap());
-                    ((a, b), s)
-                })
-                .collect();
-            Some(map)
-        });
-        let rest = (|| -> Option<_> {
-            let mut cur = sec2;
-            let mut site_icons: [BTreeMap<u32, building_facts::SiteIcon>; 4] = Default::default();
-            for map in &mut site_icons {
-                let n = read_u32(&mut cur)? as usize;
-                let mut entries = Vec::with_capacity(n.min(65536));
-                for _ in 0..n {
-                    let key = read_u32(&mut cur)?;
-                    let state = read_u32(&mut cur)?;
-                    let tag = *cur.first()?;
-                    cur = &cur[1..];
-                    let anchor = match tag {
-                        0 => Ok(building_facts::IconAnchor::Record([
-                            read_f32(&mut cur)?,
-                            read_f32(&mut cur)?,
-                            read_f32(&mut cur)?,
-                        ])),
-                        1 => Ok(building_facts::IconAnchor::Province),
-                        2 => Err(read_str(&mut cur)?),
-                        _ => return None,
+    fn into_cache(self) -> CounterGeoCache {
+        let site_icons = self.site_icons.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(k, state, anchor)| {
+                    let anchor = match anchor {
+                        WireAnchor::Record(p) => Ok(building_facts::IconAnchor::Record(p)),
+                        WireAnchor::Province => Ok(building_facts::IconAnchor::Province),
+                        WireAnchor::Err(why) => Err(why),
                     };
-                    entries.push((key, building_facts::SiteIcon { state, anchor }));
-                }
-                *map = entries.into_iter().collect();
-            }
-            if !cur.is_empty() {
-                return None;
-            }
-            let mut cur = sec3;
-            let n = read_u32(&mut cur)? as usize;
-            if cur.len() != n.checked_mul(12)? {
-                return None;
-            }
-            let air_base_first_provinces: building_facts::FirstProvinces = cur
-                .chunks_exact(12)
-                .map(|c| {
-                    let state = u32::from_le_bytes(c[0..4].try_into().unwrap());
-                    let kind = u32::from_le_bytes(c[4..8].try_into().unwrap()) as usize;
-                    let province = u32::from_le_bytes(c[8..12].try_into().unwrap());
-                    ((state, kind), Ok(province))
+                    (k, building_facts::SiteIcon { state, anchor })
                 })
-                .collect();
-            let mut cur = sec4;
-            let n = read_u32(&mut cur)? as usize;
-            let mut rec_entries = Vec::with_capacity(n.min(65536));
-            for _ in 0..n {
-                let province = read_u32(&mut cur)?;
-                let bucket = read_str(&mut cur)?;
-                let p = [
-                    read_f32(&mut cur)?,
-                    read_f32(&mut cur)?,
-                    read_f32(&mut cur)?,
-                ];
-                rec_entries.push(((province, bucket), p));
-            }
-            if !cur.is_empty() {
-                return None;
-            }
-            let building_records: BTreeMap<(u32, String), [f32; 3]> =
-                rec_entries.into_iter().collect();
-            let mut cur = sec5;
-            let n_ports = read_u32(&mut cur)? as usize;
-            let ports_bytes = cur.get(..n_ports.checked_mul(16)?)?;
-            cur = &cur[n_ports * 16..];
-            let ports: BTreeMap<u32, [f32; 3]> = ports_bytes
-                .chunks_exact(16)
-                .map(|c| {
-                    let province = u32::from_le_bytes(c[0..4].try_into().unwrap());
-                    let p = [
-                        f32::from_le_bytes(c[4..8].try_into().unwrap()),
-                        f32::from_le_bytes(c[8..12].try_into().unwrap()),
-                        f32::from_le_bytes(c[12..16].try_into().unwrap()),
-                    ];
-                    (province, p)
-                })
-                .collect();
-            let n_bounds = read_u32(&mut cur)? as usize;
-            if cur.len() != n_bounds.checked_mul(20)? {
-                return None;
-            }
-            let bounds: BTreeMap<u32, [f32; 4]> = cur
-                .chunks_exact(20)
-                .map(|c| {
-                    let province = u32::from_le_bytes(c[0..4].try_into().unwrap());
-                    let b = [
-                        f32::from_le_bytes(c[4..8].try_into().unwrap()),
-                        f32::from_le_bytes(c[8..12].try_into().unwrap()),
-                        f32::from_le_bytes(c[12..16].try_into().unwrap()),
-                        f32::from_le_bytes(c[16..20].try_into().unwrap()),
-                    ];
-                    (province, b)
-                })
-                .collect();
-            Some((site_icons, air_base_first_provinces, building_records, ports, bounds))
-        })();
-        (
-            h_anchors.join().ok().flatten(),
-            h_scales.join().ok().flatten(),
-            rest,
-        )
-    });
-    let (anchors, stack_scales, (site_icons, air_base_first_provinces, building_records, ports, bounds)) =
-        (anchors?, stack_scales?, rest?);
-    Some(CounterGeoCache {
-        anchors: Arc::new(anchors),
-        stack_scales,
-        site_icons: Arc::new(site_icons),
-        air_base_first_provinces: Arc::new(air_base_first_provinces),
-        building_records,
-        ports,
-        bounds: Arc::new(bounds),
-    })
+                .collect()
+        });
+        let air_base_first_provinces = self
+            .air_base_first_provinces
+            .into_iter()
+            .map(|(k, province)| {
+                (
+                    k,
+                    province.ok_or(
+                        "a site slot of its state names a building declared more than once differently",
+                    ),
+                )
+            })
+            .collect();
+        CounterGeoCache {
+            anchors: Arc::new(self.anchors.into_iter().collect()),
+            stack_scales: self.stack_scales.into_iter().collect(),
+            site_icons: Arc::new(site_icons),
+            air_base_first_provinces: Arc::new(air_base_first_provinces),
+            building_records: self.building_records.into_iter().collect(),
+            ports: self.ports.into_iter().collect(),
+            bounds: Arc::new(self.bounds.into_iter().collect()),
+        }
+    }
 }

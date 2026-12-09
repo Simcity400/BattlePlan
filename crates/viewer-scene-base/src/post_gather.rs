@@ -1,7 +1,9 @@
 use std::{io, sync::Arc};
 
 use wgpu;
+use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::program::Stage;
+use content_reader_image::native::Decode;
 use shader_pipeline::{binding, gpu, library::Effect};
 
 use super::{
@@ -16,7 +18,6 @@ fn refuse(reason: impl Into<String>) -> io::Error {
     ))
 }
 
-#[derive(Clone)]
 pub(super) struct Assets {
     seed: Arc<Effect>,
     luminance: Arc<Effect>,
@@ -32,8 +33,16 @@ impl Assets {
     }
 }
 
-pub(super) fn from_effects(seed: Arc<Effect>, luminance: Arc<Effect>) -> Assets {
-    Assets { seed, luminance }
+pub(super) fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Assets> {
+    let (mut library, defines) = fullscreen::library(layers, map, decode);
+    Ok(Assets {
+        seed: library
+            .load(b"gfx/FX/downsample.shader", &defines)
+            .map_err(refuse)?,
+        luminance: library
+            .load(b"gfx/FX/downsample_luminance.shader", &defines)
+            .map_err(refuse)?,
+    })
 }
 
 pub(super) struct Gather(Fullscreen);

@@ -403,7 +403,7 @@ pub(super) fn listing(path: &Path) -> io::Result<()> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Stamp {
     directory: bool,
     length: u64,
@@ -467,7 +467,7 @@ impl Stamp {
         })
     }
 
-    fn path(path: &Path) -> io::Result<Option<Self>> {
+    pub(super) fn path(path: &Path) -> io::Result<Option<Self>> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
@@ -496,67 +496,6 @@ impl Stamp {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    pub(super) fn path_stamp(path: &Path) -> io::Result<Option<Self>> {
-        Self::path(path)
-    }
-
-    pub(super) fn encode(&self, out: &mut Vec<u8>) {
-        out.push(u8::from(self.directory));
-        out.extend_from_slice(&self.length.to_le_bytes());
-        match self.modified.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => {
-                out.push(0);
-                out.extend_from_slice(&d.as_secs().to_le_bytes());
-                out.extend_from_slice(&d.subsec_nanos().to_le_bytes());
-            }
-            Err(err) => {
-                let d = err.duration();
-                out.push(1);
-                out.extend_from_slice(&d.as_secs().to_le_bytes());
-                out.extend_from_slice(&d.subsec_nanos().to_le_bytes());
-            }
-        }
-        out.extend_from_slice(&(self.identity.len() as u32).to_le_bytes());
-        for word in &self.identity {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-    }
-
-    pub(super) fn decode(input: &mut &[u8]) -> Option<Self> {
-        let directory = *input.first()? != 0;
-        *input = &input[1..];
-        let length = u64::from_le_bytes(input.get(..8)?.try_into().ok()?);
-        *input = &input[8..];
-        let sign = *input.first()?;
-        *input = &input[1..];
-        let secs = u64::from_le_bytes(input.get(..8)?.try_into().ok()?);
-        *input = &input[8..];
-        let nanos = u32::from_le_bytes(input.get(..4)?.try_into().ok()?);
-        *input = &input[4..];
-        let dur = std::time::Duration::new(secs, nanos);
-        let modified = if sign == 0 {
-            std::time::UNIX_EPOCH.checked_add(dur)?
-        } else {
-            std::time::UNIX_EPOCH.checked_sub(dur)?
-        };
-        let count = u32::from_le_bytes(input.get(..4)?.try_into().ok()?) as usize;
-        *input = &input[4..];
-        if input.len() < count.checked_mul(8)? {
-            return None;
-        }
-        let mut identity = Vec::with_capacity(count);
-        for _ in 0..count {
-            identity.push(u64::from_le_bytes(input[..8].try_into().ok()?));
-            *input = &input[8..];
-        }
-        Some(Self {
-            directory,
-            length,
-            modified,
-            identity,
-        })
     }
 }
 
@@ -646,6 +585,22 @@ impl Witnesses {
         self.1.lock().unwrap_or_else(|error| error.into_inner())
             .entry(path.to_owned()).or_insert(probe);
         canonical
+    }
+
+    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(path, stamp)| (path.clone(), stamp.clone()))
+            .collect()
+    }
+
+    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
+        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for (path, stamp) in entries {
+            held.entry(path).or_insert(stamp);
+        }
     }
 
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {
@@ -751,22 +706,6 @@ impl Witnesses {
             .entry(path.to_owned())
             .or_insert(stamp);
         Ok(())
-    }
-
-    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .map(|(path, stamp)| (path.clone(), stamp.clone()))
-            .collect()
-    }
-
-    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
-        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        for (path, stamp) in entries {
-            held.entry(path).or_insert(stamp);
-        }
     }
 
     pub(super) fn record_file(&self, path: &Path, file: &File) -> io::Result<()> {

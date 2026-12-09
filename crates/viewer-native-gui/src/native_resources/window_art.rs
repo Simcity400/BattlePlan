@@ -1,6 +1,5 @@
 use super::*;
 use crate::lazy_icons::PendingLoad;
-use job_priority::SpawnCarried as _;
 use std::cell::Cell;
 use std::sync::{
     Mutex, Once, OnceLock, Weak,
@@ -91,40 +90,6 @@ impl WindowArt {
         });
         textures.register(Arc::downgrade(&art) as Weak<dyn PendingLoad>);
         art
-    }
-
-    pub(super) fn warm(self: &Arc<Self>, assets: &Assets) {
-        let mut added = 0usize;
-        {
-            let mut queue = self.queue.lock().unwrap_or_else(|err| err.into_inner());
-            for (kind, names) in [
-                (Kind::Sprite, &assets.sprites),
-                (Kind::Font, &assets.fonts),
-                (Kind::Texture, &assets.textures),
-            ] {
-                for name in names {
-                    if let Some(slot) = self.items[kind as usize].get(name) {
-                        slot.requested.call_once(|| {
-                            added += 1;
-                            queue.push((kind, name.clone()));
-                        });
-                    }
-                }
-            }
-            if added > 0 {
-                self.loading.fetch_add(added, Ordering::Release);
-            }
-        }
-        if added == 0 {
-            return;
-        }
-        let art = Arc::clone(self);
-        let _ = std::thread::Builder::new()
-            .name("map window art warm".into())
-            .spawn_carried(move || {
-                let _stage = viewer_runtime::load_record::stage("window_art.warm");
-                art.load_pending();
-            });
     }
 
     pub(super) fn loading(&self) -> bool {

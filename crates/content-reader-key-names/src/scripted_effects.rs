@@ -83,48 +83,11 @@ pub fn read(
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let cache_dir = layers.cache_dir();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("scripted_effect_names/v1");
-    hasher.update_fixed(&layers.context_digest());
-    let key = hasher.finish();
-    content_reader_layers::disk_cache::load_or_build(
-        cache_dir.as_deref(),
-        "scripted-effects-v1",
-        "names",
-        1,
-        key,
-        || {
-            let paths = content_reader_layers::script_files::paths(
-                layers,
-                "common/scripted_effects/",
-                Some(".txt"),
-            )?;
-            let per_file: Vec<io::Result<BTreeSet<Vec<u8>>>> =
-                content_reader_layers::parallel::map(&paths, |path| {
-                    Ok(file_names(&path.read(layers)?))
-                });
-            let mut names = BTreeSet::new();
-            for chunk in per_file {
-                names.extend(chunk?);
-            }
-            Ok(names)
-        },
-        |names: &BTreeSet<Vec<u8>>, out| {
-            out.usize(names.len());
-            for name in names {
-                out.bytes(name);
-            }
-        },
-        |input| {
-            let len = input.usize()?;
-            let mut names = BTreeSet::new();
-            for _ in 0..len {
-                names.insert(input.bytes()?.to_vec());
-            }
-            Some(names)
-        },
-    )
+    let mut names = BTreeSet::new();
+    for path in content_reader_layers::script_files::paths(layers, "common/scripted_effects/", Some(".txt"))? {
+        names.extend(file_names(&path.read(layers)?));
+    }
+    Ok(names)
 }
 
 pub fn file_names(bytes: &[u8]) -> BTreeSet<Vec<u8>> {

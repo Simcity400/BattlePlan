@@ -528,7 +528,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
     });
     let info = adapter.get_info();
     shader_pipeline::gpu::set_pipeline_cache_identity(format!(
-        "{:?}:{:04x}:{:04x}:{}:{}",
+        "{:?}:{}:{}:{}:{}",
         info.backend, info.vendor, info.device, info.driver, info.driver_info
     ));
     let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC

@@ -1,3 +1,4 @@
+use content_reader_mesh::mesh::MeshProducts as _;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::ambient;
 use content_reader_image::IndexedImage;
@@ -51,49 +52,40 @@ pub struct Presentation {
     last_pushed: Option<(u64, bool, bool)>,
 }
 
-pub struct PreparedFrameAssets {
-    library: ModelLibrary,
-    presentation: Presentation,
-    strikes: strike_effects::Assets,
-    needs_height: Vec<bool>,
-}
-
-impl PreparedFrameAssets {
-    pub fn load_with_dlcs(
+impl FrameAssets {
+    pub fn load(
         layers: &ResolvedLayers,
         decode: Decode,
-        dlcs: &std::collections::BTreeSet<String>,
-        tag_aliases: &std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
-        map_size: [u32; 2],
+        facts: dashboard_text::triggers::ContentFacts<'_>,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
-        let triggers = Default::default();
-        let world = dashboard_text::triggers::World::unrecorded(dlcs, &triggers, tag_aliases);
-        Self::load_with_world(layers, decode, world, map_size, warnings)
+        let default = content_reader_key_names::terrain::read_default_map(layers)?;
+        let heights = content_reader_map::terrain_images::read_indexed_image(
+            layers,
+            &format!("map/{}", default.heightmap),
+        )?;
+        Self::load_with_heightmap(layers, decode, facts, &heights, warnings)
     }
 
-    fn load_with_world(
+    pub fn load_with_heightmap(
         layers: &ResolvedLayers,
         decode: Decode,
-        world: dashboard_text::triggers::World<'_>,
-        map_size: [u32; 2],
+        facts: dashboard_text::triggers::ContentFacts<'_>,
+        heights: &IndexedImage,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
         let types = ambient::read(layers)?;
-        let mut requested_names: Vec<String> = types.iter().map(|kind| kind.entity.clone()).collect();
-        requested_names.extend(strike_effects::Assets::names().into_iter().map(str::to_owned));
-        let roster = content_reader_mesh::mesh::Roster::read_subset_cached(
-            layers,
-            "mapframe-v1",
-            &requested_names,
-        )?;
+        let triggers = facts.triggers.map_err(io::Error::other)?;
+        let world =
+            dashboard_text::triggers::World::unrecorded(facts.dlcs, triggers, facts.tag_aliases);
+        let roster = layers.descriptor_roster()?;
         warnings.extend(
             roster
                 .unreadable
                 .iter()
                 .map(|e| format!("Map frame descriptor unavailable: {e}")),
         );
-        let bounds = buckets(map_size);
+        let bounds = buckets([heights.width, heights.height]);
         let mut presentation = Presentation {
             bounds,
             counters: vec![0; types.len()],
@@ -111,8 +103,7 @@ impl PreparedFrameAssets {
         let mut names = Vec::new();
         let job = roster.descriptor_job();
         let descriptors = job.view();
-        let registered =
-            |name: &str| descriptors.has_entity(name) || descriptors.meshes.contains_key(name);
+        let registered = |name: &str| descriptors.has_entity(name) || descriptors.meshes.contains_key(name);
         for (kind_index, kind) in types.iter().enumerate() {
             let condition = kind
                 .dlc
@@ -151,15 +142,12 @@ impl PreparedFrameAssets {
                     continue;
                 }
                 let mut instance = instance(kind, object);
+                if !kind.always_visible {
+                    instance.position[1] += height(&heights, object.position);
+                }
                 instance.animation_seed =
                     u32::try_from(candidates.len()).map_err(io::Error::other)? ^ 0x414d_4249;
-                candidates.push((
-                    kind_index,
-                    kind.entity.clone(),
-                    instance,
-                    bucket,
-                    !kind.always_visible,
-                ));
+                candidates.push((kind_index, kind.entity.clone(), instance, bucket));
                 names.push(kind.entity.clone());
             }
         }
@@ -170,7 +158,7 @@ impl PreparedFrameAssets {
                 .map(str::to_owned),
         );
         let mut model_warnings = Vec::new();
-        let library = ModelLibrary::load_immediate(
+        let library = ModelLibrary::load(
             layers,
             decode,
             descriptors,
@@ -179,8 +167,7 @@ impl PreparedFrameAssets {
         )?;
         warnings.extend(model_warnings.into_iter().map(|(_, message)| message));
         let strikes = strike_effects::Assets::resolve(&library, warnings);
-        let mut needs_height = Vec::with_capacity(candidates.len());
-        for (kind, name, instance, bucket, add_height) in candidates {
+        for (kind, name, instance, bucket) in candidates {
             if let Some(slot) = library.slot(&name) {
                 presentation.placements.push(Placement {
                     kind,
@@ -188,7 +175,6 @@ impl PreparedFrameAssets {
                     instance,
                     bucket,
                 });
-                needs_height.push(add_height);
             } else {
                 refused.push(format!("{name} (actor resources failed to load)"));
             }
@@ -207,107 +193,21 @@ impl PreparedFrameAssets {
         {
             warnings.push("Ambient animation and particle clocks start at viewer observation; native historical populations, RNG and process-clock phase are not recorded.".into());
         }
-        Ok(Self {
-            library,
-            presentation,
-            strikes,
-            needs_height,
-        })
-    }
-
-    pub fn finish(mut self, heights: &IndexedImage) -> FrameAssets {
-        for (placement, needs_height) in self
-            .presentation
-            .placements
-            .iter_mut()
-            .zip(self.needs_height)
-        {
-            if needs_height {
-                placement.instance.position[1] += height(heights, placement.instance.position);
-            }
-        }
         let field = ModelField::build(
-            &self.library,
-            self.presentation
+            &library,
+            presentation
                 .placements
                 .iter()
                 .map(|p| (p.slot, p.instance))
                 .collect(),
             256.,
         );
-        FrameAssets {
-            library: self.library,
+        Ok(Self {
+            library,
             field,
-            presentation: self.presentation,
-            strikes: self.strikes,
-        }
-    }
-}
-
-impl FrameAssets {
-    pub fn load(
-        layers: &ResolvedLayers,
-        decode: Decode,
-        facts: dashboard_text::triggers::ContentFacts<'_>,
-        warnings: &mut Vec<String>,
-    ) -> io::Result<Self> {
-        let triggers = facts.triggers.map_err(io::Error::other)?;
-        let world =
-            dashboard_text::triggers::World::unrecorded(facts.dlcs, triggers, facts.tag_aliases);
-        Self::load_with_world(layers, decode, world, None, warnings)
-    }
-
-    pub fn load_with_dlcs(
-        layers: &ResolvedLayers,
-        decode: Decode,
-        dlcs: &std::collections::BTreeSet<String>,
-        tag_aliases: &std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
-        warnings: &mut Vec<String>,
-    ) -> io::Result<Self> {
-        Self::load_with_dlcs_and_heights(layers, decode, dlcs, tag_aliases, None, warnings)
-    }
-
-    pub fn load_with_dlcs_and_heights(
-        layers: &ResolvedLayers,
-        decode: Decode,
-        dlcs: &std::collections::BTreeSet<String>,
-        tag_aliases: &std::sync::Arc<content_reader_key_names::tag_aliases::TagAliases>,
-        preloaded_heights: Option<&IndexedImage>,
-        warnings: &mut Vec<String>,
-    ) -> io::Result<Self> {
-        let triggers = Default::default();
-        let world =
-            dashboard_text::triggers::World::unrecorded(dlcs, &triggers, tag_aliases);
-        Self::load_with_world(layers, decode, world, preloaded_heights, warnings)
-    }
-
-    fn load_with_world(
-        layers: &ResolvedLayers,
-        decode: Decode,
-        world: dashboard_text::triggers::World<'_>,
-        preloaded_heights: Option<&IndexedImage>,
-        warnings: &mut Vec<String>,
-    ) -> io::Result<Self> {
-        let owned_heights;
-        let heights = match preloaded_heights {
-            Some(heights) => heights,
-            None => {
-                let default = content_reader_key_names::terrain::read_default_map(layers)?;
-                owned_heights = content_reader_map::terrain_images::read_indexed_image(
-                    layers,
-                    &format!("map/{}", default.heightmap),
-                )?;
-                &owned_heights
-            }
-        };
-        let prepared = PreparedFrameAssets::load_with_world(
-            layers,
-            decode,
-            world,
-            [heights.width, heights.height],
-            warnings,
-        )?;
-        Ok(prepared.finish(heights))
+            presentation,
+            strikes,
+        })
     }
 }
 

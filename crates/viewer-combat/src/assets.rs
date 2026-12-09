@@ -21,134 +21,6 @@ use viewer_native_gui::tooltip_state::TooltipDefines;
 
 type PortraitFailures = BTreeMap<String, (Option<native_gui::RefusalKind>, String)>;
 
-type PreparedGuiPart = (
-    GuiResources,
-    native_gui::Assets,
-    Vec<String>,
-    Vec<Vec<u8>>,
-    BTreeSet<Vec<u8>>,
-    Arc<LazyImages>,
-    Arc<Mutex<PortraitFailures>>,
-    Vec<String>,
-);
-
-#[derive(Clone)]
-struct CombatGuiPlan {
-    window_sprites: BTreeSet<Vec<u8>>,
-    resident: native_gui::Assets,
-    lazy_sprites: Vec<String>,
-    lazy_effects: Vec<Vec<u8>>,
-    warnings: Vec<String>,
-}
-
-fn encode_byte_set(
-    set: &BTreeSet<Vec<u8>>,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.usize(set.len());
-    for item in set {
-        out.bytes(item);
-    }
-}
-
-fn decode_byte_set(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<BTreeSet<Vec<u8>>> {
-    let len = input.usize()?;
-    let mut set = BTreeSet::new();
-    for _ in 0..len {
-        set.insert(input.bytes()?.to_vec());
-    }
-    Some(set)
-}
-
-fn encode_combat_gui_plan(
-    plan: &CombatGuiPlan,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    encode_byte_set(&plan.window_sprites, out);
-    encode_byte_set(&plan.resident.sprites, out);
-    encode_byte_set(&plan.resident.fonts, out);
-    encode_byte_set(&plan.resident.textures, out);
-    out.usize(plan.lazy_sprites.len());
-    for name in &plan.lazy_sprites {
-        out.str(name);
-    }
-    out.usize(plan.lazy_effects.len());
-    for eff in &plan.lazy_effects {
-        out.bytes(eff);
-    }
-    out.usize(plan.warnings.len());
-    for w in &plan.warnings {
-        out.str(w);
-    }
-}
-
-fn decode_combat_gui_plan(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<CombatGuiPlan> {
-    let window_sprites = decode_byte_set(input)?;
-    let sprites = decode_byte_set(input)?;
-    let fonts = decode_byte_set(input)?;
-    let textures = decode_byte_set(input)?;
-    let lazy_len = input.usize()?;
-    let mut lazy_sprites = Vec::with_capacity(lazy_len);
-    for _ in 0..lazy_len {
-        lazy_sprites.push(input.string()?);
-    }
-    let eff_len = input.usize()?;
-    let mut lazy_effects = Vec::with_capacity(eff_len);
-    for _ in 0..eff_len {
-        lazy_effects.push(input.bytes()?.to_vec());
-    }
-    let warn_len = input.usize()?;
-    let mut warnings = Vec::with_capacity(warn_len);
-    for _ in 0..warn_len {
-        warnings.push(input.string()?);
-    }
-    Some(CombatGuiPlan {
-        window_sprites,
-        resident: native_gui::Assets {
-            sprites,
-            fonts,
-            textures,
-        },
-        lazy_sprites,
-        lazy_effects,
-        warnings,
-    })
-}
-
-struct PreparedTail {
-    convoy_weapon_bound: Result<[i64; 2], String>,
-    naval_defines: Option<content_reader_naval_combat_defines::naval_combat_defines::Defines>,
-    naval_escape_defines: Result<super::naval_escape::Defines, String>,
-    naval_escape_screening: super::naval_escape::Screening,
-    naval_air_groups: super::naval_air_groups::Content,
-    naval_weather_modifiers: Vec<Result<content_reader_script::modifiers::Modifiers, String>>,
-    naval_screening_modifiers: [Result<content_reader_script::modifiers::Modifiers, String>; 2],
-    naval_custom_sea_modifiers:
-        BTreeMap<String, Result<content_reader_script::modifiers::Modifiers, String>>,
-    land_terrain: Result<Arc<content_reader_key_names::terrain::TerrainDefinitions>, String>,
-    naval_terrain: Result<super::naval_terrain::Content, String>,
-    air_cipher_modifiers: Result<content_reader_script::modifiers::Modifiers, String>,
-    temperature: Result<content_reader_weather::weather::TemperatureRanges, String>,
-    province_weather: Result<content_reader_weather::weather::ProvinceModifierRules, String>,
-    required_rules: Result<RequiredRules, String>,
-    owner_info_modifiers: Result<[content_reader_script::modifiers::Modifiers; 3], String>,
-    province_icon_modifiers: BTreeMap<String, Result<content_reader_script::modifiers::Modifiers, String>>,
-    tail_warnings: Vec<String>,
-    division_names: content_reader_division_names::division_names::Database,
-    commander_tooltips: super::commander_tooltips::Content,
-    tactics: super::tactics::Content,
-    tooltip_defines: Result<TooltipDefines, String>,
-}
-
-pub struct PreparedAssets {
-    gui_part: PreparedGuiPart,
-    tail: PreparedTail,
-}
-
 pub struct Assets {
     pub(super) layers: Arc<ResolvedLayers>,
     pub(super) air_icons:
@@ -216,6 +88,357 @@ impl RequiredRules {
 
     pub fn of(&self, province: u32) -> Option<&content_reader_map::adjacency_rules::AdjacencyRule> {
         self.by_province.get(&province).map(|&index| &self.rules[index])
+    }
+}
+
+pub struct PreloadedCombat {
+    content: CombatContent,
+    direct_portraits: BTreeSet<String>,
+    named_sprites: (BTreeSet<String>, Vec<String>),
+    extras: PreloadedCombatExtras,
+}
+
+struct PreloadedCombatExtras {
+    convoy_weapon_bound: Result<[i64; 2], String>,
+    naval_defines: Option<content_reader_naval_combat_defines::naval_combat_defines::Defines>,
+    naval_escape_screening: super::naval_escape::Screening,
+    naval_air_groups: super::naval_air_groups::Content,
+    naval_weather_modifiers: Vec<Result<content_reader_script::modifiers::Modifiers, String>>,
+    naval_screening_modifiers: [Result<content_reader_script::modifiers::Modifiers, String>; 2],
+    naval_custom_sea_modifiers:
+        BTreeMap<String, Result<content_reader_script::modifiers::Modifiers, String>>,
+    land_terrain: Result<Arc<content_reader_key_names::terrain::TerrainDefinitions>, String>,
+    naval_terrain: Result<super::naval_terrain::Content, String>,
+    air_cipher_modifiers: Result<content_reader_script::modifiers::Modifiers, String>,
+    temperature: Result<content_reader_weather::weather::TemperatureRanges, String>,
+    province_weather: Result<content_reader_weather::weather::ProvinceModifierRules, String>,
+    required_rules: Result<RequiredRules, String>,
+    owner_info_modifiers: Result<[content_reader_script::modifiers::Modifiers; 3], String>,
+    warnings: Vec<String>,
+}
+
+impl PreloadedCombatExtras {
+    fn load(
+        layers: &ResolvedLayers,
+        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+        defines: &Defines,
+    ) -> io::Result<Self> {
+        std::thread::scope(|scope| -> io::Result<_> {
+            let h_naval_eq = content_reader_layers::parallel::spawn(scope, || -> io::Result<_> {
+                let mut warnings = Vec::new();
+                let equipment = content_reader_key_names::equipment::Database::shared(layers)?;
+                let (convoy_weapon_bound, misreads) =
+                    super::naval_environment::convoy_weapon_bound_from_database(&equipment);
+                warnings.extend(misreads.into_iter().map(|misread| {
+                    format!(
+                        "Convoy equipment content: {misread}; the weapon bound follows the game's reading."
+                    )
+                }));
+                if let Err(reason) = &convoy_weapon_bound {
+                    warnings.push(format!(
+                        "Weapon totals stay a dash while convoys are in a battle: the recording does not hold the convoy equipment's weapon values ({reason})."
+                    ));
+                }
+                let naval_defines =
+                    match content_reader_naval_combat_defines::naval_combat_defines::read(layers) {
+                        Ok(defines) => {
+                            if let Err(why) = &defines.piercing {
+                                warnings.push(format!(
+                                    "Naval piercing defines: {why}; the light and heavy gun piercing explanations are unavailable."
+                                ));
+                            }
+                            Some(defines)
+                        }
+                        Err(error) => {
+                            warnings.push(format!(
+                                "Naval combat defines: {error}; positioning, screening and anti-air are unavailable."
+                            ));
+                            None
+                        }
+                    };
+                let naval_escape_screening = super::naval_escape::Screening::load(layers);
+                let naval_air_groups =
+                    super::naval_air_groups::Content::load(layers, &mut warnings, equipment);
+                Ok((
+                    convoy_weapon_bound,
+                    naval_defines,
+                    naval_escape_screening,
+                    naval_air_groups,
+                    warnings,
+                ))
+            });
+            let h_terrain = content_reader_layers::parallel::spawn(scope, || {
+                let land_terrain = content_reader_key_names::terrain::read_definitions(layers)
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string());
+                let naval_terrain = land_terrain.clone().and_then(|terrain| {
+                    super::naval_terrain::Content::load(layers, defines, terrain)
+                        .map_err(|error| error.to_string())
+                });
+                let temperature = content_reader_weather::weather::temperature_ranges(layers)
+                    .map_err(|error| error.to_string());
+                let province_weather =
+                    content_reader_weather::weather::province_modifier_rules(layers)
+                        .map_err(|error| error.to_string());
+                let required_rules = content_reader_map::adjacency_rules::read(layers)
+                    .map(RequiredRules::new)
+                    .map_err(|error| error.to_string());
+                (
+                    land_terrain,
+                    naval_terrain,
+                    temperature,
+                    province_weather,
+                    required_rules,
+                )
+            });
+            let mut mod_warnings = Vec::new();
+            let weather_modifiers = &super::naval_environment::WEATHER_MODIFIERS;
+            let naval_weather_modifiers =
+                match content_reader_politics::static_modifiers::read_blocks(
+                    layers,
+                    weather_modifiers,
+                ) {
+                    Ok(blocks) => {
+                        mod_warnings.extend(blocks.notes.into_iter().map(|note| {
+                            format!(
+                                "Naval weather static modifiers: {note}; values follow the game's reading."
+                            )
+                        }));
+                        let mut refused = 0;
+                        let modifiers = blocks
+                            .blocks
+                            .into_iter()
+                            .map(|block| {
+                                block.map_err(|refusal| {
+                                    refused += 1;
+                                    format!(
+                                        "{} in {}: {}",
+                                        refusal.modifier, refusal.file, refusal.reason
+                                    )
+                                })
+                            })
+                            .collect();
+                        if refused > 0 {
+                            mod_warnings.push(format!(
+                                "Naval weather static modifiers: {refused} of {} full accumulators refused.",
+                                weather_modifiers.len()
+                            ));
+                        }
+                        modifiers
+                    }
+                    Err(error) => {
+                        mod_warnings.push(format!(
+                            "Naval weather static modifiers ({}): {error}; all {} full accumulators unavailable.",
+                            content_reader_politics::static_modifiers::DIRECTORY,
+                            weather_modifiers.len()
+                        ));
+                        weather_modifiers
+                            .map(|name| Err(format!("{name}: {error}")))
+                            .into_iter()
+                            .collect()
+                    }
+                };
+            let screening_names = ["screening_bonus", "capital_screening_bonus"];
+            let naval_screening_modifiers =
+                match content_reader_politics::static_modifiers::read_blocks(
+                    layers,
+                    &screening_names,
+                ) {
+                    Ok(blocks) => {
+                        mod_warnings.extend(
+                            blocks
+                                .notes
+                                .into_iter()
+                                .map(|note| format!("Naval screening static modifiers: {note}")),
+                        );
+                        let mut blocks = blocks.blocks.into_iter();
+                        std::array::from_fn(|_| {
+                            blocks
+                                .next()
+                                .expect("one result per requested static block")
+                                .map_err(|refusal| {
+                                    format!(
+                                        "{} in {}: {}",
+                                        refusal.modifier, refusal.file, refusal.reason
+                                    )
+                                })
+                        })
+                    }
+                    Err(error) => std::array::from_fn(|index| {
+                        Err(format!(
+                            "{} in {}: {error}",
+                            screening_names[index],
+                            content_reader_politics::static_modifiers::DIRECTORY
+                        ))
+                    }),
+                };
+            let custom_names: Vec<String> = regions
+                .values()
+                .flat_map(|region| region.static_modifier_names.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let naval_custom_sea_modifiers = if custom_names.is_empty() {
+                BTreeMap::new()
+            } else {
+                let names: Vec<&str> = custom_names.iter().map(String::as_str).collect();
+                match content_reader_politics::static_modifiers::read_blocks(layers, &names) {
+                    Ok(blocks) => {
+                        mod_warnings.extend(
+                            blocks
+                                .notes
+                                .into_iter()
+                                .map(|note| format!("Naval custom sea static modifiers: {note}")),
+                        );
+                        custom_names
+                            .into_iter()
+                            .zip(blocks.blocks.into_iter().map(|block| {
+                                block.map_err(|refusal| {
+                                    format!(
+                                        "{} in {}: {}",
+                                        refusal.modifier, refusal.file, refusal.reason
+                                    )
+                                })
+                            }))
+                            .collect()
+                    }
+                    Err(error) => custom_names
+                        .into_iter()
+                        .map(|name| (name.clone(), Err(format!("{name}: {error}"))))
+                        .collect(),
+                }
+            };
+            let air_cipher_modifiers =
+                content_reader_politics::static_modifiers::read_blocks(
+                    layers,
+                    &["passive_decryption_modifier"],
+                )
+                .map_err(|why| why.to_string())
+                .and_then(|blocks| {
+                    blocks
+                        .blocks
+                        .into_iter()
+                        .next()
+                        .ok_or("air cipher modifier read is incomplete".to_owned())?
+                        .map_err(|why| format!("{} in {}: {}", why.modifier, why.file, why.reason))
+                });
+            let owner_info_modifiers =
+                content_reader_politics::static_modifiers::read_blocks(
+                    layers,
+                    &super::state_view::OWNER_INFO_MODIFIERS,
+                )
+                .map_err(|why| why.to_string())
+                .and_then(|blocks| {
+                    let read: Vec<_> = blocks
+                        .blocks
+                        .into_iter()
+                        .map(|block| {
+                            block.map_err(|why| {
+                                format!("{} in {}: {}", why.modifier, why.file, why.reason)
+                            })
+                        })
+                        .collect::<Result<_, _>>()?;
+                    <[_; 3]>::try_from(read)
+                        .map_err(|_| "the state owner static modifier read is incomplete".to_owned())
+                });
+            let (
+                convoy_weapon_bound,
+                naval_defines,
+                naval_escape_screening,
+                naval_air_groups,
+                mut warnings,
+            ) = content_reader_layers::parallel::join(h_naval_eq)?;
+            warnings.extend(mod_warnings);
+            let (land_terrain, naval_terrain, temperature, province_weather, required_rules) =
+                content_reader_layers::parallel::join(h_terrain);
+            Ok(Self {
+                convoy_weapon_bound,
+                naval_defines,
+                naval_escape_screening,
+                naval_air_groups,
+                naval_weather_modifiers,
+                naval_screening_modifiers,
+                naval_custom_sea_modifiers,
+                land_terrain,
+                naval_terrain,
+                air_cipher_modifiers,
+                temperature,
+                province_weather,
+                required_rules,
+                owner_info_modifiers,
+                warnings,
+            })
+        })
+    }
+}
+
+impl PreloadedCombat {
+    pub fn load(
+        products: Option<&map_content::loader::Loader>,
+        layers: &ResolvedLayers,
+        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+        defines: &Defines,
+    ) -> io::Result<Self> {
+        std::thread::scope(|scope| -> io::Result<_> {
+            let h_portraits = content_reader_layers::parallel::spawn(scope, || {
+                content_reader_layers::disk_cache::cached_content(
+                    layers,
+                    "combat",
+                    "direct_portraits",
+                    1,
+                    || {
+                        let names = layers.key_names()?;
+                        let paths: Vec<_> = layers
+                            .paths()?
+                            .filter(|p| p.starts_with(b"common/characters/") && p.ends_with(b".txt"))
+                            .map(|p| p.to_vec())
+                            .collect();
+                        let per_file: Vec<io::Result<BTreeSet<String>>> =
+                            content_reader_layers::parallel::map(&paths, |file| {
+                                let mut set = BTreeSet::new();
+                                portrait_paths(
+                                    &content_reader_key_names::characters::read_file(
+                                        &layers.read_path(file)?,
+                                        &names,
+                                    )
+                                    .0
+                                    .items,
+                                    &mut set,
+                                );
+                                Ok(set)
+                            });
+                        let mut out = BTreeSet::new();
+                        for item in per_file {
+                            out.extend(item?);
+                        }
+                        Ok(out)
+                    },
+                )
+            });
+            let h_named = content_reader_layers::parallel::spawn(scope, || {
+                content_reader_layers::disk_cache::cached_content(
+                    layers,
+                    "combat",
+                    "content_named_sprites",
+                    1,
+                    || {
+                        let mut extra_warnings = Vec::new();
+                        let set = content_named_sprites(layers, &mut extra_warnings);
+                        Ok((set, extra_warnings))
+                    },
+                )
+            });
+            let h_extras = content_reader_layers::parallel::spawn(scope, || {
+                PreloadedCombatExtras::load(layers, regions, defines)
+            });
+            let content = CombatContent::read_with_products(products, layers, defines)?;
+            Ok(Self {
+                content,
+                direct_portraits: content_reader_layers::parallel::join(h_portraits)?,
+                named_sprites: content_reader_layers::parallel::join(h_named)?,
+                extras: content_reader_layers::parallel::join(h_extras)?,
+            })
+        })
     }
 }
 
@@ -287,17 +510,6 @@ impl Assets {
             }
         }
         self.gui.defer_window_art(layers, &assets, textures);
-        let mut initial = native_gui::Assets::default();
-        for name in [super::picker::PICKER_WINDOW.as_bytes(), super::minimap::WINDOW.as_bytes()] {
-            if let Some(root) = self.native_windows.gui_type(name) {
-                initial.extend(native_gui::assets_in(
-                    root,
-                    &|n| self.native_windows.gui_type(n),
-                    localisation,
-                ));
-            }
-        }
-        self.gui.warm_window_art(&initial);
         warnings
     }
 
@@ -689,83 +901,19 @@ fn shortcut_assets(windows: &NativeWindows) -> native_gui::Assets {
 }
 
 fn content_named_sprites(layers: &ResolvedLayers, warnings: &mut Vec<String>) -> BTreeSet<String> {
-    let cached = layers.retained_product("combat-named-sprites-v1", 1, &[], |layers| {
-        let cache_dir = layers.cache_dir();
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("combat_named_sprites/v1");
-        hasher.update_fixed(&layers.context_digest());
-        let key = hasher.finish();
-        content_reader_layers::disk_cache::load_or_build(
-            cache_dir.as_deref(),
-            "combat-v1",
-            "named_sprites",
-            1,
-            key,
-            || {
-                let mut w = Vec::new();
-                let names = content_named_sprites_uncached(layers, &mut w);
-                Ok((names, w))
-            },
-            |(names, w): &(BTreeSet<String>, Vec<String>), out| {
-                out.usize(names.len());
-                for name in names {
-                    out.str(name);
-                }
-                out.usize(w.len());
-                for line in w {
-                    out.str(line);
-                }
-            },
-            |input| {
-                let n = input.usize()?;
-                let mut names = BTreeSet::new();
-                for _ in 0..n {
-                    names.insert(input.string()?);
-                }
-                let wn = input.usize()?;
-                let mut w = Vec::with_capacity(wn);
-                for _ in 0..wn {
-                    w.push(input.string()?);
-                }
-                Some((names, w))
-            },
-        )
-    });
-    match cached {
-        Ok(arc) => {
-            warnings.extend(arc.1.iter().cloned());
-            arc.0.clone()
-        }
-        Err(_) => content_named_sprites_uncached(layers, warnings),
-    }
-}
-
-fn content_named_sprites_uncached(layers: &ResolvedLayers, warnings: &mut Vec<String>) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut unread = |what: &str, why: io::Error| {
         warnings.push(format!("Combat UI: the {what} do not load: {why} (1 missing_resource)."));
     };
-    let (buildings, laws, modifiers) = std::thread::scope(|scope| {
-        let h_buildings = content_reader_layers::parallel::spawn(scope, move || {
-            content_reader_key_names::buildings::read(layers)
-        });
-        let h_laws = content_reader_layers::parallel::spawn(scope, move || {
-            content_reader_politics::occupation_laws::read(layers)
-        });
-        let modifiers = content_reader_politics::dynamic_modifiers::read(layers);
-        let buildings = content_reader_layers::parallel::join(h_buildings);
-        let laws = content_reader_layers::parallel::join(h_laws);
-        (buildings, laws, modifiers)
-    });
-    match buildings {
+    match content_reader_key_names::buildings::read(layers) {
         Ok(buildings) => names.extend(buildings.types.into_values().map(|building| building.special_icon)),
         Err(why) => unread("building special icons", why),
     }
-    match laws {
+    match content_reader_politics::occupation_laws::read(layers) {
         Ok(laws) => names.extend(laws.definitions.into_values().map(|law| law.sprite)),
         Err(why) => unread("occupation law icons", why),
     }
-    match modifiers {
+    match content_reader_politics::dynamic_modifiers::read(layers) {
         Ok(modifiers) => names.extend(
             modifiers
                 .definitions
@@ -817,7 +965,6 @@ pub struct CombatContent {
     division_names: content_reader_division_names::division_names::Database,
     commander_tooltips: super::commander_tooltips::Content,
     tooltip_defines: Result<TooltipDefines, String>,
-    named_sprites: BTreeSet<String>,
     warnings: Vec<String>,
 }
 
@@ -831,41 +978,21 @@ impl CombatContent {
         layers: &ResolvedLayers,
         defines: &Defines,
     ) -> io::Result<Self> {
-        let (inputs, (division_names, mut warnings), (named_sprites, named_warnings)) =
-            std::thread::scope(|scope| -> io::Result<_> {
-                let h_div = content_reader_layers::parallel::spawn(scope, move || {
-                    let _s = viewer_runtime::load_record::stage("combat_pre.div_names");
-                    content_reader_division_names::division_names::read(layers)
-                });
-                let h_named = content_reader_layers::parallel::spawn(scope, move || {
-                    let _s = viewer_runtime::load_record::stage("combat_pre.named");
-                    let mut w = Vec::new();
-                    let names = content_named_sprites(layers, &mut w);
-                    (names, w)
-                });
-                let inputs = {
-                    let _s = viewer_runtime::load_record::stage("combat_pre.inputs");
-                    match products {
-                        Some(products) => products.combat(layers)?,
-                        None => map_content::loader::CombatInputs::read(layers)?,
-                    }
-                };
-                let div = content_reader_layers::parallel::join(h_div)?;
-                let named = content_reader_layers::parallel::join(h_named);
-                Ok((inputs, div, named))
-            })?;
-        warnings.extend(named_warnings);
         let map_content::loader::CombatInputs {
             traits,
             sub_units,
             country_traits: country_leader_traits,
             database,
             scripted,
-        } = inputs;
-        let _s_tt = viewer_runtime::load_record::stage("combat_pre.tooltips");
+        } = match products {
+            Some(products) => products.combat(layers)?,
+            None => map_content::loader::CombatInputs::read(layers)?,
+        };
         let tactics = super::tactics::Content::from_database(database)
             .with_inventories(traits.clone(), sub_units.as_ref(), scripted)
             .with_country_leader_traits(country_leader_traits.clone());
+        let (division_names, mut warnings) =
+            content_reader_division_names::division_names::read(layers)?;
         let (commander_tooltips, skills) = super::commander_tooltips::Content::load(
             layers,
             defines,
@@ -885,7 +1012,6 @@ impl CombatContent {
             division_names,
             commander_tooltips,
             tooltip_defines,
-            named_sprites,
             warnings,
         })
     }
@@ -937,6 +1063,7 @@ impl Assets {
         )
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the products, layers, regions, defines, interface, flags, client, images and lazy textures")]
     pub fn load_with_products(
         products: Option<&map_content::loader::Loader>,
         shared: &Arc<ResolvedLayers>,
@@ -948,22 +1075,13 @@ impl Assets {
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
     ) -> io::Result<Self> {
-        Self::load_with_preloaded(
-            products,
-            shared,
-            regions,
-            defines,
-            interface,
-            flags,
-            client,
-            images,
-            lazy,
-            None,
+        Self::load_with_products_and_preloaded(
+            products, shared, regions, defines, interface, flags, client, images, lazy, None,
         )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Optional preloaded combat content and direct portraits overlapped with icon setup.")]
-    pub fn load_with_preloaded(
+    #[expect(clippy::too_many_arguments, reason = "the products, layers, regions, defines, interface, flags, client, images, lazy textures and optional preloaded combat data")]
+    pub fn load_with_products_and_preloaded(
         products: Option<&map_content::loader::Loader>,
         shared: &Arc<ResolvedLayers>,
         regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
@@ -973,7 +1091,7 @@ impl Assets {
         client: (&str, [u32; 2], &NativeWindows),
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
-        preloaded: Option<(BTreeSet<String>, CombatContent)>,
+        preloaded: Option<PreloadedCombat>,
     ) -> io::Result<Self> {
         let (language, map_size, native_windows) = client;
         let layers: &ResolvedLayers = shared;
@@ -985,128 +1103,15 @@ impl Assets {
                 )));
             }
         }
-        let (direct_portraits, content) = match preloaded {
-            Some(ready) => ready,
-            None => std::thread::scope(|scope| -> io::Result<_> {
-                let h_portraits = content_reader_layers::parallel::spawn(scope, move || {
-                    load_direct_portraits(layers)
-                });
-                let content = CombatContent::read_with_products(products, layers, defines)?;
-                let portraits = content_reader_layers::parallel::join(h_portraits)?;
-                Ok((portraits, content))
-            })?,
+        let PreloadedCombat {
+            content,
+            direct_portraits,
+            named_sprites: (named_sprites, named_warnings),
+            extras,
+        } = match preloaded {
+            Some(pre) => pre,
+            None => PreloadedCombat::load(products, layers, regions, defines)?,
         };
-            let (
-                (mut gui, resident, lazy_sprites, lazy_effects, window_sprites, portraits, portrait_failures, gui_warnings),
-                tail,
-            ) = Self::prepare_preloaded_inner(
-                layers,
-                shared,
-                regions,
-                defines,
-                interface,
-                (language, map_size, native_windows),
-                lazy,
-                (direct_portraits, content),
-                false,
-            )?;
-            let _gui_stage = viewer_runtime::load_record::stage("combat.gui_finish");
-            gui.load(layers, &resident, images)?;
-            gui.load_lazy_plains_prechecked(layers, &lazy_sprites, &lazy_effects)
-                .map_err(super::invalid)?;
-            let mut gui_warnings = gui_warnings;
-            gui_warnings.extend(sprite_warnings(&gui, &resident.sprites, true));
-            gui_warnings.extend(gui.uncovered_note("Combat UI"));
-            drop(_gui_stage);
-            Ok(Self::assemble_preloaded(
-                shared,
-                defines,
-                flags,
-                native_windows,
-                (gui, window_sprites, portraits, portrait_failures, gui_warnings),
-                tail,
-            ))
-    }
-
-    pub fn prepare_preloaded(
-        shared: &Arc<ResolvedLayers>,
-        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        defines: &Defines,
-        interface: &Interface,
-        client: (&str, [u32; 2], &NativeWindows),
-        lazy: &Arc<LazyTextures>,
-        preloaded: (BTreeSet<String>, CombatContent),
-    ) -> io::Result<PreparedAssets> {
-        let layers: &ResolvedLayers = shared;
-        let (_, _, native_windows) = client;
-        for name in WINDOW_TEMPLATES {
-            if native_windows.gui_type(name).is_none() {
-                return Err(super::invalid(format!(
-                    "Combat UI: no .gui file declares {} (1 missing_gui_type)",
-                    String::from_utf8_lossy(name)
-                )));
-            }
-        }
-        let (gui_part, tail) = Self::prepare_preloaded_inner(
-            layers,
-            shared,
-            regions,
-            defines,
-            interface,
-            client,
-            lazy,
-            preloaded,
-            true,
-        )?;
-        Ok(PreparedAssets {
-            gui_part,
-            tail,
-        })
-    }
-
-    pub fn finish_preloaded(
-        prepared: PreparedAssets,
-        shared: &Arc<ResolvedLayers>,
-        defines: &Defines,
-        flags: &Arc<LazyFlags>,
-        native_windows: &NativeWindows,
-        images: &mut Vec<viewer_gpu::textures::GuiSource>,
-    ) -> io::Result<Self> {
-        let layers: &ResolvedLayers = shared;
-        let PreparedAssets {
-            gui_part: (mut gui, resident, lazy_sprites, lazy_effects, window_sprites, portraits, portrait_failures, mut gui_warnings),
-            tail,
-        } = prepared;
-        let _gui_stage = viewer_runtime::load_record::stage("combat.gui_finish");
-        gui.load(layers, &resident, images)?;
-        gui.load_lazy_plains_prechecked(layers, &lazy_sprites, &lazy_effects)
-            .map_err(super::invalid)?;
-        gui_warnings.extend(sprite_warnings(&gui, &resident.sprites, true));
-        gui_warnings.extend(gui.uncovered_note("Combat UI"));
-        drop(_gui_stage);
-        Ok(Self::assemble_preloaded(
-            shared,
-            defines,
-            flags,
-            native_windows,
-            (gui, window_sprites, portraits, portrait_failures, gui_warnings),
-            tail,
-        ))
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "Internal helper running combat GUI prefetch and tail content concurrently.")]
-    fn prepare_preloaded_inner(
-        layers: &ResolvedLayers,
-        shared: &Arc<ResolvedLayers>,
-        regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        defines: &Defines,
-        interface: &Interface,
-        client: (&str, [u32; 2], &NativeWindows),
-        lazy: &Arc<LazyTextures>,
-        (direct_portraits, content): (BTreeSet<String>, CombatContent),
-        defer_popups: bool,
-    ) -> io::Result<(PreparedGuiPart, PreparedTail)> {
-        let (language, map_size, native_windows) = client;
         let mut direct = Vec::new();
         for texture in direct_portraits {
             let key = format!("combat_portrait:{texture}");
@@ -1120,7 +1125,6 @@ impl Assets {
             division_names,
             commander_tooltips,
             tooltip_defines,
-            named_sprites,
             ..
         } = content;
         for (key, texture) in tactics.pictures() {
@@ -1134,552 +1138,198 @@ impl Assets {
             ));
         }
         let registry = Registry::with_sprites(Arc::clone(&interface.registry), "combat runtime textures".into(), direct);
-        std::thread::scope(|scope| -> io::Result<_> {
-            let h_tail = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                let _stage = viewer_runtime::load_record::stage("combat.tail");
-                let mut warnings = Vec::new();
-                let (
-                    equipment,
-                    naval_defines,
-                    naval_escape_screening,
-                    (naval_weather_modifiers, naval_screening_modifiers, naval_custom_sea_modifiers, air_cipher_modifiers, owner_info_modifiers, province_icon_modifiers, mod_warnings),
-                    (land_terrain, naval_terrain, temperature, province_weather, required_rules),
-                ) = std::thread::scope(|inner| -> io::Result<_> {
-                    let h_equip = content_reader_layers::parallel::spawn(inner, move || {
-                        content_reader_key_names::equipment::Database::shared(layers)
-                    });
-                    let h_naval_def = content_reader_layers::parallel::spawn(inner, move || {
-                        content_reader_naval_combat_defines::naval_combat_defines::read(layers)
-                    });
-                    let h_escape = content_reader_layers::parallel::spawn(inner, move || {
-                        super::naval_escape::Screening::load(layers)
-                    });
-                    let h_mods = content_reader_layers::parallel::spawn(inner, move || {
-                        let mut m_warnings = Vec::new();
-                        let weather_modifiers = &super::naval_environment::WEATHER_MODIFIERS;
-                        let naval_weather_modifiers = match content_reader_politics::static_modifiers::read_blocks(
-                            layers,
-                            weather_modifiers,
-                        ) {
-                            Ok(blocks) => {
-                                m_warnings.extend(blocks.notes.into_iter().map(|note| {
-                                    format!(
-                                        "Naval weather static modifiers: {note}; values follow the game's reading."
-                                    )
-                                }));
-                                let mut refused = 0;
-                                let modifiers = blocks
-                                    .blocks
-                                    .into_iter()
-                                    .map(|block| {
-                                        block.map_err(|refusal| {
-                                            refused += 1;
-                                            format!(
-                                                "{} in {}: {}",
-                                                refusal.modifier, refusal.file, refusal.reason
-                                            )
-                                        })
-                                    })
-                                    .collect();
-                                if refused > 0 {
-                                    m_warnings.push(format!(
-                                        "Naval weather static modifiers: {refused} of {} full accumulators refused.",
-                                        weather_modifiers.len()
-                                    ));
-                                }
-                                modifiers
-                            }
-                            Err(error) => {
-                                m_warnings.push(format!(
-                                    "Naval weather static modifiers ({}): {error}; all {} full accumulators unavailable.",
-                                    content_reader_politics::static_modifiers::DIRECTORY,
-                                    weather_modifiers.len()
-                                ));
-                                weather_modifiers
-                                    .map(|name| Err(format!("{name}: {error}")))
-                                    .into_iter()
-                                    .collect()
-                            }
-                        };
-                        let screening_names = ["screening_bonus", "capital_screening_bonus"];
-                        let naval_screening_modifiers =
-                            match content_reader_politics::static_modifiers::read_blocks(layers, &screening_names) {
-                                Ok(blocks) => {
-                                    m_warnings.extend(
-                                        blocks
-                                            .notes
-                                            .into_iter()
-                                            .map(|note| format!("Naval screening static modifiers: {note}")),
-                                    );
-                                    let mut blocks = blocks.blocks.into_iter();
-                                    std::array::from_fn(|_| {
-                                        blocks
-                                            .next()
-                                            .expect("one result per requested static block")
-                                            .map_err(|refusal| {
-                                                format!(
-                                                    "{} in {}: {}",
-                                                    refusal.modifier, refusal.file, refusal.reason
-                                                )
-                                            })
-                                    })
-                                }
-                                Err(error) => std::array::from_fn(|index| {
-                                    Err(format!(
-                                        "{} in {}: {error}",
-                                        screening_names[index],
-                                        content_reader_politics::static_modifiers::DIRECTORY
-                                    ))
-                                }),
-                            };
-                        let custom_names: Vec<String> = regions
-                            .values()
-                            .flat_map(|region| region.static_modifier_names.iter().cloned())
-                            .collect::<BTreeSet<_>>()
-                            .into_iter()
-                            .collect();
-                        let naval_custom_sea_modifiers = if custom_names.is_empty() {
-                            BTreeMap::new()
-                        } else {
-                            let names: Vec<&str> = custom_names.iter().map(String::as_str).collect();
-                            match content_reader_politics::static_modifiers::read_blocks(layers, &names) {
-                                Ok(blocks) => {
-                                    m_warnings.extend(
-                                        blocks
-                                            .notes
-                                            .into_iter()
-                                            .map(|note| format!("Naval custom sea static modifiers: {note}")),
-                                    );
-                                    custom_names
-                                        .into_iter()
-                                        .zip(blocks.blocks.into_iter().map(|block| {
-                                            block.map_err(|refusal| {
-                                                format!(
-                                                    "{} in {}: {}",
-                                                    refusal.modifier, refusal.file, refusal.reason
-                                                )
-                                            })
-                                        }))
-                                        .collect()
-                                }
-                                Err(error) => custom_names
-                                    .into_iter()
-                                    .map(|name| (name.clone(), Err(format!("{name}: {error}"))))
-                                    .collect(),
-                            }
-                        };
-                        let air_cipher_modifiers = content_reader_politics::static_modifiers::read_blocks(
-                            layers,
-                            &["passive_decryption_modifier"],
-                        )
-                        .map_err(|why| why.to_string())
-                        .and_then(|blocks| {
-                            blocks
-                                .blocks
-                                .into_iter()
-                                .next()
-                                .ok_or("air cipher modifier read is incomplete".to_owned())?
-                                .map_err(|why| format!("{} in {}: {}", why.modifier, why.file, why.reason))
-                        });
-                        let owner_info_modifiers = content_reader_politics::static_modifiers::read_blocks(
-                            layers,
-                            &super::state_view::OWNER_INFO_MODIFIERS,
-                        )
-                        .map_err(|why| why.to_string())
-                        .and_then(|blocks| {
-                            let read: Vec<_> = blocks
-                                .blocks
-                                .into_iter()
-                                .map(|block| block.map_err(|why| format!("{} in {}: {}", why.modifier, why.file, why.reason)))
-                                .collect::<Result<_, _>>()?;
-                            <[_; 3]>::try_from(read).map_err(|_| "the state owner static modifier read is incomplete".to_owned())
-                        });
-                        let province_icon_modifiers = {
-                            let names = super::state_view::icon_modifier_names(native_windows);
-                            let keys: Vec<&str> = names.iter().map(String::as_str).collect();
-                            match content_reader_politics::static_modifiers::read_blocks(layers, &keys) {
-                                Ok(blocks) => names
-                                    .iter()
-                                    .cloned()
-                                    .zip(blocks.blocks.into_iter().map(|block| block.map_err(|why| format!("{} in {}: {}", why.modifier, why.file, why.reason))))
-                                    .collect(),
-                                Err(error) => names.iter().map(|name| (name.clone(), Err(format!("{name}: {error}")))).collect(),
-                            }
-                        };
-                        (
-                            naval_weather_modifiers,
-                            naval_screening_modifiers,
-                            naval_custom_sea_modifiers,
-                            air_cipher_modifiers,
-                            owner_info_modifiers,
-                            province_icon_modifiers,
-                            m_warnings,
-                        )
-                    });
-                    let land_terrain = content_reader_key_names::terrain::read_definitions(layers)
-                        .map(Arc::new)
-                        .map_err(|error| error.to_string());
-                    let naval_terrain = land_terrain.clone().and_then(|terrain| {
-                        super::naval_terrain::Content::load(layers, defines, terrain)
-                            .map_err(|error| error.to_string())
-                    });
-                    let temperature = content_reader_weather::weather::temperature_ranges(layers)
-                        .map_err(|error| error.to_string());
-                    let province_weather = content_reader_weather::weather::province_modifier_rules(layers)
-                        .map_err(|error| error.to_string());
-                    let required_rules = content_reader_map::adjacency_rules::read(layers)
-                        .map(RequiredRules::new)
-                        .map_err(|error| error.to_string());
-                    let equipment = content_reader_layers::parallel::join(h_equip)?;
-                    let naval_defines = content_reader_layers::parallel::join(h_naval_def);
-                    let naval_escape_screening = content_reader_layers::parallel::join(h_escape);
-                    let mods = content_reader_layers::parallel::join(h_mods);
-                    Ok((
-                        equipment,
-                        naval_defines,
-                        naval_escape_screening,
-                        mods,
-                        (land_terrain, naval_terrain, temperature, province_weather, required_rules),
-                    ))
-                })?;
-                let (convoy_weapon_bound, misreads) =
-                    super::naval_environment::convoy_weapon_bound_from_database(&equipment);
-                warnings.extend(misreads.into_iter().map(|misread| {
-                    format!(
-                        "Convoy equipment content: {misread}; the weapon bound follows the game's reading."
-                    )
-                }));
-                if let Err(reason) = &convoy_weapon_bound {
-                    warnings.push(format!(
-                        "Weapon totals stay a dash while convoys are in a battle: the recording does not hold the convoy equipment's weapon values ({reason})."
-                    ));
+        let mut wanted = BTreeSet::new();
+        let native_assets = if products.is_some() {
+            minimap_window_assets(native_windows)
+        } else {
+            native_window_assets(native_windows, &Default::default())
+        };
+        wanted.extend(
+            native_assets
+                .sprites
+                .iter()
+                .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned)),
+        );
+        for name in traits.spellings() {
+            wanted.insert(format!("GFX_trait_{name}"));
+        }
+        let mut warnings = content_warnings;
+        for (file, refusal) in native_windows.reader_failures() {
+            warnings.push(format!("Combat UI: {file}: {refusal} (1 gui_reader)."));
+        }
+        for root in native_templates(native_windows) {
+            for refusal in root.subtree_refusals() {
+                warnings.push(format!("Combat UI: {refusal} (1 gui_reader)."));
+            }
+        }
+        for sprite in registry.visible_sprites().values() {
+            let name = &sprite.name;
+            let portrait = sprite
+                .kind
+                .plain()
+                .is_some_and(|plain| plain.texture.starts_with(b"gfx/leaders/"));
+            if name.starts_with(b"GFX_terrain_")
+                || name.starts_with(b"GFX_navalcombat_ship_icon_")
+                || name.starts_with(b"GFX_navalcombat_air_icon_")
+                || name.starts_with(b"GFX_navalcombat_air_small_icon_")
+                || name.ends_with(b"_medium")
+                || name.starts_with(b"air_texture:")
+                || (name.starts_with(b"GFX_unit_")
+                    && (name.ends_with(b"_icon_medium") || name.ends_with(b"_icon_medium_black")))
+                || name.starts_with(b"combat_tactic:")
+                || name.starts_with(b"combat_portrait:")
+                || name.starts_with(b"GFX_mapmode_buttons_")
+                || name.starts_with(b"GFX_strategic_location_")
+                || portrait
+                || [
+                    b"GFX_organization_texticon".as_slice(),
+                    b"GFX_strenght_texticon",
+                    b"GFX_modifiers_weather_icons",
+                    b"GFX_flag_small2_not_masked",
+                ]
+                .contains(&name.as_slice())
+                || (name.starts_with(b"GFX_div_templ_") && name.ends_with(b"_large"))
+            {
+                match std::str::from_utf8(name) {
+                    Ok(name) => {
+                        wanted.insert(name.to_owned());
+                    }
+                    Err(_) => warnings.push(format!(
+                        "Combat UI: sprite name {name:?} cannot be addressed by the text-valued combat bindings; its widget stays empty (1 refusal)."
+                    )),
                 }
-                let naval_defines = match naval_defines {
-                    Ok(defines) => {
-                        if let Err(why) = &defines.piercing {
-                            warnings.push(format!(
-                                "Naval piercing defines: {why}; the light and heavy gun piercing explanations are unavailable."
-                            ));
-                        }
-                        Some(defines)
+            }
+        }
+        warnings.extend(named_warnings);
+        wanted.extend(
+            named_sprites
+                .into_iter()
+                .filter(|name| registry.sprite(name.as_bytes()).is_some()),
+        );
+        let mut lazy_sprites = Vec::new();
+        let window_sprites = native_assets.sprites.clone();
+        let mut resident = native_gui::Assets {
+            sprites: native_assets.sprites,
+            fonts: native_assets.fonts,
+            textures: native_assets.textures,
+        };
+        let defer_popups = products.is_some();
+        for name in &wanted {
+            let tooltip_texticon = matches!(
+                name.as_str(),
+                "GFX_organization_texticon"
+                    | "GFX_strenght_texticon"
+                    | "GFX_modifiers_weather_icons"
+                    | "GFX_flag_small2_not_masked"
+            );
+            let always_eager = name.starts_with("GFX_mapmode_buttons_")
+                || tooltip_texticon
+                || (!defer_popups
+                    && (name.starts_with("combat_tactic:")
+                        || name == super::tactics::NULL_PICTURE));
+            let window = window_sprites.contains(name.as_bytes());
+            if !always_eager
+                && let Some(facts) = registry.sprite(name.as_bytes())
+                && let SpriteKind::Plain(plain) = &facts.kind
+                && (!window
+                    || plain.texture.starts_with(b"gfx/leaders/")
+                    || name.ends_with("_medium")
+                    || name.starts_with("air_texture:"))
+                && (!plain.texture.is_empty() || name.starts_with("air_texture:"))
+                && !plain.transparence_check
+                && plain.masking_texture.is_empty()
+                && (plain.legacy_lazy_load || plain.animations.is_empty())
+                && plain.frames >= 0
+                && facts.refusals.is_empty()
+                && std::str::from_utf8(&plain.texture).is_ok()
+            {
+                lazy_sprites.push(name);
+                resident.sprites.remove(name.as_bytes());
+            } else if !defer_popups || always_eager || window {
+                resident.sprites.insert(name.as_bytes().to_vec());
+            }
+        }
+        let mut gui = GuiResources::new(
+            registry,
+            format!("l_{language}").as_bytes(),
+            map_size,
+            interface.decode,
+        );
+        gui.load(layers, &resident, images)?;
+        gui.load_lazy_plains_batch(layers, &lazy_sprites)
+            .map_err(super::invalid)?;
+        warnings.extend(sprite_warnings(&gui, &resident.sprites, true));
+        warnings.extend(gui.uncovered_note("Combat UI"));
+        let reader = Arc::clone(shared);
+        let strict = content_reader_layers::content::is_strict();
+        let recorded = (!strict).then(|| reader.without_overlays()).flatten();
+        let decode = interface.decode;
+        let portrait_failures = Arc::new(Mutex::new(BTreeMap::new()));
+        let failures = Arc::clone(&portrait_failures);
+        let portraits = LazyImages::new(
+            "combat sprite",
+            Arc::new(move |path: &str| {
+                let load = || {
+                    resources::stack_texture_or_recorded(
+                        &reader,
+                        recorded.as_ref(),
+                        path.as_bytes(),
+                        decode,
+                    )
+                };
+                let loaded = if strict {
+                    content_reader_layers::content::strict(load)
+                } else {
+                    load()
+                };
+                match loaded {
+                    Ok(Ok(texture)) => Ok(texture.image),
+                    Ok(Err(why)) => {
+                        let kind = if why.native_failure() {
+                            None
+                        } else if matches!(
+                            why,
+                            resources::NoTexture::Device { .. }
+                                | resources::NoTexture::OverBudget { .. }
+                        ) {
+                            Some(native_gui::RefusalKind::MissingInput)
+                        } else {
+                            Some(native_gui::RefusalKind::UndefinedRead)
+                        };
+                        let reason = why.to_string();
+                        failures
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .insert(path.to_owned(), (kind, reason.clone()));
+                        Err(io::Error::new(io::ErrorKind::InvalidData, reason))
                     }
                     Err(error) => {
-                        warnings.push(format!(
-                            "Naval combat defines: {error}; positioning, screening and anti-air are unavailable."
-                        ));
-                        None
-                    }
-                };
-                let naval_escape_defines = super::naval_escape::Defines::read(defines);
-                let naval_air_groups =
-                    super::naval_air_groups::Content::load(layers, &mut warnings, equipment);
-                warnings.extend(mod_warnings);
-                Ok((
-                    convoy_weapon_bound,
-                    naval_defines,
-                    naval_escape_defines,
-                    naval_escape_screening,
-                    naval_air_groups,
-                    naval_weather_modifiers,
-                    naval_screening_modifiers,
-                    naval_custom_sea_modifiers,
-                    land_terrain,
-                    naval_terrain,
-                    air_cipher_modifiers,
-                    temperature,
-                    province_weather,
-                    required_rules,
-                    owner_info_modifiers,
-                    province_icon_modifiers,
-                    warnings,
-                ))
-            });
-            let _gui_stage = viewer_runtime::load_record::stage("combat.gui");
-            let mut plan_hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            plan_hasher.update_str("combat_gui_plan/v1");
-            plan_hasher.update_fixed(&layers.context_digest());
-            plan_hasher.update_u8(u8::from(defer_popups));
-            plan_hasher.update_u64(named_sprites.len() as u64);
-            for name in &named_sprites {
-                plan_hasher.update_str(name);
-            }
-            let plan_key = plan_hasher.finish();
-            let plan = layers.retained_product("combat-gui-plan-v1", 1, &plan_key.0, |layers| {
-                content_reader_layers::disk_cache::load_or_build(
-                    layers.cache_dir().as_deref(),
-                    "combat-v1",
-                    "gui_plan",
-                    1,
-                    plan_key,
-                    || {
-                        let mut wanted = BTreeSet::new();
-                        let native_assets = if defer_popups {
-                            minimap_window_assets(native_windows)
-                        } else {
-                            native_window_assets(native_windows, &Default::default())
-                        };
-                        wanted.extend(
-                            native_assets
-                                .sprites
-                                .iter()
-                                .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned)),
-                        );
-                        for name in traits.spellings() {
-                            wanted.insert(format!("GFX_trait_{name}"));
-                        }
-                        let mut plan_warnings = Vec::new();
-                        for (file, refusal) in native_windows.reader_failures() {
-                            plan_warnings.push(format!("Combat UI: {file}: {refusal} (1 gui_reader)."));
-                        }
-                        for root in native_templates(native_windows) {
-                            for refusal in root.subtree_refusals() {
-                                plan_warnings.push(format!("Combat UI: {refusal} (1 gui_reader)."));
-                            }
-                        }
-                        for (name, portrait) in registry.visible_sprite_names_and_portraits() {
-                            if name.starts_with(b"GFX_terrain_")
-                                || name.starts_with(b"GFX_navalcombat_ship_icon_")
-                                || name.starts_with(b"GFX_navalcombat_air_icon_")
-                                || name.starts_with(b"GFX_navalcombat_air_small_icon_")
-                                || name.ends_with(b"_medium")
-                                || name.starts_with(b"air_texture:")
-                                || (name.starts_with(b"GFX_unit_")
-                                    && (name.ends_with(b"_icon_medium") || name.ends_with(b"_icon_medium_black")))
-                                || name.starts_with(b"combat_tactic:")
-                                || name.starts_with(b"combat_portrait:")
-                                || name.starts_with(b"GFX_mapmode_buttons_")
-                                || name.starts_with(b"GFX_strategic_location_")
-                                || portrait
-                                || [
-                                    b"GFX_organization_texticon".as_slice(),
-                                    b"GFX_strenght_texticon",
-                                    b"GFX_modifiers_weather_icons",
-                                    b"GFX_flag_small2_not_masked",
-                                ]
-                                .contains(&name)
-                                || (name.starts_with(b"GFX_div_templ_") && name.ends_with(b"_large"))
-                            {
-                                match std::str::from_utf8(name) {
-                                    Ok(name) => {
-                                        wanted.insert(name.to_owned());
-                                    }
-                                    Err(_) => plan_warnings.push(format!(
-                                        "Combat UI: sprite name {name:?} cannot be addressed by the text-valued combat bindings; its widget stays empty (1 refusal)."
-                                    )),
-                                }
-                            }
-                        }
-                        wanted.extend(
-                            named_sprites
-                                .iter()
-                                .filter(|name| registry.sprite(name.as_bytes()).is_some())
-                                .cloned(),
-                        );
-                        let mut lazy_sprites = Vec::new();
-                        let mut lazy_effects_set = BTreeSet::new();
-                        let window_sprites = native_assets.sprites.clone();
-                        let mut resident = native_gui::Assets {
-                            sprites: native_assets.sprites,
-                            fonts: native_assets.fonts,
-                            textures: native_assets.textures,
-                        };
-                        for name in &wanted {
-                            let tooltip_texticon = matches!(
-                                name.as_str(),
-                                "GFX_organization_texticon"
-                                    | "GFX_strenght_texticon"
-                                    | "GFX_modifiers_weather_icons"
-                                    | "GFX_flag_small2_not_masked"
+                        failures
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .insert(
+                                path.to_owned(),
+                                (
+                                    Some(native_gui::RefusalKind::MissingResource),
+                                    error.to_string(),
+                                ),
                             );
-                            let always_eager = name.starts_with("GFX_mapmode_buttons_")
-                                || tooltip_texticon
-                                || (!defer_popups
-                                    && (name.starts_with("combat_tactic:")
-                                        || name == super::tactics::NULL_PICTURE));
-                            let window = window_sprites.contains(name.as_bytes());
-                            if !always_eager
-                                && let Some(facts) = registry.sprite(name.as_bytes())
-                                && let SpriteKind::Plain(plain) = &facts.kind
-                                && (!window
-                                    || plain.texture.starts_with(b"gfx/leaders/")
-                                    || name.ends_with("_medium")
-                                    || name.starts_with("air_texture:"))
-                                && (!plain.texture.is_empty() || name.starts_with("air_texture:"))
-                                && !plain.transparence_check
-                                && plain.masking_texture.is_empty()
-                                && (plain.legacy_lazy_load || plain.animations.is_empty())
-                                && plain.frames >= 0
-                                && facts.refusals.is_empty()
-                                && std::str::from_utf8(&plain.texture).is_ok()
-                            {
-                                lazy_effects_set.insert(plain.effect().to_vec());
-                                lazy_sprites.push(name.clone());
-                                resident.sprites.remove(name.as_bytes());
-                            } else if !defer_popups || always_eager || window {
-                                resident.sprites.insert(name.as_bytes().to_vec());
-                            }
-                        }
-                        Ok(CombatGuiPlan {
-                            window_sprites,
-                            resident,
-                            lazy_sprites,
-                            lazy_effects: lazy_effects_set.into_iter().collect(),
-                            warnings: plan_warnings,
-                        })
-                    },
-                    encode_combat_gui_plan,
-                    decode_combat_gui_plan,
-                )
-            })?;
-            let CombatGuiPlan {
-                window_sprites,
-                resident,
-                lazy_sprites,
-                lazy_effects,
-                warnings: plan_warnings,
-            } = (*plan).clone();
-            let mut gui_warnings = content_warnings;
-            gui_warnings.extend(plan_warnings);
-            let mut gui = GuiResources::new(
-                registry,
-                format!("l_{language}").as_bytes(),
-                map_size,
-                interface.decode,
-            );
-            gui.prefetch(layers, &resident);
-            let reader = Arc::clone(shared);
-            let strict = content_reader_layers::content::is_strict();
-            let recorded = (!strict).then(|| reader.without_overlays()).flatten();
-            let decode = interface.decode;
-            let portrait_failures = Arc::new(Mutex::new(BTreeMap::new()));
-            let failures = Arc::clone(&portrait_failures);
-            let portraits = LazyImages::new(
-                "combat sprite",
-                Arc::new(move |path: &str| {
-                    let load = || {
-                        resources::stack_texture_or_recorded(
-                            &reader,
-                            recorded.as_ref(),
-                            path.as_bytes(),
-                            decode,
-                        )
-                    };
-                    let loaded = if strict {
-                        content_reader_layers::content::strict(load)
-                    } else {
-                        load()
-                    };
-                    match loaded {
-                        Ok(Ok(texture)) => Ok(texture.image),
-                        Ok(Err(why)) => {
-                            let kind = if why.native_failure() {
-                                None
-                            } else if matches!(
-                                why,
-                                resources::NoTexture::Device { .. }
-                                    | resources::NoTexture::OverBudget { .. }
-                            ) {
-                                Some(native_gui::RefusalKind::MissingInput)
-                            } else {
-                                Some(native_gui::RefusalKind::UndefinedRead)
-                            };
-                            let reason = why.to_string();
-                            failures
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .insert(path.to_owned(), (kind, reason.clone()));
-                            Err(io::Error::new(io::ErrorKind::InvalidData, reason))
-                        }
-                        Err(error) => {
-                            failures
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .insert(
-                                    path.to_owned(),
-                                    (
-                                        Some(native_gui::RefusalKind::MissingResource),
-                                        error.to_string(),
-                                    ),
-                                );
-                            Err(error)
-                        }
+                        Err(error)
                     }
-                }),
-                lazy,
-            );
-            if !lazy_sprites.is_empty() {
-                gui_warnings.push(format!(
-                    "Combat UI: {} combat sprites decode when a window first draws them; one whose texture cannot be read stays empty.",
-                    lazy_sprites.len()
-                ));
-            }
-            drop(_gui_stage);
-            let (
-                convoy_weapon_bound,
-                naval_defines,
-                naval_escape_defines,
-                naval_escape_screening,
-                naval_air_groups,
-                naval_weather_modifiers,
-                naval_screening_modifiers,
-                naval_custom_sea_modifiers,
-                land_terrain,
-                naval_terrain,
-                air_cipher_modifiers,
-                temperature,
-                province_weather,
-                required_rules,
-                owner_info_modifiers,
-                province_icon_modifiers,
-                tail_warnings,
-            ) = content_reader_layers::parallel::join(h_tail)?;
-            Ok((
-                (gui, resident, lazy_sprites, lazy_effects, window_sprites, portraits, portrait_failures, gui_warnings),
-                PreparedTail {
-                    convoy_weapon_bound,
-                    naval_defines,
-                    naval_escape_defines,
-                    naval_escape_screening,
-                    naval_air_groups,
-                    naval_weather_modifiers,
-                    naval_screening_modifiers,
-                    naval_custom_sea_modifiers,
-                    land_terrain,
-                    naval_terrain,
-                    air_cipher_modifiers,
-                    temperature,
-                    province_weather,
-                    required_rules,
-                    owner_info_modifiers,
-                    province_icon_modifiers,
-                    tail_warnings,
-                    division_names,
-                    commander_tooltips,
-                    tactics,
-                    tooltip_defines,
-                },
-            ))
-        })
-    }
-
-    fn assemble_preloaded(
-        shared: &Arc<ResolvedLayers>,
-        defines: &Defines,
-        flags: &Arc<LazyFlags>,
-        native_windows: &NativeWindows,
-        (gui, window_sprites, portraits, portrait_failures, gui_warnings): (
-            GuiResources,
-            BTreeSet<Vec<u8>>,
-            Arc<LazyImages>,
-            Arc<Mutex<PortraitFailures>>,
-            Vec<String>,
-        ),
-        tail: PreparedTail,
-    ) -> Self {
-        let PreparedTail {
+                }
+            }),
+            lazy,
+        );
+        if !lazy_sprites.is_empty() {
+            warnings.push(format!(
+                "Combat UI: {} combat sprites decode when a window first draws them; one whose texture cannot be read stays empty.",
+                lazy_sprites.len()
+            ));
+        }
+        let naval_escape_defines = super::naval_escape::Defines::read(defines);
+        let PreloadedCombatExtras {
             convoy_weapon_bound,
             naval_defines,
-            naval_escape_defines,
             naval_escape_screening,
             naval_air_groups,
             naval_weather_modifiers,
@@ -1692,16 +1342,10 @@ impl Assets {
             province_weather,
             required_rules,
             owner_info_modifiers,
-            province_icon_modifiers,
-            tail_warnings,
-            division_names,
-            commander_tooltips,
-            tactics,
-            tooltip_defines,
-        } = tail;
-        let mut warnings = gui_warnings;
-        warnings.extend(tail_warnings);
-        Self {
+            warnings: extra_warnings,
+        } = extras;
+        warnings.extend(extra_warnings);
+        Ok(Self {
             native_windows: native_windows.clone(),
             layers: Arc::clone(shared),
             air_icons: Default::default(),
@@ -1766,7 +1410,18 @@ impl Assets {
             province_weather,
             required_rules,
             owner_info_modifiers,
-            province_icon_modifiers,
+            province_icon_modifiers: {
+                let names = super::state_view::icon_modifier_names(native_windows);
+                let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+                match content_reader_politics::static_modifiers::read_blocks(layers, &keys) {
+                    Ok(blocks) => names
+                        .iter()
+                        .cloned()
+                        .zip(blocks.blocks.into_iter().map(|block| block.map_err(|why| format!("{} in {}: {}", why.modifier, why.file, why.reason))))
+                        .collect(),
+                    Err(error) => names.iter().map(|name| (name.clone(), Err(format!("{name}: {error}")))).collect(),
+                }
+            },
             non_core_manpower: defines
                 .fixed5("NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
                 .map_err(|error| error.to_string()),
@@ -1779,67 +1434,12 @@ impl Assets {
             tactics,
             tooltip_defines,
             warnings,
-        }
+        })
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-pub fn load_direct_portraits(layers: &ResolvedLayers) -> io::Result<BTreeSet<String>> {
-    let build = || -> io::Result<BTreeSet<String>> {
-        let names = layers.key_names()?;
-        let files: Vec<Vec<u8>> = layers
-            .paths()?
-            .filter(|p| p.starts_with(b"common/characters/") && p.ends_with(b".txt"))
-            .map(|p| p.to_vec())
-            .collect();
-        let per_file = content_reader_layers::parallel::map(&files, |file| {
-            let mut local = BTreeSet::new();
-            let bytes = layers.read_path(file)?;
-            portrait_paths(
-                &content_reader_key_names::characters::read_file(&bytes, &names)
-                    .0
-                    .items,
-                &mut local,
-            );
-            Ok::<_, io::Error>(local)
-        });
-        let mut all = BTreeSet::new();
-        for entry in per_file {
-            all.extend(entry?);
-        }
-        Ok(all)
-    };
-    let Some(cache_dir) = layers.cache_dir() else {
-        return build();
-    };
-    let mut h = viewer_runtime::disk_cache::KeyHasher::new();
-    h.update_str("combat/direct_portraits/v1");
-    h.update_fixed(&layers.art_stack_key());
-    let key = h.finish();
-    let path = viewer_runtime::disk_cache::entry_path(&cache_dir, "v1", key, "direct_portraits");
-    viewer_runtime::disk_cache::load_or_build(
-        path,
-        1,
-        key,
-        build,
-        |set, out| {
-            out.usize(set.len());
-            for item in set {
-                out.str(item);
-            }
-        },
-        |input| {
-            let len = input.usize()?;
-            let mut set = BTreeSet::new();
-            for _ in 0..len {
-                set.insert(input.string()?);
-            }
-            Some(set)
-        },
-    )
-}
 
 fn unit_assets(subunits: &SubUnits) -> (native_gui::Assets, Vec<String>) {
     let mut assets = native_gui::Assets::default();

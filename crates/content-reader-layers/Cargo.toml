@@ -22,6 +22,7 @@ job-priority.workspace = true
 miniz_oxide = "0.8"
 replay-identity.workspace = true
 replay-spool.workspace = true
+rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

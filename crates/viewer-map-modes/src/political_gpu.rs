@@ -930,7 +930,6 @@ impl Kernel {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline_cache = shader_pipeline::gpu::shared_pipeline_cache(device);
         let pipelines = [
             "boundaries",
             "distance_init",
@@ -946,7 +945,7 @@ impl Kernel {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: pipeline_cache.as_deref(),
+                cache: None,
             })
         });
         let outputs_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -974,7 +973,7 @@ impl Kernel {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: pipeline_cache.as_deref(),
+                cache: None,
             })
         };
         let texture_pipelines = ["field_top", "field_bottom", "field_both"].map(texture_pipeline);
@@ -1214,62 +1213,10 @@ impl PoliticalGpu {
             return Err(unsupported("alpha lookup exceeds shader addressing range"));
         }
         let alpha_stride = alpha_stride as usize;
-        let (largest, provinces_opt) = if let Some(shared) = shared {
-            (shared.provinces.len() - 1, None)
-        } else {
-            let mut provinces = vec![
-                Province {
-                    pixels: 0,
-                    bounds: [u32::MAX, u32::MAX, 0, 0],
-                };
-                layer.region_of.len().max(1)
-            ];
-            let mut largest = 0usize;
-            let width = map.width as usize;
-            for (y, row) in map.ids.chunks_exact(width).enumerate() {
-                let gy = y as u32 / GRID_CELL;
-                let mut x = 0usize;
-                while x < width {
-                    let id = row[x];
-                    let start = x;
-                    x += 1;
-                    while x < width && row[x] == id {
-                        x += 1;
-                    }
-                    let id_usize = id as usize;
-                    if id_usize > largest {
-                        largest = id_usize;
-                    }
-                    if id_usize >= provinces.len() {
-                        provinces.resize(
-                            id_usize + 1,
-                            Province {
-                                pixels: 0,
-                                bounds: [u32::MAX, u32::MAX, 0, 0],
-                            },
-                        );
-                    }
-                    let province = &mut provinces[id_usize];
-                    province.pixels += (x - start) as u64;
-                    let gx0 = start as u32 / GRID_CELL;
-                    let gx1 = (x - 1) as u32 / GRID_CELL;
-                    if gx0 < province.bounds[0] {
-                        province.bounds[0] = gx0;
-                    }
-                    if gy < province.bounds[1] {
-                        province.bounds[1] = gy;
-                    }
-                    if gx1 > province.bounds[2] {
-                        province.bounds[2] = gx1;
-                    }
-                    if gy > province.bounds[3] {
-                        province.bounds[3] = gy;
-                    }
-                }
-            }
-            provinces.truncate(largest + 1);
-            (largest, Some(provinces))
-        };
+        let largest = shared.map_or_else(
+            || map.ids.iter().copied().max().unwrap_or(0) as usize,
+            |map| map.provinces.len() - 1,
+        );
         if largest >= layer.region_of.len() {
             return Err(unsupported("province ID is outside the region table"));
         }
@@ -1280,7 +1227,23 @@ impl PoliticalGpu {
         let (provinces, ids) = if let Some(shared) = shared {
             (Arc::clone(&shared.provinces), shared.ids.clone())
         } else {
-            let provinces = provinces_opt.expect("computed for unshared map");
+            let mut provinces = vec![
+                Province {
+                    pixels: 0,
+                    bounds: [u32::MAX, u32::MAX, 0, 0]
+                };
+                largest + 1
+            ];
+            for (at, &id) in map.ids.iter().enumerate() {
+                let province = &mut provinces[id as usize];
+                province.pixels += 1;
+                let x = at as u32 % map.width / GRID_CELL;
+                let y = at as u32 / map.width / GRID_CELL;
+                province.bounds[0] = province.bounds[0].min(x);
+                province.bounds[1] = province.bounds[1].min(y);
+                province.bounds[2] = province.bounds[2].max(x);
+                province.bounds[3] = province.bounds[3].max(y);
+            }
             check_size(
                 device,
                 "political province IDs",
@@ -1288,14 +1251,10 @@ impl PoliticalGpu {
                 wgpu::BufferUsages::STORAGE,
             )?;
             let ids = if packed {
-                let mut out = Vec::with_capacity(map.ids.len().div_ceil(2));
-                let chunks = map.ids.chunks_exact(2);
-                let rem = chunks.remainder();
-                out.extend(chunks.map(|pair| pair[0] | (pair[1] << 16)));
-                if let Some(&last) = rem.first() {
-                    out.push(last);
-                }
-                out
+                map.ids
+                    .chunks(2)
+                    .map(|pair| pair[0] | (pair.get(1).copied().unwrap_or(0) << 16))
+                    .collect()
             } else {
                 map.ids.to_vec()
             };
@@ -1609,8 +1568,7 @@ impl PoliticalGpu {
             )));
         }
 
-        let all_dirty = !self.initialized || self.pending;
-        self.dirty.fill(all_dirty);
+        self.dirty.fill(!self.initialized || self.pending);
         self.marked.clear();
         let mut changed = Vec::new();
         {
@@ -1662,7 +1620,6 @@ impl PoliticalGpu {
             }
         });
         let mut alpha_changes = Vec::new();
-        let mut new_alpha_specs = Vec::new();
         for bits in active_thickness {
             if self.alpha_keys.contains_key(&bits) {
                 continue;
@@ -1672,19 +1629,12 @@ impl PoliticalGpu {
                 self.alpha.resize(self.alpha_slots * self.alpha_stride, 0);
                 self.alpha_slots - 1
             });
-            self.alpha_keys.insert(bits, slot);
-            alpha_changes.push(slot);
-            new_alpha_specs.push((bits, slot));
-        }
-        let stride = self.alpha_stride;
-        let base_field = *layer.field;
-        for (bits, slot) in new_alpha_specs {
             let t = f32::from_bits(bits.0);
-            let field = FieldDefines { center: f32::from_bits(bits.1), ..base_field };
+            let field = FieldDefines { center: f32::from_bits(bits.1), ..*layer.field };
             let reach = gradient::field_reach(t, &field);
-            let slice = &mut self.alpha[slot * stride..(slot + 1) * stride];
+            let slice = &mut self.alpha[slot * self.alpha_stride..(slot + 1) * self.alpha_stride];
             let limit = if reach >= 0.0 {
-                ((reach * reach).floor() as usize + 1).min(stride)
+                ((reach * reach).floor() as usize + 1).min(self.alpha_stride)
             } else {
                 0
             };
@@ -1703,6 +1653,8 @@ impl PoliticalGpu {
                 }
             }
             slice[filled_to..].fill(0);
+            self.alpha_keys.insert(bits, slot);
+            alpha_changes.push(slot);
         }
         let mut region_changes = Vec::new();
         for (&key, &slot) in &self.keys {
@@ -1738,7 +1690,7 @@ impl PoliticalGpu {
         for &slot in self.keys.values().filter(|&&slot| slot != 0) {
             *self.alpha_users.entry(self.thickness[slot]).or_default() += 1;
         }
-        if !all_dirty && self.initialized && !self.pending {
+        if self.initialized && !self.pending {
             let halo = self.halo();
             for &province in &changed {
                 self.mark(province, halo);

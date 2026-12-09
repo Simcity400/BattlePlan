@@ -34,63 +34,31 @@ impl Level {
 
 impl Coast {
     pub fn new(bytes: &[u8], map: [u32; 2], water: f32, scale: f32, widest: u32) -> Self {
-        let below_lut: [bool; 256] =
-            std::array::from_fn(|byte| f32::from(byte as u8) * scale < water);
-        let cap = (0..=u8::MAX)
-            .rev()
-            .find(|&byte| below_lut[usize::from(byte)])
-            .unwrap_or(0);
+        let below = |byte: u8| f32::from(byte) * scale < water;
+        let cap = (0..=u8::MAX).rev().find(|&byte| below(byte)).unwrap_or(0);
         let mut levels: Vec<Level> = Vec::new();
         let mut step = 2;
-        let map_w = map[0] as usize;
-        let map_h = map[1] as usize;
         while step <= widest.max(2) {
             let [columns, rows] = map.map(|side| side.div_ceil(step));
-            let cols = columns as usize;
-            let mut wet = vec![false; cols * rows as usize];
-            match levels.last() {
-                None => {
-                    for row in 0..rows as usize {
-                        let z0 = row * 2;
-                        let z1 = z0 + 1;
-                        let row0 = &bytes[(map_h - 1 - z0) * map_w..(map_h - z0) * map_w];
-                        let row1 = (z1 < map_h)
-                            .then(|| &bytes[(map_h - 1 - z1) * map_w..(map_h - z1) * map_w]);
-                        let dst = &mut wet[row * cols..(row + 1) * cols];
-                        for (col, out) in dst.iter_mut().enumerate() {
-                            let x0 = col * 2;
-                            let x1 = x0 + 1;
-                            let mut is_wet = below_lut[usize::from(row0[x0])];
-                            if !is_wet && x1 < map_w {
-                                is_wet = below_lut[usize::from(row0[x1])];
-                            }
-                            if !is_wet && let Some(r1) = row1 {
-                                is_wet = below_lut[usize::from(r1[x0])]
-                                    || (x1 < map_w && below_lut[usize::from(r1[x1])]);
-                            }
-                            *out = is_wet;
-                        }
-                    }
-                }
-                Some(finer) => {
-                    let fw = finer.columns as usize;
-                    let fh = finer.rows as usize;
-                    for row in 0..rows as usize {
-                        let z0 = row * 2;
-                        let z1 = z0 + 1;
-                        let row0 = &finer.wet[z0 * fw..(z0 + 1) * fw];
-                        let row1 = (z1 < fh).then(|| &finer.wet[z1 * fw..(z1 + 1) * fw]);
-                        let dst = &mut wet[row * cols..(row + 1) * cols];
-                        for (col, out) in dst.iter_mut().enumerate() {
-                            let x0 = col * 2;
-                            let x1 = x0 + 1;
-                            let mut is_wet = row0[x0] || (x1 < fw && row0[x1]);
-                            if !is_wet && let Some(r1) = row1 {
-                                is_wet = r1[x0] || (x1 < fw && r1[x1]);
-                            }
-                            *out = is_wet;
-                        }
-                    }
+            let mut wet = vec![false; columns as usize * rows as usize];
+            for row in 0..rows {
+                for column in 0..columns {
+                    wet[(row * columns + column) as usize] = match levels.last() {
+                        None => (0..2).any(|dz| {
+                            (0..2).any(|dx| {
+                                let [x, z] = [column * 2 + dx, row * 2 + dz];
+                                x < map[0]
+                                    && z < map[1]
+                                    && below(bytes[((map[1] - 1 - z) * map[0] + x) as usize])
+                            })
+                        }),
+                        Some(finer) => (0..2).any(|dz| {
+                            (0..2).any(|dx| {
+                                let [x, z] = [column * 2 + dx, row * 2 + dz];
+                                x < finer.columns && z < finer.rows && finer.wet(x, z)
+                            })
+                        }),
+                    };
                 }
             }
             levels.push(Level { columns, rows, wet });

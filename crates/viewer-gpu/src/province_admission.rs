@@ -257,65 +257,35 @@ fn furthest(bounds: [[f32; 3]; 2], eye: [f32; 3]) -> f32 {
 }
 
 pub fn province_boxes(map: &ProvinceMap<'_>) -> BTreeMap<u32, [f32; 4]> {
+    let mut boxes: BTreeMap<u32, [i32; 4]> = BTreeMap::new();
     if map.width == 0 {
         return BTreeMap::new();
     }
-    const FLAT_CAP: usize = 65536;
-    let mut flat: Vec<[i32; 4]> = Vec::new();
-    let mut overflow: BTreeMap<u32, [i32; 4]> = BTreeMap::new();
-    let empty = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
     for (row, ids) in map.ids.chunks(map.width as usize).enumerate() {
         let z = map.height as i32 - 1 - row as i32;
         let mut start = 0;
         while start < ids.len() {
             let id = ids[start];
-            let mut end = start + 1;
-            while end < ids.len() && ids[end] == id {
-                end += 1;
-            }
+            let end = start + ids[start..].iter().take_while(|next| **next == id).count();
             if id != 0 {
-                let s = start as i32;
-                let e = end as i32 - 1;
-                let idx = id as usize;
-                if idx < FLAT_CAP {
-                    if idx >= flat.len() {
-                        flat.resize(idx + 1, empty);
-                    }
-                    let entry = &mut flat[idx];
-                    if s < entry[0] {
-                        entry[0] = s;
-                    }
-                    if z < entry[1] {
-                        entry[1] = z;
-                    }
-                    if e > entry[2] {
-                        entry[2] = e;
-                    }
-                    if z > entry[3] {
-                        entry[3] = z;
-                    }
-                } else {
-                    let entry = overflow.entry(id).or_insert([s, z, e, z]);
-                    entry[0] = entry[0].min(s);
-                    entry[1] = entry[1].min(z);
-                    entry[2] = entry[2].max(e);
-                    entry[3] = entry[3].max(z);
-                }
+                let entry = boxes
+                    .entry(id)
+                    .or_insert([start as i32, z, end as i32 - 1, z]);
+                entry[0] = entry[0].min(start as i32);
+                entry[1] = entry[1].min(z);
+                entry[2] = entry[2].max(end as i32 - 1);
+                entry[3] = entry[3].max(z);
             }
             start = end;
         }
     }
-    let even = |value: i32| (value & !1) as f32;
-    let mut out = BTreeMap::new();
-    for (idx, b) in flat.into_iter().enumerate() {
-        if b[0] != i32::MAX {
-            out.insert(idx as u32, [even(b[0]), even(b[1]), even(b[2] + 2), even(b[3] + 2)]);
-        }
-    }
-    for (id, b) in overflow {
-        out.insert(id, [even(b[0]), even(b[1]), even(b[2] + 2), even(b[3] + 2)]);
-    }
-    out
+    boxes
+        .into_iter()
+        .map(|(id, b)| {
+            let even = |value: i32| (value & !1) as f32;
+            (id, [even(b[0]), even(b[1]), even(b[2] + 2), even(b[3] + 2)])
+        })
+        .collect()
 }
 
 #[cfg(any(test, feature = "test-support"))]

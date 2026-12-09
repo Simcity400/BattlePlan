@@ -22,7 +22,7 @@ pub struct ProvinceGraph {
     pub rules: Vec<AdjacencyRule>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Crossing {
     pub kind: u8,
     pub through: i32,
@@ -35,56 +35,60 @@ impl ProvinceGraph {
     }
 
     pub fn read_shared(layers: &ResolvedLayers) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
-        let cached = layers.recorded_product("province graph", 1, &[], |layers| {
-            let cache_dir = layers.cache_dir();
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("province_graph/v1");
-            hasher.update_fixed(&layers.context_digest());
-            let key = hasher.finish();
-            content_reader_layers::disk_cache::load_or_build(
-                cache_dir.as_deref(),
-                "graph-v1",
-                "province_graph",
-                1,
-                key,
-                || Self::read_uncached(layers),
-                |(graph, geometry), out| {
-                    encode_province_graph(graph, out);
-                    encode_province_geometry(geometry, out);
-                },
-                |input| {
-                    let graph = decode_province_graph(input)?;
-                    let geometry = Arc::new(decode_province_geometry(input)?);
-                    Some((graph, geometry))
-                },
-            )
-        })?;
-        let (graph, geometry) = cached.as_ref();
-        let geometry = ProvinceGeometry::keep(layers, || Ok(geometry.as_ref().clone()))?;
-        Ok((graph.clone(), geometry))
-    }
-
-    fn read_uncached(layers: &ResolvedLayers) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("province_graph/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
         let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let map = engine_map(
-            &layers.read(&files.file("definitions")?)?,
-            &layers.read(&files.file("provinces")?)?,
-        )?;
-        let path = crate::adjacency_rules::map_file(&files, "adjacencies")?;
-        let rows = adjacencies::parse(
-            &layers
-                .read(&path)
-                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
-        )
-        .map_err(|error| invalid(format!("{path}: {error}")))?;
-        let geometry = ProvinceGeometry::keep(layers, || Ok(ProvinceGeometry::from_map(&map)))?;
-        let terrain = TerrainCosts::read(layers, &files)?;
         let rules = crate::adjacency_rules::read_map(layers, &files)?;
-        let mut graph = derive(&map, &geometry, &rows, &terrain)?;
-        graph.crossings = authored_crossings(&rows, &rules)
-            .map_err(|error| invalid(format!("{path}: {error}")))?;
-        graph.rules = rules;
-        Ok((graph, geometry))
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct CachedGraph {
+            edges: BTreeMap<u32, Vec<(u32, Option<i64>)>>,
+            unavailable: BTreeMap<(u32, u32), String>,
+            crossings: BTreeMap<(u32, u32), Crossing>,
+            geometry: ProvinceGeometry,
+        }
+        let cached: CachedGraph = content_reader_layers::disk_cache::load_or_build_serde(
+            layers.cache_dir().as_deref(),
+            "map",
+            "province_graph",
+            1,
+            key,
+            || {
+                let map = engine_map(
+                    &layers.read(&files.file("definitions")?)?,
+                    &layers.read(&files.file("provinces")?)?,
+                )?;
+                let path = crate::adjacency_rules::map_file(&files, "adjacencies")?;
+                let rows = adjacencies::parse(
+                    &layers
+                        .read(&path)
+                        .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
+                )
+                .map_err(|error| invalid(format!("{path}: {error}")))?;
+                let geometry = ProvinceGeometry::from_map(&map);
+                let terrain = TerrainCosts::read(layers, &files)?;
+                let mut graph = derive(&map, &geometry, &rows, &terrain)?;
+                graph.crossings = authored_crossings(&rows, &rules)
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
+                Ok(CachedGraph {
+                    edges: graph.edges,
+                    unavailable: graph.unavailable,
+                    crossings: graph.crossings,
+                    geometry,
+                })
+            },
+        )?;
+        let geometry = ProvinceGeometry::keep(layers, || Ok(cached.geometry))?;
+        Ok((
+            Self {
+                edges: cached.edges,
+                unavailable: cached.unavailable,
+                crossings: cached.crossings,
+                rules,
+            },
+            geometry,
+        ))
     }
 
     pub fn crossing(&self, from: u32, to: u32) -> Option<&Crossing> {
@@ -740,242 +744,6 @@ fn derive(
         edges,
         unavailable,
         ..ProvinceGraph::default()
-    })
-}
-
-fn encode_province_graph(
-    graph: &ProvinceGraph,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.usize(graph.edges.len());
-    for (&from, neighbors) in &graph.edges {
-        out.u32(from);
-        out.usize(neighbors.len());
-        for &(to, cost) in neighbors {
-            out.u32(to);
-            match cost {
-                Some(v) => {
-                    out.bool(true);
-                    out.i64(v);
-                }
-                None => out.bool(false),
-            }
-        }
-    }
-    out.usize(graph.unavailable.len());
-    for (&(a, b), reason) in &graph.unavailable {
-        out.u32(a);
-        out.u32(b);
-        out.str(reason);
-    }
-    out.usize(graph.crossings.len());
-    for (&(a, b), crossing) in &graph.crossings {
-        out.u32(a);
-        out.u32(b);
-        out.u8(crossing.kind);
-        out.i32(crossing.through);
-        out.opt_str(crossing.rule.as_deref());
-    }
-    out.usize(graph.rules.len());
-    for rule in &graph.rules {
-        out.str(&rule.name);
-        out.bytes(&rule.identity);
-        out.fixed(&rule.permissions);
-        out.u32_slice(&rule.required_provinces);
-        out.items(&rule.is_disabled);
-        match &rule.disabled_reason {
-            Ok(bytes) => {
-                out.bool(true);
-                out.bytes(bytes);
-            }
-            Err(reason) => {
-                out.bool(false);
-                out.str(reason);
-            }
-        }
-        out.items(&rule.is_enemy);
-        out.items(&rule.is_friend);
-        out.items(&rule.is_neutral);
-        out.opt_str(rule.unsupported.as_deref());
-        match &rule.icon {
-            Ok(None) => out.u8(0),
-            Ok(Some(icon)) => {
-                out.u8(1);
-                out.u32(icon.province);
-                out.f32(icon.offset[0]);
-                out.f32(icon.offset[1]);
-                out.f32(icon.offset[2]);
-            }
-            Err(reason) => {
-                out.u8(2);
-                out.str(reason);
-            }
-        }
-    }
-}
-
-fn decode_province_graph(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<ProvinceGraph> {
-    let edges_len = input.usize()?;
-    let mut edges = BTreeMap::new();
-    for _ in 0..edges_len {
-        let from = input.u32()?;
-        let n_len = input.usize()?;
-        let mut neighbors = Vec::with_capacity(n_len);
-        for _ in 0..n_len {
-            let to = input.u32()?;
-            let cost = if input.bool()? {
-                Some(input.i64()?)
-            } else {
-                None
-            };
-            neighbors.push((to, cost));
-        }
-        edges.insert(from, neighbors);
-    }
-    let unavail_len = input.usize()?;
-    let mut unavailable = BTreeMap::new();
-    for _ in 0..unavail_len {
-        let a = input.u32()?;
-        let b = input.u32()?;
-        unavailable.insert((a, b), input.string()?);
-    }
-    let cross_len = input.usize()?;
-    let mut crossings = BTreeMap::new();
-    for _ in 0..cross_len {
-        let a = input.u32()?;
-        let b = input.u32()?;
-        let kind = input.u8()?;
-        let through = input.i32()?;
-        let rule = input.opt_string()?;
-        crossings.insert((a, b), Crossing { kind, through, rule });
-    }
-    let rules_len = input.usize()?;
-    let mut rules = Vec::with_capacity(rules_len);
-    for _ in 0..rules_len {
-        let name = input.string()?;
-        let identity = input.vec_u8()?;
-        let perms = input.take(4)?;
-        let permissions = [perms[0], perms[1], perms[2], perms[3]];
-        let required_provinces = input.vec_u32()?;
-        let is_disabled = input.items()?;
-        let disabled_reason = if input.bool()? {
-            Ok(input.vec_u8()?)
-        } else {
-            Err(input.string()?)
-        };
-        let is_enemy = input.items()?;
-        let is_friend = input.items()?;
-        let is_neutral = input.items()?;
-        let unsupported = input.opt_string()?;
-        let icon = match input.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(crate::adjacency_rules::IconPlacement {
-                province: input.u32()?,
-                offset: [input.f32()?, input.f32()?, input.f32()?],
-            })),
-            2 => Err(input.string()?),
-            _ => return None,
-        };
-        rules.push(AdjacencyRule {
-            name,
-            identity,
-            permissions,
-            required_provinces,
-            is_disabled,
-            disabled_reason,
-            is_enemy,
-            is_friend,
-            is_neutral,
-            unsupported,
-            icon,
-        });
-    }
-    Some(ProvinceGraph {
-        edges,
-        unavailable,
-        crossings,
-        rules,
-    })
-}
-
-fn encode_province_geometry(
-    geometry: &ProvinceGeometry,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.i32(geometry.width);
-    out.i32(geometry.height);
-    out.usize(geometry.centroids.len());
-    for (&id, &[x, y]) in &geometry.centroids {
-        out.u32(id);
-        out.i32(x);
-        out.i32(y);
-    }
-    out.usize(geometry.bounds.len());
-    for (&id, &[a, b, c, d]) in &geometry.bounds {
-        out.u32(id);
-        out.i32(a);
-        out.i32(b);
-        out.i32(c);
-        out.i32(d);
-    }
-    out.usize(geometry.land.len());
-    for &id in &geometry.land {
-        out.u32(id);
-    }
-    out.usize(geometry.lake.len());
-    for &id in &geometry.lake {
-        out.u32(id);
-    }
-    out.usize(geometry.nonsea_indices.len());
-    for (&id, &idx) in &geometry.nonsea_indices {
-        out.u32(id);
-        out.i32(idx);
-    }
-}
-
-fn decode_province_geometry(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<ProvinceGeometry> {
-    let width = input.i32()?;
-    let height = input.i32()?;
-    let c_len = input.usize()?;
-    let mut centroids = BTreeMap::new();
-    for _ in 0..c_len {
-        centroids.insert(input.u32()?, [input.i32()?, input.i32()?]);
-    }
-    let b_len = input.usize()?;
-    let mut bounds = BTreeMap::new();
-    for _ in 0..b_len {
-        bounds.insert(
-            input.u32()?,
-            [input.i32()?, input.i32()?, input.i32()?, input.i32()?],
-        );
-    }
-    let land_len = input.usize()?;
-    let mut land = std::collections::BTreeSet::new();
-    for _ in 0..land_len {
-        land.insert(input.u32()?);
-    }
-    let lake_len = input.usize()?;
-    let mut lake = std::collections::BTreeSet::new();
-    for _ in 0..lake_len {
-        lake.insert(input.u32()?);
-    }
-    let ns_len = input.usize()?;
-    let mut nonsea_indices = BTreeMap::new();
-    for _ in 0..ns_len {
-        nonsea_indices.insert(input.u32()?, input.i32()?);
-    }
-    Some(ProvinceGeometry {
-        width,
-        height,
-        centroids,
-        bounds,
-        land,
-        lake,
-        nonsea_indices,
     })
 }
 

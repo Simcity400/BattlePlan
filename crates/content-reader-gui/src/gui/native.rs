@@ -1,6 +1,4 @@
-use content_reader_script::localization_binding::{
-    BoundArgument, BoundLocalization, BoundNode, BoundValue, FormattedLocalization,
-};
+use content_reader_script::localization_binding::BoundLocalization;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -9,7 +7,6 @@ pub(crate) mod bytes_serde {
         Deserialize, Deserializer, Serialize, Serializer,
         de::{self, SeqAccess, Visitor},
     };
-    use std::collections::BTreeMap;
     use std::fmt;
 
     struct BytesVisitor;
@@ -86,175 +83,6 @@ pub(crate) mod bytes_serde {
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
             Vec::<RawBytes>::deserialize(d).map(|v| v.into_iter().map(|r| r.0).collect())
         }
-    }
-
-    pub mod map_usize {
-        use super::*;
-        use serde::ser::SerializeMap;
-        pub fn serialize<S: Serializer>(
-            m: &BTreeMap<Vec<u8>, usize>,
-            s: S,
-        ) -> Result<S::Ok, S::Error> {
-            let mut map = s.serialize_map(Some(m.len()))?;
-            for (k, v) in m {
-                map.serialize_entry(&RawBytesRef(k), v)?;
-            }
-            map.end()
-        }
-        pub fn deserialize<'de, D: Deserializer<'de>>(
-            d: D,
-        ) -> Result<BTreeMap<Vec<u8>, usize>, D::Error> {
-            let raw = BTreeMap::<RawBytes, usize>::deserialize(d)?;
-            Ok(raw.into_iter().map(|(k, v)| (k.0, v)).collect())
-        }
-    }
-
-    impl PartialEq for RawBytes {
-        fn eq(&self, other: &Self) -> bool {
-            self.0 == other.0
-        }
-    }
-    impl Eq for RawBytes {}
-    impl PartialOrd for RawBytes {
-        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-    impl Ord for RawBytes {
-        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-            self.0.cmp(&other.0)
-        }
-    }
-
-    pub mod registered {
-        use super::*;
-        use serde::ser::SerializeSeq;
-        pub fn serialize<S: Serializer>(
-            v: &[(Vec<u8>, usize, usize)],
-            s: S,
-        ) -> Result<S::Ok, S::Error> {
-            let mut seq = s.serialize_seq(Some(v.len()))?;
-            for (k, a, b) in v {
-                seq.serialize_element(&(RawBytesRef(k), *a, *b))?;
-            }
-            seq.end()
-        }
-        pub fn deserialize<'de, D: Deserializer<'de>>(
-            d: D,
-        ) -> Result<Vec<(Vec<u8>, usize, usize)>, D::Error> {
-            let raw = Vec::<(RawBytes, usize, usize)>::deserialize(d)?;
-            Ok(raw.into_iter().map(|(k, a, b)| (k.0, a, b)).collect())
-        }
-    }
-}
-
-mod serde_bound {
-    use super::{
-        BoundArgument, BoundLocalization, BoundNode, BoundValue, FormattedLocalization, bytes_serde,
-    };
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    enum ReprFormatted {
-        Key(#[serde(with = "bytes_serde")] Vec<u8>),
-        Formatter {
-            #[serde(with = "bytes_serde")]
-            formatter: Vec<u8>,
-            #[serde(with = "bytes_serde")]
-            token: Vec<u8>,
-        },
-        Token(#[serde(with = "bytes_serde")] Vec<u8>),
-    }
-
-    impl From<&FormattedLocalization> for ReprFormatted {
-        fn from(value: &FormattedLocalization) -> Self {
-            match value {
-                FormattedLocalization::Key(k) => Self::Key(k.clone()),
-                FormattedLocalization::Formatter { formatter, token } => Self::Formatter {
-                    formatter: formatter.clone(),
-                    token: token.clone(),
-                },
-                FormattedLocalization::Token(t) => Self::Token(t.clone()),
-            }
-        }
-    }
-
-    impl From<ReprFormatted> for FormattedLocalization {
-        fn from(value: ReprFormatted) -> Self {
-            match value {
-                ReprFormatted::Key(k) => Self::Key(k),
-                ReprFormatted::Formatter { formatter, token } => Self::Formatter { formatter, token },
-                ReprFormatted::Token(t) => Self::Token(t),
-            }
-        }
-    }
-
-    #[derive(Serialize, Deserialize)]
-    enum ReprValue {
-        Localization(ReprFormatted),
-        Node(usize),
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct ReprArgument {
-        #[serde(with = "bytes_serde")]
-        name: Vec<u8>,
-        value: ReprValue,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct ReprNode {
-        key: ReprFormatted,
-        arguments: Vec<ReprArgument>,
-    }
-
-    pub fn serialize<S: Serializer>(value: &BoundLocalization, s: S) -> Result<S::Ok, S::Error> {
-        let nodes: Vec<ReprNode> = value
-            .nodes
-            .iter()
-            .map(|node| ReprNode {
-                key: ReprFormatted::from(&node.key),
-                arguments: node
-                    .arguments
-                    .iter()
-                    .map(|arg| ReprArgument {
-                        name: arg.name.clone(),
-                        value: match &arg.value {
-                            BoundValue::Localization(loc) => {
-                                ReprValue::Localization(ReprFormatted::from(loc))
-                            }
-                            BoundValue::Node(idx) => ReprValue::Node(*idx),
-                        },
-                    })
-                    .collect(),
-            })
-            .collect();
-        nodes.serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BoundLocalization, D::Error> {
-        let nodes = Vec::<ReprNode>::deserialize(d)?;
-        Ok(BoundLocalization {
-            nodes: nodes
-                .into_iter()
-                .map(|node| BoundNode {
-                    key: FormattedLocalization::from(node.key),
-                    arguments: node
-                        .arguments
-                        .into_iter()
-                        .map(|arg| BoundArgument {
-                            name: arg.name,
-                            value: match arg.value {
-                                ReprValue::Localization(loc) => {
-                                    BoundValue::Localization(FormattedLocalization::from(loc))
-                                }
-                                ReprValue::Node(idx) => BoundValue::Node(idx),
-                            },
-                        })
-                        .collect(),
-                })
-                .collect(),
-        })
     }
 }
 
@@ -713,7 +541,6 @@ pub struct Common {
     #[serde(with = "bytes_serde")]
     pub hint_tag: Vec<u8>,
     pub tooltip_anchor: TooltipAnchor,
-    #[serde(with = "serde_bound")]
     pub bound_tooltip: BoundLocalization,
     pub context_aware_tooltip: bool,
 }
@@ -971,7 +798,6 @@ pub struct TextBox {
     pub multiline: bool,
     pub text_color_code: u8,
     pub ignore_special_chars: bool,
-    #[serde(with = "serde_bound")]
     pub bound_text: BoundLocalization,
     pub context_aware: bool,
 }
@@ -1841,11 +1667,10 @@ impl Drop for Element {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gui {
     templates: Vec<Element>,
     default_sounds: DefaultSounds,
-    #[serde(with = "bytes_serde::map_usize")]
     registered: BTreeMap<Vec<u8>, usize>,
     refusals: Vec<Refusal>,
 }
@@ -2042,12 +1867,7 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     hasher.update_u32(viewport[1] as u32);
     let key = hasher.finish();
     if let Some(cache_dir) = &cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(
-            cache_dir,
-            "gui-windows-kept-v1",
-            key,
-            "gui_windows",
-        );
+        let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "windows");
         if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
             && let Some(guis) = Guis::from_kept_bytes(Arc::new(payload))
         {
@@ -2070,12 +1890,7 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
     guis.needs_viewport = tested.needed;
     guis.viewport = Some(tested.comparisons);
     if let Some(cache_dir) = cache_dir {
-        let path = content_reader_layers::disk_cache::entry_path(
-            &cache_dir,
-            "gui-windows-kept-v1",
-            key,
-            "gui_windows",
-        );
+        let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "windows");
         let guis_clone = guis.clone();
         let _ = std::thread::Builder::new()
             .name("gui windows cache encode".into())
@@ -2090,53 +1905,24 @@ fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Res
 }
 
 fn read_layers_with(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -> io::Result<Guis> {
-    let cache_dir = layers.cache_dir();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_windows/v2");
-    hasher.update_fixed(&layers.context_digest());
-    if let Some([w, h]) = viewport {
-        hasher.update_u8(1);
-        hasher.update_u32(w as u32);
-        hasher.update_u32(h as u32);
-    } else {
-        hasher.update_u8(0);
+    let definitions = layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)?;
+    let mut files = definitions.as_ref().clone();
+    let mut tested = inherit::Viewport::new(viewport);
+    if let Some((path, gui)) = files.first_mut()
+        && path == LOAD_SCREEN
+    {
+        inherit::pass(&mut [gui], &mut tested);
     }
-    let key = hasher.finish();
-    content_reader_layers::disk_cache::load_or_build(
-        cache_dir.as_deref(),
-        "gui-windows-v2",
-        "gui_windows",
-        2,
-        key,
-        || {
-            let definitions = layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)?;
-            let mut files = definitions.as_ref().clone();
-            let mut tested = inherit::Viewport::new(viewport);
-            if let Some((path, gui)) = files.first_mut()
-                && path == LOAD_SCREEN
-            {
-                inherit::pass(&mut [gui], &mut tested);
-            }
-            inherit::pass(
-                &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
-                &mut tested,
-            );
-            let mut guis = Guis::new(files);
-            guis.needs_viewport = tested.needed;
-            if viewport.is_some() || !tested.needed {
-                guis.viewport = Some(tested.comparisons);
-            }
-            Ok(guis)
-        },
-        |guis, out| {
-            let bytes = rmp_serde::to_vec(guis).unwrap_or_default();
-            out.bytes(&bytes);
-        },
-        |input| {
-            let bytes = input.bytes()?;
-            rmp_serde::from_slice(bytes).ok()
-        },
-    )
+    inherit::pass(
+        &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
+        &mut tested,
+    );
+    let mut guis = Guis::new(files);
+    guis.needs_viewport = tested.needed;
+    if viewport.is_some() || !tested.needed {
+        guis.viewport = Some(tested.comparisons);
+    }
+    Ok(guis)
 }
 
 fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gui)>> {
@@ -2188,14 +1974,12 @@ impl PartialEq for KeptGuis {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Guis {
     pub files: Vec<(String, Gui)>,
-    #[serde(with = "bytes_serde::registered")]
     registered: Vec<(Vec<u8>, usize, usize)>,
     viewport: Option<inherit::Comparisons>,
     needs_viewport: bool,
-    #[serde(skip)]
     kept: Option<Arc<KeptGuis>>,
 }
 

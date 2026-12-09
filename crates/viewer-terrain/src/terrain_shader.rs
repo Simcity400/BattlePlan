@@ -125,40 +125,7 @@ pub(super) fn heights_into(
     out: &mut Vec<[i16; 2]>,
 ) {
     out.clear();
-    let stride = (SIDE + 1) as usize;
-    if positions.len() != stride * stride {
-        out.extend(positions.iter().map(|&position| vertex_heights(position, bytes, map, patch)));
-        return;
-    }
-    let map_w = map[0] as usize;
-    let map_h = map[1] as usize;
-    let mut col = [0usize; (SIDE + 1) as usize];
-    let mut col_next = [0usize; (SIDE + 1) as usize];
-    let mut row_base = [0usize; (SIDE + 1) as usize];
-    let mut row_next = [0usize; (SIDE + 1) as usize];
-    for i in 0..stride {
-        let wx = patch.origin[0] + i as u32 * patch.step;
-        col[i] = (wx % map[0]) as usize;
-        col_next[i] = ((wx + patch.step) % map[0]) as usize;
-        let wz = (patch.origin[1] + i as u32 * patch.step).min(map[1] - 1) as usize;
-        let wz_next = (patch.origin[1] + (i as u32 + 1) * patch.step).min(map[1] - 1) as usize;
-        row_base[i] = (map_h - 1 - wz) * map_w;
-        row_next[i] = (map_h - 1 - wz_next) * map_w;
-    }
-    out.reserve(positions.len());
-    for &[x, z, edge, direction] in positions {
-        let xi = x as usize;
-        let zi = z as usize;
-        let first = i16::from(bytes[row_base[zi] + col[xi]]) * 10;
-        let alternate = if edge == 0 {
-            first
-        } else if direction == 0 {
-            i16::from(bytes[row_base[zi] + col_next[xi]]) * 10
-        } else {
-            i16::from(bytes[row_next[zi] + col[xi]]) * 10
-        };
-        out.push([first, alternate]);
-    }
+    out.extend(positions.iter().map(|&position| vertex_heights(position, bytes, map, patch)));
 }
 
 pub(super) fn vertex_heights(
@@ -351,49 +318,50 @@ fn widest_step(map: [u32; 2]) -> u32 {
     map[0].max(map[1]).div_ceil(SIDE).next_power_of_two().max(256)
 }
 const FILL_GROUP: usize = 64;
+const TERRAIN_UPLOAD_CHUNK_BYTES: usize = 4 << 20;
 
-fn fill_slabs(
+fn upload_slabs(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
     slabs: &[wgpu::Buffer],
+    per_slab: usize,
     patches: &[Patch],
     bytes: &[u8],
     map: [u32; 2],
     workers: &Workers,
-) -> io::Result<()> {
-    let mut views = slabs
-        .iter()
-        .map(|slab| slab.slice(..).get_mapped_range_mut())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| refuse(format!("terrain heights could not be written: {error}")))?;
-    let mut pairs = patches.iter().copied().zip(
-        views
-            .iter_mut()
-            .flat_map(|view| view.slice(..).into_chunks::<PATCH_BYTES>().0),
-    );
-    let mut groups = Vec::new();
-    loop {
-        let group: Vec<_> = pairs.by_ref().take(FILL_GROUP).collect();
-        if group.is_empty() {
-            break;
-        }
-        groups.push(Mutex::new(group));
-    }
+) {
     let positions = positions();
-    let run_group = |index: usize| {
-        let group = std::mem::take(&mut *groups[index].lock().unwrap_or_else(|e| e.into_inner()));
-        let mut patch_heights = Vec::with_capacity(positions.len());
-        for (patch, out) in group {
-            heights_into(&positions, bytes, map, patch, &mut patch_heights);
-            wgpu::WriteOnly::<[u8]>::from(out)
-                .copy_from_slice(bytemuck::cast_slice(&patch_heights));
+    let batch_patches = (TERRAIN_UPLOAD_CHUNK_BYTES / PATCH_BYTES).max(1);
+    let mut staging = vec![0u8; batch_patches * PATCH_BYTES];
+    for (slab_index, slab_patches) in patches.chunks(per_slab).enumerate() {
+        let slab = &slabs[slab_index];
+        let mut offset = 0u64;
+        for batch in slab_patches.chunks(batch_patches) {
+            let byte_len = batch.len() * PATCH_BYTES;
+            let out_slice = &mut staging[..byte_len];
+            let mut groups: Vec<Mutex<Vec<(Patch, &mut [u8])>>> = Vec::new();
+            let mut pairs = batch.iter().copied().zip(out_slice.chunks_exact_mut(PATCH_BYTES));
+            loop {
+                let group: Vec<_> = pairs.by_ref().take(FILL_GROUP).collect();
+                if group.is_empty() {
+                    break;
+                }
+                groups.push(Mutex::new(group));
+            }
+            workers.run(groups.len(), &|index| {
+                let group = std::mem::take(&mut *groups[index].lock().unwrap_or_else(|e| e.into_inner()));
+                let mut patch_heights = Vec::with_capacity(positions.len());
+                for (patch, out) in group {
+                    heights_into(&positions, bytes, map, patch, &mut patch_heights);
+                    out.copy_from_slice(bytemuck::cast_slice(&patch_heights));
+                }
+            });
+            queue.write_buffer(slab, offset, &staging[..byte_len]);
+            queue.submit(std::iter::empty());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            offset += byte_len as u64;
         }
-    };
-    if workers.threads() > 1 {
-        workers.run(groups.len(), &run_group);
-    } else {
-        let indices: Vec<usize> = (0..groups.len()).collect();
-        viewer_runtime::parallel::map(&indices, |&index| run_group(index));
     }
-    Ok(())
 }
 struct Coasts {
     from: Arc<Effect>,
@@ -456,7 +424,7 @@ fn coastal_heights(
     let found: Vec<Mutex<Vec<(usize, Vec<[i16; 2]>)>>> = (0..patches.len().div_ceil(FILL_GROUP))
         .map(|_| Mutex::new(Vec::new()))
         .collect();
-    let run_group = |group: usize| {
+    workers.run(found.len(), &|group| {
         let mut out = Vec::new();
         for index in group * FILL_GROUP..((group + 1) * FILL_GROUP).min(patches.len()) {
             let patch = patches[index];
@@ -470,13 +438,7 @@ fn coastal_heights(
             }
         }
         *found[group].lock().unwrap_or_else(|e| e.into_inner()) = out;
-    };
-    if workers.threads() > 1 {
-        workers.run(found.len(), &run_group);
-    } else {
-        let indices: Vec<usize> = (0..found.len()).collect();
-        viewer_runtime::parallel::map(&indices, |&group| run_group(group));
-    }
+    });
     found
         .into_iter()
         .flat_map(|group| group.into_inner().unwrap_or_else(|e| e.into_inner()))
@@ -485,24 +447,39 @@ fn coastal_heights(
 
 fn coast_slabs(
     device: &wgpu::Device,
-    _queue: &wgpu::Queue,
+    queue: &wgpu::Queue,
     coasts: &Coasts,
     per_slab: usize,
     slabs: &mut Vec<wgpu::Buffer>,
 ) -> BTreeMap<Patch, (usize, u64)> {
     let mut at = BTreeMap::new();
+    let batch_patches = (TERRAIN_UPLOAD_CHUNK_BYTES / PATCH_BYTES).max(1);
+    let mut staging = Vec::new();
     for chunk in coasts.heights.chunks(per_slab) {
         let slab = slabs.len();
-        let mut contents = Vec::with_capacity(chunk.len() * PATCH_BYTES);
-        for (local, (patch, heights)) in chunk.iter().enumerate() {
-            at.insert(*patch, (slab, (local * PATCH_BYTES) as u64));
-            contents.extend_from_slice(bytemuck::cast_slice(heights));
-        }
-        slabs.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("native terrain coast heights"),
-            contents: &contents,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
-        }));
+            size: (chunk.len() * PATCH_BYTES) as u64,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0u64;
+        for (batch_idx, batch) in chunk.chunks(batch_patches).enumerate() {
+            let base = batch_idx * batch_patches;
+            staging.clear();
+            staging.reserve(batch.len() * PATCH_BYTES);
+            for (local, (patch, heights)) in batch.iter().enumerate() {
+                at.insert(*patch, (slab, ((base + local) * PATCH_BYTES) as u64));
+                staging.extend_from_slice(bytemuck::cast_slice(heights));
+            }
+            queue.write_buffer(&buffer, offset, &staging);
+            queue.submit(std::iter::empty());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            offset += staging.len() as u64;
+        }
+        slabs.push(buffer);
     }
     at
 }
@@ -695,15 +672,14 @@ impl Terrain {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("native terrain heights"),
                     size: (chunk.len() * PATCH_BYTES) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: true,
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
                 })
             })
             .collect();
-        fill_slabs(&slabs, &patches, bytes, map, workers)?;
-        for slab in &slabs {
-            slab.unmap();
-        }
+        upload_slabs(device, queue, &slabs, per_slab, &patches, bytes, map, workers);
         let sampled_slabs = slabs.len();
         let coasts = Coasts::new(effect, &patches, bytes, map, workers);
         let coast_at = coast_slabs(device, queue, &coasts, per_slab, &mut slabs);
@@ -762,143 +738,21 @@ impl Terrain {
             kept: BTreeMap::new(),
         })
     }
-    pub fn warm_pipelines(
-        device: &wgpu::Device,
-        effect: &Arc<Effect>,
-        samples: u32,
-        modes: &[Mode],
-    ) -> WarmedTerrainPipelines {
-        let run_parallel = |eff: &Arc<Effect>, to_build: &[Mode]| {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = to_build
-                    .iter()
-                    .copied()
-                    .map(|mode| {
-                        scope.spawn(move || (mode, build_pipeline_parts(eff, samples, device, mode)))
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("terrain warm worker panicked"))
-                    .collect::<Vec<_>>()
-            })
-        };
-        let mut eff = Arc::clone(effect);
-        let mut results = run_parallel(&eff, modes);
-        if let Some(recorded) = results.iter().find_map(|(_, res)| {
-            res.as_ref()
-                .err()
-                .and_then(|err| eff.fall_back(&err.to_string()))
-        }) {
-            eff = recorded;
-            results = run_parallel(&eff, modes);
-        }
-        WarmedTerrainPipelines {
-            effect: eff,
-            samples,
-            results,
-        }
-    }
-
-    pub fn install_warmed(&mut self, warmed: WarmedTerrainPipelines) {
-        if warmed.samples != self.samples {
-            return;
-        }
-        if !Arc::ptr_eq(&self.effect, &warmed.effect) {
-            self.effect = warmed.effect;
-            self.pipelines.clear();
-            self.programs.clear();
-            self.texel_reads.clear();
-            self.clocks.clear();
-            self.kept.clear();
-        }
-        for (mode, res) in warmed.results {
-            self.insert_built_pipeline(mode, res);
-        }
-    }
-
     pub fn warm(&mut self, device: &wgpu::Device, modes: &[Mode]) {
-        let missing: Vec<Mode> = modes
-            .iter()
-            .copied()
-            .filter(|mode| !self.pipelines.contains_key(mode))
-            .collect();
-        if missing.len() <= 1 {
-            let effect = Arc::clone(&self.effect);
+        let effect = Arc::clone(&self.effect);
+        for &mode in modes {
+            drop(self.pipeline(device, mode));
+        }
+        if !Arc::ptr_eq(&effect, &self.effect) {
             for &mode in modes {
                 drop(self.pipeline(device, mode));
-            }
-            if !Arc::ptr_eq(&effect, &self.effect) {
-                for &mode in modes {
-                    drop(self.pipeline(device, mode));
-                }
-            }
-            return;
-        }
-        let samples = self.samples;
-        let run_parallel = |effect: &Arc<Effect>, to_build: &[Mode]| {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = to_build
-                    .iter()
-                    .copied()
-                    .map(|mode| {
-                        scope.spawn(move || (mode, build_pipeline_parts(effect, samples, device, mode)))
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("terrain warm worker panicked"))
-                    .collect::<Vec<_>>()
-            })
-        };
-        let results = run_parallel(&self.effect, &missing);
-        let fallback = results.iter().find_map(|(_, res)| {
-            res.as_ref()
-                .err()
-                .and_then(|err| self.effect.fall_back(&err.to_string()))
-        });
-        if let Some(recorded) = fallback {
-            self.effect = recorded;
-            self.pipelines.clear();
-            self.programs.clear();
-            self.texel_reads.clear();
-            self.clocks.clear();
-            self.kept.clear();
-            let rebuilt = run_parallel(&self.effect, modes);
-            for (mode, res) in rebuilt {
-                self.insert_built_pipeline(mode, res);
-            }
-        } else {
-            for (mode, res) in results {
-                self.insert_built_pipeline(mode, res);
-            }
-        }
-    }
-
-    fn insert_built_pipeline(&mut self, mode: Mode, built: io::Result<BuiltPipeline>) {
-        match built {
-            Ok(BuiltPipeline {
-                pipeline,
-                texel_reads,
-                clock,
-                program,
-            }) => {
-                if let Some(reads) = texel_reads {
-                    self.texel_reads.insert(mode, reads);
-                }
-                self.clocks.insert(mode, clock);
-                self.programs.insert(mode, program);
-                self.pipelines.insert(mode, Ok(pipeline));
-            }
-            Err(error) => {
-                self.pipelines.insert(mode, Err(error.to_string()));
             }
         }
     }
 
     fn pipeline(&mut self, device: &wgpu::Device, mode: Mode) -> io::Result<Arc<gpu::Pipeline>> {
         if !self.pipelines.contains_key(&mode) {
-            let mut built = build_pipeline_parts(&self.effect, self.samples, device, mode);
+            let mut built = self.build_pipeline(device, mode);
             if let Err(error) = &built
                 && let Some(recorded) = self.effect.fall_back(&error.to_string())
             {
@@ -908,131 +762,116 @@ impl Terrain {
                 self.texel_reads.clear();
                 self.clocks.clear();
                 self.kept.clear();
-                built = build_pipeline_parts(&self.effect, self.samples, device, mode);
+                built = self.build_pipeline(device, mode);
             }
-            self.insert_built_pipeline(mode, built);
+            self.pipelines
+                .insert(mode, built.map_err(|error| error.to_string()));
         }
         self.pipelines[&mode]
             .as_ref()
             .cloned()
             .map_err(|reason| io::Error::other(reason.clone()))
     }
-}
-
-pub struct WarmedTerrainPipelines {
-    effect: Arc<Effect>,
-    samples: u32,
-    results: Vec<(Mode, io::Result<BuiltPipeline>)>,
-}
-
-struct BuiltPipeline {
-    pipeline: Arc<gpu::Pipeline>,
-    texel_reads: Option<String>,
-    clock: viewer_scene_base::shader_constants::RegionClock,
-    program: viewer_scene_base::shader_scene::Program,
-}
-
-fn build_pipeline_parts(
-    effect: &Arc<Effect>,
-    samples: u32,
-    device: &wgpu::Device,
-    mode: Mode,
-) -> io::Result<BuiltPipeline> {
-    let technique = mode.technique();
-    let selection = effect
-        .select(technique)
-        .map_err(refuse)?
-        .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
-    let compiled = effect.compiled(selection.index).map_err(refuse)?;
-    let texel_reads = if mode != Mode::Receiver {
-        viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique)
-    } else {
-        None
-    };
-    let mut state = gpu::State::authored(
-        &effect.source,
-        &effect.source.techniques[selection.index],
-    )
-    .map_err(refuse)?;
-    state
-        .samplers
-        .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
-    let (format, depth, pass_samples) = match mode {
-        Mode::Receiver => (
-            viewer_scene_base::shadow::BUFFER_FORMAT,
-            viewer_scene_base::shadow_blur::DEPTH_FORMAT,
-            1,
-        ),
-        Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
-        Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, samples),
-    };
-    let mut pass = gpu::Pass::packed(&compiled, &state, format, pass_samples);
-    let mut attributes: [Vec<wgpu::VertexAttribute>; 2] = Default::default();
-    for input in &compiled.vertex.inputs {
-        let (slot, format, width) = match input.semantic.as_str() {
-            "POSITION" | "POSITION0" => (0, wgpu::VertexFormat::Sint16x4, 4),
-            "TEXCOORD" | "TEXCOORD0" => (1, wgpu::VertexFormat::Sint16x2, 2),
-            _ => {
+    fn build_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        mode: Mode,
+    ) -> io::Result<Arc<gpu::Pipeline>> {
+        let technique = mode.technique();
+        let selection = self
+            .effect
+            .select(technique)
+            .map_err(refuse)?
+            .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
+        let compiled = self.effect.compiled(selection.index).map_err(refuse)?;
+        if mode != Mode::Receiver
+            && let Some(reads) = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique)
+        {
+            self.texel_reads.insert(mode, reads);
+        }
+        let mut state = gpu::State::authored(
+            &self.effect.source,
+            &self.effect.source.techniques[selection.index],
+        )
+        .map_err(refuse)?;
+        state
+            .samplers
+            .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
+        let (format, depth, samples) = match mode {
+            Mode::Receiver => (
+                viewer_scene_base::shadow::BUFFER_FORMAT,
+                viewer_scene_base::shadow_blur::DEPTH_FORMAT,
+                1,
+            ),
+            Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
+            Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, self.samples),
+        };
+        let mut pass = gpu::Pass::packed(&compiled, &state, format, samples);
+        let mut attributes: [Vec<wgpu::VertexAttribute>; 2] = Default::default();
+        for input in &compiled.vertex.inputs {
+            let (slot, format, width) = match input.semantic.as_str() {
+                "POSITION" | "POSITION0" => (0, wgpu::VertexFormat::Sint16x4, 4),
+                "TEXCOORD" | "TEXCOORD0" => (1, wgpu::VertexFormat::Sint16x2, 2),
+                _ => {
+                    return Err(refuse(format!(
+                        "native terrain streams cannot supply {input:?}"
+                    )));
+                }
+            };
+            if input.kind != ScalarKind::Sint || input.components > width {
                 return Err(refuse(format!(
                     "native terrain streams cannot supply {input:?}"
                 )));
             }
-        };
-        if input.kind != ScalarKind::Sint || input.components > width {
-            return Err(refuse(format!(
-                "native terrain streams cannot supply {input:?}"
-            )));
+            attributes[slot].push(wgpu::VertexAttribute {
+                format,
+                offset: 0,
+                shader_location: input.location,
+            });
         }
-        attributes[slot].push(wgpu::VertexAttribute {
-            format,
-            offset: 0,
-            shader_location: input.location,
-        });
+        pass.vertices = attributes
+            .into_iter()
+            .zip([8, 4])
+            .map(|(attributes, stride)| gpu::VertexLayout {
+                stride,
+                step: wgpu::VertexStepMode::Vertex,
+                attributes,
+            })
+            .collect();
+        let raster = RasterizerState {
+            front_ccw: true,
+            ..Default::default()
+        };
+        pass.instanced = (1 << binding(1, Stage::Vertex)) | (1 << binding(1, Stage::Pixel));
+        pass.stream = Some(1);
+        pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
+        pass.depth_stencil =
+            Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
+        let pipeline = gpu::Cache::default()
+            .get_pass(device, &selection, &state, &pass)
+            .map_err(refuse)?;
+        if !pipeline.reads_per_instance() {
+            return Err(refuse(
+                "this terrain program cannot read its patches per instance",
+            ));
+        }
+        viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+        self.clocks.insert(
+            mode,
+            viewer_scene_base::shader_constants::RegionClock::new(&compiled, 15),
+        );
+        self.programs.insert(
+            mode,
+            viewer_scene_base::shader_scene::Program::new(
+                &selection,
+                &pass.vertices,
+                &state,
+                &raster,
+                &DepthStencilState::default(),
+            ),
+        );
+        Ok(pipeline)
     }
-    pass.vertices = attributes
-        .into_iter()
-        .zip([8, 4])
-        .map(|(attributes, stride)| gpu::VertexLayout {
-            stride,
-            step: wgpu::VertexStepMode::Vertex,
-            attributes,
-        })
-        .collect();
-    let raster = RasterizerState {
-        front_ccw: true,
-        ..Default::default()
-    };
-    pass.instanced = (1 << binding(1, Stage::Vertex)) | (1 << binding(1, Stage::Pixel));
-    pass.stream = Some(1);
-    pass.primitive = gpu::primitive(&raster, wgpu::PrimitiveTopology::TriangleList).0;
-    pass.depth_stencil =
-        Some(gpu::depth_stencil(&DepthStencilState::default(), &raster, depth).0);
-    let pipeline = gpu::Cache::default()
-        .get_pass(device, &selection, &state, &pass)
-        .map_err(refuse)?;
-    if !pipeline.reads_per_instance() {
-        return Err(refuse(
-            "this terrain program cannot read its patches per instance",
-        ));
-    }
-    viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-    let clock = viewer_scene_base::shader_constants::RegionClock::new(&compiled, 15);
-    let program = viewer_scene_base::shader_scene::Program::new(
-        &selection,
-        &pass.vertices,
-        &state,
-        &raster,
-        &DepthStencilState::default(),
-    );
-    Ok(BuiltPipeline {
-        pipeline,
-        texel_reads,
-        clock,
-        program,
-    })
-}
-
-impl Terrain {
     pub fn texel_reads(&self, mode: Mode) -> Option<&str> {
         self.pipelines
             .get(&mode)

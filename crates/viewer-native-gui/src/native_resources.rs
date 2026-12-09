@@ -61,278 +61,6 @@ fn load_cached_gui_effect(
     }
 }
 
-#[derive(Clone)]
-struct CachedTransientEntry {
-    size: [u32; 2],
-    meta: viewer_gpu::textures::GuiMeta,
-    alpha: Option<AlphaMask>,
-    uncovered: bool,
-}
-
-fn encode_transient_batch(
-    entries: &[Option<CachedTransientEntry>],
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.usize(entries.len());
-    for entry in entries {
-        match entry {
-            Some(e) => {
-                out.bool(true);
-                out.u32(e.size[0]);
-                out.u32(e.size[1]);
-                super::text::encode_gui_meta(&e.meta, out);
-                match &e.alpha {
-                    Some(a) => {
-                        out.bool(true);
-                        out.i32(a.width);
-                        out.bytes(&a.transparent);
-                    }
-                    None => out.bool(false),
-                }
-                out.bool(e.uncovered);
-            }
-            None => out.bool(false),
-        }
-    }
-}
-
-fn decode_transient_batch(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<Vec<Option<CachedTransientEntry>>> {
-    let len = input.usize()?;
-    let mut entries = Vec::with_capacity(len);
-    for _ in 0..len {
-        if input.bool()? {
-            let size = [input.u32()?, input.u32()?];
-            let meta = super::text::decode_gui_meta(input)?;
-            let alpha = if input.bool()? {
-                let width = input.i32()?;
-                let transparent = input.bytes()?.to_vec().into();
-                Some(AlphaMask { width, transparent })
-            } else {
-                None
-            };
-            let uncovered = input.bool()?;
-            entries.push(Some(CachedTransientEntry {
-                size,
-                meta,
-                alpha,
-                uncovered,
-            }));
-        } else {
-            entries.push(None);
-        }
-    }
-    Some(entries)
-}
-
-fn load_transient_textures_cached(
-    layers: &ResolvedLayers,
-    shared_layers: &Arc<ResolvedLayers>,
-    recorded: Option<&Arc<ResolvedLayers>>,
-    recorded_shared: Option<&Arc<ResolvedLayers>>,
-    decode: Decode,
-    textures_vec: &[((Stack, Vec<u8>), bool)],
-) -> Vec<((Stack, Vec<u8>), PrefetchedTexture)> {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_transient_batch/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_u8(u8::from(decode.force_pow2_textures));
-    hasher.update_u8(u8::from(recorded.is_some()));
-    hasher.update_u64(textures_vec.len() as u64);
-    for ((s, name), need_alpha) in textures_vec {
-        let tag = match s {
-            Stack::Shown => 0u8,
-            Stack::Retried => 1,
-            Stack::Recorded => 2,
-        };
-        hasher.update_u8(tag);
-        hasher.update_u8(u8::from(*need_alpha));
-        hasher.update_bytes(name);
-    }
-    let key = hasher.finish();
-    let cached = layers
-        .peek_retained_product::<Vec<Option<CachedTransientEntry>>>(
-            "gui-transient-batch-v1",
-            1,
-            &key.0,
-        )
-        .map(|arc| (*arc).clone())
-        .or_else(|| {
-            let dir = layers.cache_dir()?;
-            let path = content_reader_layers::disk_cache::entry_path(
-                &dir,
-                "gui-prefetch-v1",
-                key,
-                "meta",
-            );
-            let entries = content_reader_layers::disk_cache::read_verified_with(
-                &path,
-                1,
-                key,
-                |payload| {
-                    let mut reader = content_reader_layers::disk_cache::BinReader::new(payload);
-                    let value = decode_transient_batch(&mut reader)?;
-                    reader.is_empty().then_some(value)
-                },
-            )?;
-            if entries.len() == textures_vec.len() {
-                let _ = layers.retained_product("gui-transient-batch-v1", 1, &key.0, |_| {
-                    Ok(entries.clone())
-                });
-                Some(entries)
-            } else {
-                None
-            }
-        });
-    let decode_one = |s: Stack, name: &Vec<u8>, need_alpha: bool| {
-        let rec = match s {
-            Stack::Retried => recorded.cloned(),
-            Stack::Shown | Stack::Recorded => None,
-        };
-        let (loaded, diagnostics) = diagnostics::capture(|| {
-            resources::stack_texture_or_recorded_transient(
-                layers,
-                rec.as_deref(),
-                name,
-                decode,
-            )
-        });
-        let mut cache_entry = None;
-        let prefetched = loaded.map(|res| {
-            res.map(|texture| {
-                let uncovered = !layers.covered_path(name);
-                let source_layers = match s {
-                    Stack::Recorded => recorded_shared
-                        .map(Arc::clone)
-                        .unwrap_or_else(|| Arc::clone(shared_layers)),
-                    Stack::Retried | Stack::Shown => Arc::clone(shared_layers),
-                };
-                let alpha = (need_alpha
-                    && texture.image.format == dds::TextureFormat::Rgba8)
-                    .then(|| AlphaMask {
-                        width: texture.image.width as i32,
-                        transparent: texture
-                            .image
-                            .base()
-                            .data
-                            .chunks_exact(4)
-                            .map(|texel| u8::from(texel[3] == 0))
-                            .collect(),
-                    });
-                let meta = viewer_gpu::textures::GuiMeta::of(&texture.image);
-                if diagnostics.is_empty() {
-                    cache_entry = Some(CachedTransientEntry {
-                        size: [texture.width, texture.height],
-                        meta,
-                        alpha: alpha.clone(),
-                        uncovered,
-                    });
-                }
-                let source = GuiSource::deferred_stack_meta(
-                    source_layers,
-                    rec,
-                    name.clone(),
-                    decode,
-                    meta,
-                );
-                PrefetchedImage::Transient {
-                    size: [texture.width, texture.height],
-                    source,
-                    alpha,
-                    uncovered,
-                }
-            })
-        });
-        (
-            (s, name.clone()),
-            PrefetchedTexture {
-                loaded: prefetched,
-                diagnostics,
-            },
-            cache_entry,
-        )
-    };
-    if let Some(entries) = cached
-        && entries.len() == textures_vec.len()
-    {
-        return textures_vec
-            .iter()
-            .zip(entries)
-            .map(|(((s, name), need_alpha), entry)| {
-                if let Some(entry) = entry {
-                    let rec = match s {
-                        Stack::Retried => recorded.cloned(),
-                        Stack::Shown | Stack::Recorded => None,
-                    };
-                    let source_layers = match s {
-                        Stack::Recorded => recorded_shared
-                            .map(Arc::clone)
-                            .unwrap_or_else(|| Arc::clone(shared_layers)),
-                        Stack::Retried | Stack::Shown => Arc::clone(shared_layers),
-                    };
-                    let source = GuiSource::deferred_stack_meta(
-                        source_layers,
-                        rec,
-                        name.clone(),
-                        decode,
-                        entry.meta,
-                    );
-                    (
-                        (*s, name.clone()),
-                        PrefetchedTexture {
-                            loaded: Ok(Ok(PrefetchedImage::Transient {
-                                size: entry.size,
-                                source,
-                                alpha: entry.alpha,
-                                uncovered: entry.uncovered,
-                            })),
-                            diagnostics: Diagnostics::default(),
-                        },
-                    )
-                } else {
-                    let (key, tex, _) = decode_one(*s, name, *need_alpha);
-                    (key, tex)
-                }
-            })
-            .collect();
-    }
-    let decoded_all: Vec<((Stack, Vec<u8>), PrefetchedTexture, Option<CachedTransientEntry>)> =
-        content_reader_layers::parallel::map(textures_vec, |((s, name), need_alpha)| {
-            decode_one(*s, name, *need_alpha)
-        });
-    let mut cache_vec = Vec::with_capacity(decoded_all.len());
-    let mut out = Vec::with_capacity(decoded_all.len());
-    let mut any_cached = false;
-    for (k, tex, entry) in decoded_all {
-        if entry.is_some() {
-            any_cached = true;
-        }
-        cache_vec.push(entry);
-        out.push((k, tex));
-    }
-    if any_cached && !cache_vec.is_empty() {
-        if let Some(dir) = layers.cache_dir() {
-            let path = content_reader_layers::disk_cache::entry_path(
-                &dir,
-                "gui-prefetch-v1",
-                key,
-                "meta",
-            );
-            let mut writer = content_reader_layers::disk_cache::BinWriter::new();
-            encode_transient_batch(&cache_vec, &mut writer);
-            let frame = content_reader_layers::disk_cache::encode_frame(
-                1,
-                key,
-                &writer.into_bytes(),
-            );
-            content_reader_layers::disk_cache::write_async(path, frame);
-        }
-        let _ = layers.retained_product("gui-transient-batch-v1", 1, &key.0, |_| Ok(cache_vec));
-    }
-    out
-}
-
 fn record_alpha_mask(
     alpha: &mut BTreeMap<usize, AlphaMask>,
     texture: usize,
@@ -362,7 +90,7 @@ struct Loaded {
     refused: Option<(RefusalKind, String)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Stack {
     Retried,
     Shown,
@@ -393,25 +121,6 @@ struct Prepared {
 
 struct LazyPlain {
     prepared: OnceLock<Box<Prepared>>,
-    diagnostics: Diagnostics,
-}
-
-enum PrefetchedImage {
-    Transient {
-        size: [u32; 2],
-        source: GuiSource,
-        alpha: Option<AlphaMask>,
-        uncovered: bool,
-    },
-    Uploaded {
-        size: [u32; 2],
-        image: dds::Texture,
-        uncovered: bool,
-    },
-}
-
-struct PrefetchedTexture {
-    loaded: io::Result<Result<PrefetchedImage, NoTexture>>,
     diagnostics: Diagnostics,
 }
 
@@ -468,15 +177,13 @@ pub struct GuiResources {
     font_diagnostics: BTreeMap<FontKey, Diagnostics>,
     font_names: BTreeMap<Vec<u8>, FontKey>,
     effects: [BTreeMap<Vec<u8>, (Result<Effect, String>, Diagnostics)>; 2],
-    compiler: Option<shader_pipeline::library::Library>,
+    prefetched: HashMap<(Stack, Vec<u8>), (io::Result<Result<resources::Texture, NoTexture>>, Diagnostics)>,
     globals: Vec<String>,
     uncovered: BTreeSet<Vec<u8>>,
     shared_layers: Option<Arc<ResolvedLayers>>,
     recorded: Option<Arc<ResolvedLayers>>,
     missing_fonts: BTreeMap<String, String>,
     recorded_registry: Option<Arc<Registry>>,
-    prefetched: BTreeMap<(Stack, Vec<u8>), PrefetchedTexture>,
-    prefetched_glyphs: BTreeMap<(Stack, Vec<Vec<u8>>), (fonts::GlyphSet, Vec<String>, Diagnostics)>,
 }
 
 pub struct Context<'a, R> {
@@ -514,15 +221,13 @@ impl GuiResources {
             font_diagnostics: BTreeMap::new(),
             font_names: BTreeMap::new(),
             effects: std::array::from_fn(|_| BTreeMap::new()),
-            compiler: None,
+            prefetched: HashMap::new(),
             globals,
             uncovered: BTreeSet::new(),
             shared_layers: None,
             recorded: None,
             missing_fonts: BTreeMap::new(),
             recorded_registry: None,
-            prefetched: BTreeMap::new(),
-            prefetched_glyphs: BTreeMap::new(),
         }
     }
 
@@ -539,15 +244,8 @@ impl GuiResources {
         let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
         reader.recorded_registry.clone_from(&self.recorded_registry);
         reader.effects.clone_from(&self.effects);
-        reader.compiler = self.compiler.take();
         reader.uploads = Some(Arc::clone(textures));
         self.window = Some(WindowArt::new(reader, layers.clone(), assets, textures));
-    }
-
-    pub fn warm_window_art(&self, assets: &Assets) {
-        if let Some(art) = &self.window {
-            art.warm(assets);
-        }
     }
 
     pub fn window_warnings(&self) -> Vec<String> {
@@ -580,90 +278,95 @@ impl GuiResources {
         self.window.as_ref().is_some_and(|art| art.loading())
     }
 
-    pub fn load_lazy_plains_prechecked(
-        &mut self,
-        layers: &ResolvedLayers,
-        names: &[String],
-        effects: &[Vec<u8>],
-    ) -> Result<(), String> {
-        let mut any_diagnostics = false;
-        for effect_key in effects {
-            if let Some((_, fallbacks)) = self.effects[0].get(effect_key.as_slice()) {
-                if !fallbacks.is_empty() {
-                    any_diagnostics = true;
-                }
-                fallbacks.credit();
-            } else {
-                let (_, diagnostics) = diagnostics::capture(|| {
-                    let _ = self.effect_result(layers, effect_key, false);
-                });
-                if !diagnostics.is_empty() {
-                    any_diagnostics = true;
-                }
-                diagnostics.credit();
-            }
-        }
-        if any_diagnostics {
-            for name in names {
-                self.load_lazy_plain(layers, name.as_bytes())?;
-            }
-            return Ok(());
-        }
-        self.lazy_plain.reserve(names.len());
-        for name in names {
-            let key = name.as_bytes();
-            self.sprites.remove(key);
-            self.sprite_diagnostics.remove(key);
-            self.lazy_plain.insert(
-                key.to_vec(),
-                LazyPlain {
-                    prepared: OnceLock::new(),
-                    diagnostics: Diagnostics::default(),
-                },
-            );
-        }
-        Ok(())
-    }
-
     pub fn load_lazy_plain(&mut self, layers: &ResolvedLayers, name: &[u8]) -> Result<(), String> {
-        let effect_key = {
-            let Some(facts) = self.registry.sprite(name) else {
-                return Err(format!("undeclared lazy sprite {}", lossy(name)));
-            };
-            let Declared::Plain(plain) = &facts.kind else {
-                return Err(format!("lazy sprite {} is not plain", lossy(name)));
-            };
-            if !plain.masking_texture.is_empty()
-                || (!plain.legacy_lazy_load && !plain.animations.is_empty())
-                || !facts.refusals.is_empty()
-            {
-                return Err(format!(
-                    "lazy sprite {} requires eager resources",
-                    lossy(name)
-                ));
-            }
-            if let Some((_, fallbacks)) = self.effects[0].get(plain.effect()) {
-                fallbacks.credit();
-                None
-            } else {
-                Some(plain.effect().to_vec())
-            }
-        };
-        let diagnostics = if let Some(effect_key) = effect_key {
-            let (_, diagnostics) = diagnostics::capture(|| {
-                let _ = self.effect_result(layers, &effect_key, false);
-            });
-            diagnostics.credit();
-            diagnostics
-        } else {
-            Diagnostics::default()
-        };
+        let (result, diagnostics) =
+            diagnostics::capture(|| self.load_lazy_plain_inner(layers, name));
+        diagnostics.credit();
+        result?;
         self.sprites.remove(name);
         self.sprite_diagnostics.remove(name);
         self.lazy_plain.insert(
             name.to_vec(),
             LazyPlain { prepared: OnceLock::new(), diagnostics },
         );
+        Ok(())
+    }
+
+    pub fn load_lazy_plains_batch(
+        &mut self,
+        layers: &ResolvedLayers,
+        names: &[&String],
+    ) -> Result<(), String> {
+        let mut effects: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let registry = Arc::clone(&self.registry);
+        for name in names {
+            let key = name.as_bytes();
+            let Some(facts) = registry.sprite(key) else {
+                return Err(format!("undeclared lazy sprite {name}"));
+            };
+            let Declared::Plain(plain) = &facts.kind else {
+                return Err(format!("lazy sprite {name} is not plain"));
+            };
+            if !plain.masking_texture.is_empty()
+                || (!plain.legacy_lazy_load && !plain.animations.is_empty())
+                || !facts.refusals.is_empty()
+            {
+                return Err(format!("lazy sprite {name} requires eager resources"));
+            }
+            effects.insert(plain.effect().to_vec());
+        }
+        let mut effect_diag: BTreeMap<Vec<u8>, Diagnostics> = BTreeMap::new();
+        for effect in effects {
+            let (_, diag) = diagnostics::capture(|| {
+                let _ = self.effect_result(layers, &effect, false);
+            });
+            effect_diag.insert(effect, diag);
+        }
+        self.lazy_plain.reserve(names.len());
+        for name in names {
+            let key = name.as_bytes();
+            let effect = registry
+                .sprite(key)
+                .and_then(|f| f.kind.plain())
+                .map(|p| p.effect())
+                .unwrap_or_default();
+            let diag = effect_diag.get(effect).cloned().unwrap_or_default();
+            diag.credit();
+            self.sprites.remove(key);
+            self.sprite_diagnostics.remove(key);
+            self.lazy_plain.insert(
+                key.to_vec(),
+                LazyPlain {
+                    prepared: OnceLock::new(),
+                    diagnostics: diag,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn load_lazy_plain_inner(
+        &mut self,
+        layers: &ResolvedLayers,
+        name: &[u8],
+    ) -> Result<(), String> {
+        let registry = Arc::clone(&self.registry);
+        let Some(facts) = registry.sprite(name) else {
+            return Err(format!("undeclared lazy sprite {}", lossy(name)));
+        };
+        let Declared::Plain(plain) = &facts.kind else {
+            return Err(format!("lazy sprite {} is not plain", lossy(name)));
+        };
+        if !plain.masking_texture.is_empty()
+            || (!plain.legacy_lazy_load && !plain.animations.is_empty())
+            || !facts.refusals.is_empty()
+        {
+            return Err(format!(
+                "lazy sprite {} requires eager resources",
+                lossy(name)
+            ));
+        }
+        let _ = self.effect_result(layers, plain.effect(), false);
         Ok(())
     }
 
@@ -736,37 +439,11 @@ impl GuiResources {
         effects
     }
 
-    pub fn prefetch(&mut self, layers: &ResolvedLayers, assets: &Assets) {
-        self.shared_layers = Some(Arc::new(layers.clone()));
-        self.prefetch_batch(layers, assets);
-        self.shared_layers = None;
-    }
-
-    fn prefetch_batch(&mut self, layers: &ResolvedLayers, assets: &Assets) {
-        let stack = if self.recorded_registry.is_some() {
-            Stack::Shown
-        } else {
-            Stack::Retried
-        };
-        let recorded = match stack {
-            Stack::Retried => self.recorded_layers(layers),
-            Stack::Shown | Stack::Recorded => None,
-        };
-        let mut effects_to_load: BTreeSet<(Vec<u8>, bool)> = BTreeSet::new();
-        for effect in [TEXT_EFFECT, SHIELD_OVERLAY_EFFECT, DEFAULT_SPRITE_EFFECT] {
-            let key = effect.as_bytes().to_vec();
-            if !self.effects[0].contains_key(&key) {
-                effects_to_load.insert((key, false));
-            }
+    fn prefetch_textures(&mut self, layers: &ResolvedLayers, assets: &Assets) {
+        if self.uploads.is_some() {
+            return;
         }
-        let mut textures_to_load: BTreeMap<(Stack, Vec<u8>), bool> = BTreeMap::new();
-        let mut note_tex = |s: Stack, path: &[u8], need_alpha: bool| {
-            let key = (s, path.to_vec());
-            if !self.textures.contains_key(&key) {
-                let entry = textures_to_load.entry(key).or_insert(false);
-                *entry |= need_alpha;
-            }
-        };
+        let mut keys = BTreeSet::<(Stack, Vec<u8>)>::new();
         for name in assets
             .sprites
             .iter()
@@ -776,211 +453,60 @@ impl GuiResources {
             if self.sprites.contains_key(name) || self.has_lazy_plain(name) {
                 continue;
             }
-            let Lookup::Defined(facts) = self.registry.create(name) else {
+            let Some(facts) = self.registry.sprite(name) else {
                 continue;
             };
+            let stack = Stack::Retried;
+            let mut push = |p: &[u8]| {
+                if !p.is_empty() && !self.textures.contains_key(&(stack, p.to_vec())) {
+                    keys.insert((stack, p.to_vec()));
+                }
+            };
             match &facts.kind {
-                Declared::Plain(plain)
-                | Declared::FrameAnimated { plain, .. }
-                | Declared::Tile { plain, .. }
-                | Declared::MaskedShield { plain, .. } => {
-                    match &facts.kind {
-                        Declared::MaskedShield { shield, .. } => {
-                            note_tex(stack, &shield.texture1, plain.transparence_check);
-                            note_tex(stack, &shield.texture2, false);
-                            if !self.effects[0].contains_key(&shield.effect_file) {
-                                effects_to_load.insert((shield.effect_file.clone(), false));
-                            }
-                        }
-                        _ => {
-                            note_tex(stack, &plain.texture, plain.transparence_check);
-                            let eff = plain.effect();
-                            let masked = !plain.masking_texture.is_empty();
-                            if !self.effects[usize::from(masked)].contains_key(eff) {
-                                effects_to_load.insert((eff.to_vec(), masked));
-                            }
-                            if !plain.legacy_lazy_load && !plain.animations.is_empty() {
-                                if !self.effects[0].contains_key(eff) {
-                                    effects_to_load.insert((eff.to_vec(), false));
-                                }
-                                for record in &plain.animations {
-                                    note_tex(stack, &record.mask_file, false);
-                                    note_tex(stack, &record.texture_file, false);
-                                }
-                            }
-                        }
-                    }
-                    if !plain.masking_texture.is_empty() {
-                        note_tex(stack, &plain.masking_texture, false);
-                    }
+                Declared::Plain(plain) | Declared::FrameAnimated { plain, .. } | Declared::Tile { plain, .. } => {
+                    push(&plain.texture);
+                    push(&plain.masking_texture);
                 }
-                Declared::CorneredTile(tile) => {
-                    note_tex(stack, &tile.texture, false);
-                    let eff = tile.effect();
-                    if !self.effects[0].contains_key(eff) {
-                        effects_to_load.insert((eff.to_vec(), false));
-                    }
+                Declared::MaskedShield { plain, shield } => {
+                    push(&shield.texture1);
+                    push(&shield.texture2);
+                    push(&plain.masking_texture);
                 }
-                Declared::Progress(progress) => {
-                    note_tex(stack, &progress.texture1, false);
-                    note_tex(stack, &progress.texture2, false);
-                    if !self.effects[0].contains_key(&progress.effect_file) {
-                        effects_to_load.insert((progress.effect_file.clone(), false));
-                    }
+                Declared::CorneredTile(c) => push(&c.texture),
+                Declared::Progress(p) => {
+                    push(&p.texture1);
+                    push(&p.texture2);
                 }
-                Declared::Resizeable(resizeable) => {
-                    note_tex(stack, &resizeable.texture, false);
+                Declared::Resizeable(r) => push(&r.texture),
+                Declared::CircularProgress(c) => {
+                    push(&c.texture1);
+                    push(&c.texture2);
                 }
-                Declared::CircularProgress(circular) => {
-                    note_tex(stack, &circular.texture1, false);
-                    note_tex(stack, &circular.texture2, false);
-                    if !self.effects[0].contains_key(CIRCULAR_EFFECT.as_bytes()) {
-                        effects_to_load.insert((CIRCULAR_EFFECT.as_bytes().to_vec(), false));
-                    }
-                }
-                Declared::PieChart(_) => {
-                    note_tex(stack, b"", false);
-                }
-                Declared::LineChart(line) => {
-                    note_tex(stack, b"", false);
-                    if !self.effects[0].contains_key(&line.effect_file) {
-                        effects_to_load.insert((line.effect_file.clone(), false));
-                    }
-                }
-                Declared::Text(text) => {
-                    note_tex(stack, &text.texture, false);
-                    let eff: &[u8] = if text.effect_file.is_empty() {
-                        DEFAULT_SPRITE_EFFECT.as_bytes()
-                    } else {
-                        &text.effect_file
-                    };
-                    if !self.effects[0].contains_key(eff) {
-                        effects_to_load.insert((eff.to_vec(), false));
-                    }
-                }
+                _ => {}
             }
         }
         for path in &assets.textures {
-            note_tex(Stack::Retried, path, false);
-        }
-        let mut fonts_to_load: Vec<(Stack, fonts::FontFamily)> = Vec::new();
-        let mut seen_font_files: BTreeSet<Vec<Vec<u8>>> = BTreeSet::new();
-        for name in &assets.fonts {
-            let Some(found) = self.registry.fonts.get_or_fallback(name) else {
-                continue;
-            };
-            let index = self
-                .registry
-                .fonts
-                .fonts()
-                .iter()
-                .position(|font| std::ptr::eq(font, found))
-                .expect("a registered font");
-            let key = if self.recorded_registry.is_some() {
-                FontKey::Named(name.clone())
-            } else {
-                FontKey::Registered(index)
-            };
-            if self.fonts.contains_key(&key) {
-                continue;
-            }
-            let family = found.family(&self.language).clone();
-            if !self.prefetched_glyphs.contains_key(&(stack, family.files.clone()))
-                && seen_font_files.insert(family.files.clone())
-            {
-                fonts_to_load.push((stack, family));
+            if !path.is_empty() && !self.textures.contains_key(&(Stack::Retried, path.clone())) {
+                keys.insert((Stack::Retried, path.clone()));
             }
         }
-        if !fonts_to_load.is_empty() {
-            let loaded_fonts = content_reader_layers::parallel::map(&fonts_to_load, |(s, family)| {
-                let rec = match s {
-                    Stack::Retried => recorded.as_deref(),
-                    Stack::Shown | Stack::Recorded => None,
-                };
-                let result = super::text::load_cached_glyphs(layers, rec, family);
-                ((*s, family.files.clone()), result)
-            });
-            for (key, (glyphs, unreadable, diagnostics)) in loaded_fonts {
-                for page in &glyphs.pages {
-                    note_tex(key.0, page, false);
-                }
-                self.prefetched_glyphs.insert(key, (glyphs, unreadable, diagnostics));
-            }
-        }
-        if effects_to_load.is_empty() && textures_to_load.len() < 2 {
+        if keys.len() <= 1 {
             return;
         }
-        let effects_vec: Vec<(Vec<u8>, bool)> = effects_to_load.into_iter().collect();
-        let textures_vec: Vec<((Stack, Vec<u8>), bool)> = textures_to_load.into_iter().collect();
-        let transient = self.uploads.is_none();
+        let recorded = self.recorded_layers(layers);
         let decode = self.decode;
-        let globals = &self.globals;
-        let shared_layers = self
-            .shared_layers
-            .clone()
-            .unwrap_or_else(|| Arc::new(layers.clone()));
-        let recorded_shared = self.recorded.clone();
-        let (loaded_effects, loaded_textures) = std::thread::scope(|scope| {
-            let sl_eff = Arc::clone(&shared_layers);
-            let h_eff = content_reader_layers::parallel::spawn(scope, move || {
-                content_reader_layers::parallel::map(&effects_vec, |(file, masked)| {
-                    let (effect, fallbacks) =
-                        load_cached_gui_effect(&sl_eff, globals, file, *masked);
-                    (file.clone(), *masked, effect, fallbacks)
-                })
-            });
-            let loaded_textures = if transient {
-                load_transient_textures_cached(
-                    layers,
-                    &shared_layers,
-                    recorded.as_ref(),
-                    recorded_shared.as_ref(),
-                    decode,
-                    &textures_vec,
-                )
-            } else {
-                content_reader_layers::parallel::map(&textures_vec, |((s, name), _need_alpha)| {
-                    let rec = match s {
-                        Stack::Retried => recorded.clone(),
-                        Stack::Shown | Stack::Recorded => None,
-                    };
-                    let (loaded, diagnostics) = diagnostics::capture(|| {
-                        resources::stack_texture_or_recorded(
-                            layers,
-                            rec.as_deref(),
-                            name,
-                            decode,
-                        )
-                    });
-                    let prefetched = loaded.map(|res| {
-                        res.map(|texture| {
-                            let uncovered = !layers.covered_path(name);
-                            PrefetchedImage::Uploaded {
-                                size: [texture.width, texture.height],
-                                image: texture.image,
-                                uncovered,
-                            }
-                        })
-                    });
-                    (
-                        (*s, name.clone()),
-                        PrefetchedTexture {
-                            loaded: prefetched,
-                            diagnostics,
-                        },
-                    )
-                })
+        let list: Vec<(Stack, Vec<u8>)> = keys.into_iter().collect();
+        let decoded: Vec<_> = content_reader_layers::parallel::map(&list, |(stack, name)| {
+            let rec = match stack {
+                Stack::Retried => recorded.as_deref(),
+                Stack::Shown | Stack::Recorded => None,
             };
-            let loaded_effects = content_reader_layers::parallel::join(h_eff);
-            (loaded_effects, loaded_textures)
+            diagnostics::capture(|| {
+                resources::stack_texture_or_recorded_transient(layers, rec, name, decode)
+            })
         });
-        for (file, masked, effect, fallbacks) in loaded_effects {
-            self.effects[usize::from(masked)]
-                .entry(file)
-                .or_insert((effect, fallbacks));
-        }
-        for (key, value) in loaded_textures {
-            self.prefetched.insert(key, value);
+        for (key, res) in list.into_iter().zip(decoded) {
+            self.prefetched.insert(key, res);
         }
     }
 
@@ -991,8 +517,8 @@ impl GuiResources {
         images: &mut Vec<GuiSource>,
     ) -> io::Result<()> {
         self.shared_layers = Some(Arc::new(layers.clone()));
+        self.prefetch_textures(layers, assets);
         let result = (|| {
-            self.prefetch_batch(layers, assets);
             for effect in [TEXT_EFFECT, SHIELD_OVERLAY_EFFECT, DEFAULT_SPRITE_EFFECT] {
                 let _ = self.effect_result(layers, effect.as_bytes(), false);
             }
@@ -1027,12 +553,12 @@ impl GuiResources {
         masked: bool,
     ) -> Result<Effect, String> {
         let globals = &self.globals;
-        let shared = self.shared_layers.clone();
+        let shared_layers = self.shared_layers.clone();
         let (effect, fallbacks) = self.effects[usize::from(masked)]
             .entry(file.to_vec())
             .or_insert_with(|| {
-                let sl = shared.unwrap_or_else(|| Arc::new(layers.clone()));
-                load_cached_gui_effect(&sl, globals, file, masked)
+                let shared = shared_layers.unwrap_or_else(|| Arc::new(layers.clone()));
+                load_cached_gui_effect(&shared, globals, file, masked)
             });
         fallbacks.credit();
         effect.clone()
@@ -1084,93 +610,27 @@ impl GuiResources {
             }
             return Ok(loaded.clone());
         }
-        if let Some(prefetched) = self.prefetched.remove(&key) {
-            prefetched.diagnostics.credit();
-            let loaded = match prefetched.loaded? {
-                Ok(PrefetchedImage::Transient {
-                    size,
-                    source,
-                    alpha,
-                    uncovered,
-                }) => {
-                    if uncovered {
-                        self.uncovered.insert(name.to_vec());
-                    }
-                    let id = images.len();
-                    if need_alpha {
-                        if let Some(mask) = alpha {
-                            self.alpha.insert(id, mask);
-                        } else if let Ok(image) = source.decode() {
-                            record_alpha_mask(&mut self.alpha, id, &image);
-                        }
-                    }
-                    images.push(source);
-                    Loaded {
-                        texture: id,
-                        size,
-                        missing: None,
-                        refused: None,
-                    }
-                }
-                Ok(PrefetchedImage::Uploaded {
-                    size,
-                    image,
-                    uncovered,
-                }) => {
-                    if uncovered {
-                        self.uncovered.insert(name.to_vec());
-                    }
-                    let uploads = self.uploads.as_ref().expect("uploaded prefetch has uploads");
-                    let id = if need_alpha {
-                        let id = uploads.insert(image);
-                        if let Some(image) = uploads.image(id) {
-                            record_alpha_mask(&mut self.alpha, id, &image);
-                        }
-                        id
-                    } else {
-                        uploads.insert(image)
-                    };
-                    Loaded {
-                        texture: id,
-                        size,
-                        missing: None,
-                        refused: None,
-                    }
-                }
-                Err(why) => Loaded {
-                    texture: NO_TEXTURE,
-                    size: [0; 2],
-                    missing: Some(why.to_string()),
-                    refused: match &why {
-                        _ if why.native_failure() => None,
-                        NoTexture::Device { .. } | NoTexture::OverBudget { .. } => {
-                            Some((RefusalKind::MissingInput, why.to_string()))
-                        }
-                        _ => Some((RefusalKind::UndefinedRead, why.to_string())),
-                    },
-                },
-            };
-            self.texture_diagnostics.insert(key.clone(), prefetched.diagnostics);
-            self.textures.insert(key, loaded.clone());
-            return Ok(loaded);
-        }
         let recorded = match stack {
             Stack::Retried => self.recorded_layers(layers),
             Stack::Shown | Stack::Recorded => None,
         };
         let transient = self.uploads.is_none();
-        let (loaded, diagnostics) = diagnostics::capture(|| {
-            if transient {
-                resources::stack_texture_or_recorded_transient(
-                    layers,
-                    recorded.as_deref(),
-                    name,
-                    self.decode,
-                )
-            } else {
-                resources::stack_texture_or_recorded(layers, recorded.as_deref(), name, self.decode)
-            }
-        });
+        let (loaded, diagnostics) = if let Some(pre) = self.prefetched.remove(&key) {
+            pre
+        } else {
+            diagnostics::capture(|| {
+                if transient {
+                    resources::stack_texture_or_recorded_transient(
+                        layers,
+                        recorded.as_deref(),
+                        name,
+                        self.decode,
+                    )
+                } else {
+                    resources::stack_texture_or_recorded(layers, recorded.as_deref(), name, self.decode)
+                }
+            })
+        };
         diagnostics.credit();
         let loaded = match loaded? {
             Ok(texture) => {
@@ -1188,29 +648,11 @@ impl GuiResources {
                         uploads.insert(texture.image)
                     }
                 } else {
-                    let source_layers = match stack {
-                        Stack::Recorded => self
-                            .recorded
-                            .as_ref()
-                            .map(Arc::clone)
-                            .unwrap_or_else(|| Arc::new(layers.clone())),
-                        Stack::Retried | Stack::Shown => self
-                            .shared_layers
-                            .as_ref()
-                            .map(Arc::clone)
-                            .unwrap_or_else(|| Arc::new(layers.clone())),
-                    };
                     let id = images.len();
                     if need_alpha {
                         record_alpha_mask(&mut self.alpha, id, &texture.image);
                     }
-                    images.push(GuiSource::deferred_stack(
-                        source_layers,
-                        recorded,
-                        name.to_vec(),
-                        self.decode,
-                        &texture.image,
-                    ));
+                    images.push(GuiSource::held(texture.image));
                     id
                 };
                 Loaded {
@@ -1772,33 +1214,26 @@ impl GuiResources {
             Stack::Retried => self.recorded_layers(layers),
             Stack::Shown | Stack::Recorded => None,
         };
-        let (glyphs, unreadable) = if let Some((glyphs, unreadable, diagnostics)) =
-            self.prefetched_glyphs.remove(&(stack, family.files.clone()))
-        {
-            diagnostics.credit();
-            (glyphs, unreadable)
-        } else {
-            let unreadable = std::cell::RefCell::new(Vec::new());
-            let glyphs = fonts::load_glyphs(&family, &|path| match layers.read_uncovered_path(path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    if let Some(bytes) = recorded
-                        .as_ref()
-                        .and_then(|recorded| recorded.read_uncovered_path(path).ok())
-                    {
-                        layers.note_overlay_refusal(format!("font file {} ({error})", lossy(path)));
-                        return Some(bytes);
-                    }
-                    if error.kind() != io::ErrorKind::NotFound {
-                        unreadable
-                            .borrow_mut()
-                            .push(format!("{}: {error}", lossy(path)));
-                    }
-                    None
+        let unreadable = std::cell::RefCell::new(Vec::new());
+        let glyphs = fonts::load_glyphs(&family, &|path| match layers.read_uncovered_path(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                if let Some(bytes) = recorded
+                    .as_ref()
+                    .and_then(|recorded| recorded.read_uncovered_path(path).ok())
+                {
+                    layers.note_overlay_refusal(format!("font file {} ({error})", lossy(path)));
+                    return Some(bytes);
                 }
-            });
-            (glyphs, unreadable.into_inner())
-        };
+                if error.kind() != io::ErrorKind::NotFound {
+                    unreadable
+                        .borrow_mut()
+                        .push(format!("{}: {error}", lossy(path)));
+                }
+                None
+            }
+        });
+        let unreadable = unreadable.into_inner();
         let mut notes = FontNotes::default();
         let mut broken = glyphs
             .missing

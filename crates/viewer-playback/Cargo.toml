@@ -107,6 +107,9 @@ replay-recording.workspace = true
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
+bytemuck.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
 serde_json = { workspace = true }
 shader-pipeline = { path = "../shader-pipeline" }
 viewer-aircraft = { workspace = true }

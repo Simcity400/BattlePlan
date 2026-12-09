@@ -31,7 +31,7 @@ fn group_shape(node: GroupNode, field: &Field<'_>, declared: &mut Vec<Token>) ->
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     token: Token,
     pub name: Vec<u8>,
@@ -49,7 +49,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Groups {
     groups: Vec<Group>,
     pub misreads: Vec<String>,
@@ -58,7 +58,17 @@ pub struct Groups {
 
 impl Groups {
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.recorded_product("equipment groups", 1, &[], Self::read).map(|groups| groups.as_ref().clone())
+        layers
+            .recorded_product("equipment groups", 1, &[], |layers| {
+                content_reader_layers::disk_cache::cached_content(
+                    layers,
+                    "raids",
+                    "equipment_groups",
+                    1,
+                    || Self::read(layers),
+                )
+            })
+            .map(|groups| groups.as_ref().clone())
     }
 
     fn read(layers: &ResolvedLayers) -> io::Result<Self> {

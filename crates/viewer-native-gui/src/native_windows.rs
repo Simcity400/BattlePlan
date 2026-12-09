@@ -82,9 +82,9 @@ impl std::ops::Deref for NativeWindows {
 #[derive(Debug, PartialEq)]
 pub struct WindowLayout {
     pub guis: Arc<native::Guis>,
-    tiny: bool,
-    naval_base: bool,
-    naval_result: bool,
+    has_tiny: bool,
+    has_naval_base: bool,
+    has_naval_result: bool,
 }
 
 impl NativeWindows {
@@ -97,25 +97,25 @@ impl NativeWindows {
 
     pub fn of(guis: impl Into<Arc<native::Guis>>) -> io::Result<Self> {
         let guis = guis.into();
-        let has_container = |name: &str| {
+        let has = |name: &str| {
             guis.template(name.as_bytes())
                 .is_some_and(|window| window.kind == native::Kind::Container)
         };
         let required = |name: &str| {
-            has_container(name)
+            has(name)
                 .then_some(())
                 .ok_or_else(|| invalid(format!("no .gui file declares {name}")))
         };
         required(NAVY_WINDOW)?;
         required(NAVAL_COMBAT_WINDOW)?;
-        let tiny = has_container(TINY_UNIT_COUNTER_WINDOW);
-        let naval_base = has_container(NAVAL_BASE_WINDOW);
-        let naval_result = has_container(NAVAL_RESULT_WINDOW);
+        let has_tiny = has(TINY_UNIT_COUNTER_WINDOW);
+        let has_naval_base = has(NAVAL_BASE_WINDOW);
+        let has_naval_result = has(NAVAL_RESULT_WINDOW);
         Ok(Self(Arc::new(WindowLayout {
             guis,
-            tiny,
-            naval_base,
-            naval_result,
+            has_tiny,
+            has_naval_base,
+            has_naval_result,
         })))
     }
 
@@ -127,34 +127,31 @@ impl NativeWindows {
         )]))
     }
 
-    pub fn navy(&self) -> &native::Element {
+    fn named(&self, name: &str) -> &native::Element {
         self.guis
-            .template(NAVY_WINDOW.as_bytes())
-            .expect("validated on construction")
+            .template(name.as_bytes())
+            .expect("validated native window")
+    }
+
+    pub fn navy(&self) -> &native::Element {
+        self.named(NAVY_WINDOW)
     }
 
     pub fn naval_combat(&self) -> &native::Element {
-        self.guis
-            .template(NAVAL_COMBAT_WINDOW.as_bytes())
-            .expect("validated on construction")
+        self.named(NAVAL_COMBAT_WINDOW)
     }
 
     pub fn tiny(&self) -> Option<&native::Element> {
-        self.tiny
-            .then(|| self.guis.template(TINY_UNIT_COUNTER_WINDOW.as_bytes()))
-            .flatten()
+        self.has_tiny.then(|| self.named(TINY_UNIT_COUNTER_WINDOW))
     }
 
     pub fn naval_base(&self) -> Option<&native::Element> {
-        self.naval_base
-            .then(|| self.guis.template(NAVAL_BASE_WINDOW.as_bytes()))
-            .flatten()
+        self.has_naval_base.then(|| self.named(NAVAL_BASE_WINDOW))
     }
 
     pub fn naval_result(&self) -> Option<&native::Element> {
-        self.naval_result
-            .then(|| self.guis.template(NAVAL_RESULT_WINDOW.as_bytes()))
-            .flatten()
+        self.has_naval_result
+            .then(|| self.named(NAVAL_RESULT_WINDOW))
     }
 
     pub fn gui_type(&self, name: &[u8]) -> Option<&native::Element> {

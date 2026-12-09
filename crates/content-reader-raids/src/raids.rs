@@ -19,7 +19,7 @@ pub const RAIDS_DIR: &str = "common/raids";
 pub type Equipment<'a> = &'a dyn Fn(&[u8]) -> Option<bool>;
 pub const CATEGORIES_DIR: &str = "common/raids/categories";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaidCategory {
     pub name: String,
     pub visible: Triggers,
@@ -27,7 +27,7 @@ pub struct RaidCategory {
     pub free_targeting: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TargetType {
     Provinces(Vec<u32>),
     Building(BuildingSelector),
@@ -38,7 +38,7 @@ pub enum TargetType {
     CapturedArmyLeader,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingSelector {
     pub types: Vec<String>,
     pub tags: Vec<String>,
@@ -47,7 +47,7 @@ pub struct BuildingSelector {
     pub is_coastal: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum SourceKind {
     AirBase = 0,
     RocketSite = 1,
@@ -56,27 +56,27 @@ pub enum SourceKind {
     Submarine = 4,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartingPoint {
     pub types: Vec<SourceKind>,
     pub building_types: Vec<String>,
     pub allow_faction_buildings: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnitRequirement {
     pub battalions: Vec<BattalionRequirement>,
     pub equipment: Vec<EquipmentRequirement>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattalionRequirement {
     pub name: String,
     pub min: Option<i32>,
     pub max: Option<i32>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentRequirement {
     pub types: Vec<String>,
     pub modules: Vec<Vec<String>>,
@@ -84,7 +84,7 @@ pub struct EquipmentRequirement {
     pub max: Option<i32>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaidType {
     pub name: String,
     pub tooltip: tooltips::Definition,
@@ -116,14 +116,14 @@ pub struct RaidType {
     pub unit_animations: Vec<RaidAnimationStage>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaidAnimationStage {
     pub state: String,
     pub intro: Option<String>,
     pub at_progress_raw: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RaidArrowKind {
     #[default]
     Line,
@@ -164,7 +164,7 @@ impl RaidArrowKind {
     ];
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RaidUnitModel {
     pub equipment: u64,
     pub entity: Option<String>,
@@ -205,7 +205,7 @@ impl RaidType {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Catalog {
     pub types: Vec<RaidType>,
     pub categories: BTreeMap<String, RaidCategory>,
@@ -215,7 +215,7 @@ pub struct Catalog {
     pub uncertain: Vec<UncertainType>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UncertainType {
     pub name: String,
     pub kind: crate::DiagnosticKind,
@@ -874,7 +874,11 @@ pub fn parse(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let cached = layers.retained_product("raids-catalog-v1", 1, &[], read_uncached)?;
+    let cached = layers.retained_product("raids-catalog-v1", 1, &[], |layers| {
+        content_reader_layers::disk_cache::cached_content(layers, "raids", "catalog", 1, || {
+            read_uncached(layers)
+        })
+    })?;
     Ok(cached.as_ref().clone())
 }
 

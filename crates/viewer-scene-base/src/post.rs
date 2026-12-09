@@ -155,7 +155,6 @@ pub struct Volumes {
     snow: SnowFactors,
 }
 
-#[derive(Clone)]
 pub struct PostAssets {
     lut_shader: Arc<shader_pipeline::library::Effect>,
     bloom: Arc<shader_pipeline::library::Effect>,
@@ -302,41 +301,22 @@ impl PostAssets {
             map_snow::winter::volumes(&document, |name| values.contains_key(name))?;
         heights.sort_by(|a, b| a.height.total_cmp(&b.height));
 
-        let size = [map.width, map.height];
-        let (luts, lut_shader, bloom, seed, lum_normal, lum_alpha, restore) =
-            std::thread::scope(|scope| -> io::Result<_> {
-                use content_reader_layers::parallel::{join, spawn};
-                let lut_paths_ref = &lut_paths;
-                let h_luts = spawn(scope, move || load_luts_cached(layers, lut_paths_ref, decode));
-                let h_lut_sh = spawn(scope, move || compiled_luts::load(layers, size, decode));
-                let h_bloom = spawn(scope, move || compiled_bloom::load(layers, map, decode));
-                let h_seed = spawn(scope, move || compiled_seed::load(layers, size, decode));
-                let h_lum_normal =
-                    spawn(scope, move || compiled_reduce::load_normal(layers, size, decode));
-                let h_lum_alpha =
-                    spawn(scope, move || compiled_reduce::load_alpha(layers, size, decode));
-                let restore = compiled_restore::load(layers, size, decode)?;
-                Ok((
-                    join(h_luts)?,
-                    join(h_lut_sh)?,
-                    join(h_bloom)?,
-                    join(h_seed)?,
-                    join(h_lum_normal)?,
-                    join(h_lum_alpha)?,
-                    restore,
-                ))
-            })?;
-        let reductions =
-            compiled_reduce::from_effects(Arc::clone(&seed), Arc::clone(&lum_normal), lum_alpha);
-        let gather = compiled_gather::from_effects(Arc::clone(&seed), lum_normal);
+        let mut luts = Vec::with_capacity(lut_paths.len());
+        for path in &lut_paths {
+            luts.push(if path.is_empty() {
+                identity_lut()
+            } else {
+                load_image(path, &|path| layers.read_uncovered_path(path), decode)?
+            });
+        }
 
         Ok(Self {
-            lut_shader,
-            bloom,
-            reductions,
-            seed,
-            gather,
-            restore,
+            lut_shader: compiled_luts::load(layers, [map.width, map.height], decode)?,
+            bloom: compiled_bloom::load(layers, map, decode)?,
+            reductions: compiled_reduce::load(layers, [map.width, map.height], decode)?,
+            seed: compiled_seed::load(layers, [map.width, map.height], decode)?,
+            gather: compiled_gather::load(layers, [map.width, map.height], decode)?,
+            restore: compiled_restore::load(layers, [map.width, map.height], decode)?,
             luts,
             volumes: Volumes {
                 defines,
@@ -443,19 +423,11 @@ impl Volumes {
 
     pub fn set_regions(&mut self, map: &MapData, regions: &BTreeMap<u32, StrategicRegion>) {
         let extents = province_extents(map);
-        self.set_regions_with_extents(&extents, regions);
-    }
-
-    pub fn set_regions_with_extents(
-        &mut self,
-        extents: &[Option<map_snow::winter::ProvinceExtent>],
-        regions: &BTreeMap<u32, StrategicRegion>,
-    ) {
         for volume in &mut self.boxes {
             volume.records = snow_records(
                 volume.ground_bounds(),
                 regions.values().map(|region| region.provinces.as_slice()),
-                extents,
+                &extents,
             );
         }
     }
@@ -622,112 +594,6 @@ fn resolve(
             pick(|entry| entry.bloom[2], defines.bloom[2]),
         ],
     })
-}
-
-const POST_LUTS_CACHE_NAMESPACE: &str = "post-luts-v1";
-const POST_LUTS_CACHE_VERSION: u32 = 1;
-
-fn post_luts_cache_key(
-    layers: &ResolvedLayers,
-    lut_paths: &[String],
-    decode: Decode,
-) -> content_reader_layers::disk_cache::Digest {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("post-luts/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_fixed(&layers.art_stack_key());
-    hasher.update_u8(u8::from(decode.force_pow2_textures));
-    hasher.update_u64(lut_paths.len() as u64);
-    for path in lut_paths {
-        hasher.update_str(path);
-    }
-    hasher.finish()
-}
-
-fn encode_luts(luts: &[Rgba8Image]) -> Vec<u8> {
-    let mut writer = content_reader_layers::disk_cache::BinWriter::new();
-    writer.usize(luts.len());
-    for img in luts {
-        writer.u32(img.width);
-        writer.u32(img.height);
-        writer.bytes(img.pixels.as_ref());
-    }
-    writer.into_bytes()
-}
-
-fn decode_luts(bytes: &[u8], expected_len: usize) -> Option<Vec<Rgba8Image>> {
-    let mut reader = content_reader_layers::disk_cache::BinReader::new(bytes);
-    let len = reader.usize()?;
-    if len != expected_len {
-        return None;
-    }
-    let mut out = Vec::with_capacity(len);
-    for _ in 0..len {
-        let width = reader.u32()?;
-        let height = reader.u32()?;
-        let pixels = reader.vec_u8()?;
-        let expected_bytes = usize::try_from(width)
-            .ok()?
-            .checked_mul(usize::try_from(height).ok()?)?
-            .checked_mul(4)?;
-        if pixels.len() != expected_bytes {
-            return None;
-        }
-        out.push(Rgba8Image {
-            width,
-            height,
-            pixels: pixels.into(),
-        });
-    }
-    reader.is_empty().then_some(out)
-}
-
-fn load_luts_cached(
-    layers: &ResolvedLayers,
-    lut_paths: &[String],
-    decode: Decode,
-) -> io::Result<Vec<Rgba8Image>> {
-    let cache_path = layers.cache_dir().map(|dir| {
-        let key = post_luts_cache_key(layers, lut_paths, decode);
-        (
-            content_reader_layers::disk_cache::entry_path(
-                &dir,
-                POST_LUTS_CACHE_NAMESPACE,
-                key,
-                "luts",
-            ),
-            key,
-        )
-    });
-    if let Some((path, key)) = &cache_path
-        && let Some(cached) = content_reader_layers::disk_cache::read_verified(
-            path,
-            POST_LUTS_CACHE_VERSION,
-            *key,
-        )
-        && let Some(luts) = decode_luts(&cached, lut_paths.len())
-    {
-        return Ok(luts);
-    }
-    let luts = content_reader_layers::parallel::map(lut_paths, |path| {
-        if path.is_empty() {
-            Ok(identity_lut())
-        } else {
-            load_image(path, &|path| layers.read_uncovered_path(path), decode)
-        }
-    })
-    .into_iter()
-    .collect::<io::Result<Vec<_>>>()?;
-    if let Some((path, key)) = cache_path {
-        let payload = encode_luts(&luts);
-        let frame = content_reader_layers::disk_cache::encode_frame(
-            POST_LUTS_CACHE_VERSION,
-            key,
-            &payload,
-        );
-        content_reader_layers::disk_cache::write_async(path, frame);
-    }
-    Ok(luts)
 }
 
 fn identity_lut() -> Rgba8Image {
@@ -1077,7 +943,6 @@ impl CopyProgram {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline_cache = shader_pipeline::gpu::shared_pipeline_cache(device);
         let stage = |label: &str, entry: &'static str, target| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1105,7 +970,7 @@ impl CopyProgram {
                     })],
                 }),
                 multiview_mask: None,
-                cache: pipeline_cache.as_deref(),
+                cache: None,
             })
         };
         Self {

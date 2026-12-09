@@ -8,7 +8,6 @@ pub mod debug_fields;
 pub mod deferred;
 pub mod device_shared;
 pub mod diagnostics_panel;
-pub mod disk_cache;
 pub mod display_refresh;
 pub mod errors;
 pub mod frame_budget;

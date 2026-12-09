@@ -513,46 +513,7 @@ pub fn decode_facts(bytes: &[u8]) -> Result<SpriteFacts, String> {
 }
 
 pub fn read_object_layers(layers: &ResolvedLayers) -> io::Result<Vec<SpriteFile>> {
-    let cache_dir = layers.cache_dir();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_sprites/v2");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_fixed(&layers.art_stack_key());
-    let key = hasher.finish();
-    let cached = layers.product("object gfx sprite files", 2, &key.0, |layers| {
-        content_reader_layers::disk_cache::load_or_build(
-            cache_dir.as_deref(),
-            "gui-sprites-v2",
-            "object_layers",
-            2,
-            key,
-            || read_paths(layers, object_gfx_order(layers)?),
-            |files, out| {
-                let raw: Vec<(&str, &Sprites)> = files
-                    .iter()
-                    .map(|(path, sprites)| (path.as_str(), sprites.as_ref()))
-                    .collect();
-                if let Ok(encoded) = rmp_serde::to_vec(&raw) {
-                    out.bytes(&encoded);
-                }
-            },
-            |input| {
-                let encoded = input.bytes()?;
-                let raw: Vec<(String, Sprites)> = rmp_serde::from_slice(encoded).ok()?;
-                Some(
-                    raw.into_iter()
-                        .map(|(path, sprites)| (path, Arc::new(sprites)))
-                        .collect(),
-                )
-            },
-        )
-    })?;
-    for (_, file) in cached.as_ref() {
-        if let Some(refusal) = &file.overlay_fallback {
-            layers.note_overlay_refusal(refusal.clone());
-        }
-    }
-    Ok(cached.as_ref().clone())
+    read_paths(layers, object_gfx_order(layers)?)
 }
 
 fn read_paths(layers: &ResolvedLayers, order: Vec<Vec<u8>>) -> io::Result<Vec<SpriteFile>> {

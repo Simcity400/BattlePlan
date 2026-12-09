@@ -119,65 +119,19 @@ pub struct Audit {
     pub affected_passes: usize,
 }
 
-fn cached_reader<'a, B: Clone + Send + Sync>(
-    reader: &'a (dyn Fn(&str) -> io::Result<B> + Sync),
-) -> impl Fn(&str) -> io::Result<B> + Sync + 'a {
-    use std::collections::HashMap;
-    use std::sync::RwLock;
-    let cache: RwLock<HashMap<String, Result<Option<B>, String>>> = RwLock::new(HashMap::new());
-    move |path: &str| -> io::Result<B> {
-        if let Some(hit) = cache.read().unwrap_or_else(|e| e.into_inner()).get(path) {
-            return match hit {
-                Ok(Some(bytes)) => Ok(bytes.clone()),
-                Ok(None) => Err(io::Error::new(io::ErrorKind::NotFound, path)),
-                Err(msg) => Err(io::Error::other(msg.clone())),
-            };
-        }
-        let entry = match reader(path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.to_string()),
-        };
-        let out = match &entry {
-            Ok(Some(bytes)) => Ok(bytes.clone()),
-            Ok(None) => Err(io::Error::new(io::ErrorKind::NotFound, path)),
-            Err(msg) => Err(io::Error::other(msg.clone())),
-        };
-        cache
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_owned(), entry);
-        out
-    }
-}
-
-fn audit_paths<B: Clone + Eq + Send + Sync + AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_layers::content::Bytes>>(
+fn audit_paths<B: Clone + Eq + AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_layers::content::Bytes>>(
     layers: &ResolvedLayers,
     passes: &[(&str, &str, &str)],
-    vanilla: &(dyn Fn(&str) -> io::Result<B> + Sync),
-    content: &(dyn Fn(&str) -> io::Result<B> + Sync),
+    vanilla: &dyn Fn(&str) -> io::Result<B>,
+    content: &dyn Fn(&str) -> io::Result<B>,
 ) -> Audit {
-    let vanilla_cached = cached_reader(vanilla);
-    let content_cached = cached_reader(content);
-    let unique_pairs: Vec<(&str, &str)> = {
-        let mut seen = BTreeSet::new();
-        passes
-            .iter()
-            .filter_map(|&(_, base_effect, effect)| {
-                seen.insert((base_effect, effect)).then_some((base_effect, effect))
-            })
-            .collect()
-    };
-    let computed = content_reader_layers::parallel::map(&unique_pairs, |&(base_effect, effect)| {
-        let base = graph(base_effect, &vanilla_cached);
-        let resolved = graph(effect, &content_cached);
-        ((base_effect, effect), (base, resolved))
-    });
-    let graphs: BTreeMap<(&str, &str), (Graph<B>, Graph<B>)> = computed.into_iter().collect();
+    let mut graphs = BTreeMap::new();
     let mut changed_files = BTreeSet::new();
     let mut out = Audit::default();
     for &(pass, base_effect, effect) in passes {
-        let (base, resolved) = &graphs[&(base_effect, effect)];
+        let (base, resolved) = graphs
+            .entry((base_effect, effect))
+            .or_insert_with(|| (graph(base_effect, vanilla), graph(effect, content)));
         let paths: BTreeSet<_> = base.sources.keys().chain(resolved.sources.keys()).collect();
         let changed: Vec<_> = paths
             .into_iter()
@@ -267,79 +221,7 @@ fn passes_with<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]>>(read: &dyn Fn(&s
     Ok(passes)
 }
 
-const SHADER_AUDIT_CACHE_VERSION: u32 = 1;
-
-fn shader_audit_cache_key(layers: &ResolvedLayers) -> content_reader_layers::disk_cache::Digest {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("shader_audit/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_fixed(&layers.art_stack_key());
-    hasher.finish()
-}
-
-fn encode_lines(lines: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(lines.len() as u32).to_le_bytes());
-    for line in lines {
-        out.extend_from_slice(&(line.len() as u32).to_le_bytes());
-        out.extend_from_slice(line.as_bytes());
-    }
-    out
-}
-
-fn decode_lines(mut bytes: &[u8]) -> Option<Vec<String>> {
-    let read_u32 = |cur: &mut &[u8]| -> Option<u32> {
-        let head = cur.get(..4)?;
-        *cur = &cur[4..];
-        Some(u32::from_le_bytes(head.try_into().ok()?))
-    };
-    let count = read_u32(&mut bytes)? as usize;
-    let mut out = Vec::with_capacity(count.min(4096));
-    for _ in 0..count {
-        let len = read_u32(&mut bytes)? as usize;
-        let slice = bytes.get(..len)?;
-        bytes = &bytes[len..];
-        out.push(std::str::from_utf8(slice).ok()?.to_owned());
-    }
-    bytes.is_empty().then_some(out)
-}
-
 pub fn check(layers: &ResolvedLayers, warnings: &mut Vec<String>) -> io::Result<()> {
-    let key = shader_audit_cache_key(layers);
-    let lines = layers.retained_product("shader-source-audit-v1", 1, &key.0, |layers| {
-        if let Some(cache_dir) = layers.cache_dir() {
-            let path = content_reader_layers::disk_cache::entry_path(
-                &cache_dir,
-                "shader-audit-v1",
-                key,
-                "audit",
-            );
-            if let Some(cached) = content_reader_layers::disk_cache::read_verified(
-                &path,
-                SHADER_AUDIT_CACHE_VERSION,
-                key,
-            )
-            .and_then(|bytes| decode_lines(&bytes))
-            {
-                return Ok(cached);
-            }
-            let built = run_check(layers)?;
-            let payload = encode_lines(&built);
-            let frame = content_reader_layers::disk_cache::encode_frame(
-                SHADER_AUDIT_CACHE_VERSION,
-                key,
-                &payload,
-            );
-            content_reader_layers::disk_cache::write_async(path, frame);
-            return Ok(built);
-        }
-        run_check(layers)
-    })?;
-    warnings.extend(lines.iter().cloned());
-    Ok(())
-}
-
-fn run_check(layers: &ResolvedLayers) -> io::Result<Vec<String>> {
     let vanilla = layers.base_only()?;
     let base_passes = passes(&vanilla)?;
     let content_passes = passes(layers)?;
@@ -354,7 +236,8 @@ fn run_check(layers: &ResolvedLayers) -> io::Result<Vec<String>> {
         &|path| vanilla.read_uncovered(path),
         &|path| layers.read_uncovered(path),
     );
-    Ok(audit.lines)
+    warnings.extend(audit.lines.iter().cloned());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -376,8 +259,8 @@ mod tests {
 
     fn audit_with(
         passes: &[(&str, &str)],
-        vanilla: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
-        content: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+        vanilla: &dyn Fn(&str) -> io::Result<Vec<u8>>,
+        content: &dyn Fn(&str) -> io::Result<Vec<u8>>,
     ) -> Audit {
         audit_paths(
             &ResolvedLayers::default(),

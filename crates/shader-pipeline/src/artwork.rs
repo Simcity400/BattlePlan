@@ -63,7 +63,6 @@ pub fn release_caches() {
         .unwrap_or_else(|error| error.into_inner())
         .take();
     drop(old);
-    crate::cache::release_memory_cache();
 }
 
 static DRAW_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

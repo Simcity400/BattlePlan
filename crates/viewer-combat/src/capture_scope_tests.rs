@@ -38,9 +38,7 @@ fn map_battle_windows_read_only_recorded_tables() {
         recorded_labels: Arc::new(naval_labels::RecordedLabels::from_localisation(
             &Default::default(),
         )),
-        scripted: Arc::new(dashboard_text::scripted_text::LazyScripted::ready(Err(
-            "synthetic content has no scripted text".into(),
-        ))),
+        scripted: Arc::new(Err("synthetic content has no scripted text".into()).into()),
         map: Arc::new(MapData {
             width: 4,
             height: 1,

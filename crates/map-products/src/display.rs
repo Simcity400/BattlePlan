@@ -325,29 +325,9 @@ impl crate::ProductContent {
         });
         if let Ok(snow) = &value {
             let winter = snow.winter.clone();
-            let packed: Box<[u8]> = {
-                let mut out = vec![0u8; permanent.len().div_ceil(8)];
-                let full = permanent.len() / 8;
-                for i in 0..full {
-                    let b = &permanent[i * 8..i * 8 + 8];
-                    out[i] = u8::from(b[0])
-                        | (u8::from(b[1]) << 1)
-                        | (u8::from(b[2]) << 2)
-                        | (u8::from(b[3]) << 3)
-                        | (u8::from(b[4]) << 4)
-                        | (u8::from(b[5]) << 5)
-                        | (u8::from(b[6]) << 6)
-                        | (u8::from(b[7]) << 7);
-                }
-                if let Some(tail) = out.get_mut(full) {
-                    let mut byte = 0u8;
-                    for (bit, &set) in permanent[full * 8..].iter().enumerate() {
-                        byte |= u8::from(set) << bit;
-                    }
-                    *tail = byte;
-                }
-                out.into_boxed_slice()
-            };
+            let packed: Box<[_]> = permanent.chunks(8).map(|chunk| {
+                chunk.iter().enumerate().fold(0, |byte, (bit, &set)| byte | (u8::from(set) << bit))
+            }).collect();
             self.snow_source = Some(Box::new(move |map| {
                 let permanent: Vec<_> = (0..map.province_ids.len()).map(|at| packed[at / 8] & (1 << (at % 8)) != 0).collect();
                 SnowContent::new(map, &permanent, winter.clone())

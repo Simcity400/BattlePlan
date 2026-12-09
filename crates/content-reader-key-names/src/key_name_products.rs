@@ -47,38 +47,30 @@ impl KeyNameProducts {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let cache_dir = layers.cache_dir();
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key_name_products/v1");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        content_reader_layers::disk_cache::load_or_build(
-            cache_dir.as_deref(),
-            "key-name-products-v1",
+        let wire = content_reader_layers::disk_cache::load_or_build_serde(
+            layers.cache_dir().as_deref(),
+            "key-names",
             "products",
             1,
             key,
-            || Self::read_uncached(layers),
-            |products: &Self, out| {
-                let wire = CachedKeyNameProducts {
-                    names: products.names.clone(),
-                    buildings: products.buildings.as_deref().cloned(),
-                    equipment_database: products.equipment_database.as_deref().cloned(),
-                };
-                if let Ok(bytes) = rmp_serde::to_vec(&wire) {
-                    out.bytes(&bytes);
-                }
-            },
-            |input| {
-                let bytes = input.bytes()?;
-                let wire: CachedKeyNameProducts = rmp_serde::from_slice(bytes).ok()?;
-                Some(Self {
-                    names: wire.names,
-                    buildings: wire.buildings.map(Arc::new),
-                    equipment_database: wire.equipment_database.map(Arc::new),
+            || {
+                let built = Self::read_uncached(layers)?;
+                Ok(CachedKeyNameProducts {
+                    names: built.names,
+                    buildings: built.buildings.as_deref().cloned(),
+                    equipment_database: built.equipment_database.as_deref().cloned(),
                 })
             },
-        )
+        )?;
+        Ok(Self {
+            names: wire.names,
+            buildings: wire.buildings.map(Arc::new),
+            equipment_database: wire.equipment_database.map(Arc::new),
+        })
     }
 
     fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
@@ -133,23 +125,12 @@ impl KeyNameProducts {
             template_columns: Some(template_columns),
             ..KeyNames::default()
         };
-        let has_buildings = layers.paths()?.any(buildings::is_building_file);
-        let (buildings, effect_result) = std::thread::scope(|scope| {
-            let names_ref = &names;
-            let h_effects = spawn(scope, || effect_names::read(layers, names_ref));
-            let buildings = if has_buildings {
-                Some(layers.product("building types", 1, &[], |layers| {
-                    buildings::read_with(layers, names_ref)
-                }))
-            } else {
-                None
-            };
-            (buildings, join(h_effects))
-        });
-        let buildings = buildings.transpose()?;
-        if let Some(buildings) = &buildings {
+        let buildings = if layers.paths()?.any(buildings::is_building_file) {
+            let buildings = layers.product("building types", 1, &[], |layers| {
+                buildings::read_with(layers, &names)
+            })?;
             names.counts.buildings =
-                count_trigger_names(buildings, &ideologies, &Default::default()).buildings;
+                count_trigger_names(&buildings, &ideologies, &Default::default()).buildings;
             for (name, building) in &buildings.types {
                 let provincial = building.provincial();
                 let flag = buildings
@@ -165,8 +146,11 @@ impl KeyNameProducts {
                     .province_buildings
                     .insert(name.as_bytes().to_ascii_lowercase(), flag);
             }
-        }
-        let (effects, equipment_database) = effect_result?;
+            Some(buildings)
+        } else {
+            None
+        };
+        let (effects, equipment_database) = effect_names::read(layers, &names)?;
         names.effects = effects;
         Ok(Self {
             names,

@@ -79,7 +79,7 @@ impl std::fmt::Display for NotText {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unheld(Option<String>);
 
 impl Unheld {

@@ -1999,10 +1999,10 @@ impl ResolvedLayer {
     }
 
     fn inventory(&mut self) -> io::Result<()> {
-        self.inventory_cached(None, false)
+        self.inventory_cached(None, false, 0)
     }
 
-    fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool) -> io::Result<()> {
+    fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool, slot: usize) -> io::Result<()> {
         let _collection = generation::Collect::enter(Arc::clone(&self.inventory_witnesses));
         if let LayerSource::Folder(root) = &mut self.source {
             if let Some(graph) = generation::current() {
@@ -2015,19 +2015,20 @@ impl ResolvedLayer {
             LayerSource::Folder(root) => {
                 let listed_as_game = self.listed_as_game();
                 if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
-                    && let Some((cached_files, cached_extra_paths, cached_dirs)) =
-                        load_cached_folder_inventory(
-                            cache_dir,
-                            root,
-                            self.coverage.0,
-                            listed_as_game,
-                            art_only,
-                        )
+                    && let Some(cached) = load_cached_folder_inventory(
+                        cache_dir,
+                        slot,
+                        root,
+                        self.coverage.0,
+                        listed_as_game,
+                        art_only,
+                    )
                 {
-                    self.inventory_witnesses.restore_paths(cached_dirs);
+                    self.inventory_witnesses.restore_paths(cached.dirs);
                     let mut all_paths: Vec<InventoryPath> =
-                        Vec::with_capacity(cached_files.len() + cached_extra_paths.len());
-                    let files: BTreeMap<InventoryPath, Member> = cached_files
+                        Vec::with_capacity(cached.files.len() + cached.extra_paths.len());
+                    let files: BTreeMap<InventoryPath, Member> = cached
+                        .files
                         .into_iter()
                         .map(|(path, size)| {
                             let shared: InventoryPath = Arc::from(path);
@@ -2042,8 +2043,8 @@ impl ResolvedLayer {
                             )
                         })
                         .collect();
-                    if !cached_extra_paths.is_empty() {
-                        for path in cached_extra_paths {
+                    if !cached.extra_paths.is_empty() {
+                        for path in cached.extra_paths {
                             all_paths.push(Arc::from(path));
                         }
                         all_paths.sort();
@@ -2093,41 +2094,24 @@ impl ResolvedLayer {
                     files.retain(|path, _| pack.is_art(path));
                     paths.retain(|path| !(fact_class(path) && !pack.is_art(path)));
                 }
-                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty()) {
+                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
+                    && let Some(key) =
+                        folder_inventory_key(root, self.coverage.0, listed_as_game, art_only)
+                {
                     let dirs = self.inventory_witnesses.snapshot_paths();
-                    save_cached_folder_inventory(
-                        cache_dir,
-                        root,
-                        self.coverage.0,
-                        listed_as_game,
-                        art_only,
-                        files,
-                        &paths,
-                        &dirs,
-                    );
+                    save_cached_folder_inventory(cache_dir, slot, key, files, &paths, dirs);
                 }
                 self.inventory_paths = Some(Arc::new(PathList::from_set(paths)));
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
                 let stamp = Stamp::read(path)?;
-                let index = if let Some(cache_dir) =
-                    cache_dir.filter(|d| !d.as_os_str().is_empty())
-                    && let Some(cached) = load_cached_archive_index(cache_dir, path, &stamp)
-                {
-                    cached
-                } else {
-                    let mut archive = physfs_zip::Archive::open(path)?;
-                    let mounted = archive.mount()?;
-                    let built = archive.index(mounted)?;
-                    if Stamp::read(path)? != stamp {
-                        return Err(invalid("archive changed during inventory"));
-                    }
-                    if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty()) {
-                        save_cached_archive_index(cache_dir, path, &stamp, &built);
-                    }
-                    built
-                };
+                let mut archive = physfs_zip::Archive::open(path)?;
+                let mounted = archive.mount()?;
+                let index = archive.index(mounted)?;
+                if Stamp::read(path)? != stamp {
+                    return Err(invalid("archive changed during inventory"));
+                }
                 let mut entries_to_insert = Vec::new();
                 for entry in &index.mounted.entries {
                     if entry.directory {
@@ -5921,7 +5905,7 @@ pub fn playback(
             Ok((source, descriptor)) => {
                 layer.source = source;
                 layer.descriptor = descriptor;
-                if let Err(error) = layer.inventory_cached(Some(&options.cache_dir), true) {
+                if let Err(error) = layer.inventory_cached(Some(&options.cache_dir), true, index) {
                     let why = error.to_string();
                     local_unshown = Some(format!("{} ({why})", layer_name(recorded, identity)));
                     layer.source = LayerSource::Folder(missing.clone());
@@ -6749,226 +6733,79 @@ fn publish_hash_cache(path: &Path, mut cache: HashCache) -> io::Result<()> {
     published
 }
 
-const FOLDER_INVENTORY_MAGIC: &[u8; 8] = b"BPFI0003";
+const FOLDER_INVENTORY_VERSION: u32 = 1;
 
-type CachedFolderInventory = (
-    Vec<(Vec<u8>, u64)>,
-    Vec<Vec<u8>>,
-    Vec<(PathBuf, Option<generation::Stamp>)>,
-);
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedFolderInventory {
+    files: Vec<(Vec<u8>, u64)>,
+    extra_paths: Vec<Vec<u8>>,
+    dirs: Vec<(PathBuf, Option<generation::Stamp>)>,
+}
 
-fn folder_inventory_cache_path(
-    cache_dir: &Path,
+fn folder_inventory_key(
     root: &Path,
     coverage: u32,
     listed_as_game: bool,
     art_only: bool,
-) -> Option<PathBuf> {
+) -> Option<crate::disk_cache::Digest> {
     let root_str = root.to_str()?;
-    let mut hasher = Sha256::new();
-    hasher.update(FOLDER_INVENTORY_MAGIC);
-    hasher.update(coverage.to_le_bytes());
-    hasher.update([u8::from(listed_as_game), u8::from(art_only)]);
-    hasher.update((root_str.len() as u64).to_le_bytes());
-    hasher.update(root_str.as_bytes());
-    let digest: [u8; 32] = hasher.finalize().into();
-    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-    Some(cache_dir.join("folder-inventory-v2").join(format!("{hex}.bin")))
+    let mut hasher = crate::disk_cache::KeyHasher::new();
+    hasher.update_str("folder-inventory/v1");
+    hasher.update_u32(coverage);
+    hasher.update_bool(listed_as_game);
+    hasher.update_bool(art_only);
+    hasher.update_str(root_str);
+    Some(hasher.finish())
 }
 
 fn load_cached_folder_inventory(
     cache_dir: &Path,
+    slot: usize,
     root: &Path,
     coverage: u32,
     listed_as_game: bool,
     art_only: bool,
 ) -> Option<CachedFolderInventory> {
-    let path = folder_inventory_cache_path(cache_dir, root, coverage, listed_as_game, art_only)?;
-    let bytes = fs::read(&path).ok()?;
-    if bytes.len() < 8 + 32 || &bytes[..8] != FOLDER_INVENTORY_MAGIC {
+    let key = folder_inventory_key(root, coverage, listed_as_game, art_only)?;
+    let path = crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
+    let cached: CachedFolderInventory =
+        crate::disk_cache::read_verified_with(&path, FOLDER_INVENTORY_VERSION, key, |payload| {
+            rmp_serde::from_slice(payload).ok()
+        })?;
+    if cached.dirs.is_empty() {
         return None;
     }
-    let payload_end = bytes.len() - 32;
-    let actual_digest = blake3::hash(&bytes[..payload_end]);
-    if actual_digest.as_bytes() != &bytes[payload_end..] {
-        return None;
-    }
-    let mut cur = &bytes[8..payload_end];
-    let read_u32 = |c: &mut &[u8]| -> Option<u32> {
-        let v = u32::from_le_bytes(c.get(..4)?.try_into().ok()?);
-        *c = &c[4..];
-        Some(v)
-    };
-    let read_u64 = |c: &mut &[u8]| -> Option<u64> {
-        let v = u64::from_le_bytes(c.get(..8)?.try_into().ok()?);
-        *c = &c[8..];
-        Some(v)
-    };
-    let read_bytes = |c: &mut &[u8]| -> Option<Vec<u8>> {
-        let len = read_u32(c)? as usize;
-        let slice = c.get(..len)?.to_vec();
-        *c = &c[len..];
-        Some(slice)
-    };
-    let file_count = read_u32(&mut cur)? as usize;
-    let mut files = Vec::with_capacity(file_count);
-    for _ in 0..file_count {
-        let p = read_bytes(&mut cur)?;
-        let size = read_u64(&mut cur)?;
-        files.push((p, size));
-    }
-    let path_count = read_u32(&mut cur)? as usize;
-    let mut paths = Vec::with_capacity(path_count);
-    for _ in 0..path_count {
-        paths.push(read_bytes(&mut cur)?);
-    }
-    let dir_count = read_u32(&mut cur)? as usize;
-    if dir_count == 0 {
-        return None;
-    }
-    let mut dirs = Vec::with_capacity(dir_count);
-    for _ in 0..dir_count {
-        let p_bytes = read_bytes(&mut cur)?;
-        let p_str = String::from_utf8(p_bytes).ok()?;
-        let present = *cur.first()?;
-        cur = &cur[1..];
-        let stamp = if present != 0 {
-            Some(generation::Stamp::decode(&mut cur)?)
-        } else {
-            None
-        };
-        dirs.push((PathBuf::from(p_str), stamp));
-    }
-    if !cur.is_empty() {
-        return None;
-    }
-    let valid = crate::parallel::map(&dirs, |(dir_path, expected)| {
-        generation::Stamp::path_stamp(dir_path)
+    let valid = crate::parallel::map(&cached.dirs, |(dir_path, expected)| {
+        generation::Stamp::path(dir_path)
             .ok()
             .is_some_and(|actual| actual == *expected)
     });
-    if !valid.into_iter().all(|ok| ok) {
-        return None;
-    }
-    Some((files, paths, dirs))
+    valid.into_iter().all(|ok| ok).then_some(cached)
 }
 
 fn save_cached_folder_inventory(
     cache_dir: &Path,
-    root: &Path,
-    coverage: u32,
-    listed_as_game: bool,
-    art_only: bool,
+    slot: usize,
+    key: crate::disk_cache::Digest,
     files: &BTreeMap<InventoryPath, Member>,
     paths: &BTreeSet<InventoryPath>,
-    dirs: &[(PathBuf, Option<generation::Stamp>)],
+    dirs: Vec<(PathBuf, Option<generation::Stamp>)>,
 ) {
-    let Some(path) =
-        folder_inventory_cache_path(cache_dir, root, coverage, listed_as_game, art_only)
-    else {
-        return;
+    let cached = CachedFolderInventory {
+        files: files.iter().map(|(p, m)| (p.to_vec(), m.size)).collect(),
+        extra_paths: paths
+            .iter()
+            .filter(|p| !files.contains_key(*p))
+            .map(|p| p.to_vec())
+            .collect(),
+        dirs,
     };
-    let extra_paths: Vec<&InventoryPath> =
-        paths.iter().filter(|p| !files.contains_key(*p)).collect();
-    let mut buf = Vec::with_capacity(files.len() * 48 + extra_paths.len() * 40 + dirs.len() * 96 + 64);
-    buf.extend_from_slice(FOLDER_INVENTORY_MAGIC);
-    buf.extend_from_slice(&(files.len() as u32).to_le_bytes());
-    for (p, m) in files {
-        buf.extend_from_slice(&(p.len() as u32).to_le_bytes());
-        buf.extend_from_slice(p);
-        buf.extend_from_slice(&m.size.to_le_bytes());
+    if let Ok(payload) = rmp_serde::to_vec(&cached) {
+        let path =
+            crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
+        let frame = crate::disk_cache::encode_frame(FOLDER_INVENTORY_VERSION, key, &payload);
+        crate::disk_cache::write_async(path, frame);
     }
-    buf.extend_from_slice(&(extra_paths.len() as u32).to_le_bytes());
-    for p in extra_paths {
-        buf.extend_from_slice(&(p.len() as u32).to_le_bytes());
-        buf.extend_from_slice(p);
-    }
-    buf.extend_from_slice(&(dirs.len() as u32).to_le_bytes());
-    for (dir_path, stamp) in dirs {
-        let Some(p_str) = dir_path.to_str() else {
-            return;
-        };
-        buf.extend_from_slice(&(p_str.len() as u32).to_le_bytes());
-        buf.extend_from_slice(p_str.as_bytes());
-        match stamp {
-            Some(s) => {
-                buf.push(1);
-                s.encode(&mut buf);
-            }
-            None => buf.push(0),
-        }
-    }
-    let digest = blake3::hash(&buf);
-    buf.extend_from_slice(digest.as_bytes());
-    crate::disk_cache::write_async(path, buf);
-}
-
-const ARCHIVE_INVENTORY_MAGIC: &[u8; 8] = b"BPAI0002";
-
-fn archive_inventory_cache_path(cache_dir: &Path, archive_path: &Path) -> Option<PathBuf> {
-    let mut hasher = Sha256::new();
-    hasher.update(ARCHIVE_INVENTORY_MAGIC);
-    let path_bytes = archive_path.as_os_str().as_encoded_bytes();
-    hasher.update((path_bytes.len() as u64).to_le_bytes());
-    hasher.update(path_bytes);
-    let digest: [u8; 32] = hasher.finalize().into();
-    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-    Some(cache_dir.join("archive-inventory-v1").join(format!("{hex}.bin")))
-}
-
-fn load_cached_archive_index(
-    cache_dir: &Path,
-    archive_path: &Path,
-    expected_stamp: &Stamp,
-) -> Option<physfs_zip::Index> {
-    let path = archive_inventory_cache_path(cache_dir, archive_path)?;
-    let bytes = fs::read(&path).ok()?;
-    if bytes.len() < 8 + 20 + 32 || &bytes[..8] != ARCHIVE_INVENTORY_MAGIC {
-        return None;
-    }
-    let payload_end = bytes.len() - 32;
-    let actual_digest = blake3::hash(&bytes[..payload_end]);
-    if actual_digest.as_bytes() != &bytes[payload_end..] {
-        return None;
-    }
-    let mut cur = &bytes[8..payload_end];
-    let size = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-    cur = &cur[8..];
-    let modified_seconds = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
-    cur = &cur[8..];
-    let modified_nanos = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
-    cur = &cur[4..];
-    if size != expected_stamp.size
-        || modified_seconds != expected_stamp.modified_seconds
-        || modified_nanos != expected_stamp.modified_nanos
-    {
-        return None;
-    }
-    let index = physfs_zip::Index::decode_bytes(&mut cur)?;
-    if !cur.is_empty() {
-        return None;
-    }
-    Some(index)
-}
-
-fn save_cached_archive_index(
-    cache_dir: &Path,
-    archive_path: &Path,
-    stamp: &Stamp,
-    index: &physfs_zip::Index,
-) {
-    let Some(path) = archive_inventory_cache_path(cache_dir, archive_path) else {
-        return;
-    };
-    let mut buf = Vec::with_capacity(index.mounted.entries.len() * 96 + 64);
-    buf.extend_from_slice(ARCHIVE_INVENTORY_MAGIC);
-    buf.extend_from_slice(&stamp.size.to_le_bytes());
-    buf.extend_from_slice(&stamp.modified_seconds.to_le_bytes());
-    buf.extend_from_slice(&stamp.modified_nanos.to_le_bytes());
-    index.encode_bytes(&mut buf);
-    let digest = blake3::hash(&buf);
-    buf.extend_from_slice(digest.as_bytes());
-    crate::disk_cache::write_async(path, buf);
 }
 
 #[cfg(test)]

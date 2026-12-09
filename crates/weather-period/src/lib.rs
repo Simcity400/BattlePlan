@@ -106,7 +106,7 @@ pub fn period_date(hour: i32) -> i32 {
     shifted.wrapping_sub(shifted % 24).wrapping_add(EPOCH)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Period {
     pub start: i32,
     pub end: i32,

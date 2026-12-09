@@ -34,7 +34,7 @@ use viewer_foundation::tables::core;
 
 const HEIGHT_SCALE: f32 = 0.1;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceGraph {
     ids: Vec<u32>,
     rows: Vec<usize>,
@@ -176,40 +176,6 @@ impl ProvinceGraph {
     pub fn edge_count(&self) -> usize {
         self.edges
     }
-
-    pub fn encode(&self, out: &mut viewer_runtime::disk_cache::BinWriter) {
-        out.u32_slice(&self.ids);
-        out.usize(self.rows.len());
-        for &row in &self.rows {
-            out.u32(row as u32);
-        }
-        out.usize(self.flat.len());
-        for &entry in &self.flat {
-            out.u32(entry as u32);
-        }
-        out.usize(self.edges);
-    }
-
-    pub fn decode(input: &mut viewer_runtime::disk_cache::BinReader<'_>) -> Option<Self> {
-        let ids = input.vec_u32()?;
-        let row_len = input.usize()?;
-        let mut rows = Vec::with_capacity(row_len);
-        for _ in 0..row_len {
-            rows.push(input.u32()? as usize);
-        }
-        let flat_len = input.usize()?;
-        let mut flat = Vec::with_capacity(flat_len);
-        for _ in 0..flat_len {
-            flat.push(input.u32()? as usize);
-        }
-        let edges = input.usize()?;
-        Some(Self {
-            ids,
-            rows,
-            flat,
-            edges,
-        })
-    }
 }
 
 pub struct NameContent {
@@ -228,6 +194,21 @@ impl NameContent {
         Self::load_with_localisation(layers, map, || {
             localisation::read(layers, language).map(Arc::new)
         })
+    }
+
+    pub fn load_with_localisation(
+        layers: &ResolvedLayers,
+        map: &MapData,
+        localisation: impl FnOnce() -> io::Result<Arc<Localisation>>,
+    ) -> io::Result<Self> {
+        let rows = adjacencies::read(layers)?;
+        let graph = ProvinceGraph::build(map.width, map.height, &map.province_ids, &rows)?;
+        let bounds = names::scan_province_bounds(&ProvinceMap {
+            width: map.width,
+            height: map.height,
+            ids: &map.province_ids,
+        });
+        Ok(Self::from_parts(graph, bounds, map, localisation()?))
     }
 
     pub fn from_parts(
@@ -249,33 +230,6 @@ impl NameContent {
             bridged,
             localisation,
         }
-    }
-
-    pub fn load_with_localisation(
-        layers: &ResolvedLayers,
-        map: &MapData,
-        localisation: impl FnOnce() -> io::Result<Arc<Localisation>>,
-    ) -> io::Result<Self> {
-        let rows = adjacencies::read(layers)?;
-        let graph = ProvinceGraph::build(map.width, map.height, &map.province_ids, &rows)?;
-        let bounds = names::scan_province_bounds(&ProvinceMap {
-            width: map.width,
-            height: map.height,
-            ids: &map.province_ids,
-        });
-        let bridged = map
-            .definitions
-            .values()
-            .filter(|definition| definition.kind != ProvinceKind::Land)
-            .map(|definition| definition.id)
-            .collect();
-        Ok(Self {
-            id: viewer_scene_base::next_projection_id(),
-            graph,
-            bounds,
-            bridged,
-            localisation: localisation()?,
-        })
     }
 }
 

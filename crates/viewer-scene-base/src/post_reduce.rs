@@ -18,7 +18,6 @@ fn refuse(reason: impl Into<String>) -> io::Error {
     ))
 }
 
-#[derive(Clone)]
 pub(super) struct Assets {
     seed: Arc<Effect>,
     normal: Arc<Effect>,
@@ -37,39 +36,23 @@ impl Assets {
     }
 }
 
-pub(super) fn from_effects(
-    seed: Arc<Effect>,
-    normal: Arc<Effect>,
-    alpha: Arc<Effect>,
-) -> Assets {
-    Assets {
+pub(super) fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Assets> {
+    let (mut library, mut defines) = fullscreen::library(layers, map, decode);
+    let seed = library
+        .load(b"gfx/FX/downsample.shader", &defines)
+        .map_err(refuse)?;
+    let normal = library
+        .load(b"gfx/FX/downsample_luminance.shader", &defines)
+        .map_err(refuse)?;
+    defines.push("LUMINANCE_SAMPLE_ALPHA".into());
+    let alpha = library
+        .load(b"gfx/FX/downsample_luminance.shader", &defines)
+        .map_err(refuse)?;
+    Ok(Assets {
         seed,
         normal,
         alpha,
-    }
-}
-
-pub(super) fn load_normal(
-    layers: &ResolvedLayers,
-    map: [u32; 2],
-    decode: Decode,
-) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = fullscreen::library(layers, map, decode);
-    library
-        .load(b"gfx/FX/downsample_luminance.shader", &defines)
-        .map_err(refuse)
-}
-
-pub(super) fn load_alpha(
-    layers: &ResolvedLayers,
-    map: [u32; 2],
-    decode: Decode,
-) -> io::Result<Arc<Effect>> {
-    let (mut library, mut defines) = fullscreen::library(layers, map, decode);
-    defines.push("LUMINANCE_SAMPLE_ALPHA".into());
-    library
-        .load(b"gfx/FX/downsample_luminance.shader", &defines)
-        .map_err(refuse)
+    })
 }
 
 pub(super) struct Reductions([Fullscreen; 2]);

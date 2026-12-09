@@ -1009,7 +1009,87 @@ pub fn prune_caches() {
     drop(retired_sources);
 }
 
+static PIPELINE_CACHE_IDENTITY: Mutex<Option<String>> = Mutex::new(None);
+
+struct DevicePipelineCache {
+    device: wgpu::Device,
+    cache: wgpu::PipelineCache,
+    key: content_reader_layers::disk_cache::Digest,
+    path: std::path::PathBuf,
+    dirty: std::sync::atomic::AtomicBool,
+}
+
+static PIPELINE_CACHES: Mutex<Vec<Arc<DevicePipelineCache>>> = Mutex::new(Vec::new());
+
+pub fn set_pipeline_cache_identity(identity: String) {
+    *PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(identity);
+}
+
+fn pipeline_cache_for(device: &wgpu::Device) -> Option<Arc<DevicePipelineCache>> {
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = caches.iter().find(|entry| entry.device == *device) {
+        return Some(Arc::clone(existing));
+    }
+    let dir = crate::cache::persisted_cache_dir()?;
+    let identity = PIPELINE_CACHE_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("wgpu_pipeline_cache/v1");
+    hasher.update_str(&identity);
+    let key = hasher.finish();
+    let path = content_reader_layers::disk_cache::entry_path(&dir.join("viewer"), "shaders", "pipeline");
+    let initial = content_reader_layers::disk_cache::read_verified(&path, 1, key);
+    let dirty = initial.is_none();
+    // SAFETY: wgpu validates or ignores driver cache data via fallback: true, and read_verified checked the adapter identity and blake3 checksum.
+    let cache = unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("shader-pipeline wgpu cache"),
+            data: initial.as_deref(),
+            fallback: true,
+        })
+    };
+    let entry = Arc::new(DevicePipelineCache {
+        device: device.clone(),
+        cache,
+        key,
+        path,
+        dirty: std::sync::atomic::AtomicBool::new(dirty),
+    });
+    caches.push(Arc::clone(&entry));
+    Some(entry)
+}
+
+pub fn flush_pipeline_cache() {
+    let entries: Vec<Arc<DevicePipelineCache>> = PIPELINE_CACHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for entry in entries {
+        if !entry.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            continue;
+        }
+        if let Some(data) = entry.cache.get_data()
+            && !data.is_empty()
+        {
+            let frame = content_reader_layers::disk_cache::encode_frame(1, entry.key, &data);
+            content_reader_layers::disk_cache::write_async(entry.path.clone(), frame);
+        }
+    }
+}
+
 pub fn drop_device(device: &wgpu::Device) {
+    let retired_cache: Vec<_> = {
+        let mut caches = PIPELINE_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        caches.extract_if(.., |entry| entry.device == *device).collect()
+    };
+    drop(retired_cache);
     let mut retired_cores = Retired(Vec::new());
     {
         let mut devices = DEVICE_CORES.lock();
@@ -1028,7 +1108,6 @@ pub fn drop_device(device: &wgpu::Device) {
         devices.shrink_to_fit();
     }
     drop(retired_sources);
-    drop_pipeline_cache_for_device(device);
 }
 
 impl Source {
@@ -2176,7 +2255,7 @@ impl Core {
                 })
             })
             .collect();
-        let pipeline_cache = shared_pipeline_cache(device);
+        let pipeline_cache = pipeline_cache_for(device);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{effect}:{}", technique.name)),
             layout: Some(&pipeline_layout),
@@ -2196,8 +2275,11 @@ impl Core {
                 targets: &pass.targets,
             }),
             multiview_mask: None,
-            cache: pipeline_cache.as_deref(),
+            cache: pipeline_cache.as_ref().map(|entry| &entry.cache),
         });
+        if let Some(entry) = &pipeline_cache {
+            entry.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
         let null_cube = if textures.iter().any(|(_, kind)| *kind == super::TextureKind::Cube) {
             let mut held = source.null_cube.lock().unwrap_or_else(|error| error.into_inner());
             if held.is_none() {
@@ -3018,139 +3100,4 @@ pub fn primitive(
         ..Default::default()
     };
     (primitive, state.scissor)
-}
-
-const PIPELINE_CACHE_MAGIC: [u8; 8] = *b"BPPLC\x00\x01\x00";
-const PIPELINE_CACHE_HEADER: usize = 8 + 32;
-
-struct HeldPipelineCache {
-    device: wgpu::Device,
-    path: std::path::PathBuf,
-    cache: Arc<wgpu::PipelineCache>,
-    saved_bytes: usize,
-}
-
-static PIPELINE_CACHE_IDENTITY: OnceLock<String> = OnceLock::new();
-static PIPELINE_CACHE: OnceLock<Mutex<Option<HeldPipelineCache>>> = OnceLock::new();
-
-pub fn set_pipeline_cache_identity(identity: String) {
-    let _ = PIPELINE_CACHE_IDENTITY.set(identity);
-}
-
-fn pipeline_cache_slot() -> &'static Mutex<Option<HeldPipelineCache>> {
-    PIPELINE_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn drop_pipeline_cache_for_device(device: &wgpu::Device) {
-    let (retired, job) = {
-        let mut guard = pipeline_cache_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let matches = guard.as_ref().is_some_and(|held| held.device == *device);
-        if !matches {
-            return;
-        }
-        let Some(held) = guard.take() else {
-            return;
-        };
-        let job = held.cache.get_data().and_then(|data| {
-            (!data.is_empty() && data.len() != held.saved_bytes).then(|| (held.path.clone(), data))
-        });
-        (held, job)
-    };
-    drop(retired);
-    if let Some(job) = job {
-        spawn_pipeline_cache_write(job);
-    }
-}
-
-pub fn shared_pipeline_cache(device: &wgpu::Device) -> Option<Arc<wgpu::PipelineCache>> {
-    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-        return None;
-    }
-    let root = crate::cache::pipeline_cache_root()?;
-    let mut guard = pipeline_cache_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = guard.as_ref()
-        && held.device == *device
-    {
-        return Some(Arc::clone(&held.cache));
-    }
-    let identity = PIPELINE_CACHE_IDENTITY
-        .get()
-        .map_or("default", String::as_str);
-    let key = blake3::hash(identity.as_bytes()).to_hex();
-    let path = root.join(format!("{}.bin", &key[..32]));
-    let initial = std::fs::read(&path).ok().and_then(|bytes| {
-        if bytes.len() >= PIPELINE_CACHE_HEADER
-            && bytes[0..8] == PIPELINE_CACHE_MAGIC
-            && blake3::hash(&bytes[PIPELINE_CACHE_HEADER..]).as_bytes()
-                == &bytes[8..PIPELINE_CACHE_HEADER]
-        {
-            Some(bytes[PIPELINE_CACHE_HEADER..].to_vec())
-        } else {
-            None
-        }
-    });
-    let saved_bytes = initial.as_ref().map_or(0, Vec::len);
-    let cache = Arc::new(unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("BattlePlan GPU pipeline cache"),
-            data: initial.as_deref(),
-            fallback: true,
-        })
-    });
-    *guard = Some(HeldPipelineCache {
-        device: device.clone(),
-        path,
-        cache: Arc::clone(&cache),
-        saved_bytes,
-    });
-    Some(cache)
-}
-
-pub fn flush_pipeline_cache() {
-    let job = {
-        let mut guard = pipeline_cache_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(held) = guard.as_mut() else {
-            return;
-        };
-        let Some(data) = held.cache.get_data() else {
-            return;
-        };
-        if data.is_empty() || data.len() == held.saved_bytes {
-            return;
-        }
-        held.saved_bytes = data.len();
-        (held.path.clone(), data)
-    };
-    spawn_pipeline_cache_write(job);
-}
-
-fn spawn_pipeline_cache_write(job: (std::path::PathBuf, Vec<u8>)) {
-    let _ = std::thread::Builder::new()
-        .name("gpu pipeline cache writer".into())
-        .spawn(move || {
-            let (path, data) = job;
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-                let checksum = blake3::hash(&data);
-                let mut frame = Vec::with_capacity(PIPELINE_CACHE_HEADER + data.len());
-                frame.extend_from_slice(&PIPELINE_CACHE_MAGIC);
-                frame.extend_from_slice(checksum.as_bytes());
-                frame.extend_from_slice(&data);
-                let tmp = parent.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-                if std::fs::write(&tmp, &frame).is_ok()
-                    && std::fs::rename(&tmp, &path).is_err()
-                {
-                    let _ = std::fs::remove_file(&path);
-                    if std::fs::rename(&tmp, &path).is_err() {
-                        let _ = std::fs::remove_file(&tmp);
-                    }
-                }
-            }
-        });
 }

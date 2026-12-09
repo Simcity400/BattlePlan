@@ -788,12 +788,6 @@ impl IconTextures {
         &self.screen
     }
 
-    pub fn preload_indices(&self, indices: &[usize]) {
-        if let Some(pages) = &self.deferred {
-            pages.preload_indices(indices);
-        }
-    }
-
     pub fn page_count(&self) -> usize {
         self.deferred.as_ref().map_or(self.bound.len(), |pages| pages.page_count())
     }
@@ -1003,7 +997,6 @@ impl SpritePipelines {
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let pipeline_cache = shader_pipeline::gpu::shared_pipeline_cache(device);
         let snapped = |label, targets: &[Option<wgpu::ColorTargetState>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1034,7 +1027,7 @@ impl SpritePipelines {
                     targets,
                 }),
                 multiview_mask: None,
-                cache: pipeline_cache.as_deref(),
+                cache: None,
             })
         };
         let fade_legacy = snapped("sprite fade page", &page_targets);
@@ -1067,7 +1060,7 @@ impl SpritePipelines {
                 targets: &legacy_targets,
             }),
             multiview_mask: None,
-            cache: pipeline_cache.as_deref(),
+            cache: None,
         });
         Self {
             layout,
@@ -1628,39 +1621,6 @@ impl SpritePass {
             self.fade.fit(device, &[]);
             self.packets.finish();
             return;
-        }
-        {
-            let mut static_ids = Vec::new();
-            for quad in &batch.quads {
-                if quad.texture < DYNAMIC_BASE && quad.texture != NO_TEXTURE {
-                    static_ids.push(quad.texture);
-                }
-                if let Some(exact) = quad.exact.as_ref() {
-                    if let Some(id) = exact.second.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
-                        static_ids.push(id);
-                    }
-                    if let Some(id) = exact.masking.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
-                        static_ids.push(id);
-                    }
-                    if let Some(draw) = exact.native.as_ref() {
-                        for &(_, id) in &draw.textures {
-                            if let Some(id) = id.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
-                                static_ids.push(id);
-                            }
-                        }
-                        if let Some(bake) = draw.bake.as_ref() {
-                            for sub in &bake.draws {
-                                for &(_, id) in &sub.textures {
-                                    if let Some(id) = id.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
-                                        static_ids.push(id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            self.textures.preload_indices(&static_ids);
         }
         let mut prepared = std::mem::take(&mut self.prepared_packets);
         match &keeps {

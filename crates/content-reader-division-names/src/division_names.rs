@@ -15,7 +15,7 @@ use crate::{
     parser::{self, Item},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Group {
     ordered: BTreeMap<i32, Vec<u8>>,
     unordered: Vec<Vec<u8>>,
@@ -23,7 +23,7 @@ struct Group {
     prefix: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Table {
     #[default]
     Army,
@@ -43,7 +43,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Database {
     groups: BTreeMap<Vec<u8>, (Table, Group)>,
     refused: BTreeSet<Vec<u8>>,
@@ -511,197 +511,22 @@ pub fn read_directories<N: crate::DiagnosticMessage>(
         parameters.extend_from_slice(directory.as_bytes());
     }
     let product = layers.recorded_product("division name groups", 1, &parameters, |layers| {
-        read_name_directories(layers, directories)
+        if directories == DIRECTORIES {
+            content_reader_layers::disk_cache::cached_content(
+                layers,
+                "combat",
+                "division_names",
+                1,
+                || read_name_directories(layers, directories),
+            )
+        } else {
+            read_name_directories(layers, directories)
+        }
     })?;
     Ok((product.0.clone(), product.1.iter().cloned().map(N::from_diagnostic).collect()))
 }
 
 fn read_name_directories(
-    layers: &ResolvedLayers,
-    directories: &[&str],
-) -> io::Result<(Database, Vec<crate::Diagnostic>)> {
-    let cache_dir = layers.cache_dir();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("division_names/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_u64(directories.len() as u64);
-    for dir in directories {
-        hasher.update_str(dir);
-    }
-    let key = hasher.finish();
-    content_reader_layers::disk_cache::load_or_build(
-        cache_dir.as_deref(),
-        "division-names-v1",
-        "database",
-        1,
-        key,
-        || read_name_directories_uncached(layers, directories),
-        encode_cached_database,
-        decode_cached_database,
-    )
-}
-
-fn encode_diagnostic_kind(kind: crate::DiagnosticKind) -> u8 {
-    match kind {
-        crate::DiagnosticKind::ParseFailure => 0,
-        crate::DiagnosticKind::Misread => 1,
-        crate::DiagnosticKind::Unsettled => 2,
-        crate::DiagnosticKind::Unsupported => 3,
-        crate::DiagnosticKind::Refused => 4,
-        crate::DiagnosticKind::Ambiguous => 5,
-        crate::DiagnosticKind::Fallback => 6,
-        crate::DiagnosticKind::Logged => 7,
-        crate::DiagnosticKind::Warning => 8,
-    }
-}
-
-fn decode_diagnostic_kind(tag: u8) -> Option<crate::DiagnosticKind> {
-    Some(match tag {
-        0 => crate::DiagnosticKind::ParseFailure,
-        1 => crate::DiagnosticKind::Misread,
-        2 => crate::DiagnosticKind::Unsettled,
-        3 => crate::DiagnosticKind::Unsupported,
-        4 => crate::DiagnosticKind::Refused,
-        5 => crate::DiagnosticKind::Ambiguous,
-        6 => crate::DiagnosticKind::Fallback,
-        7 => crate::DiagnosticKind::Logged,
-        8 => crate::DiagnosticKind::Warning,
-        _ => return None,
-    })
-}
-
-fn encode_cached_database(
-    (db, warnings): &(Database, Vec<crate::Diagnostic>),
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.usize(db.groups.len());
-    for (key, (table, group)) in &db.groups {
-        out.bytes(key);
-        out.u8(match table {
-            Table::Army => 0,
-            Table::Ship => 1,
-            Table::Codename => 2,
-            Table::RailwayGun => 3,
-        });
-        out.usize(group.ordered.len());
-        for (&order, name) in &group.ordered {
-            out.i32(order);
-            out.bytes(name);
-        }
-        out.usize(group.unordered.len());
-        for name in &group.unordered {
-            out.bytes(name);
-        }
-        match &group.fallback {
-            Some(fb) => {
-                out.u8(1);
-                out.bytes(fb);
-            }
-            None => out.u8(0),
-        }
-        match &group.prefix {
-            Some(pfx) => {
-                out.u8(1);
-                out.bytes(pfx);
-            }
-            None => out.u8(0),
-        }
-    }
-    out.usize(db.refused.len());
-    for r in &db.refused {
-        out.bytes(r);
-    }
-    out.usize(db.railway_only.len());
-    for (k, v) in &db.railway_only {
-        out.bytes(k);
-        out.bytes(v);
-    }
-    out.usize(warnings.len());
-    for (kind, msg) in warnings {
-        out.u8(encode_diagnostic_kind(*kind));
-        out.str(msg);
-    }
-}
-
-fn decode_cached_database(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<(Database, Vec<crate::Diagnostic>)> {
-    let groups_len = input.usize()?;
-    let mut groups = BTreeMap::new();
-    for _ in 0..groups_len {
-        let key = input.bytes()?.to_vec();
-        let table = match input.u8()? {
-            0 => Table::Army,
-            1 => Table::Ship,
-            2 => Table::Codename,
-            3 => Table::RailwayGun,
-            _ => return None,
-        };
-        let ordered_len = input.usize()?;
-        let mut ordered = BTreeMap::new();
-        for _ in 0..ordered_len {
-            let order = input.i32()?;
-            let name = input.bytes()?.to_vec();
-            ordered.insert(order, name);
-        }
-        let unordered_len = input.usize()?;
-        let mut unordered = Vec::with_capacity(unordered_len);
-        for _ in 0..unordered_len {
-            unordered.push(input.bytes()?.to_vec());
-        }
-        let fallback = if input.u8()? != 0 {
-            Some(input.bytes()?.to_vec())
-        } else {
-            None
-        };
-        let prefix = if input.u8()? != 0 {
-            Some(input.bytes()?.to_vec())
-        } else {
-            None
-        };
-        groups.insert(
-            key,
-            (
-                table,
-                Group {
-                    ordered,
-                    unordered,
-                    fallback,
-                    prefix,
-                },
-            ),
-        );
-    }
-    let refused_len = input.usize()?;
-    let mut refused = BTreeSet::new();
-    for _ in 0..refused_len {
-        refused.insert(input.bytes()?.to_vec());
-    }
-    let railway_len = input.usize()?;
-    let mut railway_only = BTreeMap::new();
-    for _ in 0..railway_len {
-        let k = input.bytes()?.to_vec();
-        let v = input.bytes()?.to_vec();
-        railway_only.insert(k, v);
-    }
-    let warnings_len = input.usize()?;
-    let mut warnings = Vec::with_capacity(warnings_len);
-    for _ in 0..warnings_len {
-        let kind = decode_diagnostic_kind(input.u8()?)?;
-        let msg = input.string()?;
-        warnings.push((kind, msg));
-    }
-    Some((
-        Database {
-            groups,
-            refused,
-            railway_only,
-        },
-        warnings,
-    ))
-}
-
-fn read_name_directories_uncached(
     layers: &ResolvedLayers,
     directories: &[&str],
 ) -> io::Result<(Database, Vec<crate::Diagnostic>)> {

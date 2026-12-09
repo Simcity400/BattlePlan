@@ -43,28 +43,6 @@ pub struct TerrainReader {
     pub decode: content_reader_image::native::Decode,
 }
 
-pub struct StaticTerrainSources {
-    pub atlas: dds::Texture,
-    pub atlas_normal: dds::Texture,
-    pub colormap: dds::Texture,
-    pub city_lights: dds::Texture,
-    pub snow: dds::Texture,
-    pub mud_diffuse: dds::Texture,
-    pub mud_normal: dds::Texture,
-    pub colormap_water: dds::Texture,
-    pub underwater: dds::Texture,
-    pub lean1: dds::Texture,
-    pub lean2: dds::Texture,
-    pub water_specular: dds::Texture,
-    pub naval_dominance: dds::Texture,
-    pub reflection: dds::Texture,
-    pub ice_diffuse: dds::Texture,
-    pub ice_noise: dds::Texture,
-    pub fow_noise: dds::Texture,
-    pub world_normal: Rgba8Image,
-    pub warnings: Vec<String>,
-}
-
 pub struct TerrainSources {
     pub atlas: dds::Texture,
     pub atlas_normal: dds::Texture,

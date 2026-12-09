@@ -20,26 +20,6 @@ impl Entities {
         Self { rows: Some(rows) }
     }
 
-    pub(super) fn raw_bytes(&self) -> Option<&[u8]> {
-        self.rows.as_ref().map(Table::raw_bytes)
-    }
-
-    pub(super) fn from_raw_bytes(bytes: Option<Vec<u8>>) -> std::io::Result<Self> {
-        match bytes {
-            None => Ok(Self { rows: None }),
-            Some(bytes) => {
-                let (rows, end) = Table::read(&Arc::new(bytes), 0)?;
-                if end != rows.raw_bytes().len() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "frozen entity table has trailing bytes",
-                    ));
-                }
-                Ok(Self { rows: Some(rows) })
-            }
-        }
-    }
-
     pub(super) fn len(&self) -> usize {
         self.rows.as_ref().map_or(0, Table::len)
     }
@@ -57,6 +37,18 @@ impl Entities {
 
     fn index(&self, name: &str) -> Option<usize> {
         self.rows.as_ref()?.find(name.as_bytes())
+    }
+
+    pub(super) fn raw_bytes(&self) -> Option<&[u8]> {
+        self.rows.as_ref().map(Table::raw_bytes)
+    }
+
+    pub(super) fn from_raw_bytes(bytes: Option<Vec<u8>>) -> Option<Self> {
+        let Some(bytes) = bytes else {
+            return Some(Self { rows: None });
+        };
+        let (rows, end) = Table::read(&Arc::new(bytes), 0).ok()?;
+        (end == rows.raw_bytes().len()).then_some(Self { rows: Some(rows) })
     }
 
     pub(super) fn job(&self) -> Job<'_> {

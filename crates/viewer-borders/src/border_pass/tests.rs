@@ -59,7 +59,7 @@ fn a_covered_border_wakes_the_map_only_while_its_draw_pulses() {
         &[0; 48],
     )
     .unwrap();
-    let indices = index_buffer_u16(&device, &[0, 1, 2, 2, 1, 0]).unwrap();
+    let indices = index_buffer(&device, &[0, 1, 2, 2, 1, 0]).unwrap();
     for (selection, live) in [([0.; 4], false), ([1.; 4], true), ([0.; 4], false)] {
         targets.surface_motion.begin(&device, true, 1, true);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -453,4 +453,18 @@ fn a_repeated_row_updates_one_pair_of_records() {
     let quad = strait_quads(&rows, &apart, &land).unwrap();
     assert_eq!(quad.len(), 6);
     assert_eq!((quad[0].position[0] + quad[1].position[0]) / 2.0, 30.0);
+}
+
+#[test]
+fn drop_device_releases_warm_device() {
+    let (_guard, device, _queue) = viewer_gpu::test_support::gpu::device();
+    *WARM_DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(device.clone());
+    drop_device(&device);
+    assert!(
+        WARM_DEVICE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            != Some(&device)
+    );
 }

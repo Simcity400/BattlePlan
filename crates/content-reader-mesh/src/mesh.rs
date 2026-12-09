@@ -855,7 +855,7 @@ impl MeshProducts for ResolvedLayers {
     }
 
     fn descriptor_roster(&self) -> io::Result<std::sync::Arc<crate::mesh::Roster>> {
-        self.retained_product("model descriptor roster", 1, &[], crate::mesh::Roster::read_cached)
+        self.retained_product("model descriptor roster", 1, &[], crate::mesh::Roster::read)
     }
 
     fn recorded_descriptor_roster(

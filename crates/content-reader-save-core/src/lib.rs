@@ -141,41 +141,14 @@ impl RailwayAdjacency {
     ) -> io::Result<Self> {
         layers
             .recorded_product("railway adjacency", 1, &[], |layers| {
-                let cache_dir = layers.cache_dir();
-                let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-                hasher.update_str("railway_adjacency/v1");
-                hasher.update_fixed(&layers.context_digest());
-                let key = hasher.finish();
-                content_reader_layers::disk_cache::load_or_build(
-                    cache_dir.as_deref(),
-                    "railway-adj-v1",
+                let neighbors: Vec<Vec<u32>> = content_reader_layers::disk_cache::cached_content(
+                    layers,
+                    "map",
                     "railway_adjacency",
                     1,
-                    key,
-                    build,
-                    |adj, out| {
-                        out.usize(adj.neighbors.len());
-                        for list in &adj.neighbors {
-                            out.usize(list.len());
-                            for &n in list {
-                                out.u32(n);
-                            }
-                        }
-                    },
-                    |input| {
-                        let len = input.usize()?;
-                        let mut neighbors = Vec::with_capacity(len);
-                        for _ in 0..len {
-                            let n_len = input.usize()?;
-                            let mut list = Vec::with_capacity(n_len);
-                            for _ in 0..n_len {
-                                list.push(input.u32()?);
-                            }
-                            neighbors.push(list);
-                        }
-                        Some(Self { neighbors })
-                    },
-                )
+                    || Ok(build()?.neighbors),
+                )?;
+                Ok(Self { neighbors })
             })
             .map(|value| value.as_ref().clone())
     }

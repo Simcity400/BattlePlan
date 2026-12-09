@@ -36,7 +36,6 @@ const STYLES: [&[u8]; 8] = [
     b"moveArrow",
 ];
 
-#[derive(Clone)]
 struct Style {
     order: usize,
     size: f32,
@@ -44,224 +43,11 @@ struct Style {
     textures: [Result<Option<dds::Texture>, String>; 4],
 }
 
-#[derive(Clone)]
 pub struct Assets {
     styles: BTreeMap<&'static [u8], Result<Style, String>>,
     orders: BTreeMap<&'static [u8], Option<usize>>,
     speed: f32,
     cutoff: f32,
-}
-
-const MOVEMENT_ARROWS_DEFS_VERSION: u32 = 1;
-
-#[derive(Clone)]
-struct CachedArrowDef {
-    order: Option<usize>,
-    spec: Result<ArrowSpec, String>,
-}
-
-#[derive(Clone)]
-struct ArrowSpec {
-    order: usize,
-    size: f32,
-    effect: Vec<u8>,
-    textures: [Vec<u8>; 4],
-}
-
-fn movement_arrows_defs_key(layers: &ResolvedLayers) -> content_reader_layers::disk_cache::Digest {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("movement_arrows_defs/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_fixed(&layers.art_stack_key());
-    hasher.finish()
-}
-
-fn encode_arrow_defs(defs: &[CachedArrowDef]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1024);
-    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
-    let push_bytes = |buf: &mut Vec<u8>, b: &[u8]| {
-        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        buf.extend_from_slice(b);
-    };
-    push_u32(&mut out, defs.len() as u32);
-    for def in defs {
-        match def.order {
-            Some(order) => {
-                out.push(1);
-                push_u32(&mut out, order as u32);
-            }
-            None => out.push(0),
-        }
-        match &def.spec {
-            Ok(spec) => {
-                out.push(1);
-                push_u32(&mut out, spec.order as u32);
-                push_u32(&mut out, spec.size.to_bits());
-                push_bytes(&mut out, &spec.effect);
-                for tex in &spec.textures {
-                    push_bytes(&mut out, tex);
-                }
-            }
-            Err(err) => {
-                out.push(0);
-                push_bytes(&mut out, err.as_bytes());
-            }
-        }
-    }
-    out
-}
-
-fn decode_arrow_defs(mut bytes: &[u8]) -> Option<Vec<CachedArrowDef>> {
-    let read_u32 = |cur: &mut &[u8]| -> Option<u32> {
-        let head = cur.get(..4)?;
-        *cur = &cur[4..];
-        Some(u32::from_le_bytes(head.try_into().ok()?))
-    };
-    let read_bytes = |cur: &mut &[u8]| -> Option<Vec<u8>> {
-        let len = read_u32(cur)? as usize;
-        let slice = cur.get(..len)?;
-        *cur = &cur[len..];
-        Some(slice.to_vec())
-    };
-    let count = read_u32(&mut bytes)? as usize;
-    if count != STYLES.len() {
-        return None;
-    }
-    let mut defs = Vec::with_capacity(count);
-    for _ in 0..count {
-        let order = match *bytes.first()? {
-            0 => {
-                bytes = &bytes[1..];
-                None
-            }
-            1 => {
-                bytes = &bytes[1..];
-                Some(read_u32(&mut bytes)? as usize)
-            }
-            _ => return None,
-        };
-        let spec = match *bytes.first()? {
-            1 => {
-                bytes = &bytes[1..];
-                let ord = read_u32(&mut bytes)? as usize;
-                let size = f32::from_bits(read_u32(&mut bytes)?);
-                let effect = read_bytes(&mut bytes)?;
-                let textures = [
-                    read_bytes(&mut bytes)?,
-                    read_bytes(&mut bytes)?,
-                    read_bytes(&mut bytes)?,
-                    read_bytes(&mut bytes)?,
-                ];
-                Ok(ArrowSpec {
-                    order: ord,
-                    size,
-                    effect,
-                    textures,
-                })
-            }
-            0 => {
-                bytes = &bytes[1..];
-                Err(String::from_utf8(read_bytes(&mut bytes)?).ok()?)
-            }
-            _ => return None,
-        };
-        defs.push(CachedArrowDef { order, spec });
-    }
-    bytes.is_empty().then_some(defs)
-}
-
-fn load_arrow_defs(layers: &ResolvedLayers) -> io::Result<Vec<CachedArrowDef>> {
-    let key = movement_arrows_defs_key(layers);
-    if let Some(cache_dir) = layers.cache_dir() {
-        let path = content_reader_layers::disk_cache::entry_path(
-            &cache_dir,
-            "movement-arrows-defs-v1",
-            key,
-            "defs",
-        );
-        if let Some(cached) = content_reader_layers::disk_cache::read_verified(
-            &path,
-            MOVEMENT_ARROWS_DEFS_VERSION,
-            key,
-        )
-        .and_then(|bytes| decode_arrow_defs(&bytes))
-        {
-            return Ok(cached);
-        }
-    }
-    let files = sprites::read_object_layers(layers)?;
-    let registry = sprites::object_registry(&files);
-    let file_refusals: Vec<_> = files
-        .iter()
-        .flat_map(|(_, read)| &read.refusals)
-        .map(ToString::to_string)
-        .collect();
-    let mut defs = Vec::with_capacity(STYLES.len());
-    for name in STYLES {
-        let order = registry
-            .get(name)
-            .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
-            .and_then(|object| {
-                files
-                    .iter()
-                    .flat_map(|(_, read)| &read.objects)
-                    .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
-                    .position(|candidate| std::ptr::eq(candidate, *object))
-            });
-        let spec = (|| -> Result<ArrowSpec, String> {
-            if !file_refusals.is_empty() {
-                return Err(file_refusals.join("; "));
-            }
-            let object = registry.get(name).ok_or_else(|| {
-                format!(
-                    "object {:?} is not registered",
-                    String::from_utf8_lossy(name)
-                )
-            })?;
-            if !object.refusals.is_empty() {
-                return Err(object
-                    .refusals
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; "));
-            }
-            let sprites::ObjectKind::Arrow(definition) = &object.kind else {
-                return Err("latest object declaration is not arrowType".into());
-            };
-            if !definition.size.is_finite() || definition.size <= 0.0 {
-                return Err("arrowType size is not finite and positive".into());
-            }
-            Ok(ArrowSpec {
-                order: order.expect("registered arrow belongs to its construction stream"),
-                size: definition.size,
-                effect: definition.effect.clone(),
-                textures: [
-                    definition.texture.clone(),
-                    definition.normal.clone(),
-                    definition.specular.clone(),
-                    definition.overlay.clone(),
-                ],
-            })
-        })();
-        defs.push(CachedArrowDef { order, spec });
-    }
-    if let Some(cache_dir) = layers.cache_dir() {
-        let path = content_reader_layers::disk_cache::entry_path(
-            &cache_dir,
-            "movement-arrows-defs-v1",
-            key,
-            "defs",
-        );
-        let payload = encode_arrow_defs(&defs);
-        let frame = content_reader_layers::disk_cache::encode_frame(
-            MOVEMENT_ARROWS_DEFS_VERSION,
-            key,
-            &payload,
-        );
-        content_reader_layers::disk_cache::write_async(path, frame);
-    }
-    Ok(defs)
 }
 
 impl Assets {
@@ -271,6 +57,90 @@ impl Assets {
         map: [u32; 2],
         decode: Decode,
     ) -> io::Result<Self> {
+        let files = sprites::read_object_layers(layers)?;
+        let registry = sprites::object_registry(&files);
+        let file_refusals: Vec<_> = files
+            .iter()
+            .flat_map(|(_, read)| &read.refusals)
+            .map(ToString::to_string)
+            .collect();
+        let (mut library, shader_defines) =
+            viewer_scene_base::shader_sources::library(layers, map, decode);
+        let recorded = layers.without_overlays();
+        let mut styles = BTreeMap::new();
+        let mut orders = BTreeMap::new();
+        for name in STYLES {
+            let order = registry
+                .get(name)
+                .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
+                .and_then(|object| {
+                    files
+                        .iter()
+                        .flat_map(|(_, read)| &read.objects)
+                        .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
+                        .position(|candidate| std::ptr::eq(candidate, *object))
+                });
+            orders.insert(name, order);
+            let result = (|| -> Result<Style, String> {
+                if !file_refusals.is_empty() {
+                    return Err(file_refusals.join("; "));
+                }
+                let object = registry.get(name).ok_or_else(|| {
+                    format!(
+                        "object {:?} is not registered",
+                        String::from_utf8_lossy(name)
+                    )
+                })?;
+                if !object.refusals.is_empty() {
+                    return Err(object
+                        .refusals
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "));
+                }
+                let sprites::ObjectKind::Arrow(definition) = &object.kind else {
+                    return Err("latest object declaration is not arrowType".into());
+                };
+                if !definition.size.is_finite() || definition.size <= 0.0 {
+                    return Err("arrowType size is not finite and positive".into());
+                }
+                let effect = if definition.effect.is_empty() {
+                    shader_pipeline::library::Effect::from_compiled(
+                        Arc::new(content_reader_gui::pdxshader::program::Program::default()),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                } else {
+                    library
+                        .load(&definition.effect, &shader_defines)?
+                };
+                let mut images = Vec::with_capacity(4);
+                for path in [
+                    &definition.texture,
+                    &definition.normal,
+                    &definition.specular,
+                    &definition.overlay,
+                ] {
+                    images.push(
+                        arrow_texture(layers, recorded.as_ref(), path, decode)
+                            .map_err(|error| error.to_string())
+                            .and_then(|texture| match texture {
+                                Ok(texture) => Ok(Some(texture.image)),
+                                Err(reason) if reason.native_failure() => Ok(None),
+                                Err(reason) => Err(reason.to_string()),
+                            }),
+                    );
+                }
+                Ok(Style {
+                    order: order.expect("registered arrow belongs to its construction stream"),
+                    size: definition.size,
+                    effect,
+                    textures: images.try_into().expect("four native texture slots"),
+                })
+            })();
+            styles.insert(name, result);
+        }
         let number = |key: &str| -> io::Result<f32> {
             let value = defines.number("NGraphics", key)? as f32;
             if value.is_finite() {
@@ -281,103 +151,12 @@ impl Assets {
                 )))
             }
         };
-        let speed = number("ARROW_MOVEMENT_SPEED")?;
-        let cutoff = number("UNIT_ARROW_DISTANCE_CUTOFF")?;
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("movement_arrows_assets/v1");
-        hasher.update_u32(map[0]);
-        hasher.update_u32(map[1]);
-        hasher.update_u32(u32::from(decode.force_pow2_textures));
-        hasher.update_u32(speed.to_bits());
-        hasher.update_u32(cutoff.to_bits());
-        let key = hasher.finish();
-        layers
-            .retained_product("movement-arrows-assets-v1", 1, &key.0, |layers| {
-                let defs = load_arrow_defs(layers)?;
-                let recorded = layers.without_overlays();
-                let mut orders = BTreeMap::new();
-                for (name, def) in STYLES.iter().zip(&defs) {
-                    orders.insert(*name, def.order);
-                }
-                let unique_effects: Vec<&[u8]> = {
-                    let mut seen = BTreeSet::new();
-                    defs.iter()
-                        .filter_map(|def| def.spec.as_ref().ok())
-                        .map(|spec| spec.effect.as_slice())
-                        .filter(|effect| !effect.is_empty() && seen.insert(*effect))
-                        .collect()
-                };
-                let unique_textures: Vec<&[u8]> = {
-                    let mut seen = BTreeSet::new();
-                    defs.iter()
-                        .filter_map(|def| def.spec.as_ref().ok())
-                        .flat_map(|spec| spec.textures.iter().map(Vec::as_slice))
-                        .filter(|path| !path.is_empty() && seen.insert(*path))
-                        .collect()
-                };
-                let (effects_loaded, textures_loaded) = std::thread::scope(|scope| {
-                    let recorded_ref = recorded.as_ref();
-                    let h_effects = content_reader_layers::parallel::spawn(scope, || {
-                        let (mut library, shader_defines) =
-                            viewer_scene_base::shader_sources::library(layers, map, decode);
-                        unique_effects
-                            .iter()
-                            .map(|&effect| (effect, library.load(effect, &shader_defines)))
-                            .collect::<Vec<_>>()
-                    });
-                    let textures = content_reader_layers::parallel::map(&unique_textures, |&path| {
-                        let res = arrow_texture(layers, recorded_ref, path, decode)
-                            .map_err(|error| error.to_string())
-                            .and_then(|texture| match texture {
-                                Ok(texture) => Ok(Some(texture.image)),
-                                Err(reason) if reason.native_failure() => Ok(None),
-                                Err(reason) => Err(reason.to_string()),
-                            });
-                        (path, res)
-                    });
-                    (content_reader_layers::parallel::join(h_effects), textures)
-                });
-                let effects_map: BTreeMap<&[u8], Result<Arc<shader_pipeline::library::Effect>, String>> =
-                    effects_loaded.into_iter().collect();
-                let textures_map: BTreeMap<&[u8], Result<Option<dds::Texture>, String>> =
-                    textures_loaded.into_iter().collect();
-                let mut styles = BTreeMap::new();
-                for (name, def) in STYLES.iter().zip(&defs) {
-                    let result = def.spec.as_ref().map_err(Clone::clone).and_then(|spec| {
-                        let effect = if spec.effect.is_empty() {
-                            shader_pipeline::library::Effect::from_compiled(
-                                Arc::new(content_reader_gui::pdxshader::program::Program::default()),
-                                Vec::new(),
-                                Vec::new(),
-                            )
-                        } else {
-                            effects_map[spec.effect.as_slice()].clone()?
-                        };
-                        let textures = std::array::from_fn(|idx| {
-                            let path = spec.textures[idx].as_slice();
-                            if path.is_empty() {
-                                Ok(None)
-                            } else {
-                                textures_map[path].clone()
-                            }
-                        });
-                        Ok(Style {
-                            order: spec.order,
-                            size: spec.size,
-                            effect,
-                            textures,
-                        })
-                    });
-                    styles.insert(*name, result);
-                }
-                Ok(Self {
-                    styles,
-                    orders,
-                    speed,
-                    cutoff,
-                })
-            })
-            .map(|arc| (*arc).clone())
+        Ok(Self {
+            styles,
+            orders,
+            speed: number("ARROW_MOVEMENT_SPEED")?,
+            cutoff: number("UNIT_ARROW_DISTANCE_CUTOFF")?,
+        })
     }
 }
 

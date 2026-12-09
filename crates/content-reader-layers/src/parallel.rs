@@ -32,8 +32,7 @@ fn map_entering_with_limit<T: Sync, R: Send>(
     enter: impl Fn() + Sync,
     work: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
+    let workers = job_priority::usable_processors()
         .min(max_workers)
         .min(items.len());
     if workers <= 1 {

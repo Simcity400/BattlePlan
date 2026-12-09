@@ -43,6 +43,7 @@ replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
 dashboard-text.workspace = true
+serde.workspace = true
 [dev-dependencies]
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }

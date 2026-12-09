@@ -81,12 +81,7 @@ impl Registry {
         hasher.update_fixed(&layers.art_stack_key());
         let key = hasher.finish();
         if let Some(cache_dir) = &cache_dir {
-            let path = content_reader_layers::disk_cache::entry_path(
-                cache_dir,
-                "gui-registry-kept-v1",
-                key,
-                "registry",
-            );
+            let path = content_reader_layers::disk_cache::entry_path(cache_dir, "gui", "registry");
             if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
                 && let Some(registry) = Self::from_kept_bytes(Arc::new(payload))
             {
@@ -101,12 +96,7 @@ impl Registry {
         let files = sprites::read_object_layers(layers)?;
         let registry = Self::from_files(files);
         if let Some(cache_dir) = cache_dir {
-            let path = content_reader_layers::disk_cache::entry_path(
-                &cache_dir,
-                "gui-registry-kept-v1",
-                key,
-                "registry",
-            );
+            let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "registry");
             let reg_clone = registry.clone();
             let _ = std::thread::Builder::new()
                 .name("gui registry cache encode".into())

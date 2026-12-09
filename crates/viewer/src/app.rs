@@ -1016,53 +1016,29 @@ fn first_scene(
     warm_zoom_gated: bool,
 ) -> std::io::Result<Scene> {
     use viewer_runtime::load_record::stage;
-    if !warm_zoom_gated
-        && let Some(prebuilt) = document.take_prebuilt_scene(device, graphics)?
-    {
-        let warm_started = Instant::now();
-        let icons = &document.icons;
-        let effects: Vec<_> = icons
-            .counters
-            .gui
-            .effects()
-            .into_iter()
-            .chain(icons.combat.gui.effects())
-            .collect();
-        let prebuilt_extras = document.take_prebuilt_extras(device, graphics)?;
-        let scene = Scene::finish_prebuilt(
-            device,
-            queue,
-            prebuilt,
-            prebuilt_extras,
-            &document.scene_textures,
-            &document.assets,
-            &document.border_assets,
-            &document.border_meshes,
-            &document.straits,
-            &document.river_assets,
-            &document.river_mesh,
-            &document.orders,
-            &document.icons.lazy,
-            graphics,
-            effects,
-            &document.icons.animated_text,
-            &document.icons.counters.gui,
-            &document.frame_assets,
-            &document.icons.fonts.map.page_textures(),
-        )?;
-        crate::perf_log::since("pipeline_warmup", warm_started);
-        return Ok(scene);
-    }
-    let textures = {
-        let _stage = stage("scene.textures");
-        document
-            .scene_textures
-            .warm(device, queue, &document.assets)?
+    let mut prebuilt = if !warm_zoom_gated {
+        document.take_prebuilt_scene(device, graphics)?
+    } else {
+        None
+    };
+    let textures = match prebuilt.as_mut().and_then(|p| p.textures.take()) {
+        Some(textures) => {
+            let _stage = stage("scene.textures");
+            document
+                .scene_textures
+                .rebind_icons(device, queue, textures)?
+        }
+        None => {
+            let _stage = stage("scene.textures");
+            document
+                .scene_textures
+                .warm(device, queue, &document.assets)?
+        }
     };
     content_reader_layers::stop::check()?;
     let mut scene = {
         let _stage = stage("scene.passes");
-        Scene::with_textures(
+        Scene::with_textures_and_prebuilt(
             device,
             queue,
             textures,
@@ -1070,8 +1046,10 @@ fn first_scene(
             &document.icons.lazy,
             graphics,
             workers,
+            prebuilt,
         )?
     };
+    let has_map_frame = scene.has_map_frame();
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
         content_reader_layers::stop::check()?;
         let _stage = stage(name);
@@ -1084,7 +1062,9 @@ fn first_scene(
             gui: &document.icons.counters.gui,
         },
     )?;
-    apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
+    if !has_map_frame {
+        apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
+    }
     if warm_zoom_gated {
         apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
         apply("scene.trains", SceneInput::WarmTrains(document.trains.try_load()?))?;
@@ -5273,13 +5253,11 @@ impl Viewer {
                 &mut self.placed,
             );
             if !painted_early {
-                let kept = self.shown_whole
-                    && self
-                        .scene
-                        .as_ref()
-                        .is_some_and(|scene| !self.scene_target.stale(Drawer::Map, scene.generation()))
-                    && self.scene_target.texture.is_some();
-                if kept && let Some(texture) = self.scene_target.texture {
+                if let Some(texture) = self
+                    .shown_whole
+                    .then(|| self.scene_target.kept(self.scene.as_ref().map(Scene::generation)))
+                    .flatten()
+                {
                     let rect = ui.available_rect_before_wrap();
                     ui.put(rect, egui::Image::new((texture, rect.size())));
                     self.place_picture();
@@ -10986,5 +10964,19 @@ pub(crate) mod tests {
         assert_ne!(full_water_2, full_water_1, "paused full map keeps animating water");
         assert_ne!(full_train_2, full_train_1, "paused full map keeps moving trains");
         });
+    }
+
+    #[test]
+    fn presented_kept_preserves_map_texture_for_zoom_in_load() {
+        let texture = egui::TextureId::User(42);
+        let mut presented = Presented::default();
+        assert_eq!(presented.kept(Some(7)), None);
+        presented.texture = Some(texture);
+        presented.bound = Some((Drawer::Early, 7));
+        assert_eq!(presented.kept(Some(7)), None, "early drawer texture is not kept as full map");
+        presented.bound = Some((Drawer::Map, 7));
+        assert_eq!(presented.kept(Some(8)), None, "stale generation is not kept");
+        assert_eq!(presented.kept(None), None, "missing scene generation is not kept");
+        assert_eq!(presented.kept(Some(7)), Some(texture), "matching map texture prevents zoom-in blank frame");
     }
 }

@@ -27,13 +27,48 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn integer(value: &str, what: &str, line: usize, name: &str) -> io::Result<u32> {
+fn lines(input: &[u8], what: &str) -> io::Result<Vec<(usize, Vec<String>)>> {
+    let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+    let text = std::str::from_utf8(input).map_err(|_| invalid(format!("{what} is not UTF-8")))?;
+    Ok(text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|(index, line)| {
+            (
+                index + 1,
+                line.split(';')
+                    .map(|field| field.trim().to_owned())
+                    .collect(),
+            )
+        })
+        .collect())
+}
+
+fn field<'a>(fields: &'a [String], index: usize, what: &str, line: usize) -> io::Result<&'a str> {
+    fields.get(index).map(String::as_str).ok_or_else(|| {
+        invalid(format!(
+            "{what} line {line} has only {} fields",
+            fields.len()
+        ))
+    })
+}
+
+fn integer(
+    fields: &[String],
+    index: usize,
+    what: &str,
+    line: usize,
+    name: &str,
+) -> io::Result<u32> {
+    let value = field(fields, index, what, line)?;
     value
         .parse()
         .map_err(|_| invalid(format!("{what} line {line} has a bad {name}: {value:?}")))
 }
 
-fn float(value: &str, what: &str, line: usize, name: &str) -> io::Result<f32> {
+fn float(fields: &[String], index: usize, what: &str, line: usize, name: &str) -> io::Result<f32> {
+    let value = field(fields, index, what, line)?;
     let parsed: f32 = value
         .parse()
         .map_err(|_| invalid(format!("{what} line {line} has a bad {name}: {value:?}")))?;
@@ -47,35 +82,22 @@ fn float(value: &str, what: &str, line: usize, name: &str) -> io::Result<f32> {
 
 pub fn parse_unit_stacks(input: &[u8]) -> io::Result<Vec<UnitStack>> {
     let what = "unitstacks.txt";
-    let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
-    let text = std::str::from_utf8(input).map_err(|_| invalid(format!("{what} is not UTF-8")))?;
-    let mut stacks = Vec::with_capacity(text.len() / 42);
-    for (index, raw_line) in text.lines().enumerate() {
-        let trimmed = raw_line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let line = index + 1;
-        let mut iter = raw_line.split(';');
-        let mut fields = [""; 7];
-        let mut count = 0usize;
-        for part in &mut iter {
-            if count < 7 {
-                fields[count] = part.trim();
-            }
-            count += 1;
-        }
-        if count != 7 {
-            return Err(invalid(format!("{what} line {line} has {count} fields, not 7")));
+    let mut stacks = Vec::new();
+    for (line, fields) in lines(input, what)? {
+        if fields.len() != 7 {
+            return Err(invalid(format!(
+                "{what} line {line} has {} fields, not 7",
+                fields.len()
+            )));
         }
         stacks.push(UnitStack {
-            province: integer(fields[0], what, line, "province")?,
-            kind: integer(fields[1], what, line, "type")?,
-            x: float(fields[2], what, line, "x")?,
-            y: float(fields[3], what, line, "y")?,
-            z: float(fields[4], what, line, "z")?,
-            rotation: float(fields[5], what, line, "rotation")?,
-            scale: float(fields[6], what, line, "scale")?,
+            province: integer(&fields, 0, what, line, "province")?,
+            kind: integer(&fields, 1, what, line, "type")?,
+            x: float(&fields, 2, what, line, "x")?,
+            y: float(&fields, 3, what, line, "y")?,
+            z: float(&fields, 4, what, line, "z")?,
+            rotation: float(&fields, 5, what, line, "rotation")?,
+            scale: float(&fields, 6, what, line, "scale")?,
         });
     }
     Ok(stacks)
@@ -139,20 +161,13 @@ fn strtol(text: &[u8]) -> i32 {
 
 pub fn parse_buildings(input: &[u8]) -> io::Result<Vec<BuildingPosition>> {
     let what = "buildings.txt";
-    let mut buildings = Vec::with_capacity(input.len() / 56);
+    let mut buildings = Vec::new();
     let mut line_start = 0;
     for (index, line) in input.split(|byte| *byte == b'\n').enumerate() {
+        let fields: Vec<&[u8]> = line.split(|byte| *byte == b';').collect();
         let from = line_start;
         line_start += line.len() + 1;
-        let mut fields: [&[u8]; 7] = [b""; 7];
-        let mut count = 0usize;
-        for part in line.split(|byte| *byte == b';') {
-            if count < 7 {
-                fields[count] = part;
-            }
-            count += 1;
-        }
-        if count != 7 {
+        if fields.len() != 7 {
             continue;
         }
         let number = index + 1;
@@ -234,42 +249,44 @@ pub fn parse_weather_positions(input: &[u8]) -> (Vec<WeatherPosition>, Vec<(usiz
 pub fn read_unit_stacks(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Vec<UnitStack>> {
     layers
         .recorded_product("unit stack positions", 1, &[], |layers| {
-            let cache_dir = layers.cache_dir();
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("unit_stacks/v1");
             hasher.update_fixed(&layers.context_digest());
             let key = hasher.finish();
-            content_reader_layers::disk_cache::load_or_build(
-                cache_dir.as_deref(),
-                "positions-v1",
+            content_reader_layers::disk_cache::load_or_build_bytes(
+                layers.cache_dir().as_deref(),
+                "positions",
                 "unit_stacks",
                 1,
                 key,
                 || parse_unit_stacks(&layers.read("map/unitstacks.txt")?),
-                |stacks, out| {
-                    out.usize(stacks.len());
-                    for stack in stacks {
-                        out.u32(stack.province);
-                        out.u32(stack.kind);
-                        out.f32(stack.x);
-                        out.f32(stack.y);
-                        out.f32(stack.z);
-                        out.f32(stack.rotation);
-                        out.f32(stack.scale);
+                |stacks| {
+                    let mut out = Vec::with_capacity(stacks.len() * 28);
+                    for s in stacks {
+                        out.extend_from_slice(&s.province.to_le_bytes());
+                        out.extend_from_slice(&s.kind.to_le_bytes());
+                        out.extend_from_slice(&s.x.to_le_bytes());
+                        out.extend_from_slice(&s.y.to_le_bytes());
+                        out.extend_from_slice(&s.z.to_le_bytes());
+                        out.extend_from_slice(&s.rotation.to_le_bytes());
+                        out.extend_from_slice(&s.scale.to_le_bytes());
                     }
+                    out
                 },
-                |input| {
-                    let len = input.usize()?;
-                    let mut stacks = Vec::with_capacity(len);
-                    for _ in 0..len {
+                |bytes| {
+                    if !bytes.len().is_multiple_of(28) {
+                        return None;
+                    }
+                    let mut stacks = Vec::with_capacity(bytes.len() / 28);
+                    for c in bytes.chunks_exact(28) {
                         stacks.push(UnitStack {
-                            province: input.u32()?,
-                            kind: input.u32()?,
-                            x: input.f32()?,
-                            y: input.f32()?,
-                            z: input.f32()?,
-                            rotation: input.f32()?,
-                            scale: input.f32()?,
+                            province: u32::from_le_bytes(c[0..4].try_into().ok()?),
+                            kind: u32::from_le_bytes(c[4..8].try_into().ok()?),
+                            x: f32::from_le_bytes(c[8..12].try_into().ok()?),
+                            y: f32::from_le_bytes(c[12..16].try_into().ok()?),
+                            z: f32::from_le_bytes(c[16..20].try_into().ok()?),
+                            rotation: f32::from_le_bytes(c[20..24].try_into().ok()?),
+                            scale: f32::from_le_bytes(c[24..28].try_into().ok()?),
                         });
                     }
                     Some(stacks)
@@ -280,76 +297,11 @@ pub fn read_unit_stacks(layers: &content_reader_layers::ResolvedLayers) -> io::R
 }
 
 pub fn read_buildings(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Vec<BuildingPosition>> {
-    layers
-        .recorded_product("building positions", 1, &[], |layers| {
-            let cache_dir = layers.cache_dir();
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("buildings/v1");
-            hasher.update_fixed(&layers.context_digest());
-            let key = hasher.finish();
-            content_reader_layers::disk_cache::load_or_build(
-                cache_dir.as_deref(),
-                "positions-v1",
-                "buildings",
-                1,
-                key,
-                || match layers.read("map/buildings.txt") {
-                    Ok(bytes) => parse_buildings(&bytes),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-                    Err(error) => Err(error),
-                },
-                |buildings, out| {
-                    let mut table: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-                    let mut names: Vec<&str> = Vec::new();
-                    for b in buildings {
-                        if !table.contains_key(b.kind.as_str()) {
-                            let id = names.len() as u32;
-                            table.insert(b.kind.as_str(), id);
-                            names.push(b.kind.as_str());
-                        }
-                    }
-                    out.usize(names.len());
-                    for name in names {
-                        out.str(name);
-                    }
-                    out.usize(buildings.len());
-                    for b in buildings {
-                        out.u32(b.state);
-                        out.u32(table[b.kind.as_str()]);
-                        out.f32(b.x);
-                        out.f32(b.y);
-                        out.f32(b.z);
-                        out.f32(b.rotation);
-                        out.u32(b.adjacent_sea);
-                    }
-                },
-                |input| {
-                    let name_len = input.usize()?;
-                    let mut names = Vec::with_capacity(name_len);
-                    for _ in 0..name_len {
-                        names.push(input.string()?);
-                    }
-                    let len = input.usize()?;
-                    let mut buildings = Vec::with_capacity(len);
-                    for _ in 0..len {
-                        let state = input.u32()?;
-                        let kind_id = input.u32()? as usize;
-                        let kind = names.get(kind_id)?.clone();
-                        buildings.push(BuildingPosition {
-                            state,
-                            kind,
-                            x: input.f32()?,
-                            y: input.f32()?,
-                            z: input.f32()?,
-                            rotation: input.f32()?,
-                            adjacent_sea: input.u32()?,
-                        });
-                    }
-                    Some(buildings)
-                },
-            )
-        })
-        .map(|value| value.as_ref().clone())
+    match layers.read("map/buildings.txt") {
+        Ok(bytes) => parse_buildings(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

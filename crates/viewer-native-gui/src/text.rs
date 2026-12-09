@@ -121,10 +121,6 @@ impl Font {
         self.pages.iter().flatten().count()
     }
 
-    pub fn page_textures(&self) -> Vec<usize> {
-        self.pages.iter().flatten().map(|&(texture, _)| texture).collect()
-    }
-
     pub fn glyph_count(&self) -> usize {
         self.glyphs.glyphs.len()
     }
@@ -196,321 +192,6 @@ impl GlyphMetrics for Font {
     }
 }
 
-pub(crate) fn encode_gui_meta(
-    meta: &viewer_gpu::textures::GuiMeta,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    out.u32(meta.width);
-    out.u32(meta.height);
-    out.u32(meta.faces);
-    out.u32(meta.levels);
-    let fmt = match meta.format {
-        content_reader_image::dds::TextureFormat::Bc1 => 0u8,
-        content_reader_image::dds::TextureFormat::Bc2 => 1,
-        content_reader_image::dds::TextureFormat::Bc3 => 2,
-        content_reader_image::dds::TextureFormat::Bc7 { srgb: false } => 3,
-        content_reader_image::dds::TextureFormat::Bc7 { srgb: true } => 4,
-        content_reader_image::dds::TextureFormat::Rgba8 => 5,
-        content_reader_image::dds::TextureFormat::B5G6R5 => 6,
-        content_reader_image::dds::TextureFormat::B5G5R5A1 => 7,
-    };
-    out.u8(fmt);
-}
-
-pub(crate) fn decode_gui_meta(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<viewer_gpu::textures::GuiMeta> {
-    let width = input.u32()?;
-    let height = input.u32()?;
-    let faces = input.u32()?;
-    let levels = input.u32()?;
-    let format = match input.u8()? {
-        0 => content_reader_image::dds::TextureFormat::Bc1,
-        1 => content_reader_image::dds::TextureFormat::Bc2,
-        2 => content_reader_image::dds::TextureFormat::Bc3,
-        3 => content_reader_image::dds::TextureFormat::Bc7 { srgb: false },
-        4 => content_reader_image::dds::TextureFormat::Bc7 { srgb: true },
-        5 => content_reader_image::dds::TextureFormat::Rgba8,
-        6 => content_reader_image::dds::TextureFormat::B5G6R5,
-        7 => content_reader_image::dds::TextureFormat::B5G5R5A1,
-        _ => return None,
-    };
-    Some(viewer_gpu::textures::GuiMeta {
-        width,
-        height,
-        faces,
-        levels,
-        format,
-    })
-}
-
-pub(crate) fn encode_glyph_set(
-    set: &fonts::GlyphSet,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    match set.line_height {
-        Some(v) => {
-            out.bool(true);
-            out.i32(v);
-        }
-        None => out.bool(false),
-    }
-    match set.base {
-        Some(v) => {
-            out.bool(true);
-            out.i32(v);
-        }
-        None => out.bool(false),
-    }
-    out.usize(set.pages.len());
-    for page in &set.pages {
-        out.bytes(page);
-    }
-    out.usize(set.glyphs.len());
-    for (&code, glyph) in &set.glyphs {
-        out.u32(code);
-        out.u32(glyph.page);
-        out.i32(glyph.x);
-        out.i32(glyph.y);
-        out.i32(glyph.width);
-        out.i32(glyph.height);
-        out.i32(glyph.xoffset);
-        out.i32(glyph.yoffset);
-        out.i32(glyph.xadvance);
-        out.usize(glyph.kernings.len());
-        for (&other, &amt) in &glyph.kernings {
-            out.u32(other);
-            out.i32(amt);
-        }
-    }
-    out.usize(set.missing.len());
-    for m in &set.missing {
-        out.str(m);
-    }
-}
-
-pub(crate) fn decode_glyph_set(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<fonts::GlyphSet> {
-    let line_height = if input.bool()? { Some(input.i32()?) } else { None };
-    let base = if input.bool()? { Some(input.i32()?) } else { None };
-    let page_len = input.usize()?;
-    let mut pages = Vec::with_capacity(page_len);
-    for _ in 0..page_len {
-        pages.push(input.bytes()?.to_vec());
-    }
-    let glyph_len = input.usize()?;
-    let mut glyphs = std::collections::BTreeMap::new();
-    for _ in 0..glyph_len {
-        let code = input.u32()?;
-        let page = input.u32()?;
-        let x = input.i32()?;
-        let y = input.i32()?;
-        let width = input.i32()?;
-        let height = input.i32()?;
-        let xoffset = input.i32()?;
-        let yoffset = input.i32()?;
-        let xadvance = input.i32()?;
-        let kern_len = input.usize()?;
-        let mut kernings = std::collections::BTreeMap::new();
-        for _ in 0..kern_len {
-            kernings.insert(input.u32()?, input.i32()?);
-        }
-        glyphs.insert(
-            code,
-            fonts::Glyph {
-                page,
-                x,
-                y,
-                width,
-                height,
-                xoffset,
-                yoffset,
-                xadvance,
-                kernings,
-            },
-        );
-    }
-    let missing_len = input.usize()?;
-    let mut missing = Vec::with_capacity(missing_len);
-    for _ in 0..missing_len {
-        missing.push(input.string()?);
-    }
-    Some(fonts::GlyphSet {
-        line_height,
-        base,
-        pages,
-        glyphs,
-        missing,
-    })
-}
-
-pub(crate) fn load_cached_glyphs(
-    layers: &ResolvedLayers,
-    recorded: Option<&ResolvedLayers>,
-    family: &fonts::FontFamily,
-) -> (
-    fonts::GlyphSet,
-    Vec<String>,
-    content_reader_layers::content::diagnostics::Diagnostics,
-) {
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_glyphs/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_u8(u8::from(recorded.is_some()));
-    hasher.update_u64(family.files.len() as u64);
-    for file in &family.files {
-        hasher.update_bytes(file);
-    }
-    let key = hasher.finish();
-    if let Some(cached) = layers.peek_retained_product::<(
-        fonts::GlyphSet,
-        Vec<String>,
-        content_reader_layers::content::diagnostics::Diagnostics,
-    )>("gui-font-glyphs-v1", 1, &key.0)
-    {
-        return (*cached).clone();
-    }
-    let cache_dir = layers.cache_dir();
-    if let Some(dir) = cache_dir.as_deref() {
-        let path = content_reader_layers::disk_cache::entry_path(
-            dir,
-            "gui-fonts-v1",
-            key,
-            "glyphs",
-        );
-        if let Some(glyphs) = content_reader_layers::disk_cache::read_verified_with(
-            &path,
-            1,
-            key,
-            |payload| {
-                let mut reader = content_reader_layers::disk_cache::BinReader::new(payload);
-                let value = decode_glyph_set(&mut reader)?;
-                reader.is_empty().then_some(value)
-            },
-        ) {
-            let diag = content_reader_layers::content::diagnostics::Diagnostics::default();
-            let _ = layers.retained_product("gui-font-glyphs-v1", 1, &key.0, |_| {
-                Ok((glyphs.clone(), Vec::<String>::new(), diag.clone()))
-            });
-            return (glyphs, Vec::new(), diag);
-        }
-    }
-    let ((glyphs, unreadable), diagnostics) =
-        content_reader_layers::content::diagnostics::capture(|| {
-            let unreadable = RefCell::new(Vec::new());
-            let glyphs = fonts::load_glyphs(family, &|path| match layers.read_uncovered_path(path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    if let Some(bytes) = recorded
-                        .as_ref()
-                        .and_then(|rec| rec.read_uncovered_path(path).ok())
-                    {
-                        layers.note_overlay_refusal(format!(
-                            "font file {} ({error})",
-                            String::from_utf8_lossy(path)
-                        ));
-                        return Some(bytes);
-                    }
-                    if error.kind() != io::ErrorKind::NotFound {
-                        unreadable
-                            .borrow_mut()
-                            .push(format!("{}: {error}", String::from_utf8_lossy(path)));
-                    }
-                    None
-                }
-            });
-            (glyphs, unreadable.into_inner())
-        });
-    if unreadable.is_empty() && glyphs.missing.is_empty() && diagnostics.is_empty()
-        && let Some(dir) = cache_dir.as_deref()
-    {
-        let path = content_reader_layers::disk_cache::entry_path(
-            dir,
-            "gui-fonts-v1",
-            key,
-            "glyphs",
-        );
-        let mut writer = content_reader_layers::disk_cache::BinWriter::new();
-        encode_glyph_set(&glyphs, &mut writer);
-        let frame = content_reader_layers::disk_cache::encode_frame(1, key, &writer.into_bytes());
-        content_reader_layers::disk_cache::write_async(path, frame);
-    }
-    let _ = layers.retained_product("gui-font-glyphs-v1", 1, &key.0, |_| {
-        Ok((glyphs.clone(), unreadable.clone(), diagnostics.clone()))
-    });
-    (glyphs, unreadable, diagnostics)
-}
-
-#[derive(Clone)]
-struct CachedFontData {
-    glyphs: fonts::GlyphSet,
-    pages: Vec<Option<([f32; 2], viewer_gpu::textures::GuiMeta)>>,
-    logged: Vec<String>,
-    refused: Vec<String>,
-}
-
-fn encode_cached_font_data(
-    data: &CachedFontData,
-    out: &mut content_reader_layers::disk_cache::BinWriter,
-) {
-    encode_glyph_set(&data.glyphs, out);
-    out.usize(data.pages.len());
-    for page in &data.pages {
-        match page {
-            Some((size, meta)) => {
-                out.bool(true);
-                out.f32(size[0]);
-                out.f32(size[1]);
-                encode_gui_meta(meta, out);
-            }
-            None => out.bool(false),
-        }
-    }
-    out.usize(data.logged.len());
-    for line in &data.logged {
-        out.str(line);
-    }
-    out.usize(data.refused.len());
-    for line in &data.refused {
-        out.str(line);
-    }
-}
-
-fn decode_cached_font_data(
-    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
-) -> Option<CachedFontData> {
-    let glyphs = decode_glyph_set(input)?;
-    let page_len = input.usize()?;
-    let mut pages = Vec::with_capacity(page_len);
-    for _ in 0..page_len {
-        if input.bool()? {
-            let w = input.f32()?;
-            let h = input.f32()?;
-            let meta = decode_gui_meta(input)?;
-            pages.push(Some(([w, h], meta)));
-        } else {
-            pages.push(None);
-        }
-    }
-    let logged_len = input.usize()?;
-    let mut logged = Vec::with_capacity(logged_len);
-    for _ in 0..logged_len {
-        logged.push(input.string()?);
-    }
-    let refused_len = input.usize()?;
-    let mut refused = Vec::with_capacity(refused_len);
-    for _ in 0..refused_len {
-        refused.push(input.string()?);
-    }
-    Some(CachedFontData {
-        glyphs,
-        pages,
-        logged,
-        refused,
-    })
-}
-
 pub fn load(
     layers: &ResolvedLayers,
     interface: &super::sprites::Interface,
@@ -535,153 +216,81 @@ pub fn load(
         )));
     }
     let family = font.family(format!("l_{language}").as_bytes());
+    let failed = RefCell::new(None);
     let recorded = layers.without_overlays();
-    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-    hasher.update_str("gui_font_loaded/v1");
-    hasher.update_fixed(&layers.context_digest());
-    hasher.update_str(name);
-    hasher.update_str(language);
-    hasher.update_u8(u8::from(interface.decode.force_pow2_textures));
-    hasher.update_u64(family.files.len() as u64);
-    for file in &family.files {
-        hasher.update_bytes(file);
-    }
-    let cache_key = hasher.finish();
-    let cached_data = layers.retained_product("gui-font-loaded-v1", 1, &cache_key.0, |layers| {
-        let cache_dir = layers.cache_dir();
-        if let Some(dir) = cache_dir.as_deref() {
-            let path = content_reader_layers::disk_cache::entry_path(
-                dir,
-                "gui-fonts-v1",
-                cache_key,
-                "loaded",
-            );
-            if let Some(data) = content_reader_layers::disk_cache::read_verified_with(
-                &path,
-                1,
-                cache_key,
-                |payload| {
-                    let mut reader = content_reader_layers::disk_cache::BinReader::new(payload);
-                    let value = decode_cached_font_data(&mut reader)?;
-                    reader.is_empty().then_some(value)
-                },
-            ) {
-                return Ok(data);
-            }
-        }
-        let failed = RefCell::new(None);
-        let glyphs = fonts::load_glyphs(&family, &|path| match layers.read_uncovered_path(path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) => {
-                if let Some(bytes) = recorded
-                    .as_ref()
-                    .and_then(|recorded| recorded.read_uncovered_path(path).ok())
-                {
-                    layers.note_overlay_refusal(format!(
-                        "font file {} ({error})",
-                        String::from_utf8_lossy(path)
-                    ));
-                    return Some(bytes);
-                }
-                if error.kind() != io::ErrorKind::NotFound {
-                    failed.borrow_mut().get_or_insert(error);
-                }
-                None
-            }
-        });
-        if let Some(error) = failed.into_inner() {
-            return Err(error);
-        }
-        if glyphs.glyphs.is_empty() {
-            return Err(invalid(format!("bitmapfont {name:?} loads no characters")));
-        }
-        if glyphs.line_height.is_none() || glyphs.base.is_none() {
-            return Err(invalid(format!(
-                "bitmapfont {name:?}: its first file gives no lineHeight or base"
-            )));
-        }
-        let mut pages = Vec::with_capacity(glyphs.pages.len());
-        let mut logged = Vec::new();
-        let mut refused = Vec::new();
-        for (file, texture) in family.files.iter().zip(&glyphs.pages) {
-            let fnt = String::from_utf8_lossy(&[file.as_slice(), b".fnt"].concat()).into_owned();
-            if glyphs.missing.contains(&fnt) {
-                refused.push(format!("font file {fnt}"));
-                logged.push(format!(
-                    "bitmapfont {name:?}: missing font file {fnt}, whose glyphs it does not have"
+    let glyphs = fonts::load_glyphs(family, &|path| match layers.read_uncovered_path(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            if let Some(bytes) = recorded
+                .as_ref()
+                .and_then(|recorded| recorded.read_uncovered_path(path).ok())
+            {
+                layers.note_overlay_refusal(format!(
+                    "font file {} ({error})",
+                    String::from_utf8_lossy(path)
                 ));
-                pages.push(None);
-                continue;
+                return Some(bytes);
             }
-            match resources::stack_texture_or_recorded_transient(
-                layers,
-                recorded.as_ref(),
-                texture,
-                interface.decode,
-            )? {
-                Ok(page) => {
-                    pages.push(Some((
-                        [page.width as f32, page.height as f32],
-                        viewer_gpu::textures::GuiMeta::of(&page.image),
-                    )));
-                }
-                Err(failure) if failure.native_failure() => {
-                    refused.push(format!("font page {}", String::from_utf8_lossy(texture)));
-                    logged.push(format!(
-                        "bitmapfont {name:?} page {failure}; its glyphs advance and draw nothing"
-                    ));
-                    pages.push(None);
-                }
-                Err(failure) => {
-                    return Err(invalid(format!("bitmapfont {name:?} page {failure}")));
-                }
+            if error.kind() != io::ErrorKind::NotFound {
+                failed.borrow_mut().get_or_insert(error);
             }
+            None
         }
-        let data = CachedFontData {
-            glyphs,
-            pages,
-            logged,
-            refused,
-        };
-        if data.refused.is_empty() && data.logged.is_empty()
-            && let Some(dir) = cache_dir.as_deref()
-        {
-            let path = content_reader_layers::disk_cache::entry_path(
-                dir,
-                "gui-fonts-v1",
-                cache_key,
-                "loaded",
-            );
-            let mut writer = content_reader_layers::disk_cache::BinWriter::new();
-            encode_cached_font_data(&data, &mut writer);
-            let frame = content_reader_layers::disk_cache::encode_frame(
-                1,
-                cache_key,
-                &writer.into_bytes(),
-            );
-            content_reader_layers::disk_cache::write_async(path, frame);
-        }
-        Ok(data)
-    })?;
-    for note in &cached_data.refused {
-        layers.note_refused(note.clone());
+    });
+    if let Some(error) = failed.into_inner() {
+        return Err(error);
+    }
+    if glyphs.glyphs.is_empty() {
+        return Err(invalid(format!("bitmapfont {name:?} loads no characters")));
+    }
+    if glyphs.line_height.is_none() || glyphs.base.is_none() {
+        return Err(invalid(format!(
+            "bitmapfont {name:?}: its first file gives no lineHeight or base"
+        )));
     }
     let shared_layers = Arc::new(layers.clone());
     let shared_recorded = recorded.as_ref().cloned().map(Arc::new);
-    let mut pages = Vec::with_capacity(cached_data.pages.len());
-    for (page, texture) in cached_data.pages.iter().zip(&cached_data.glyphs.pages) {
-        match page {
-            Some((size, meta)) => {
-                pages.push(Some((images.len(), *size)));
-                images.push(GuiSource::deferred_stack_meta(
+    let mut pages = Vec::with_capacity(glyphs.pages.len());
+    let mut logged = Vec::new();
+    for (file, texture) in family.files.iter().zip(&glyphs.pages) {
+        let fnt = String::from_utf8_lossy(&[file.as_slice(), b".fnt"].concat()).into_owned();
+        if glyphs.missing.contains(&fnt) {
+            layers.note_refused(format!("font file {fnt}"));
+            logged.push(format!(
+                "bitmapfont {name:?}: missing font file {fnt}, whose glyphs it does not have"
+            ));
+            pages.push(None);
+            continue;
+        }
+        match resources::stack_texture_or_recorded_transient(
+            layers,
+            recorded.as_ref(),
+            texture,
+            interface.decode,
+        )? {
+            Ok(page) => {
+                pages.push(Some((
+                    images.len(),
+                    [page.width as f32, page.height as f32],
+                )));
+                images.push(GuiSource::deferred_stack(
                     Arc::clone(&shared_layers),
                     shared_recorded.clone(),
                     texture.to_vec(),
                     interface.decode,
-                    *meta,
+                    &page.image,
                 ));
             }
-            None => pages.push(None),
+            Err(failure) if failure.native_failure() => {
+                layers.note_refused(format!("font page {}", String::from_utf8_lossy(texture)));
+                logged.push(format!(
+                    "bitmapfont {name:?} page {failure}; its glyphs advance and draw nothing"
+                ));
+                pages.push(None);
+            }
+            Err(failure) => {
+                return Err(invalid(format!("bitmapfont {name:?} page {failure}")));
+            }
         }
     }
     let [blue, green, red, alpha] = font.facts.color.to_le_bytes();
@@ -693,9 +302,9 @@ pub fn load(
             .first()
             .map(|file| String::from_utf8_lossy(file).into_owned())
             .unwrap_or_default(),
-        glyphs: cached_data.glyphs.clone(),
+        glyphs,
         pages,
-        logged: cached_data.logged.clone(),
+        logged,
         color: [red, green, blue, alpha].map(|channel| f32::from(channel) / 255.0),
         text_colors: font.facts.text_colors.clone(),
         global_colors: interface.registry.text_colors.as_ref().clone(),

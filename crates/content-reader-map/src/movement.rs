@@ -38,7 +38,7 @@ pub fn raster_neighbours(
     adjacency::raster(width, height, &bottom_up, count)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceTerrain {
     pub flags: u8,
     pub index: i32,
@@ -129,7 +129,7 @@ impl MovementDefines {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Edge {
     distance: Option<i64>,
     kind: Option<u8>,
@@ -137,7 +137,7 @@ struct Edge {
     crossing: Crossing,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MovementMap {
     terrain: Vec<Option<ProvinceTerrain>>,
     neighbours: Vec<Vec<u32>>,
@@ -356,157 +356,6 @@ impl MovementMap {
     pub fn route_crossing(&self, from: u32, to: u32) -> Option<Option<[i32; 2]>> {
         let crossing = self.edge(from, to)?.crossing;
         Some((!crossing.no_midpoint && crossing.point[0] != -1).then_some(crossing.point))
-    }
-
-    pub fn encode_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.terrain.len() * 6 + self.neighbours.len() * 64);
-        let put_usize = |buf: &mut Vec<u8>, v: usize| buf.extend_from_slice(&(v as u64).to_le_bytes());
-        put_usize(&mut out, self.terrain.len());
-        for entry in &self.terrain {
-            match entry {
-                Some(t) => {
-                    out.push(1);
-                    out.push(t.flags);
-                    out.extend_from_slice(&t.index.to_le_bytes());
-                }
-                None => out.push(0),
-            }
-        }
-        put_usize(&mut out, self.neighbours.len());
-        for list in &self.neighbours {
-            put_usize(&mut out, list.len());
-            for &id in list {
-                out.extend_from_slice(&id.to_le_bytes());
-            }
-        }
-        put_usize(&mut out, self.edges.len());
-        for list in &self.edges {
-            put_usize(&mut out, list.len());
-            for edge in list {
-                let mut mask = 0u8;
-                if edge.distance.is_some() {
-                    mask |= 1;
-                }
-                if edge.kind.is_some() {
-                    mask |= 2;
-                }
-                if edge.sea_through.is_some() {
-                    mask |= 4;
-                }
-                if edge.crossing.no_midpoint {
-                    mask |= 8;
-                }
-                out.push(mask);
-                if let Some(d) = edge.distance {
-                    out.extend_from_slice(&d.to_le_bytes());
-                }
-                if let Some(k) = edge.kind {
-                    out.push(k);
-                }
-                if let Some(s) = edge.sea_through {
-                    out.extend_from_slice(&s.to_le_bytes());
-                }
-                out.extend_from_slice(&edge.crossing.point[0].to_le_bytes());
-                out.extend_from_slice(&edge.crossing.point[1].to_le_bytes());
-            }
-        }
-        for map in [&self.unavailable, &self.unavailable_kinds] {
-            put_usize(&mut out, map.len());
-            for (&(a, b), msg) in map {
-                out.extend_from_slice(&a.to_le_bytes());
-                out.extend_from_slice(&b.to_le_bytes());
-                put_usize(&mut out, msg.len());
-                out.extend_from_slice(msg.as_bytes());
-            }
-        }
-        out
-    }
-
-    pub fn decode_bytes(data: &[u8]) -> Option<Self> {
-        let mut at = 0usize;
-        let take = |at: &mut usize, n: usize| -> Option<&[u8]> {
-            let end = at.checked_add(n)?;
-            let slice = data.get(*at..end)?;
-            *at = end;
-            Some(slice)
-        };
-        let r_u8 = |at: &mut usize| -> Option<u8> { Some(take(at, 1)?[0]) };
-        let r_u32 = |at: &mut usize| -> Option<u32> { Some(u32::from_le_bytes(take(at, 4)?.try_into().ok()?)) };
-        let r_i32 = |at: &mut usize| -> Option<i32> { Some(i32::from_le_bytes(take(at, 4)?.try_into().ok()?)) };
-        let r_i64 = |at: &mut usize| -> Option<i64> { Some(i64::from_le_bytes(take(at, 8)?.try_into().ok()?)) };
-        let r_usize = |at: &mut usize| -> Option<usize> {
-            usize::try_from(u64::from_le_bytes(take(at, 8)?.try_into().ok()?)).ok()
-        };
-
-        let terrain_len = r_usize(&mut at)?;
-        let mut terrain = Vec::with_capacity(terrain_len);
-        for _ in 0..terrain_len {
-            match r_u8(&mut at)? {
-                0 => terrain.push(None),
-                1 => terrain.push(Some(ProvinceTerrain {
-                    flags: r_u8(&mut at)?,
-                    index: r_i32(&mut at)?,
-                })),
-                _ => return None,
-            }
-        }
-        let n_len = r_usize(&mut at)?;
-        let mut neighbours = Vec::with_capacity(n_len);
-        for _ in 0..n_len {
-            let len = r_usize(&mut at)?;
-            let mut list = Vec::with_capacity(len);
-            for _ in 0..len {
-                list.push(r_u32(&mut at)?);
-            }
-            neighbours.push(list);
-        }
-        let e_len = r_usize(&mut at)?;
-        let mut edges = Vec::with_capacity(e_len);
-        for _ in 0..e_len {
-            let len = r_usize(&mut at)?;
-            let mut list = Vec::with_capacity(len);
-            for _ in 0..len {
-                let mask = r_u8(&mut at)?;
-                let distance = if mask & 1 != 0 { Some(r_i64(&mut at)?) } else { None };
-                let kind = if mask & 2 != 0 { Some(r_u8(&mut at)?) } else { None };
-                let sea_through = if mask & 4 != 0 { Some(r_i32(&mut at)?) } else { None };
-                let no_midpoint = mask & 8 != 0;
-                let px = r_i32(&mut at)?;
-                let py = r_i32(&mut at)?;
-                list.push(Edge {
-                    distance,
-                    kind,
-                    sea_through,
-                    crossing: Crossing {
-                        point: [px, py],
-                        no_midpoint,
-                    },
-                });
-            }
-            edges.push(list);
-        }
-        let mut maps = [BTreeMap::new(), BTreeMap::new()];
-        for map in &mut maps {
-            let len = r_usize(&mut at)?;
-            for _ in 0..len {
-                let a = r_u32(&mut at)?;
-                let b = r_u32(&mut at)?;
-                let msg_len = r_usize(&mut at)?;
-                let msg = std::str::from_utf8(take(&mut at, msg_len)?).ok()?.to_owned();
-                map.insert((a, b), msg);
-            }
-        }
-        if at != data.len() {
-            return None;
-        }
-        let [unavailable, unavailable_kinds] = maps;
-        Some(Self {
-            terrain,
-            neighbours,
-            edges,
-            unavailable,
-            unavailable_kinds,
-        })
     }
 
     pub fn neighbour_crossing(&self, from: u32, to: u32) -> Option<[i32; 2]> {

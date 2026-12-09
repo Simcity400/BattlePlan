@@ -4,7 +4,17 @@ use content_reader_layers::{ResolvedLayers, script_files};
 use std::io;
 
 pub fn sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {
-    layers.retained_product("sub-unit database", 1, &[], read_sub_units).map(|units| units.as_ref().clone())
+    layers
+        .retained_product("sub-unit database", 1, &[], |layers| {
+            content_reader_layers::disk_cache::cached_content(
+                layers,
+                "combat",
+                "sub_units",
+                1,
+                || read_sub_units(layers),
+            )
+        })
+        .map(|units| units.as_ref().clone())
 }
 
 fn read_sub_units(layers: &ResolvedLayers) -> io::Result<SubUnits> {

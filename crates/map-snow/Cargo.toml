@@ -21,6 +21,7 @@ content-reader-image.workspace = true
 content-reader-regions.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
