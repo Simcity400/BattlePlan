@@ -533,7 +533,7 @@ impl Chrome {
                     Location::Analytics if analytics => {
                         let editing = crate::arrange::editing(app).is_some();
                         if empty_analytics {
-                            empty_analytics_page(ui, &kit, editing, &mut acts);
+                            empty_analytics_page(ui, &kit, &mut acts);
                             central = ui.max_rect();
                         } else {
                             let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
@@ -2143,8 +2143,8 @@ fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, 
     (output.inner_rect, output.state.offset.y)
 }
 
-fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, editing: bool, acts: &mut Vec<Act>) {
-    let state = kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: EMPTY_PAGE, detail: "", action: Some((Some(crate::icons::Icon::Plus), crate::arrange::ADD_WIDGET)), error: false, dashed: editing };
+fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
+    let state = kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: EMPTY_PAGE, action: Some((Some(crate::icons::Icon::Plus), crate::arrange::ADD_WIDGET)) };
     if kit_ui::bare_empty_state(ui, kit, egui::Id::new("empty analytics page"), &state, None) == Some(kit_ui::EmptyPress::Primary) {
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
     }
@@ -2157,7 +2157,7 @@ fn no_campaign(ui: &mut egui::Ui, kit: &Kit, app: &App, salt: &str, acts: &mut V
     } else {
         (crate::icons::Icon::File, NO_CAMPAIGN, (Some(crate::icons::Icon::File), OPEN_RECORDING), None)
     };
-    let state = kit_ui::EmptyState { icon, title, detail: "", action: Some(primary), error: false, dashed: false };
+    let state = kit_ui::EmptyState { icon, title, action: Some(primary) };
     match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, secondary) {
         Some(kit_ui::EmptyPress::Primary) if no_folder => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
         Some(kit_ui::EmptyPress::Primary | kit_ui::EmptyPress::Secondary) => acts.push(Act::PickRecording),
@@ -2176,7 +2176,7 @@ pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, a
         ui,
         kit,
         egui::Id::new("map plate"),
-        kit_ui::EmptyState { icon: if at == app_state::map::MapSurface::PopOut { crate::icons::Icon::External } else { crate::icons::Icon::Map }, title, detail: "", action: action.map(|label| (None, label)), error: false, dashed: false },
+        kit_ui::EmptyState { icon: if at == app_state::map::MapSurface::PopOut { crate::icons::Icon::External } else { crate::icons::Icon::Map }, title, action: action.map(|label| (None, label)) },
     );
     if pressed && let Some(event) = crate::popout::plate_act(at, None) {
         acts.push(Act::app(event));
