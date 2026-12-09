@@ -899,6 +899,15 @@ fn produced_models_continue_after_a_stop_to_the_same_bytes_in_the_case_of_covera
     stopped_and_loaded(&plan, 8_795_822_915_891_867_365, 5).unwrap_or_else(|why| panic!("{why}"));
 }
 
+#[test]
+fn totals_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_130150950248278341() {
+    let mut second = recorded_hours(11);
+    second[9].coverage[0] = dataset::testing::Coverage::Truncated;
+    let runs = vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(6) }, RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: second }];
+    let plan = Plan { start: 9, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 130_150_950_248_278_341, 16).unwrap_or_else(|why| panic!("{why}"));
+}
+
 fn hours_with_gaps(count: usize, gaps: &[usize]) -> Vec<HourPlan> {
     let mut hours = recorded_hours(count);
     for &at in gaps {
