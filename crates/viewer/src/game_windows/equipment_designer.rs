@@ -47,7 +47,7 @@ mod tests;
 const FIXED5_SCALE: f64 = 100_000.0;
 const NOT_RECORDED_VALUE: &str = super::DASH;
 const NOT_RECORDED_TOOLTIP: &str =
-    "Not recorded: the recording holds no stat cache for this design, and a stat is never guessed.";
+    "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
 
 pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantDefinitions,
@@ -914,7 +914,7 @@ pub(super) fn witnessed_rows<'a, T: TableSchema>(frame: &'a DecodedFrame) -> Res
     }
 }
 
-fn extract_stat_cache(
+fn extract_unresolved_residuals(
     design_state: Option<&VariantDesignState>,
     warnings: &mut Vec<String>,
 ) -> BTreeMap<usize, i64> {
@@ -922,13 +922,16 @@ fn extract_stat_cache(
     let Some(state) = design_state else {
         return map;
     };
+    if state.named_bonuses.is_empty() || state.stat_cache.is_empty() {
+        return map;
+    }
     for entry in &state.stat_cache {
         let index = entry.index as usize;
         if index < STAT_COUNT {
             map.insert(index, entry.value);
         } else {
             warnings.push(format!(
-                "Design stat index {index} exceeds recorded stat metadata ({STAT_COUNT}); ignored."
+                "Design residual stat index {index} exceeds recorded stat metadata ({STAT_COUNT}); ignored."
             ));
         }
     }
@@ -1071,7 +1074,7 @@ fn made(
             Some("Not recorded: variant design state is not recorded in this recording.".to_owned()),
         ),
     };
-    let residuals = extract_stat_cache(design_state, &mut extra_warnings);
+    let residuals = extract_unresolved_residuals(design_state, &mut extra_warnings);
     let (stats_row, recorded_stats) =
         match witnessed_single_key::<tables::VariantStats, _>(&frame, variant_id, |row| row.variant) {
             Ok(Some(row)) => (

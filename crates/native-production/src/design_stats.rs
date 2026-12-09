@@ -17,7 +17,7 @@ pub const DESIGN: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The de
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
 pub const STAT: ColumnSpec = ColumnSpec::new("stat", CellKind::Text, "The stat's name as the game labels it, through the recording's executable stat table and localisation; the stat's keyword where the localisation has no entry").label("Stat");
 pub const KEYWORD: ColumnSpec = ColumnSpec::new("keyword", CellKind::Text, "The stat's script keyword, as the recording's executable stat table names it").label("Keyword");
-pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The design's value of the stat as the game holds it in the design's own stat cache, five decimals: the cache the equipment designer shows, with its modules, upgrades and design company").label("Value").decimals(5);
+pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The design's value of the stat as the game holds it in the design's own stat cache, five decimals: the equipment's stats with its modules, upgrades and design company, as the production screen's design tooltip shows them. The tank designer shows speed, HP, supply use, suppression, breakthrough and, for role designs, attacks, defence and piercing for a battalion of the design instead, which this is not").label("Value").decimals(5);
 
 const COLUMNS: [ColumnSpec; 5] = [DESIGN, EQUIPMENT, STAT, KEYWORD, VALUE];
 
@@ -31,7 +31,7 @@ pub static DESIGN_STATS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions, VariantStats or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane or the recording holds no stat cache for the design; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
+    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording holds no stat cache for the design; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -155,16 +155,22 @@ impl DesignStats {
     fn values(&self, extra: &In<'_>, stats: &In<'_>, variant: u64) -> BTreeMap<u32, Value> {
         let key = u128::from(variant);
         let mut values = BTreeMap::new();
-        match stats.find(key) {
-            Some(slot) => {
+        let lanes = if stats.complete() { Ok(stats.find(key)) } else { Err(stats.refusal(TableId::VariantStats)) };
+        match lanes {
+            Ok(Some(slot)) => {
                 for (lane, &stat) in VariantStatsRow::LANE_STATS.iter().enumerate() {
                     let value = stats.number(self.lane_cols[lane], slot).map_or_else(|| Value::NotRecorded(reason(WITHHELD)), fixed);
                     values.insert(stat, value);
                 }
             }
-            None => {
+            Ok(None) => {
                 for &stat in &VariantStatsRow::LANE_STATS {
                     values.insert(stat, Value::NotRecorded(reason(NO_STATS_ROW)));
+                }
+            }
+            Err(why) => {
+                for &stat in &VariantStatsRow::LANE_STATS {
+                    values.insert(stat, Value::NotRecorded(reason(&why)));
                 }
             }
         }
@@ -245,7 +251,7 @@ impl Fold for DesignStats {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (STATS, TableId::VariantStats), (FIRST + 3, TableId::CountryLinks)] {
+        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (FIRST + 3, TableId::CountryLinks)] {
             let read = at.input(input);
             if !read.complete() {
                 let why = read.refusal(table);

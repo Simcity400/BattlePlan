@@ -189,7 +189,9 @@ fn campaign_of(loaded: bool) -> Campaign {
         }
         let mut lanes = [Some(1_250_000); 10];
         lanes[VariantStatsRow::RELIABILITY] = None;
-        snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, ..Default::default() }]);
+        if h != 6 {
+            snapshot(synthetic, TableId::VariantStats, &[VariantStatsRow { variant: CARBINE, values: lanes, ..Default::default() }]);
+        }
 
         let org_rows = [
             IndustrialOrganisationRow { organisation: FOUNDRY, country: KQA, owner: KQA, token: 21, name: Vec::new(), icon: b"GFX_zq_foundry_explicit".to_vec(), ..Default::default() },
@@ -477,6 +479,9 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no VariantStats row")));
     assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
     assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+    let h6 = &by_hour[&(BASE_HOUR + 6)];
+    assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
+    assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
 }
 
 fn linked(model: &TableModel, key: &str) -> Option<(String, String)> {
