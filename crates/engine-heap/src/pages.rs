@@ -465,7 +465,8 @@ mod tests {
         let started = Instant::now();
         release_expired_at(started + DELAY);
         let before = committed();
-        let size = 500 * LARGE + PAGE;
+        let size = 200 * LARGE + PAGE;
+        assert!(rounded(size) <= MAX_KEPT_BYTES, "the block is small enough to keep");
         unsafe {
             let first = alloc_at(size, false, started);
             let once = committed();

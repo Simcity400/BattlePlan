@@ -1155,8 +1155,7 @@ impl<'a, M: Memory> Reader<'a, M> {
             }
         }
         let ships = ships?;
-        let mut classes = [(0_u32, 0_i32); 16];
-        let mut class_len = 0_usize;
+        let mut run: Option<(u32, i32)> = None;
         let mixed = risk && self.full_risk && matches!(self.speed_class, Ok(class) if class < 0);
         let mut speed = Ok(0_i64);
         let mut flush = |reader: &mut Self, class, count: i32, total: &mut Terms| {
@@ -1189,13 +1188,13 @@ impl<'a, M: Memory> Reader<'a, M> {
                 sink_result = sink_result.and(original);
             }
             let class = class?;
-            if let Some((_, count)) = classes[..class_len].iter_mut().find(|(c, _)| *c == class) {
-                *count += 1;
-            } else if class_len < classes.len() {
-                classes[class_len] = (class, 1);
-                class_len += 1;
-            } else {
-                flush(reader, class, 1, total)?;
+            match run {
+                Some((previous, count)) if previous == class => run = Some((class, count + 1)),
+                Some((previous, count)) => {
+                    flush(reader, previous, count, total)?;
+                    run = Some((class, 1));
+                }
+                None => run = Some((class, 1)),
             }
             Ok(())
         };
@@ -1240,7 +1239,7 @@ impl<'a, M: Memory> Reader<'a, M> {
             self.finish_ship_loan(walked.and(sink_result));
         }
         walked?;
-        for &(class, count) in &classes[..class_len] {
+        if let Some((class, count)) = run {
             flush(self, class, count, total)?;
         }
         if ships.count == 0 {

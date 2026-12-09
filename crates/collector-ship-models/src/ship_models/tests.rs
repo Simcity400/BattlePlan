@@ -261,6 +261,7 @@ fn census(ships: u64, rows: usize) -> Captured {
             0x1000 * id as usize,
             &cship::Row {
                 id,
+                task_force: id,
                 roster_ordinal: id as u32 * 3,
                 ..Default::default()
             },
@@ -387,6 +388,7 @@ fn families_of_ten_thousand_ships_grow_their_parts_and_never_truncate() {
             id as usize,
             &cship::Row {
                 id,
+                task_force: id,
                 ..Default::default()
             },
         );
@@ -399,12 +401,12 @@ fn families_of_ten_thousand_ships_grow_their_parts_and_never_truncate() {
         capture
             .extra
             .iter()
-            .all(|part| part.rows.rows.len() >= 2_500)
+            .all(|part| part.rows.rows.len() >= 10_000 / MAX_PARTS)
     );
     let mut next = census(10_000, capacity.rows);
     std::mem::swap(&mut next.extra, &mut capture.extra);
-    assert_eq!(next.split_details(parts_for(10_000)), 4);
-    let mut lent: Vec<_> = (0..3).map(|index| next.take_part(index)).collect();
+    assert_eq!(next.split_details(parts_for(10_000)), MAX_PARTS);
+    let mut lent: Vec<_> = (0..MAX_PARTS - 1).map(|index| next.take_part(index)).collect();
     run(&mut next, None);
     for part in &mut lent {
         run(part, None);

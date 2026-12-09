@@ -82,8 +82,7 @@ impl Gpu {
             return Err("The map’s device setup isn’t its own".into());
         };
         let select = setup.native_adapter_selector.as_ref().ok_or_else(|| "The map names no adapter choice".to_owned())?;
-        let has_override = std::env::var_os("WGPU_BACKEND").is_some_and(|value| !value.is_empty());
-        if !cfg!(windows) || has_override {
+        if !cfg!(windows) || shader_pipeline::gpu::backend_overridden() {
             let instance = dashboard_base::stamps::span("gpu: instance", || {
                 if share {
                     instance()
@@ -108,18 +107,10 @@ impl Gpu {
         };
 
         let lifecycle = shader_pipeline::gpu::device_lifecycle();
-        let vulkan = probe(wgpu::Backends::VULKAN, &mut make_surface);
-        let chosen = match vulkan {
-            Ok(found) if found.2.get_info().device_type != wgpu::DeviceType::Cpu => Ok(found),
-            vulkan_software_or_err => match probe(wgpu::Backends::DX12, &mut make_surface) {
-                Ok(dx12) => Ok(dx12),
-                Err(dx12_err) => match vulkan_software_or_err {
-                    Ok(software) => Ok(software),
-                    Err(vk_err) => Err(format!("Vulkan: {vk_err}; DirectX 12: {dx12_err}")),
-                },
-            },
-        };
-        let (instance, surface, adapter) = chosen?;
+        let (instance, surface, adapter) = shader_pipeline::gpu::vulkan_then_dx12(
+            |backends| probe(backends, &mut make_surface),
+            |found| found.2.get_info().device_type == wgpu::DeviceType::Cpu,
+        )?;
         let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
         let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
             pollster::block_on(adapter.request_device(&descriptor))

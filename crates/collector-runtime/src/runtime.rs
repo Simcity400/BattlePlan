@@ -6444,13 +6444,14 @@ mod tests {
             // attachment.
             unsafe { shared.recycle_frame(index) };
         }
+        assert_eq!(status(&shared)["frames"]["ahead_ready"], built - 1);
+        shared.idle_until_steady();
         let caught_up = status(&shared);
         assert_eq!(caught_up["frames"]["in_flight"], 0);
         assert_eq!(caught_up["frames"]["in_flight_bytes"], 0);
         assert_eq!(caught_up["frames"]["freed"], hours as u64 + built - steady);
         assert_eq!(caught_up["frames"]["live"], steady);
         assert_eq!(caught_up["frames"]["free"], steady);
-        assert_eq!(caught_up["frames"]["ahead_ready"], built - 1);
     }
 
     #[test]
@@ -7731,6 +7732,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame_prepared(index) };
                 }
+                shared.idle_until_steady();
                 let gauge =
                     // SAFETY: This is the runtime's frame pool for the current session.
                     unsafe { shared.frames() }.gauge();
@@ -7834,6 +7836,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame_prepared(index) };
                 }
+                shared.idle_until_steady();
                 assert_eq!(
                     // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
                     unsafe { shared.frames() }.len(),
@@ -7901,6 +7904,8 @@ mod tests {
                     "{gauge:?}"
                 );
                 let surplus = taken.pop().unwrap();
+                // SAFETY: This code uses the frame pool belonging to its own recording or fixture.
+                unsafe { shared.frames() }.ripen_surplus();
                 let spool = {
                     let fixture = Arc::clone(&fixture);
                     collector_test_support::spawn_ending(move || {
@@ -7968,6 +7973,7 @@ mod tests {
                     // attachment.
                     unsafe { shared.recycle_frame(index) };
                 }
+                shared.idle_until_steady();
                 let gauge =
                     // SAFETY: This is the runtime's frame pool for the current session.
                     unsafe { shared.frames() }.gauge();

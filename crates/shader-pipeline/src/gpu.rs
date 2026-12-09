@@ -2849,16 +2849,40 @@ impl<T> Drop for Retired<T> {
     }
 }
 
-fn instance_defaults() -> wgpu::InstanceDescriptor {
-    let backends = if cfg!(windows) {
-        wgpu::Backends::VULKAN
-    } else {
-        wgpu::Backends::default()
-    };
-    wgpu::InstanceDescriptor {
-        backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+pub fn backend_overridden() -> bool {
+    std::env::var_os("WGPU_BACKEND").is_some_and(|value| !value.is_empty())
+}
+
+pub fn vulkan_then_dx12<T>(
+    mut probe: impl FnMut(wgpu::Backends) -> Result<T, String>,
+    software: impl Fn(&T) -> bool,
+) -> Result<T, String> {
+    match probe(wgpu::Backends::VULKAN) {
+        Ok(found) if !software(&found) => Ok(found),
+        vulkan => match probe(wgpu::Backends::DX12) {
+            Ok(dx12) => Ok(dx12),
+            Err(dx12) => vulkan.map_err(|vulkan| format!("Vulkan: {vulkan}; DirectX 12: {dx12}")),
+        },
     }
+}
+
+fn default_instance() -> wgpu::Instance {
+    if !cfg!(windows) || backend_overridden() {
+        return instance_for(wgpu::Backends::default());
+    }
+    let probe = |backends: wgpu::Backends| {
+        let instance = instance_for(backends);
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        if adapters.is_empty() {
+            return Err("no adapter".to_owned());
+        }
+        let software = adapters
+            .iter()
+            .all(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+        Ok((instance, software))
+    };
+    vulkan_then_dx12(probe, |(_, software)| *software)
+        .map_or_else(|_| instance_for(wgpu::Backends::VULKAN | wgpu::Backends::DX12), |(instance, _)| instance)
 }
 
 pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
@@ -2882,17 +2906,38 @@ pub fn instance() -> wgpu::Instance {
     INSTANCE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(|| wgpu::Instance::new(instance_defaults().with_env()))
+        .get_or_insert_with(default_instance)
         .clone()
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod instance_tests {
+    use super::vulkan_then_dx12;
+    use wgpu::Backends;
+
+    fn choose(vulkan: Result<bool, &str>, dx12: Result<bool, &str>) -> (Result<(Backends, bool), String>, Vec<Backends>) {
+        let mut probed = Vec::new();
+        let chosen = vulkan_then_dx12(
+            |backends| {
+                probed.push(backends);
+                let found = if backends == Backends::VULKAN { vulkan } else { dx12 };
+                found.map(|software| (backends, software)).map_err(str::to_owned)
+            },
+            |&(_, software)| software,
+        );
+        (chosen, probed)
+    }
+
     #[test]
-    fn windows_defaults_request_vulkan_first() {
+    fn hardware_vulkan_never_creates_dx12_and_anything_less_falls_back_to_it() {
+        assert_eq!(choose(Ok(false), Ok(false)), (Ok((Backends::VULKAN, false)), vec![Backends::VULKAN]));
+        let both = vec![Backends::VULKAN, Backends::DX12];
+        assert_eq!(choose(Err("none"), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
+        assert_eq!(choose(Ok(true), Ok(true)), (Ok((Backends::DX12, true)), both.clone()));
+        assert_eq!(choose(Ok(true), Err("none")), (Ok((Backends::VULKAN, true)), both.clone()));
         assert_eq!(
-            super::instance_defaults().backends,
-            wgpu::Backends::VULKAN,
+            choose(Err("no driver"), Err("no device")),
+            (Err("Vulkan: no driver; DirectX 12: no device".to_owned()), both),
         );
     }
 }

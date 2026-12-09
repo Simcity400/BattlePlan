@@ -336,6 +336,9 @@ impl PendingValue {
     }
 }
 
+const KEPT_PENDING_CELLS: usize = 64;
+const KEPT_PENDING_BYTES: usize = 4096;
+
 #[derive(Debug)]
 struct ColumnWriter {
     kind: ColumnKind,
@@ -528,8 +531,12 @@ impl ColumnWriter {
         }
         pending.clear();
         pending_bytes.clear();
-        self.pending = pending;
-        self.pending_bytes = pending_bytes;
+        if pending.capacity() < KEPT_PENDING_CELLS {
+            self.pending = pending;
+        }
+        if pending_bytes.capacity() < KEPT_PENDING_BYTES {
+            self.pending_bytes = pending_bytes;
+        }
     }
 
     fn next_settle_hour(&self, live: u64) -> Hour {

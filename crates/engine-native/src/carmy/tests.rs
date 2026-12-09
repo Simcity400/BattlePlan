@@ -4417,6 +4417,14 @@ fn model_inputs_test_capture(
     memory: &impl engine_native_memory::Memory,
     sources: &[crate::cequipment_variant::pool::DivisionSource],
 ) -> (super::ModelInputsReport, Vec<super::ModelInputsRow>) {
+    model_inputs_after_seeds(memory, memory, sources)
+}
+
+fn model_inputs_after_seeds(
+    seed_memory: &impl engine_native_memory::Memory,
+    memory: &impl engine_native_memory::Memory,
+    sources: &[crate::cequipment_variant::pool::DivisionSource],
+) -> (super::ModelInputsReport, Vec<super::ModelInputsRow>) {
     let mut seeds: Vec<_> = sources
         .iter()
         .map(|source| super::DivisionSeed {
@@ -4425,7 +4433,7 @@ fn model_inputs_test_capture(
             ..super::DivisionSeed::default()
         })
         .collect();
-    super::capture_division_seeds(memory, &mut seeds);
+    super::capture_division_seeds(seed_memory, &mut seeds);
     let mut packet = super::StatusPacket::new(0).unwrap();
     let mut rows = vec![super::ModelInputsRow::default(); seeds.len()];
     let report = packet.capture_model_inputs(
@@ -4518,7 +4526,7 @@ fn model_inputs_equal_division_status_and_fail_only_their_own_field() {
         reads: Default::default(),
         fault: None,
     };
-    let (report, rows) = model_inputs_test_capture(&observed, &presentation_source());
+    let (report, rows) = model_inputs_after_seeds(&memory, &observed, &presentation_source());
     assert_eq!((rows[0], report.training), (idle, 0));
     assert!(observed.reads.borrow().iter().all(|&address| {
         address != A1 + carmy::DEPLOYMENT_TYPE

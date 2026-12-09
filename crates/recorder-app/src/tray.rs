@@ -679,11 +679,11 @@ mod tests {
         let at = |pixels: &[u8], size: u32, (x, y): (u32, u32)| pixels[((y * size + x) * 4) as usize..][..4].to_vec();
         let attention = icon_pixels(Light::Attention, 32, true);
         let error = icon_pixels(Light::Error, 32, true);
-        assert_eq!(&at(&attention, 32, (24, 24))[..3], &BADGE_INK, "attention carries a dark \u{201c}!\u{201d}");
+        assert_eq!(&at(&attention, 32, (24, 22))[..3], &BADGE_INK, "attention carries a dark \u{201c}!\u{201d}");
         assert_eq!(&at(&error, 32, (24, 24))[..3], &WHITE, "error carries a white \u{d7}");
         assert_eq!(&at(&error, 32, (24, 18))[..3], &RED, "the \u{d7} leaves the badge red above its centre");
         let bar = icon_pixels(Light::Error, 16, true);
-        assert!(at(&bar, 16, (10, 11))[..3].iter().all(|channel| *channel > 0xc0), "16 px hints the cross to a white bar");
+        assert!(at(&bar, 16, (11, 11))[..3].iter().all(|channel| *channel > 0xc0), "16 px hints the cross to a white bar");
         let idle = icon_pixels(Light::Idle, 32, false);
         assert!(idle.chunks_exact(4).filter(|pixel| pixel[3] > 0).all(|pixel| pixel[..3] == [0xff, 0xff, 0xff]), "idle is the taskbar ink, never green");
     }

@@ -25,9 +25,9 @@ pub const MAX_LIVE_BYTES: u64 = 4096 * 1024 * 1024;
 
 const SURPLUS_CAP: usize = STEADY + 6;
 
-const SURPLUS_STREAK: u32 = 2400;
+pub(crate) const SURPLUS_STREAK: u32 = 2400;
 
-const STEADY_IDLE_STREAK: u32 = 120;
+pub(crate) const STEADY_IDLE_STREAK: u32 = 120;
 
 const STEADY_PARK_STREAK: u32 = 720;
 
@@ -577,6 +577,11 @@ impl FramePool {
 
     pub fn surplus(&self) -> bool {
         self.surplus_after(SURPLUS_STREAK)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ripen_surplus(&self) {
+        self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
     }
 
     fn surplus_after(&self, threshold: u32) -> bool {

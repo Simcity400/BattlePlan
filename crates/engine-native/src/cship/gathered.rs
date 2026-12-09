@@ -718,7 +718,7 @@ impl ShipFields {
             return;
         };
         let count = copied.len() / equipment_entry::STRIDE;
-        let mut entries = [0; WIDTH];
+        let mut entries = [0; POOL_BYTES];
         entries[..copied.len()].copy_from_slice(copied);
         let entry = |index: usize| {
             let bytes = &entries[index * equipment_entry::STRIDE..];

@@ -29,6 +29,11 @@ struct Entry {
     rows: std::ops::Range<usize>,
     bytes: std::ops::Range<usize>,
 }
+fn empty_owned() -> std::sync::Arc<Owned> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<Owned>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::new(Owned::default())))
+}
+
 #[derive(Debug, Default, Clone)]
 struct Owned {
     rows: Vec<cadvisor::Row>,
@@ -116,7 +121,7 @@ impl Section {
             #[cfg(feature = "advisor_profile")]
             diagnostic: [0; DIAGNOSTIC_SLOTS],
             current: Owned::new(rows, bytes, characters),
-            previous: std::sync::Arc::new(Owned::default()),
+            previous: empty_owned(),
             valid: false,
             scope: (0, 0),
             observation: None,
@@ -163,7 +168,7 @@ impl Section {
         {
             return;
         }
-        self.previous = std::sync::Arc::new(Owned::default());
+        self.previous = empty_owned();
         self.update_charge();
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -360,7 +365,7 @@ impl Section {
             self.result = ReadResult::rows(Outcome::Unavailable {
                 reason: "collector allocation failed",
             });
-            self.previous = std::sync::Arc::new(Owned::default());
+            self.previous = empty_owned();
             return;
         };
         if shards.len() < 2 {
@@ -465,7 +470,7 @@ impl Section {
             && before.is_some()
             && self.current.entries.len() == self.characters;
         self.observation = before;
-        self.previous = std::sync::Arc::new(Owned::default());
+        self.previous = empty_owned();
         let _ = counted;
     }
 
@@ -830,7 +835,7 @@ impl Section {
             && before.is_some()
             && self.current.entries.len() == self.characters;
         self.observation = before;
-        self.previous = std::sync::Arc::new(Owned::default());
+        self.previous = empty_owned();
     }
 }
 
@@ -1084,6 +1089,11 @@ impl std::fmt::Debug for RoleObservation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("RoleObservation").finish_non_exhaustive()
     }
+}
+
+fn empty_held() -> std::sync::Arc<HeldModifiers> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<HeldModifiers>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::new(HeldModifiers::default())))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1424,7 +1434,7 @@ impl Modifiers {
             failure: None,
             complete: false,
             last_quiet: None,
-            held: std::sync::Arc::new(HeldModifiers::default()),
+            held: empty_held(),
             roles: RoleObservation::default(),
             role_counts: Default::default(),
             charge: Default::default(),
@@ -1441,6 +1451,13 @@ impl Modifiers {
                 + collector_primitives::raw_memory::vector_bytes(&self.held.bytes),
             ..Default::default()
         });
+    }
+
+    fn clear_held(&mut self) {
+        match std::sync::Arc::get_mut(&mut self.held) {
+            Some(held) => held.clear(),
+            None => self.held = empty_held(),
+        }
     }
 
     fn begin(&mut self) {
@@ -1531,7 +1548,7 @@ impl Modifiers {
         {
             return;
         }
-        self.held = std::sync::Arc::new(HeldModifiers::default());
+        self.held = empty_held();
         self.update_charge();
     }
 
@@ -1649,7 +1666,7 @@ impl Modifiers {
             self.failure = Some("advisor modifier shard allocation failed");
             self.complete = false;
             self.last_quiet = None;
-            std::sync::Arc::make_mut(&mut self.held).clear();
+            self.clear_held();
             return;
         };
         let mut local = shards.remove(0);
@@ -1720,7 +1737,7 @@ impl Modifiers {
         } else {
             None
         };
-        std::sync::Arc::make_mut(&mut self.held).clear();
+        self.clear_held();
         collector_observers::character_changes::record(
             collector_observers::character_changes::Table::AdvisorRoles,
             &self.role_counts,
@@ -1925,7 +1942,7 @@ impl Modifiers {
         } else {
             None
         };
-        std::sync::Arc::make_mut(&mut self.held).clear();
+        self.clear_held();
         collector_observers::character_changes::record(
             collector_observers::character_changes::Table::AdvisorRoles,
             &self.role_counts,

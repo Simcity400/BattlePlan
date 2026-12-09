@@ -238,7 +238,7 @@ impl WeatherCarry {
         let (held, now, statics) = (self.held?, self.now?, self.province_statics.as_ref()?);
         (!self.force_full
             && held.hour.checked_add(1) == Some(self.hour)
-            && self.hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) != 7
+            && self.hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD) != 0
             && self.writes == Some(held.writes)
             && now.manager == held.words.manager
             && (now.provinces.data, now.provinces.count)

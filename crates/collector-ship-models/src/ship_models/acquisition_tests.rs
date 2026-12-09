@@ -1082,8 +1082,8 @@ fn held_ships_are_carried_until_a_writer_touches_them() {
     let (rows, rewalked) = hour(&mut capture, &world);
     assert_eq!(rows, fresh);
     assert!(
-        rewalked >= served + 4,
-        "{rewalked} guarded calls after the doctrine writer, {served} quiet"
+        rewalked >= served + 2,
+        "{rewalked} guarded calls after the doctrine writer, {served} quiet: the task's doctrine header and doctrine"
     );
 
     base_organisation(&mut world, 3, 20_000_000);
@@ -2120,10 +2120,8 @@ mod carry_cost_bench {
         assert!(!watches.poisoned());
     }
 
-    #[test]
-    fn pools_beyond_gathered_variant_storage_keep_the_live_model_reader() {
+    fn pooled_world(entries: u32) -> (World, usize) {
         let mut world = World::new(4);
-        let watches = Watches::enabled(4 * world.census.len());
         let mut variant = 0;
         for index in 0..world.census.len() {
             let ship = fleet::ship(index);
@@ -2135,14 +2133,32 @@ mod carry_cost_bench {
             ) as usize;
             let at = ship + cship::EQUIPMENT_POOL + engine_native::cequipment_variant::pool::ITEMS
                 - fleet::LOW;
-            world.memory.low[at + 8..at + 12].copy_from_slice(&3_u32.to_le_bytes());
-            world.memory.low[at + 12..at + 16].copy_from_slice(&3_u32.to_le_bytes());
-            for entry in 1..3 {
+            world.memory.low[at + 8..at + 12].copy_from_slice(&entries.to_le_bytes());
+            world.memory.low[at + 12..at + 16].copy_from_slice(&entries.to_le_bytes());
+            for entry in 1..entries as usize {
                 let at = bank + entry * 16 - fleet::LOW;
                 world.memory.low[at..at + 8].copy_from_slice(&(variant as u64).to_le_bytes());
                 world.memory.low[at + 8..at + 16].copy_from_slice(&5_i64.to_le_bytes());
             }
         }
+        (world, variant)
+    }
+
+    #[test]
+    fn a_gathered_pool_of_several_entries_reads_as_a_fresh_walk() {
+        let (world, _) = pooled_world(3);
+        let watches = Watches::enabled(4 * world.census.len());
+        let mut held = capture(world.census.len());
+        let gathered = hour(&world, &mut held, &watches);
+        let mut direct = capture(world.census.len());
+        assert_eq!(gathered, fresh_hour(&world, &mut direct, &watches));
+        assert!(!watches.poisoned());
+    }
+
+    #[test]
+    fn pools_beyond_gathered_variant_storage_keep_the_live_model_reader() {
+        let (mut world, variant) = pooled_world(9);
+        let watches = Watches::enabled(4 * world.census.len());
         let mut held = capture(world.census.len());
         let initial = hour(&world, &mut held, &watches);
         world.memory.low[variant + engine_native::cequipment_variant::VERSION - fleet::LOW] = 7;

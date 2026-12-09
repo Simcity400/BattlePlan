@@ -2028,6 +2028,22 @@ impl Shared {
         freed
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle_until_steady(&self) {
+        let steady = crate::frame_pool::STEADY;
+        let bound = self.frames.live().saturating_sub(steady) * crate::frame_pool::SURPLUS_STREAK as usize;
+        for _ in 0..=bound {
+            if self.frames.live() <= steady {
+                return;
+            }
+            // SAFETY: Tests call this only while they hold no frame of this fixture.
+            let slot = unsafe { self.take_frame(&mut 0) }.expect("an idle frame");
+            // SAFETY: The frame was just taken and nothing else uses it.
+            unsafe { self.recycle_frame_prepared(slot) };
+        }
+        panic!("surplus frames leave after their idle streak");
+    }
+
     pub fn drain_surplus_parked(&self) -> bool {
         if self.frames.live() > crate::frame_pool::STEADY {
             return false;
@@ -3562,6 +3578,28 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     payload,
                 }))
             };
+            let research_request = frame
+                .extended
+                .records_any(
+                    &collector_governance::governance::RESEARCH
+                        .map(|index| collector_governance::governance::TABLES[index]),
+                )
+                .then(|| {
+                    let fingerprints = unsafe {
+                        &mut *shared.slice_fingerprints[collector_certificates::slicing::RESEARCH]
+                            .get()
+                    }
+                    .take()
+                    .expect("research fingerprints returned by the previous callback");
+                    frame.extended.take_research_request(
+                        &country_snapshot,
+                        shared.base,
+                        state,
+                        clock.hour,
+                        force_full,
+                        fingerprints,
+                    )
+                });
             let (governance_pending, buildings_pending) = out_of_line(|| {
                 let mut request = frame.extended.take_governance_request(
                     &country_snapshot,
@@ -3998,30 +4036,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     unsafe { (*shared.appearance_store.get()).take() },
                 )
             ));
-            let research_pending = frame
-                .extended
-                .records_any(
-                    &collector_governance::governance::RESEARCH
-                        .map(|index| collector_governance::governance::TABLES[index]),
-                )
-                .then(|| {
-                    let fingerprints = unsafe {
-                        &mut *shared.slice_fingerprints[collector_certificates::slicing::RESEARCH]
-                            .get()
-                    }
-                    .take()
-                    .expect("research fingerprints returned by the previous callback");
-                    queue!(acquisition::Job::Research(
-                        frame.extended.take_research_request(
-                            &country_snapshot,
-                            shared.base,
-                            state,
-                            clock.hour,
-                            force_full,
-                            fingerprints,
-                        )
-                    ))
-                });
+            let research_pending =
+                research_request.map(|request| queue!(acquisition::Job::Research(request)));
             let ordinary_parts_pending = out_of_line(|| {
                 let parts = frame.extended.take_ordinary_parts(
                     &country_snapshot,

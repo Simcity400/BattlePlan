@@ -1492,10 +1492,23 @@ fn patrol_leaf_failure_preserves_existing_missions_ranges_and_map_outcomes() {
     baseline.capture(&world.slice(), world.base, world.game_state, 0, true, None);
     let task = world.tasks[1][ESCORTING];
     let stats = world.pointer(task + cunit::STAT_BLOCK);
-    let memory = TransportMemory {
+    struct UnreadableWord<'a> {
+        world: &'a World,
+        word: usize,
+        failed: std::cell::Cell<bool>,
+    }
+    impl Memory for UnreadableWord<'_> {
+        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
+            if (address..address + output.len()).contains(&self.word) {
+                self.failed.set(true);
+                return false;
+            }
+            self.world.slice().copy(address, output)
+        }
+    }
+    let memory = UnreadableWord {
         world: &world,
-        reads: Default::default(),
-        fail_once: Some(stats + engine_native_naval::naval_patrol_inputs::SURFACE_DETECTION),
+        word: stats + engine_native_naval::naval_patrol_inputs::SURFACE_DETECTION,
         failed: Default::default(),
     };
     let mut failed = Captured::vacant().fixture();

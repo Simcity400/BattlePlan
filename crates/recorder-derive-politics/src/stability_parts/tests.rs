@@ -332,7 +332,7 @@ fn a_read_dated_anew_with_nothing_changed_sets_no_part() {
             let hour = Hour::new(&store, 1, at, at == 0, at == 0, &[]);
             if at == 2 {
                 assert!(writer.reread_alike(&hour, 2), "country 2 has no line");
-                assert!(!writer.reread_alike(&hour, 1), "country 1's adviser line names a character");
+                assert!(writer.reread_alike(&hour, 1), "country 1's adviser line names a character no table renamed this hour");
             }
             writer.hour(&hour, rows)
         }).unwrap();

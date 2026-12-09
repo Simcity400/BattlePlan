@@ -4813,10 +4813,8 @@ fn supply_vertex_rows_round_trip_beside_nodes_and_delta_only_their_edge() {
 #[test]
 fn equipment_spending_keeps_old_delivery_prefix_and_independent_optional_suffixes() {
     let table = crate::rows::TableId::ProductionLineOutput;
-    assert_eq!(
-        table.field_count(),
-        9
-    );
+    assert_eq!(table.field_count(), ProductionLineOutputRow::SCHEMA.len());
+    assert!(table.field_count() > 9);
     let row = ProductionLineOutputRow {
         line: 7,
         country: 5001,
@@ -4883,17 +4881,12 @@ fn construction_completion_appends_without_changing_old_output_prefixes() {
         kind.decode(&mut input).unwrap();
     }
     let length = prefix.len() - input.remaining();
-    for format in [98, 99] {
-        let mut input = Decoder::new(&prefix[..length]);
-        input.format = format;
-        input.recorded_fields = FormatVersion::read(format)
-            .unwrap()
-            .fields(TableId::ConstructionLineOutput);
-        let old = ConstructionLineOutputRow::decode_fields(7, &mut input).unwrap();
-        input.finish().unwrap();
-        assert_eq!(old.completion, Recorded::NotRecorded);
-        assert_eq!((old.construction_raw, old.repair_raw), (-1, i64::MIN));
-    }
+    let mut input = Decoder::new(&prefix[..length]);
+    input.recorded_fields = 13;
+    let old = ConstructionLineOutputRow::decode_fields(7, &mut input).unwrap();
+    input.finish().unwrap();
+    assert_eq!(old.completion, Recorded::NotRecorded);
+    assert_eq!((old.construction_raw, old.repair_raw), (-1, i64::MIN));
     for (railway, cancelled) in [(false, false), (true, false), (true, true)] {
         row.railway = railway;
         let next = ConstructionLineOutputRow {

@@ -1007,7 +1007,8 @@ mod tests {
         take(&mut model);
         let error = r"spool retained at C:\Recordings\sessions\7: access is denied (os error 5)";
         for trouble in [Trouble::UnknownBuild, Trouble::AnotherRecorder, Trouble::Unfinished, Trouble::UserFolder, Trouble::Stopped, Trouble::NotStarted] {
-            shown.push((words::trouble(trouble, error), None));
+            let snapshot = Snapshot { problem: Some(words::trouble(trouble, error)), ..live(3) };
+            shown.extend(crate::view::rows(&snapshot).into_iter().filter(|row| row.0 == "problem").map(|(_, notice, again)| (notice, again)));
         }
         shown.extend(
             [
