@@ -22,9 +22,9 @@ pub struct MinimapState {
     armed: Armed,
     dragging: bool,
     swallow: bool,
-    ping: Option<bool>,
+    pub(super) ping: Option<bool>,
     image: Option<[i32; 4]>,
-    now: f32,
+    pub(super) now: f32,
     dlc: Option<u32>,
     pub refused: BTreeMap<String, usize>,
 }

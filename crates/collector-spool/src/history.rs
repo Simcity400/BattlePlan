@@ -166,7 +166,7 @@ impl PreparedCampaigns {
         let event_ledger_sequences = event_ledger_sequences(&replay)?;
         let (event_feed_sequence, mut event_feed_generation, event_feed_counts) =
             event_feed_history(&replay)?;
-        for control in &replay.controls {
+        for control in replay.controls.iter() {
             if let replay_recording::control::ControlRecord::PlayerCommands { packet, .. } = control {
                 event_feed_generation = event_feed_generation.max(Some(packet.world));
             }

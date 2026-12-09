@@ -149,6 +149,7 @@ impl Scene {
         queue: &wgpu::Queue,
         input: SceneInput<'_>,
     ) -> io::Result<()> {
+        self.flush_pending_submit();
         let _cost = replay_frame::cpu::scope(input.name(), Some("upload"));
         match input {
             SceneInput::WarmTrains(assets) => {

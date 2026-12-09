@@ -19,6 +19,21 @@ pub fn drop_bg<T: Send + 'static>(value: T) {
     let _ = sender().send(Box::new(move || drop(value)));
 }
 
+pub fn run_if_started(work: fn()) {
+    let Some(tx) = DROPPER.get() else { return };
+    let (done, wait) = mpsc::channel();
+    let _ = tx.send(Box::new(move || {
+        work();
+        let _ = done.send(());
+    }));
+    let _ = wait.recv();
+}
+
+pub fn spawn_if_started(work: fn()) {
+    let Some(tx) = DROPPER.get() else { return };
+    let _ = tx.send(Box::new(work));
+}
+
 pub fn drained() {
     let (done, wait) = mpsc::channel();
     let _ = sender().send(Box::new(move || {

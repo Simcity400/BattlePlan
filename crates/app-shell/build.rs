@@ -122,7 +122,7 @@ fn version_string(key: &str, value: &str) -> Vec<u8> {
     version_block(key, 1, wchars, &encoded, &[])
 }
 
-fn build_version_info(version: &str, product_name: &str) -> Vec<u8> {
+fn build_version_info(version: &str, product_name: &str, file_name: &str, description: &str) -> Vec<u8> {
     let ([major, minor, patch, build], prerelease) = parse_numeric_version(version);
     let ms = (u32::from(major) << 16) | u32::from(minor);
     let ls = (u32::from(patch) << 16) | u32::from(build);
@@ -149,11 +149,11 @@ fn build_version_info(version: &str, product_name: &str) -> Vec<u8> {
 
     let entries = vec![
         version_string("CompanyName", "BattlePlan"),
-        version_string("FileDescription", "Campaign replays and analytics"),
+        version_string("FileDescription", description),
         version_string("FileVersion", version),
-        version_string("InternalName", "battleplan.exe"),
+        version_string("InternalName", file_name),
         version_string("LegalCopyright", "Copyright (c) BattlePlan contributors"),
-        version_string("OriginalFilename", "battleplan.exe"),
+        version_string("OriginalFilename", file_name),
         version_string("ProductName", product_name),
         version_string("ProductVersion", version),
     ];
@@ -169,7 +169,7 @@ fn build_version_info(version: &str, product_name: &str) -> Vec<u8> {
     version_block("VS_VERSION_INFO", 0, 52, &fixed, &[string_file_info, var_file_info])
 }
 
-fn build_res(manifest: &[u8], icon: &[u8], version: &str) -> Vec<u8> {
+fn build_res(manifest: &[u8], icon: &[u8], version: &str, file_name: &str, description: &str) -> Vec<u8> {
     let mut res = Vec::new();
     res.extend_from_slice(&res_header(0, 0, 0, 0, 0));
 
@@ -181,7 +181,7 @@ fn build_res(manifest: &[u8], icon: &[u8], version: &str) -> Vec<u8> {
     append_resource(&mut res, RT_GROUP_ICON, 1, &group);
 
     let product_name = format!("BattlePlan ({})", channel_label(version));
-    let version_info = build_version_info(version, &product_name);
+    let version_info = build_version_info(version, &product_name, file_name, description);
     append_resource(&mut res, RT_VERSION, 1, &version_info);
     append_resource(&mut res, RT_MANIFEST, 1, manifest);
     res
@@ -217,10 +217,10 @@ fn main() {
     };
     let manifest = fs::read(&manifest_path).expect("read segment-heap.manifest");
     let icon = fs::read(icon_path).expect("read Windows icon");
-    let res = build_res(&manifest, &icon, &version);
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let res_path = out_dir.join("battleplan.res");
-    fs::write(&res_path, &res).expect("write battleplan.res");
-    println!("cargo:rustc-link-arg-bin=battleplan={}", res_path.display());
+    for (bin, description) in [("battleplan", "Campaign replays and analytics"), ("battleplan-cli", "BattlePlan command line")] {
+        let res_path = out_dir.join(format!("{bin}.res"));
+        fs::write(&res_path, build_res(&manifest, &icon, &version, &format!("{bin}.exe"), description)).expect("write the program's resources");
+        println!("cargo:rustc-link-arg-bin={bin}={}", res_path.display());
+    }
 }

@@ -51,7 +51,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
 pub const WEAKER: f64 = 4.0;
-pub const AFTER_UPDATE_NS: u64 = 1_600_000;
+pub const AFTER_UPDATE_NS: u64 = 1_250_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
@@ -641,10 +641,27 @@ impl Dashboard {
             && inputs.compared == shown.compared
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
-            && inputs.lanes == self.lane_counts(shown.placements)
+            && self.same_lane_counts(shown.placements, &inputs.lanes)
+    }
+
+    fn same_lane_counts(&self, placements: &[Placement], held: &[Option<usize>]) -> bool {
+        if held.len() != placements.len() {
+            return false;
+        }
+        if self.widgets.len() == placements.len()
+            && self.widgets.iter().zip(placements).all(|(w, p)| w.placement == p.id)
+        {
+            return (0..self.widgets.len()).all(|at| self.hosted(at).and_then(|h| h.lanes_shown()) == held[at]);
+        }
+        placements.iter().zip(held).all(|(placement, &lanes)| self.lanes_shown(placement.id) == lanes)
     }
 
     fn lane_counts(&self, placements: &[Placement]) -> Vec<Option<usize>> {
+        if self.widgets.len() == placements.len()
+            && self.widgets.iter().zip(placements).all(|(w, p)| w.placement == p.id)
+        {
+            return (0..self.widgets.len()).map(|at| self.hosted(at).and_then(|h| h.lanes_shown())).collect();
+        }
         placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
 
@@ -664,9 +681,14 @@ impl Dashboard {
 
     pub fn show_held(&mut self, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) {
         self.bottom = height;
+        let area_changed = self.area != area;
         self.area = area;
-        self.place(rects, renderer);
-        self.apply_solo(renderer);
+        let moved = self.place(rects, renderer);
+        if self.turning() {
+            self.apply_solo(renderer);
+        } else if area_changed || moved {
+            self.reveal();
+        }
     }
 
     pub fn set_solo(&mut self, solo: Option<(PlacementId, f32)>, renderer: &mut Renderer) {
@@ -761,7 +783,8 @@ impl Dashboard {
         Ok(())
     }
 
-    fn place(&mut self, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) {
+    fn place(&mut self, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> bool {
+        let mut moved = false;
         for at in 0..self.widgets.len() {
             let Some(rect) = rects.get(&self.widgets[at].placement).copied().filter(|rect| *rect != self.widgets[at].rect) else { continue };
             let laid = self.laid(self.widgets[at].placement, rect);
@@ -777,7 +800,9 @@ impl Dashboard {
             }
             let _ = renderer.set_placement(widget.id, laid);
             self.placed += 1;
+            moved = true;
         }
+        moved
     }
 
     fn reveal(&mut self) {

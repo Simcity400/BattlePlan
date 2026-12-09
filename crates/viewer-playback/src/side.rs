@@ -578,6 +578,23 @@ impl SideThread {
         &self.products.names
     }
 
+    pub fn pick_divisions(&mut self) -> &std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>> {
+        let made = self.products.frame.made;
+        if self.products.pick_divisions_of != Some(made) {
+            self.products.pick_divisions_of = Some(made);
+            self.products.pick_divisions = self.with_side(|side| {
+                if side.draws("units")
+                    && let Some(units) = viewer_layers_forces::units::of(side)
+                {
+                    units.pick_divisions()
+                } else {
+                    std::collections::HashMap::new()
+                }
+            });
+        }
+        &self.products.pick_divisions
+    }
+
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {
         read(&lock(&self.shared.held).side)
     }
@@ -674,6 +691,7 @@ impl Window<'_> {
 
     pub fn side_mut(&mut self) -> &mut MapSide {
         self.products.movement_of = None;
+        self.products.pick_divisions_of = None;
         &mut self.turn.side
     }
 
@@ -1014,8 +1032,10 @@ pub struct Products {
     pub counters: viewer_counters::counters::layered::Layered,
     pub counter_kinds: viewer_counter_kit::Kinds,
     pub units: Option<Landed<Arc<viewer_unit_models::unit_models::PreparedModels>>>,
-    pub movement: Vec<(viewer_runtime::unit_handle::Unit, viewer_unit_reads::counter_move::Position, f32, f32)>,
+    pub movement: Arc<Vec<(viewer_runtime::unit_handle::Unit, viewer_unit_reads::counter_move::Position, f32, f32)>>,
     movement_of: Option<u64>,
+    pub has_pick_divisions: bool,
+    pick_divisions_of: Option<u64>,
     pub pick_divisions: std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>,
     pub ours: Option<u32>,
     pub engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
@@ -1075,8 +1095,10 @@ impl Default for Products {
             counters: Default::default(),
             counter_kinds: Default::default(),
             units: None,
-            movement: Vec::new(),
+            movement: Arc::new(Vec::new()),
             movement_of: None,
+            has_pick_divisions: false,
+            pick_divisions_of: None,
             pictures: std::collections::VecDeque::new(),
             pick_divisions: Default::default(),
             highlight_hour: None,
@@ -1240,13 +1262,15 @@ impl Products {
         let made = side.last_frame().made;
         if self.movement_of != Some(made) {
             self.movement_of = Some(made);
-            self.movement.clear();
-            self.pick_divisions.clear();
+            self.pick_divisions_of = None;
             if side.draws("units")
                 && let Some(units) = viewer_layers_forces::units::of(side)
             {
-                self.movement.extend(units.movement_positions().map(|(unit, place, scale, fade)| (unit, place.clone(), scale, fade)));
-                self.pick_divisions = units.pick_divisions();
+                self.movement = units.movement_snapshot();
+                self.has_pick_divisions = units.has_figures();
+            } else {
+                self.movement = Arc::new(Vec::new());
+                self.has_pick_divisions = false;
             }
         }
         self.ours = viewer_layer_core::vision::drawn(side.layer_parts()).and_then(viewer_layer_core::vision::Vision::ours);

@@ -35,6 +35,20 @@ pub(crate) fn broadcast_projectors(work: &(dyn Fn() + Sync)) {
     }
 }
 
+pub(crate) fn spawn_broadcast_projectors(work: fn()) {
+    let Some(pools) = PROJECTORS.get() else {
+        return;
+    };
+    let live: Vec<Arc<rayon::ThreadPool>> = {
+        let mut guard = pools.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|weak| weak.strong_count() > 0);
+        guard.iter().filter_map(Weak::upgrade).collect()
+    };
+    for pool in live {
+        pool.spawn_broadcast(move |_| work());
+    }
+}
+
 pub fn projector(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Spawn> {
     let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).thread_name(|at| format!("projection {at}")).build().map_err(std::io::Error::other)?);
     PROJECTORS

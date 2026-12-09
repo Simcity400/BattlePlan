@@ -465,6 +465,55 @@ impl Columns {
         Columns { name, paint, art, part, hour, refused, row_refused, resolved }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its cached cells, its mutable cells, the hour asked, the recording's facts and the countries held at that hour together")]
+    pub fn fill_pure_cached(&self, naming: &Naming, key: &str, found: Option<&[Cell]>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
+        for (at, cell) in &self.refused {
+            cells[*at] = cell.clone();
+        }
+        let row = naming.country.map(|country| (country.row)(key));
+        if matches!(row, Some(Row::Country | Row::Empty | Row::Refused)) {
+            let country = [self.name, self.paint, self.art];
+            for at in self.resolved.iter().flatten().filter(|at| !country.contains(&Some(**at))) {
+                cells[*at] = Cell::Empty;
+            }
+        }
+        if matches!(row, None | Some(Row::Resolved | Row::Both)) {
+            if let Some(found) = found {
+                for (at, cell) in self.resolved.iter().zip(found.iter()) {
+                    if let Some(at) = at {
+                        cells[*at] = cell.clone();
+                    }
+                }
+                if row != Some(Row::Both) {
+                    return;
+                }
+            }
+            let Some(country) = naming.country else { return };
+            let named = match (country.row)(key) {
+                Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
+                Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
+                Row::Country | Row::Both => self.country(country, key, cells, asked, &facts.identities, shared),
+            };
+            for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+                if let Some(at) = at {
+                    cells[at] = cell;
+                }
+            }
+            return;
+        }
+        let Some(country) = naming.country else { return };
+        let named = match (country.row)(key) {
+            Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
+            Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
+            Row::Country | Row::Both => self.country(country, key, cells, asked, &facts.identities, shared),
+        };
+        for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+            if let Some(at) = at {
+                cells[at] = cell;
+            }
+        }
+    }
+
     #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its kept name key, its cells, the hour asked, the recording's facts and the countries held at that hour together")]
     pub fn fill(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
         for (at, cell) in &self.refused {

@@ -42,6 +42,21 @@ pub struct ReaderMemory {
     pub marks: u64,
 }
 
+pub(crate) struct CarryPrior {
+    pub key: (crate::LineId, crate::FormId, usize),
+    pub rows: Arc<std::collections::BTreeMap<crate::Key, Vec<crate::Cell<'static>>>>,
+    pub note: Option<crate::Reason>,
+    pub bytes: usize,
+    pub tick: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct CarryPriors {
+    pub entries: Vec<CarryPrior>,
+    pub tick: u64,
+    pub bytes: usize,
+}
+
 pub(crate) struct Inner {
     pub source: Arc<dyn Source>,
     pub revision: Revision,
@@ -56,6 +71,7 @@ pub(crate) struct Inner {
     pub threads: Threads,
     pub inline: usize,
     pub marks: Vec<OnceLock<Result<Option<Marks>, Refused>>>,
+    pub carry_priors: Mutex<CarryPriors>,
 }
 
 #[derive(Clone)]
@@ -121,6 +137,7 @@ impl Reader {
             threads,
             inline: crate::batch::INLINE_LANES,
             marks,
+            carry_priors: Mutex::new(CarryPriors::default()),
             source,
         };
         Reader { inner: Arc::new(inner) }
@@ -233,6 +250,12 @@ impl Reader {
 
     pub fn release_inactive_caches(&self) {
         locked(&self.inner.lanes).clear_unkept();
+        {
+            let mut priors = locked(&self.inner.carry_priors);
+            priors.entries.clear();
+            priors.entries.shrink_to_fit();
+            priors.bytes = 0;
+        }
         self.inner.cache.trim_to(1 << 20);
         self.facts().release_deferred();
         crate::release_scratch();

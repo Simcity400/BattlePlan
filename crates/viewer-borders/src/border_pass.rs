@@ -538,9 +538,16 @@ fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap
         .collect()
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ClassPlan {
     runs: Vec<Vec<PlannedRun>>,
+    warmed: Arc<Vec<Arc<wgpu::Buffer>>>,
+}
+
+impl PartialEq for ClassPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs == other.runs
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -584,7 +591,7 @@ impl ClassPlan {
                 _ => Self::runs(meshes, class, draws(class.bucket()).filter(kept)),
             })
             .collect();
-        Self { runs }
+        Self { runs, warmed: Arc::default() }
     }
 
     fn runs(
@@ -654,6 +661,25 @@ impl ClassPlan {
             }
         }
     }
+
+    pub fn warm_background(&mut self) {
+        let device = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(device) = device
+            && let Ok(buffers) = warm_plan(&device, self)
+        {
+            self.warmed = Arc::new(buffers);
+        }
+    }
+}
+
+static WARM_DEVICE: std::sync::LazyLock<std::sync::Mutex<Option<wgpu::Device>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn remember_device(device: &wgpu::Device) {
+    let mut slot = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+    if slot.as_ref() != Some(device) {
+        *slot = Some(device.clone());
+    }
 }
 
 #[derive(Default)]
@@ -696,6 +722,47 @@ pub fn drop_device(device: &wgpu::Device) {
         !entries.is_empty()
     });
     planned.lists.shrink_to_fit();
+}
+
+pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<wgpu::Buffer>>> {
+    let mut buffers: Vec<Arc<wgpu::Buffer>> = Vec::new();
+    let mut packed: Vec<u16> = Vec::new();
+    let mut pending: Vec<(&Arc<Vec<u32>>, u32)> = Vec::new();
+    for runs in &plan.runs {
+        for run in runs {
+            if let Some((buf, _)) = lookup_planned(device, &run.indices) {
+                if !buffers.iter().any(|held| Arc::ptr_eq(held, &buf)) {
+                    buffers.push(buf);
+                }
+                continue;
+            }
+            let base = u32::try_from(packed.len())
+                .map_err(|_| invalid("packed border index count exceeds 32 bits"))?;
+            packed.reserve(run.indices.len());
+            for &idx in run.indices.iter() {
+                packed.push(
+                    u16::try_from(idx)
+                        .map_err(|_| invalid("border chunk index exceeds 16 bits"))?,
+                );
+            }
+            pending.push((&run.indices, base));
+        }
+    }
+    if !pending.is_empty() {
+        let shared = Arc::new(buffer(
+            device,
+            "border indices",
+            wgpu::BufferUsages::INDEX,
+            bytemuck::cast_slice(&packed),
+        )?);
+        let to_register: Vec<_> = pending
+            .into_iter()
+            .map(|(indices, base)| (indices, Arc::clone(&shared), base))
+            .collect();
+        register_planned(device, &to_register);
+        buffers.push(shared);
+    }
+    Ok(buffers)
 }
 
 fn lookup_planned(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> Option<(Arc<wgpu::Buffer>, u32)> {
@@ -805,6 +872,7 @@ impl BorderPass {
         format: wgpu::TextureFormat,
         assets: &BorderAssets,
     ) -> io::Result<Self> {
+        remember_device(device);
         let textures = BorderClass::ALL
             .iter()
             .zip(&assets.classes)

@@ -1812,12 +1812,29 @@ impl Window<'_, '_> {
                 (h, value)
             })
             .collect();
-        let bucketed = !self.read.closed.is_empty() && self.hourly.is_none() && segs.iter().any(|&(key, ..)| (0..self.read.closed.len()).any(|i| self.closed.summed(i, key).1 != (0, 0)));
+        let overlap = segs.windows(2).any(|w| w[1].1 <= w[0].2);
+        let use_closed = !self.read.closed.is_empty() && self.hourly.is_none();
+        if use_closed && segs.len() > 1 {
+            let (bucketed, precomputed) = self.summed_closed_group(segs, overlap);
+            let values: Vec<Value> = readings.iter().map(|(_, v)| v.clone()).collect();
+            if !bucketed && !real(&values) {
+                return;
+            }
+            if overlap && bucketed {
+                let (sums, extremes) = precomputed.expect("overlap precomputed sums");
+                self.finish_summed_window(b, key, who, segs, readings, sums, extremes);
+            } else if overlap {
+                b.line(key, who).readings(settled(readings));
+            } else {
+                self.line(b, key, who, segs);
+            }
+            return;
+        }
+        let bucketed = use_closed && segs.iter().any(|&(key, ..)| (0..self.read.closed.len()).any(|i| self.closed.summed(i, key).1 != (0, 0)));
         let values: Vec<Value> = readings.iter().map(|(_, v)| v.clone()).collect();
         if !bucketed && !real(&values) {
             return;
         }
-        let overlap = segs.windows(2).any(|w| w[1].1 <= w[0].2);
         if overlap && bucketed {
             self.summed_window(b, key, who, segs, readings);
         } else if overlap {
@@ -1827,9 +1844,136 @@ impl Window<'_, '_> {
         }
     }
 
+    fn summed_closed_group(&self, segs: &[(u64, i32, i32)], build_window: bool) -> (bool, Option<(Vec<Summary>, Vec<(i64, i64)>)>) {
+        #[derive(Clone, Copy)]
+        struct Acc {
+            any_part: bool,
+            first_part: Summary,
+            missing: bool,
+            valued: usize,
+            exact: bool,
+            breaks: u8,
+            first: f32,
+            last: f32,
+            min: f32,
+            max: f32,
+            extent: (i64, i64),
+        }
+        impl Default for Acc {
+            fn default() -> Self {
+                Self {
+                    any_part: false,
+                    first_part: Summary::EMPTY,
+                    missing: false,
+                    valued: 0,
+                    exact: true,
+                    breaks: 0,
+                    first: 0.0,
+                    last: 0.0,
+                    min: 0.0,
+                    max: 0.0,
+                    extent: (0, 0),
+                }
+            }
+        }
+        let (scale, read, first) = (self.scale, self.read, self.first);
+        let shift = read.shift;
+        let len = read.closed.len();
+        let bounds: Vec<(i32, i32)> = (0..len)
+            .map(|i| {
+                let at = read.first + i as i64;
+                (
+                    i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first),
+                    i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX),
+                )
+            })
+            .collect();
+        let mut by_key: HashMap<u64, Vec<(i32, i32)>> = HashMap::new();
+        for &(k, a, z) in segs {
+            by_key.entry(k).or_default().push((a, z));
+        }
+        let mut keys: Vec<u64> = by_key.keys().copied().collect();
+        keys.sort_unstable();
+        let mut accs = if build_window { vec![Acc::default(); len] } else { Vec::new() };
+        let mut bucketed = false;
+        let absent_sum = Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY };
+        read.closed.for_each_slice(|base, chunk, skip, take| {
+            chunk.sums_for_keys(&keys, skip, take, |k, rel, own| {
+                let i = base + usize::from(rel);
+                let (sum, extent) = (
+                    own.map_or(absent_sum, |s| s.summary_at(scale)),
+                    own.map_or((0, 0), |s| s.extent()),
+                );
+                if extent != (0, 0) {
+                    bucketed = true;
+                }
+                if !build_window {
+                    return;
+                }
+                let (s, e) = bounds[i];
+                let Some(ranges) = by_key.get(&k) else { return };
+                let acc = &mut accs[i];
+                for &(a, z) in ranges {
+                    if a <= s && z >= e {
+                        if !acc.any_part {
+                            acc.any_part = true;
+                            acc.first_part = sum;
+                        }
+                        if !(sum.is_absent() && !sum.has_value()) {
+                            if !sum.has_value() {
+                                acc.missing = true;
+                            } else {
+                                acc.valued += 1;
+                                acc.exact &= sum.is_exact() && !sum.is_partial();
+                                acc.breaks |= sum.flags & BREAKS;
+                                acc.first += sum.first;
+                                acc.last += sum.last;
+                                acc.min += sum.drawn_min();
+                                acc.max += sum.drawn_max();
+                                acc.extent = (
+                                    acc.extent.0.saturating_add(extent.0),
+                                    acc.extent.1.saturating_add(extent.1),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        if !build_window || !bucketed {
+            return (bucketed, None);
+        }
+        let mut sums = Vec::with_capacity(len);
+        let mut extremes = Vec::with_capacity(len);
+        for (i, acc) in accs.into_iter().enumerate() {
+            if !acc.any_part {
+                let (s, e) = bounds[i];
+                let crossed = segs.iter().any(|(_, a, z)| *a <= e && *z >= s);
+                sums.push(if crossed { Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY } } else { held(None, scale) });
+                extremes.push((0, 0));
+            } else if acc.missing {
+                sums.push(Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY });
+                extremes.push((0, 0));
+            } else if acc.valued == 0 {
+                sums.push(acc.first_part);
+                extremes.push((0, 0));
+            } else {
+                let flags = flag::VALUE | acc.breaks | if acc.exact { flag::EXACT } else { flag::PARTIAL };
+                let sum = if acc.exact {
+                    Summary { first: acc.first, last: acc.last, min: acc.min, max: acc.max, flags, ..Summary::EMPTY }
+                } else {
+                    Summary { first: acc.first, last: acc.last, partial_min: acc.min, partial_max: acc.max, flags, ..Summary::EMPTY }
+                };
+                sums.push(sum);
+                extremes.push(if acc.exact { acc.extent } else { (0, 0) });
+            }
+        }
+        (true, Some((sums, extremes)))
+    }
+
     fn summed_window(&mut self, b: &mut TimeChartBuilder, key: &str, who: Who, segs: &[(u64, i32, i32)], readings: Vec<(i32, Value)>) {
-        let (look, scale, read, first) = (self.look, self.scale, self.read, self.first);
-        let (shift, origin, edge) = (read.shift, origin(read), edge(read));
+        let (scale, read, first) = (self.scale, self.read, self.first);
+        let shift = read.shift;
         let mut sums: Vec<Summary> = Vec::with_capacity(read.closed.len());
         let mut extremes: Vec<(i64, i64)> = Vec::with_capacity(read.closed.len());
         for i in 0..read.closed.len() {
@@ -1847,6 +1991,12 @@ impl Window<'_, '_> {
             sums.push(sum);
             extremes.push(extent);
         }
+        self.finish_summed_window(b, key, who, segs, readings, sums, extremes);
+    }
+
+    fn finish_summed_window(&self, b: &mut TimeChartBuilder, key: &str, who: Who, segs: &[(u64, i32, i32)], readings: Vec<(i32, Value)>, sums: Vec<Summary>, extremes: Vec<(i64, i64)>) {
+        let (look, scale, read) = (self.look, self.scale, self.read);
+        let (shift, origin, edge) = (read.shift, origin(read), edge(read));
         let entered: Vec<Value> = segs.iter().filter(|(_, a, z)| *a <= edge - 1 && *z >= edge - 1).filter_map(|(key, ..)| read.entered.get(key)).map(|held| value_scaled(look, scale, held)).collect();
         let enter = (!entered.is_empty()).then(|| (edge - 1, Value::sum(entered.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)))));
         let after: Vec<(i32, Value)> = readings.into_iter().filter(|(h, _)| *h >= edge).collect();
@@ -2102,8 +2252,6 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
             .lines
             .iter()
             .flat_map(|line| line.segs.iter().map(|(k, ..)| *k))
-            .chain(plan.unattributed.iter().map(|(k, ..)| *k))
-            .chain(plan.other.iter().map(|(k, ..)| *k))
             .filter(|k| stored.contains(k))
             .collect();
         needed.sort_unstable();

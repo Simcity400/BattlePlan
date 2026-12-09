@@ -788,7 +788,7 @@ fn refresh_rate(window: &Winit) -> Option<f64> {
 
 fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool) -> Result<(), String> {
     let caps = surface.get_capabilities(&gpu.map.adapter);
-    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC);
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
     let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or("The graphics adapter cannot draw in this window.")?;
     surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: crate::shell::present_mode(vsync), view_formats: vec![], ..default });
     Ok(())

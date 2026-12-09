@@ -3,6 +3,7 @@ import json
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -274,6 +275,20 @@ class AppImage(Fixture):
 
         self.assertEqual(smoke_appimage.runtime_needed_problems(" 0x000000000000000c (INIT) 0x5000\n"), [])
         self.assertIn("libfuse.so.2", smoke_appimage.runtime_needed_problems(" 0x0000000000000001 (NEEDED) Shared library: [libfuse.so.2]\n")[0])
+
+    def test_a_mount_the_runtime_is_still_taking_down_is_not_left_behind_but_one_that_stays_is_named(self):
+        tmp = self.root / "tmp"
+        going = tmp / ".mount_battleGoing"
+        going.mkdir(parents=True)
+        threading.Timer(0.2, going.rmdir).start()
+        self.assertEqual(smoke_appimage.leftover_mounts(tmp, "FUSE", grace=5), [], "the runtime unmounts only after its program exits")
+
+        (tmp / ".mount_battleStays").mkdir()
+        with mock.patch.object(smoke_appimage, "mount_holders", return_value=["4242 (battleplan --help)"]), \
+                mock.patch.object(smoke_appimage.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(smoke_appimage.leftover_mounts(tmp, "FUSE", grace=0.2), [
+                "FUSE: the image left its FUSE mount .mount_battleStays behind 0.2 s after its program exited, kept by 4242 (battleplan --help)",
+            ])
 
     def test_appimage_manifest_approval_names_missing_extra_and_moved_entries(self):
         manifest = rl.load_manifest(pack_appimage.MANIFEST)

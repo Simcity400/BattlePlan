@@ -774,6 +774,7 @@ pub struct History {
     raid_epoch: u32,
     land_stamp: u64,
     fixed_province_cursor: u32,
+    any_shown: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -998,6 +999,7 @@ impl History {
         self.fixed_province_cursor = 0;
         if provinces.is_none() {
             self.scaling_figures = false;
+            self.any_shown = false;
         }
         self.naval.reset(provinces);
         self.combats.reset(provinces);
@@ -1116,17 +1118,59 @@ impl History {
             viewer_runtime::view_record::add("unit models", "budget_room_us", room.as_micros() as u64);
         }
         let mut budget = Budget::new(limit, self.steady);
-        let placed = self.step_with_frame(
-            time,
-            gates,
-            [gates.units(camera.height), gates.ships(camera.height)],
-            camera.height < gates.arrows,
-            |id| province_admission.admits_province(&bounds, id),
-            &mut budget,
-            |id, budget| buildings.through(id, budget),
-            frame,
-            admission,
-        );
+        let land_shown = gates.units(camera.height);
+        let ship_shown = gates.ships(camera.height);
+        let arrows_shown = camera.height < gates.arrows;
+        let placed = if !self.any_shown
+            && !land_shown
+            && !ship_shown
+            && !arrows_shown
+            && self.provinces.populated.is_empty()
+            && self.combats.is_empty()
+            && self.raids.is_empty()
+            && self.standing.is_empty()
+            && self.was_moving.is_empty()
+            && viewer_scene_base::actor_check::every().is_none()
+        {
+            if self.last.is_some_and(|previous| time < previous) {
+                self.reset(None);
+            }
+            self.last = Some(time);
+            self.scale_delta = None;
+            self.movement_delta = None;
+            self.scaling_figures = false;
+            let standing = std::mem::take(&mut self.standing_owed).then(Vec::new);
+            viewer_models::Moving {
+                standing,
+                moved: Vec::new(),
+            }
+        } else {
+            if land_shown || ship_shown {
+                self.any_shown = true;
+            }
+            let placed = self.step_with_frame(
+                time,
+                gates,
+                [land_shown, ship_shown],
+                arrows_shown,
+                |id| province_admission.admits_province(&bounds, id),
+                &mut budget,
+                |id, budget| buildings.through(id, budget),
+                frame,
+                admission,
+            );
+            if !land_shown
+                && !ship_shown
+                && !arrows_shown
+                && self.provinces.populated.is_empty()
+                && self.combats.is_empty()
+                && self.standing.is_empty()
+                && self.was_moving.is_empty()
+            {
+                self.any_shown = false;
+            }
+            placed
+        };
         let models = FrameModels {
             units: placed,
             buildings: buildings.finish(&mut budget),
@@ -1282,7 +1326,10 @@ impl History {
         self.queued.clear();
         self.updates.clear();
         match province_frame {
-            Some(taken) => self.updates.extend_from_slice(taken.updates()),
+            Some(taken) => {
+                self.updates.extend(taken.updates_iter());
+                self.updates.sort_unstable_by_key(|&(id, _)| id);
+            }
             None => {
                 let schedule = Arc::clone(&self.schedule);
                 let mut schedule = schedule

@@ -162,7 +162,7 @@ impl Presentation<'_> {
                     let _place_span = viewer_runtime::profiling::span("building_place");
                     pass.update_placed(placed, BUILDING_TILE);
                 }
-                if pose_tick {
+                if pose_tick && pass.has_instances() {
                     let _animate_span = viewer_runtime::profiling::span("building_animate");
                     let _animate_profile =
                         viewer_runtime::profiling::thread_span("building_animate");
@@ -185,7 +185,7 @@ impl Presentation<'_> {
                 let clocks_span = viewer_runtime::profiling::span("unit_clocks");
                 pass.set_clocks(unit_history.combat_clocks());
                 drop(clocks_span);
-                if pose_tick {
+                if pose_tick && pass.has_instances() {
                     let _animate_span = viewer_runtime::profiling::span("unit_animate");
                     let _animate_profile = viewer_runtime::profiling::thread_span("unit_animate");
                     pass.animate(animation_time, None, &[0.0]);
@@ -314,7 +314,7 @@ impl Beside {
             let clocks_span = viewer_runtime::profiling::span("city_clocks");
             pass.set_clock_records(presentation.clock_records(), animation_time);
             drop(clocks_span);
-            if pose_tick {
+            if pose_tick && pass.has_instances() {
                 let _animate_span = viewer_runtime::profiling::span("city_animate");
                 let _animate_profile = viewer_runtime::profiling::thread_span("city_animate");
                 pass.animate(animation_time, None, &[0.0]);

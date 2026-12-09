@@ -33,7 +33,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use units::Units;
 
@@ -1094,6 +1094,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     composed: Arc<AtomicU64>,
     fixed_turn: fixed_turn::FixedTurnState,
     export: fixed_turn::Exporting,
+    upload_cursor: usize,
 }
 
 fn offer(applied: &[Arc<Step>], later: &[Arc<Step>], epoch: u64, reads: &BTreeSet<usize>, offered: &mut Option<Hour>, out: &mut Vec<Arc<Step>>) {
@@ -1340,6 +1341,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             composed: Arc::default(),
             fixed_turn: fixed_turn::FixedTurnState::default(),
             export: fixed_turn::Exporting::default(),
+            upload_cursor: 0,
         };
         Ok(side)
     }
@@ -2641,21 +2643,64 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.uploads", Some("other"));
-        self.upload_with(|layer| layer.upload(gpu))
+        let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
+            .then_some(Duration::from_micros(500));
+        self.upload_with(budget, |layer| layer.upload(gpu))
+    }
+
+    pub fn has_carried_uploads(&self) -> bool {
+        self.last.layers.iter().any(|part| part.upload_carried)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn upload_each(&mut self, each: impl FnMut(&mut dyn Layer) -> io::Result<()>) -> io::Result<()> {
-        self.upload_with(each)
+        self.upload_with(None, each)
     }
 
-    fn upload_with(&mut self, mut each: impl FnMut(&mut dyn Layer) -> io::Result<()>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn upload_each_budgeted(
+        &mut self,
+        budget: Duration,
+        each: impl FnMut(&mut dyn Layer) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.upload_with(Some(budget), each)
+    }
+
+    fn upload_with(
+        &mut self,
+        budget: Option<Duration>,
+        mut each: impl FnMut(&mut dyn Layer) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let count = self.layers.len();
+        let start = if count == 0 || budget.is_none() { 0 } else { self.upload_cursor % count };
+        let mut next_cursor = 0usize;
+        let mut carried = false;
+        let batch_started = Instant::now();
+        let mut ran_dirty = false;
         let mut mark = replay_frame::cpu::thread_cycles();
-        for at in 0..self.layers.len() {
+        for step in 0..count {
+            let at = (start + step) % count;
             if !(self.reads[at].is_ok() && self.ready[at]) {
                 continue;
             }
             let layer = &mut self.layers[at];
+            let dirty_before = !layer.uploaded();
+            if let Some(limit) = budget
+                && ran_dirty
+                && batch_started.elapsed() >= limit
+            {
+                if !carried {
+                    next_cursor = at;
+                    carried = true;
+                }
+                if let Some(part) = self.last.layers.get_mut(at) {
+                    part.upload_ns = 0;
+                    part.upload_cycles = 0;
+                    part.upload_carried = dirty_before;
+                    (part.uploads, part.upload_bytes, part.write_ns, part.create_ns) = (0, 0, 0, 0);
+                }
+                continue;
+            }
             let started = Instant::now();
             let counted = shader_pipeline::gpu::stats::peek();
             each(&mut **layer)?;
@@ -2663,14 +2708,19 @@ impl<P: PlaybackProducts> MapSide<P> {
             let now = replay_frame::cpu::thread_cycles();
             let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
             let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
+            let uploads = written(shader_pipeline::gpu::stats::Count::Uploads);
+            if dirty_before || uploads > 0 || spent >= Duration::from_micros(150) {
+                ran_dirty = true;
+            }
             if let Some(part) = self.last.layers.get_mut(at) {
                 part.upload_ns = spent.as_nanos() as u64;
                 part.upload_cycles = cycles;
                 part.upload_carried = !layer.uploaded();
-                (part.uploads, part.upload_bytes) = (written(shader_pipeline::gpu::stats::Count::Uploads), written(shader_pipeline::gpu::stats::Count::UploadBytes));
+                (part.uploads, part.upload_bytes) = (uploads, written(shader_pipeline::gpu::stats::Count::UploadBytes));
                 (part.write_ns, part.create_ns) = (written(shader_pipeline::gpu::stats::Count::WriteNs), written(shader_pipeline::gpu::stats::Count::CreateNs));
             }
         }
+        self.upload_cursor = if carried { next_cursor } else { 0 };
         self.update_shown();
         self.judge_installs();
         let published: Vec<u8> = self

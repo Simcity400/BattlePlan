@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use dataset::stream::Kind;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, FormedRead, Route, Rows, Work};
+use recorder_forms::back::{self, Asked, Assembled, Followed, FormCache, Formed, FormedRead, Route, Rows, Work};
 use recording::{ColumnId, Interest, Keys, Line, Reader, Revision, RunId};
 
 use crate::live::{ANOTHER_LINE, Answer, Ask, At, Frontier, Generation, NOT_LIVE, Place, Refusal, UNREADABLE};
@@ -28,6 +28,7 @@ struct Counting {
 const FOLLOWED_BYTES: usize = 3 << 20;
 const FORMED_KEPT: usize = 16;
 const FORMED_BYTES: usize = 2 << 20;
+const FORMED_CACHE_BYTES: usize = 512 << 10;
 
 struct KeptForm {
     instance: Instance,
@@ -37,6 +38,7 @@ struct KeptForm {
     state: Arc<State>,
     standing: crate::live::Standing,
     countries: Option<Arc<State>>,
+    cache: Option<FormCache>,
     tick: u64,
     bytes: usize,
 }
@@ -52,6 +54,7 @@ struct Kept {
     tick: u64,
     followed: Vec<(Followed, u64, usize)>,
     formed: Vec<KeptForm>,
+    countries: Option<(Revision, RunId, Arc<State>)>,
 }
 
 pub struct OnReader {
@@ -170,6 +173,7 @@ impl OnReader {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.clear();
         kept.formed.clear();
+        kept.countries = None;
     }
 
     pub fn standings_bytes(&self) -> usize {
@@ -456,9 +460,21 @@ impl OnReader {
             }
             None => {}
         }
-        let mut to_assemble: Vec<(usize, Instance, FormedRead)> = Vec::new();
+        type PendingForm = (Vec<usize>, Instance, FormedRead, Option<(Arc<State>, FormCache, i32)>, Option<Arc<State>>);
+        let mut to_assemble: Vec<PendingForm> = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(now) = countries_state.take() {
+                let reuse = kept.countries.as_ref().filter(|(rev, r, prev)| *rev == reading.revision && *r == run && back::countries_same_identities(prev, &now)).map(|(_, _, prev)| Arc::clone(prev));
+                let held = match reuse {
+                    Some(prev) => prev,
+                    None => {
+                        kept.countries = Some((reading.revision, run, Arc::clone(&now)));
+                        now
+                    }
+                };
+                countries_state = Some(held);
+            }
             kept.formed.retain(|entry| entry.revision == reading.revision);
             kept.tick += 1;
             let tick = kept.tick;
@@ -467,12 +483,17 @@ impl OnReader {
                 match formed.and_then(|formed| formed.take(&mut answers)) {
                     Err(err) => out[position] = Err(refusal(err)),
                     Ok(read) => {
+                        if let Some((positions, ..)) = to_assemble.iter_mut().find(|(_, queued, ..)| queued == instance) {
+                            positions.push(position);
+                            continue;
+                        }
                         let standing = read.standing();
-                        let hit = kept.formed.iter_mut().find(|entry| {
+                        let mut prev_for_inc: Option<(Arc<State>, FormCache, i32)> = None;
+                        let mut prev_state_for_dedup: Option<Arc<State>> = None;
+                        let matched = kept.formed.iter_mut().find(|entry| {
                             entry.instance == *instance
                                 && entry.run == run
                                 && entry.standing == standing
-                                && read.unchanged_since(entry.hour)
                                 && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
                                 && (!read.needs_countries()
                                     || match (&entry.countries, &countries_state) {
@@ -481,13 +502,21 @@ impl OnReader {
                                         _ => false,
                                     })
                         });
-                        if let Some(entry) = hit {
-                            entry.hour = hour;
-                            entry.tick = tick;
-                            out[position] = Ok((Arc::clone(&entry.state), entry.standing.clone()));
-                        } else {
-                            to_assemble.push((position, instance.clone(), read));
+                        if let Some(entry) = matched {
+                            if read.unchanged_since(entry.hour) {
+                                entry.hour = hour;
+                                entry.tick = tick;
+                                out[position] = Ok((Arc::clone(&entry.state), entry.standing.clone()));
+                                continue;
+                            }
+                            prev_state_for_dedup = Some(Arc::clone(&entry.state));
+                            if read.attrs_unchanged_since(entry.hour)
+                                && let Some(cache) = entry.cache.take()
+                            {
+                                prev_for_inc = Some((Arc::clone(&entry.state), cache, entry.hour));
+                            }
                         }
+                        to_assemble.push((vec![position], instance.clone(), read, prev_for_inc, prev_state_for_dedup));
                     }
                 }
             }
@@ -495,47 +524,77 @@ impl OnReader {
         if !to_assemble.is_empty() {
             let tables = self.tables;
             let countries_ref = countries_state.as_deref();
-            let results = self.reader.spread(to_assemble, |(position, instance, read)| {
+            let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
                 let needs = read.needs_countries();
-                let res = tables.run(|| guarded(|| read.assemble(&self.reader, run, countries_ref, &self.facts).map_err(refusal))).unwrap_or_else(|said| Err(stopped(&instance, hour, &said)));
-                (position, instance, needs, res)
+                let res = tables
+                    .run(|| {
+                        guarded(|| match prev {
+                            Some((prev_state, prev_cache, prev_hour)) => read.assemble_incremental(&prev_state, prev_cache, prev_hour, &self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                            None => read.assemble_with_cache(&self.reader, run, countries_ref, &self.facts).map_err(refusal),
+                        })
+                    })
+                    .unwrap_or_else(|said| Err(stopped(&instance, hour, &said)))
+                    .map(|(state, cache, standing)| {
+                        let state = match prev_dedup {
+                            Some(prev) if prev.as_ref() == state.as_ref() => prev,
+                            _ => state,
+                        };
+                        (state, cache, standing)
+                    });
+                (positions, instance, needs, res)
             });
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.tick += 1;
             let tick = kept.tick;
-            for (position, instance, needs, res) in results {
-                if let Ok((ref state, ref standing)) = res {
-                    let cached_countries = needs.then(|| countries_state.clone()).flatten();
-                    let bytes = state_bytes(state);
-                    if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
-                        entry.revision = reading.revision;
-                        entry.run = run;
-                        entry.hour = hour;
-                        entry.state = Arc::clone(state);
-                        entry.standing = standing.clone();
-                        entry.countries = cached_countries;
-                        entry.tick = tick;
-                        entry.bytes = bytes;
-                    } else {
-                        kept.formed.push(KeptForm {
-                            instance,
-                            revision: reading.revision,
-                            run,
-                            hour,
-                            state: Arc::clone(state),
-                            standing: standing.clone(),
-                            countries: cached_countries,
-                            tick,
-                            bytes,
-                        });
+            for (positions, instance, needs, res) in results {
+                let res = match res {
+                    Ok((state, cache, standing)) => {
+                        let cached_countries = needs.then(|| countries_state.clone()).flatten();
+                        let held_cache = (cache.bytes() <= FORMED_CACHE_BYTES).then_some(cache);
+                        let bytes = state_bytes(&state);
+                        if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                            entry.revision = reading.revision;
+                            entry.run = run;
+                            entry.hour = hour;
+                            entry.state = Arc::clone(&state);
+                            entry.standing = standing.clone();
+                            entry.countries = cached_countries;
+                            entry.cache = held_cache;
+                            entry.tick = tick;
+                            entry.bytes = bytes;
+                        } else {
+                            kept.formed.push(KeptForm {
+                                instance,
+                                revision: reading.revision,
+                                run,
+                                hour,
+                                state: Arc::clone(&state),
+                                standing: standing.clone(),
+                                countries: cached_countries,
+                                cache: held_cache,
+                                tick,
+                                bytes,
+                            });
+                        }
+                        Ok((state, standing))
                     }
-                    let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
-                    while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
-                        let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                        total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
-                    }
+                    Err(err) => Err(err),
+                };
+                for &position in &positions {
+                    out[position] = res.clone();
                 }
-                out[position] = res;
+            }
+            let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
+            while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
+                let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
+                total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
+            }
+            let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
+            while cache_bytes > FORMED_CACHE_BYTES {
+                let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.cache.is_some() && e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
+                if let Some(dropped) = kept.formed[oldest].cache.take() {
+                    cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
+                }
             }
         }
         for &(position, dataset) in &walked {

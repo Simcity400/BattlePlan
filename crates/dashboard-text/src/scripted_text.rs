@@ -786,7 +786,7 @@ pub struct ScriptedText<'a> {
     root: u32,
     viewer: Option<u32>,
     pub(crate) nato_counters: bool,
-    world: std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>,
+    world: std::sync::Arc<std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
     #[cfg(test)]
     checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
@@ -1013,7 +1013,7 @@ impl<'a> ScriptedText<'a> {
             root,
             viewer: None,
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
-            world: std::sync::OnceLock::new(),
+            world: std::sync::Arc::default(),
             accepted_projects: None,
             #[cfg(test)]
             checked: std::sync::Arc::default(),
@@ -1055,7 +1055,7 @@ impl<'a> ScriptedText<'a> {
             root,
             viewer: self.viewer,
             nato_counters: self.nato_counters,
-            world: std::sync::OnceLock::new(),
+            world: std::sync::Arc::clone(&self.world),
             accepted_projects: self.accepted_projects,
             #[cfg(test)]
             checked: std::sync::Arc::clone(&self.checked),
@@ -1064,6 +1064,7 @@ impl<'a> ScriptedText<'a> {
 
     pub fn with_accepted_projects(mut self, accepted: crate::triggers::ProjectReads<'a>) -> Self {
         self.accepted_projects = Some(accepted);
+        self.world = std::sync::Arc::default();
         self
     }
 
@@ -2554,6 +2555,13 @@ pub fn probe_unselected_tables(
     frame: &DecodedFrame,
     run: impl FnOnce(),
 ) -> Vec<replay_data::rows::TableId> {
+    probe_unselected_tables_with_inputs(frame, run).0
+}
+
+pub fn probe_unselected_tables_with_inputs(
+    frame: &DecodedFrame,
+    run: impl FnOnce(),
+) -> (Vec<replay_data::rows::TableId>, crate::triggers::inputs::Inputs) {
     let ((_, failures), inputs) = crate::triggers::inputs::capture(frame, || {
         crate::triggers::refusal::capture(run)
     });
@@ -2606,7 +2614,7 @@ pub fn probe_unselected_tables(
             keep(table);
         }
     }
-    tables.into_iter().collect()
+    (tables.into_iter().collect(), inputs)
 }
 
 const NO_FACTION: &str = "NO_FACTION";

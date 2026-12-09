@@ -250,23 +250,24 @@ def create_synthetic_dxc_zip(dest: Path) -> Path:
 
 def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
-    resources = []
-    if with_resources:
+    def resources(file_name):
+        if not with_resources:
+            return []
         manifest_xml = (ROOT / "crates" / "engine-heap" / "segment-heap.manifest").read_bytes()
         group_icon = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHIH", 16, 16, 0, 0, 1, 32, 4, 1)
-        version_info = build_synthetic_version_info(version, f"BattlePlan ({label})")
-        resources = [
+        return [
             (rpw.RT_ICON, 1, b"\x89PNG"),
             (rpw.RT_GROUP_ICON, 1, group_icon),
-            (rpw.RT_VERSION, 1, version_info),
+            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, f"BattlePlan ({label})", file_name)),
             (rpw.RT_MANIFEST, 1, manifest_xml),
         ]
+
     w1 = build_synthetic_pe(
         is_dll=False,
         subsystem=subsystem,
         direct_imports=["KERNEL32.dll", "USER32.dll", "VCRUNTIME140.dll"],
         delay_imports=["SHELL32.dll"],
-        resources=resources,
+        resources=resources("battleplan.exe"),
     )
     w2 = build_synthetic_pe(
         is_dll=False,
@@ -283,6 +284,7 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         is_dll=False,
         subsystem=3,
         direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
+        resources=resources("battleplan-cli.exe"),
     )
     (dest / "collector.dll").write_bytes(w3)
     (dest / "battleplan-cli.exe").write_bytes(w11)
@@ -473,6 +475,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
                 "$PLUGINSDIR/nsExec.dll",
+                "$PLUGINSDIR/user-path.ps1",
             ],
         )
 
@@ -582,6 +585,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "$PLUGINSDIR/modern-wizard.bmp",
                 "$PLUGINSDIR/nsDialogs.dll",
                 "$PLUGINSDIR/nsExec.dll",
+                "$PLUGINSDIR/user-path.ps1",
             ],
         )
         strict = subprocess.run(
@@ -612,6 +616,42 @@ class ReleasePackWindowsTests(unittest.TestCase):
             self.skipTest("LOCALAPPDATA not set")
         with self.assertRaises(rpw.PackError):
             rpw.ensure_not_user_appdata(Path(local) / "BattlePlan" / "scratch-attempt")
+
+
+@unittest.skipUnless(shutil.which("powershell"), "the installer's PATH script runs in Windows PowerShell")
+class UserPath(unittest.TestCase):
+    """The installer edits the user PATH through packaging/windows/user-path.ps1, never through NSIS
+    strings, which stop at 1024 characters: a longer PATH read back empty and setup replaced it."""
+
+    def entry(self, action, value, folder):
+        script = ROOT / "packaging" / "windows" / "user-path.ps1"
+        command = (f". '{script}'; $out = {action} $env:BP_VALUE $env:BP_FOLDER; "
+                   "if ($null -eq $out) { 'UNCHANGED' } else { '[' + $out + ']' }")
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
+                              env={**os.environ, "BP_VALUE": value, "BP_FOLDER": folder}, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = done.stdout.strip()
+        return None if out == "UNCHANGED" else out[1:-1]
+
+    def test_a_long_path_keeps_every_entry_and_gains_or_loses_only_the_install_folder(self):
+        folder = "D:/Apps/Programs/BattlePlan".replace("/", os.sep)
+        long = ";".join(f"C:/Tools/tool-{n:03}/bin".replace("/", os.sep) for n in range(70))
+        self.assertGreater(len(long), 1024, "longer than an NSIS string")
+        added = self.entry("Add-PathEntry", long, folder)
+        self.assertEqual(added, f"{long};{folder}")
+        self.assertIsNone(self.entry("Add-PathEntry", added, folder + os.sep), "a folder already listed, with or without its slash, isn't added twice")
+        self.assertEqual(self.entry("Remove-PathEntry", added, folder), long)
+        self.assertIsNone(self.entry("Remove-PathEntry", long, folder), "a PATH without the folder is left alone")
+
+    def test_the_folder_alone_is_removed_to_nothing_and_unexpanded_entries_stay_as_written(self):
+        folder = "C:/Programs/BattlePlan".replace("/", os.sep)
+        self.assertEqual(self.entry("Add-PathEntry", "", folder), folder)
+        self.assertEqual(self.entry("Remove-PathEntry", folder, folder), "")
+        kept = "%USERPROFILE%/bin;;%LOCALAPPDATA%/Tools".replace("/", os.sep)
+        self.assertEqual(self.entry("Add-PathEntry", kept, folder), kept + ";" + folder, "entries stay unexpanded and as written")
+        trailing = "C:/a;C:/b;".replace("/", os.sep)
+        added = self.entry("Add-PathEntry", trailing, folder)
+        self.assertEqual(self.entry("Remove-PathEntry", added, folder), trailing, "install then uninstall gives back the PATH exactly")
 
 
 if __name__ == "__main__":

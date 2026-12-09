@@ -76,7 +76,7 @@ impl Viewer {
             naval_missions: held.naval_missions || more.naval_missions,
         });
         let strategic_air = matches!(self.shown_mode(), MapMode::Stock(Stock::StrategicAir));
-        let figures = super::live_of(&self.playhead_map).is_some_and(|side| !side.products().pick_divisions.is_empty());
+        let figures = super::live_of(&self.playhead_map).is_some_and(|side| side.products().has_pick_divisions);
         let raids = self.overlay_hits.raids.iter().any(|hit| matches!(hit.key, viewer_raids::map::raids::tooltips::Key::Offer(_)));
         super::head_rows::Clickable { shown, air: shown.bases || strategic_air || !self.air_selection.wings().is_empty(), divisions: shown.units || figures, raids }
     }

@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +32,7 @@ SQUASHFS_MAGIC = b"hsqs"
 UNSHIPPED_LIBRARIES = ("libdxil.so",)
 DESKTOP_DIRS = ("applications", "mime", "icons")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MOUNT_GRACE_SECONDS = 10
 
 
 def tree_entries(root):
@@ -207,114 +209,168 @@ def audit_dependencies(image, manifest=MANIFEST, unsquashfs="unsquashfs"):
     return problems
 
 
+def mount_holders(mount):
+    """Each running process the AppImage runtime started under `mount`, named by pid and command,
+    found by the APPDIR the runtime gives the program and every child it starts."""
+    wanted = f"APPDIR={mount}".encode()
+    holders = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if wanted not in (proc / "environ").read_bytes().split(b"\0"):
+                continue
+            command = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        holders.append(f"{proc.name} ({command})")
+    return holders
+
+
+def leftover_mounts(tmp, label, grace=MOUNT_GRACE_SECONDS):
+    """Names and lazily unmounts each FUSE mount still in the image's temporary folder `grace`
+    seconds after its program exited, with the processes keeping it, so the scratch folder can be
+    removed and the run says which mode left one behind. The runtime unmounts only after the
+    program it started has exited, so a mount is always still there for a moment."""
+    deadline = time.monotonic() + grace
+    while (mounts := sorted(tmp.glob(".mount_*"))) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    problems = []
+    for mount in mounts:
+        holders = mount_holders(mount)
+        kept = f", kept by {'; '.join(holders)}" if holders else ", with no process of its own left running"
+        problems.append(f"{label}: the image left its FUSE mount {mount.name} behind {grace} s after its program exited{kept}")
+        for tool in ("fusermount3", "fusermount"):
+            try:
+                if subprocess.run([tool, "-uz", str(mount)], capture_output=True).returncode == 0:
+                    break
+            except OSError:
+                continue
+    return problems
+
+
 def run_mode(image, label, extra, recording=None):
     """Runs the AppImage in one launch mode (FUSE or extract-and-run) inside isolated directories."""
     problems = []
-    resolved_image = str(Path(image).resolve())
     with tempfile.TemporaryDirectory(prefix=f"battleplan-appimage-{label}-") as scratch:
-        scratch = Path(scratch)
-        home = scratch / "home"
-        xdg_data = scratch / "xdg-data"
-        xdg_config = scratch / "xdg-config"
-        xdg_cache = scratch / "xdg-cache"
-        tmp = scratch / "tmp"
-        for folder in (home, xdg_data, xdg_config, xdg_cache, tmp):
-            folder.mkdir(parents=True)
-        environment = {
-            **os.environ,
-            **extra,
-            "HOME": str(home),
-            "XDG_DATA_HOME": str(xdg_data),
-            "XDG_CONFIG_HOME": str(xdg_config),
-            "XDG_CACHE_HOME": str(xdg_cache),
-            "TMPDIR": str(tmp),
-        }
-
-        def invoke(args, timeout=120):
-            return subprocess.run([resolved_image, *args], capture_output=True, text=True, timeout=timeout, env=environment)
-
+        tmp = Path(scratch) / "tmp"
         try:
-            ran = invoke(["--help"])
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return [f"{label}: the image could not run: {error}"]
-        if "battleplan [" not in ran.stdout + ran.stderr:
-            problems.append(f"{label}: --help printed no usage (exit {ran.returncode}): {(ran.stderr or ran.stdout).strip()[:400]}")
+            problems += run_in(image, label, extra, Path(scratch), recording)
+        finally:
+            problems += leftover_mounts(tmp, label)
+    return problems
 
+
+def run_in(image, label, extra, scratch, recording):
+    problems = []
+    resolved_image = str(Path(image).resolve())
+    home = scratch / "home"
+    xdg_data = scratch / "xdg-data"
+    xdg_config = scratch / "xdg-config"
+    xdg_cache = scratch / "xdg-cache"
+    tmp = scratch / "tmp"
+    for folder in (home, xdg_data, xdg_config, xdg_cache, tmp):
+        folder.mkdir(parents=True)
+    environment = {
+        **os.environ,
+        **extra,
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(xdg_data),
+        "XDG_CONFIG_HOME": str(xdg_config),
+        "XDG_CACHE_HOME": str(xdg_cache),
+        "TMPDIR": str(tmp),
+    }
+
+    def invoke(args, timeout=120):
+        started = time.monotonic()
         try:
-            datasets = invoke(["data", "datasets", "--json"])
-        except (OSError, subprocess.TimeoutExpired) as error:
-            problems.append(f"{label}: data datasets failed to run: {error}")
+            done = subprocess.run([resolved_image, *args], capture_output=True, text=True, timeout=timeout, env=environment)
+        except subprocess.TimeoutExpired:
+            print(f"{label}: {' '.join(args[:3])} timed out after {timeout} s", flush=True)
+            raise
+        print(f"{label}: {' '.join(args[:3])} exited {done.returncode} in {time.monotonic() - started:.1f} s", flush=True)
+        return done
+
+    try:
+        ran = invoke(["--help"])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"{label}: the image could not run: {error}"]
+    if "battleplan [" not in ran.stdout + ran.stderr:
+        problems.append(f"{label}: --help printed no usage (exit {ran.returncode}): {(ran.stderr or ran.stdout).strip()[:400]}")
+
+    try:
+        datasets = invoke(["data", "datasets", "--json"])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        problems.append(f"{label}: data datasets failed to run: {error}")
+    else:
+        if datasets.returncode != 0:
+            problems.append(f"{label}: data datasets --json exited {datasets.returncode}: {datasets.stderr.strip()[:400]}")
         else:
-            if datasets.returncode != 0:
-                problems.append(f"{label}: data datasets --json exited {datasets.returncode}: {datasets.stderr.strip()[:400]}")
+            try:
+                parsed = json.loads(datasets.stdout)
+            except json.JSONDecodeError as error:
+                problems.append(f"{label}: data datasets --json emitted invalid JSON: {error}")
+            else:
+                if not parsed:
+                    problems.append(f"{label}: data datasets --json returned empty data")
+
+    if recording is not None:
+        rec_path = str(Path(recording).resolve())
+        try:
+            read_out = invoke(["data", "read", rec_path, "world.factories", "--hour", "0", "--format", "json"], timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(f"{label}: data read failed: {error}")
+        else:
+            if read_out.returncode != 0:
+                problems.append(f"{label}: data read exited {read_out.returncode}: {read_out.stderr.strip()[:400]}")
             else:
                 try:
-                    parsed = json.loads(datasets.stdout)
+                    json.loads(read_out.stdout)
                 except json.JSONDecodeError as error:
-                    problems.append(f"{label}: data datasets --json emitted invalid JSON: {error}")
-                else:
-                    if not parsed:
-                        problems.append(f"{label}: data datasets --json returned empty data")
+                    problems.append(f"{label}: data read emitted invalid JSON: {error}")
 
-        if recording is not None:
-            rec_path = str(Path(recording).resolve())
-            try:
-                read_out = invoke(["data", "read", rec_path, "world.factories", "--hour", "0", "--format", "json"], timeout=180)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                problems.append(f"{label}: data read failed: {error}")
+        headless_data = scratch / "headless-data"
+        headless_data.mkdir()
+        script = scratch / "smoke.json"
+        snapshot = headless_data / "snapshot.json"
+        shot = headless_data / "shot.png"
+        script.write_text(json.dumps([
+            "settle",
+            {"frames": {"count": 1, "dt": 1.0 / 60.0}},
+            {"app": {"Go": "Analytics"}},
+            {"frames": {"count": 1, "dt": 1.0 / 60.0}},
+            "settle",
+            {"frames": {"count": 1, "dt": 1.0 / 60.0}},
+            "settle",
+            {"frames": {"count": 1, "dt": 1.0 / 60.0}},
+        ]), encoding="utf-8")
+        try:
+            headless = invoke([
+                "--headless",
+                "--data", str(headless_data),
+                "--recording", rec_path,
+                "--script", str(script),
+                "--snapshot", str(snapshot),
+                "--shot", str(shot),
+            ], timeout=240)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(f"{label}: --headless failed: {error}")
+        else:
+            if headless.returncode != 0:
+                problems.append(f"{label}: --headless exited {headless.returncode}: {headless.stderr.strip()[:400]}")
             else:
-                if read_out.returncode != 0:
-                    problems.append(f"{label}: data read exited {read_out.returncode}: {read_out.stderr.strip()[:400]}")
+                if not snapshot.is_file():
+                    problems.append(f"{label}: --headless wrote no snapshot")
                 else:
                     try:
-                        json.loads(read_out.stdout)
+                        snap = json.loads(snapshot.read_text(encoding="utf-8"))
                     except json.JSONDecodeError as error:
-                        problems.append(f"{label}: data read emitted invalid JSON: {error}")
-
-            headless_data = scratch / "headless-data"
-            headless_data.mkdir()
-            script = scratch / "smoke.json"
-            snapshot = headless_data / "snapshot.json"
-            shot = headless_data / "shot.png"
-            script.write_text(json.dumps([
-                "settle",
-                {"frames": {"count": 1, "dt": 1.0 / 60.0}},
-                {"app": {"Go": "Analytics"}},
-                {"frames": {"count": 1, "dt": 1.0 / 60.0}},
-                "settle",
-                {"frames": {"count": 1, "dt": 1.0 / 60.0}},
-                "settle",
-                {"frames": {"count": 1, "dt": 1.0 / 60.0}},
-            ]), encoding="utf-8")
-            try:
-                headless = invoke([
-                    "--headless",
-                    "--data", str(headless_data),
-                    "--recording", rec_path,
-                    "--script", str(script),
-                    "--snapshot", str(snapshot),
-                    "--shot", str(shot),
-                ], timeout=240)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                problems.append(f"{label}: --headless failed: {error}")
-            else:
-                if headless.returncode != 0:
-                    problems.append(f"{label}: --headless exited {headless.returncode}: {headless.stderr.strip()[:400]}")
-                else:
-                    if not snapshot.is_file():
-                        problems.append(f"{label}: --headless wrote no snapshot")
+                        problems.append(f"{label}: --headless snapshot is invalid JSON: {error}")
                     else:
-                        try:
-                            snap = json.loads(snapshot.read_text(encoding="utf-8"))
-                        except json.JSONDecodeError as error:
-                            problems.append(f"{label}: --headless snapshot is invalid JSON: {error}")
-                        else:
-                            if not snap.get("app"):
-                                problems.append(f"{label}: --headless snapshot has no app state")
-                    if not shot.is_file() or not shot.read_bytes().startswith(PNG_MAGIC):
-                        problems.append(f"{label}: --headless wrote no valid PNG shot")
+                        if not snap.get("app"):
+                            problems.append(f"{label}: --headless snapshot has no app state")
+                if not shot.is_file() or not shot.read_bytes().startswith(PNG_MAGIC):
+                    problems.append(f"{label}: --headless wrote no valid PNG shot")
 
-        problems += [f"{label}: {problem}" for problem in desktop_registration_problems(home, xdg_data)]
+    problems += [f"{label}: {problem}" for problem in desktop_registration_problems(home, xdg_data)]
     return problems
 
 

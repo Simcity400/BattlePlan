@@ -462,6 +462,15 @@ impl Fonts {
         true
     }
 
+    pub fn first_cached(&self, family: TypeFamily, weight: f32) -> Option<Option<u16>> {
+        let at = family.index();
+        if self.chosen[at].is_none() {
+            return Some(None);
+        }
+        let key = (at, weight.round() as u16);
+        self.picked.get(&key).copied()
+    }
+
     pub fn first(&mut self, family: TypeFamily, weight: f32) -> Option<u16> {
         let at = family.index();
         self.chosen[at].as_ref()?;

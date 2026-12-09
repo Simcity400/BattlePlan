@@ -2964,6 +2964,17 @@ impl ModelPass {
         Ok(())
     }
 
+    pub fn make_all_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<()> {
+        for mesh in 0..self.meshes.len() {
+            self.make_resident(device, queue, mesh)?;
+        }
+        Ok(())
+    }
+
+    pub fn has_instances(&self) -> bool {
+        !self.field.instances.is_empty()
+    }
+
     pub fn new(library: &ModelLibrary, label: &'static str) -> Self {
         Self {
             native: RefCell::new(None),
