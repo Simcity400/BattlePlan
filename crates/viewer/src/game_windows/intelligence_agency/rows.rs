@@ -116,6 +116,34 @@ pub fn agency(frame: &DecodedFrame, row: &IntelligenceAgencyRow, content: Option
     }
 }
 
+pub fn upgrade_in_progress(frame: &DecodedFrame, row: &IntelligenceAgencyRow, content: Option<&AgencyContent>) -> Result<Option<String>, String> {
+    use engine_native_intelligence::agency_upgrade_levels::{AUTHENTICATED, NULL_DEFINITION, status_name};
+    use replay_data::rows::Recorded;
+    let status = match row.upgrade_identity_status {
+        Recorded::Value(status) => status,
+        Recorded::NotRecorded => return Err("Not recorded: this recording predates the reading of which upgrade is in progress.".to_owned()),
+    };
+    if status == NULL_DEFINITION {
+        return Ok(None);
+    }
+    if status != AUTHENTICATED {
+        return Err(format!("Not recorded: the recorder refused the upgrade in progress: {}.", status_name(status)));
+    }
+    let tokens = tokens(frame);
+    let spelled = |token: Recorded<Option<u32>>| match token {
+        Recorded::Value(Some(token)) => tokens.get(&token).cloned(),
+        _ => None,
+    };
+    let (Some(branch), Some(token)) = (spelled(row.upgrade_branch_token), spelled(row.upgrade_token)) else {
+        return Err("Not recorded: the upgrade in progress has no key in the recorded lexicon.".to_owned());
+    };
+    let name = content.ok_or_else(|| "Not recorded: the agency upgrade definitions are unavailable.".to_owned())?.upgrade_name(&branch, &token)?;
+    Ok(Some(match row.upgrade_level {
+        Recorded::Value(Some(level)) => format!("{name} {level}"),
+        _ => name,
+    }))
+}
+
 fn tokens(frame: &DecodedFrame) -> HashMap<u32, String> {
     frame.complete::<tables::LexicalTokens>().into_iter().flatten().filter_map(|row| {
         let text = std::str::from_utf8(&row.literal).ok().filter(|text| !text.is_empty())?;

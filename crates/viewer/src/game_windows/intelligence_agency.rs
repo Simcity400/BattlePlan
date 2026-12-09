@@ -65,7 +65,8 @@ const COUNT_NOT_RECORDED: &str = "Not recorded: this count of the agency's opera
 const RECRUITING: &str = "Operative recruitment";
 const RECRUITING_NOT_RECORDED: &str = "Not recorded: whether an operative is being recruited, and its progress, are not recorded.";
 const UPGRADING: &str = "Upgrade in progress";
-const UPGRADING_NOT_RECORDED: &str = "Not recorded: the recording holds the agency's upgrade progress but not which upgrade it is, so the bar has no fill and no remaining days.";
+const UPGRADE_UNDRAWN: &str = "Not shown: this window does not draw the bar's fill or the days left, and the days left also need the game's daily upgrade rate, which is not recorded.";
+const NO_UPGRADE_KEY: &str = "STATUS_NO_AGENCY_UPGRADE";
 const NETWORK_NOT_RECORDED: &str = "Not recorded: the network strength an operation needs is not recorded.";
 const CRYPTOLOGY_DISABLED: &str = "This view is unavailable in the agency window because its cipher thresholds are unavailable. The Decryption widget shows each cipher's progress.";
 const NO_RUNNING_OPERATIONS: &str = "No running operations recorded at this hour.";
@@ -108,6 +109,7 @@ struct AgencyView {
     branches: Result<Vec<Branch>, String>,
     operations: Result<Vec<Operation>, String>,
     upgrade_progress: String,
+    upgrade: Result<Option<String>, String>,
     read_hour: i32,
     warnings: Vec<String>,
 }
@@ -234,6 +236,7 @@ fn made(
     }
     let agency = rows::agency(&frame, row, content.ok());
     let upgrade_progress = content_reader_parser::fixed5::fixed5_to_string(row.upgrade_progress_raw, 2);
+    let upgrade = rows::upgrade_in_progress(&frame, row, content.ok());
 
     let branches = match &content {
         Err(why) => Err(format!("Not recorded: the agency upgrade definitions could not be read from the recorded mod stack ({why}).")),
@@ -265,7 +268,7 @@ fn made(
     let (read_hour, cadence_warning) = compute_read_hour(request.hour, &samples);
     extra_warnings.extend(cadence_warning);
 
-    let view = AgencyView { agency, branches, operations, upgrade_progress, read_hour, warnings: extra_warnings };
+    let view = AgencyView { agency, branches, operations, upgrade_progress, upgrade, read_hour, warnings: extra_warnings };
     let key = WindowCacheKey {
         source_id: request.source_id.clone(),
         revision: request.revision.clone(),
@@ -409,9 +412,14 @@ fn configure_main(
         set_text_by_name(instance, root, &format!("agency_agents/{text}"), NOT_RECORDED_VALUE.to_owned());
         tooltip_at(root, &format!("agency_agents/{icon}"), not_recorded(NOT_RECORDED_VALUE, COUNT_NOT_RECORDED), tooltips);
     }
+    let (upgrade_description, upgrade_why) = match &view.upgrade {
+        Ok(Some(upgrade)) => (format!("{upgrade}: {}", view.upgrade_progress), UPGRADE_UNDRAWN.to_owned()),
+        Ok(None) => (dashboard_text::catalogue::localised_with(localisation, NO_UPGRADE_KEY, &[], View::Plain).unwrap_or_else(|_| NO_UPGRADE_KEY.to_owned()), UPGRADE_UNDRAWN.to_owned()),
+        Err(why) => (format!("{} {}", view.upgrade_progress, NOT_RECORDED_VALUE), why.clone()),
+    };
     for (bar, description, why) in [
-        ("upgrade_progressbar", format!("{} {}", view.upgrade_progress, NOT_RECORDED_VALUE), UPGRADING_NOT_RECORDED),
-        ("operatives_progressbar", NOT_RECORDED_VALUE.to_owned(), RECRUITING_NOT_RECORDED),
+        ("upgrade_progressbar", upgrade_description, upgrade_why),
+        ("operatives_progressbar", NOT_RECORDED_VALUE.to_owned(), RECRUITING_NOT_RECORDED.to_owned()),
     ] {
         for part in ["progressbar_content", "progressbar_days", "cancel_upgrade"] {
             hide_by_name(instance, root, &format!("agency_agents/{bar}/{part}"));
@@ -454,7 +462,7 @@ fn agents_text(plan: &mut ComposedPlan, view: &AgencyView) {
     plan.text("agency_agents/arrested_operative_text", ARRESTED, Err(COUNT_NOT_RECORDED.to_owned()));
     plan.text("agency_agents/dead_operative_text", DEAD, Err(COUNT_NOT_RECORDED.to_owned()));
     plan.text("agency_agents/upgrade_progressbar/progressbar_desc", "Upgrade progress (points as recorded)", Ok(view.upgrade_progress.clone()));
-    plan.text("agency_agents/upgrade_progressbar/progressbar_desc", UPGRADING, Err(UPGRADING_NOT_RECORDED.to_owned()));
+    plan.text("agency_agents/upgrade_progressbar/progressbar_desc", UPGRADING, view.upgrade.clone().map(|upgrade| upgrade.unwrap_or_else(|| NO_UPGRADE_KEY.to_owned())));
     plan.text("agency_agents/operatives_progressbar/progressbar_desc", RECRUITING, Err(RECRUITING_NOT_RECORDED.to_owned()));
 }
 
