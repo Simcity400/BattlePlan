@@ -42,7 +42,7 @@ mod tests {
     use timeline::Span;
     use views::{OptionValue, Side};
     use widget_data::model::RowKey;
-    use widget_data::{Fixed, TextValue, Value};
+    use widget_data::{Fixed, TextValue};
 
     use super::*;
     use crate::autonomy_series::DATASET;
