@@ -735,7 +735,6 @@ pub struct Viewer {
     free_presented: Option<(viewer_gpu::camera::Camera, [u32; 2], u32, u64, viewer_gpu::icon_tracks::Head)>,
     looks: Option<free_icons::Looks>,
     input: crate::controls::Input,
-    orbit: crate::controls::orbit::Orbit,
     walk: walk::Walk,
     flight: Option<crate::controls::flight::Flight>,
     free_cam: Option<crate::controls::walker::Walker>,
@@ -1400,7 +1399,6 @@ impl Viewer {
             free_presented: None,
             looks: None,
             input: crate::controls::Input::default(),
-            orbit: crate::controls::orbit::Orbit::default(),
             walk: walk::Walk::new(options.walk.clone()),
             flight: None,
             free_cam: None,
@@ -2076,10 +2074,6 @@ impl Viewer {
             })
             .flatten();
         self.fly_aircraft.poll(assets, move || repaint.request_repaint())
-    }
-
-    pub(crate) fn gamepad(&mut self, message: dashboard_core::protocol::GamepadMessage) {
-        self.input.gamepad(message);
     }
 
     pub(crate) fn focus_province(&mut self, province: Option<u32>) {
@@ -3454,7 +3448,6 @@ impl Viewer {
             self.camera = self.options.camera;
             self.camera_manual = self.options.camera.is_some();
             self.zoom.reset();
-            self.orbit.reset();
             self.walk.reset();
             self.flight = None;
             self.free_cam = None;
@@ -5091,10 +5084,7 @@ impl Viewer {
         controls.keys = self.keys.clone();
         if pinned.is_none()
             && !self.dashboard_map
-            && (controls.pressed_any(&self.keys.chords(crate::keys::CAMERA_NEXT))
-                || controls
-                    .pad
-                    .pressed(dashboard_core::protocol::GamepadButton::Select))
+            && controls.pressed_any(&self.keys.chords(crate::keys::CAMERA_NEXT))
         {
             self.set_camera_mode(self.camera_mode.next(), self.free_overlays, ui.ctx());
         }
@@ -5413,7 +5403,7 @@ impl Viewer {
         let pointed = response.hovered() && !over_combat;
         let mut started = false;
         if self.start_pick.choosing() {
-            let shown = self.orbit.view(*camera);
+            let shown = *camera;
             let field = viewer_gpu::province_map::HeightField {
                 width: document.map.width,
                 height: document.map.height,
@@ -5424,16 +5414,7 @@ impl Viewer {
                 .interact_pointer_pos()
                 .filter(|_| response.clicked() && !over_combat)
                 .and_then(|position| ground(frame_point(position)));
-            let south = controls
-                .pad
-                .pressed(dashboard_core::protocol::GamepadButton::South);
-            let east = controls
-                .pad
-                .pressed(dashboard_core::protocol::GamepadButton::East);
-            let centre = south
-                .then(|| ground([pixels[0] as f32 * 0.5, pixels[1] as f32 * 0.5]))
-                .flatten();
-            match drop::choose(escape, east, clicked, south, centre, camera.map.x()) {
+            match drop::choose(escape, clicked, camera.map.x()) {
                 drop::Choice::Wait => {}
                 drop::Choice::Cancel => {
                     self.set_camera_mode(CameraMode::Map, self.free_overlays, ui.ctx());
@@ -5441,11 +5422,6 @@ impl Viewer {
                 drop::Choice::Start(at) => {
                     self.start_pick = drop::Pick::At(at);
                     self.picker.find.field.focused = false;
-                    self.input.forget_pad_taps();
-                    if south {
-                        self.input
-                            .suppress_pad(dashboard_core::protocol::GamepadButton::South);
-                    }
                     self.hud.enter_mode();
                     started = true;
                     ui.ctx().request_repaint();
@@ -5480,11 +5456,7 @@ impl Viewer {
             let to = frame_point(pointer);
             let from = [to[0] - delta.x * scale, to[1] - delta.y * scale];
             let before = camera.center;
-            if self.orbit.is_native() {
-                camera.pan(from, to, pixels);
-            } else {
-                self.orbit.pan(camera, from, to, pixels);
-            }
+            camera.pan(from, to, pixels);
             self.zoom
                 .shift([camera.center[0] - before[0], camera.center[1] - before[1]]);
         }
@@ -5540,7 +5512,7 @@ impl Viewer {
             };
             (lines, zoom_keys, keys)
         });
-        let native = !free_mode && self.orbit.is_native();
+        let native = !free_mode;
         if focused && !free_mode {
             for zoom_in in zoom_keys {
                 self.camera_manual = true;
@@ -5567,7 +5539,6 @@ impl Viewer {
         } else {
             Pan::default()
         };
-        let edge = pointer.filter(|&point| focused && pointed && law.edge_scrolls(point, pixels));
         let input = MotionInput {
             cursor: pointer.filter(|_| focused && pointed && native),
             notches: &notches,
@@ -5582,44 +5553,9 @@ impl Viewer {
             self.camera_manual = true;
             request_animation_frame(ui.ctx(), map_timer.elapsed());
         }
-        if !free_mode {
-            let mut orbited = false;
-            let mut push = [0.0f32; 2];
-            if !self.orbit.is_native() {
-                let axis = |low: bool, high: bool| f32::from(i8::from(high) - i8::from(low));
-                push = [axis(held.left, held.right), axis(held.down, held.up)];
-                if let Some([x, y]) = edge {
-                    let toward = [x - pixels[0] as f32 * 0.5, pixels[1] as f32 * 0.5 - y];
-                    let length = toward[0].hypot(toward[1]);
-                    if length > 0.0 {
-                        push = [push[0] + toward[0] / length, push[1] + toward[1] / length];
-                    }
-                }
-                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-                if pointed
-                    && scroll != 0.0
-                    && let Some(point) = pointer
-                {
-                    self.orbit.zoom(
-                        camera,
-                        (scroll * crate::controls::orbit::WHEEL_ZOOM).exp(),
-                        point,
-                        pixels,
-                    );
-                    orbited = true;
-                }
-            }
-            orbited |= self.orbit.update(&controls, camera, push);
-            if orbited {
-                self.zoom.reset();
-                self.camera_manual = true;
-                request_animation_frame(ui.ctx(), map_timer.elapsed());
-            }
-        }
         let pending_camera = crate::suite_input::take_camera(view_id).filter(|command| !command.is_cancelled());
         if let Some(command) = &pending_camera {
             self.zoom.reset();
-            self.orbit.reset();
             self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor);
             ui.ctx().request_repaint();
         }
@@ -5656,7 +5592,7 @@ impl Viewer {
                 }
             }
             None => {
-                let map = self.orbit.view(*camera);
+                let map = *camera;
                 if free_mode {
                     let texels = document.assets.heightmap_texels();
                     let field = viewer_gpu::province_map::HeightField {
@@ -7644,10 +7580,7 @@ impl Viewer {
                     ui,
                     hud_rect,
                     self.interface_points,
-                    &hud::HudState::StartPick {
-                        mode: self.camera_mode,
-                        pad_connected: controls.pad_connected,
-                    },
+                    &hud::HudState::StartPick { mode: self.camera_mode },
                     hud_now,
                     &self.overlay_style,
                 );
@@ -7713,7 +7646,6 @@ impl Viewer {
                         &hud::HudState::Active {
                             active,
                             captured: controls.captured,
-                            device: controls.device,
                         },
                         hud_now,
                         &self.overlay_style,

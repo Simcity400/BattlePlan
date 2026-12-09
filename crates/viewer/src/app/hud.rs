@@ -1,5 +1,5 @@
-use crate::controls::{Device, Frame, flight, walker};
-use dashboard_core::protocol::{CameraMode, GamepadButton};
+use crate::controls::{Frame, flight, walker};
+use dashboard_core::protocol::CameraMode;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use scene_style::{ColourRole, FamilyStyles, Scale, Theme, Tokens, TypeRole};
 
@@ -19,8 +19,6 @@ pub(crate) struct OverlayStyle {
     pub(crate) warning_mark: Color32,
     pub(crate) warning_ink: Color32,
     pub(crate) error_ink: Color32,
-    pub(crate) ring_outer: Color32,
-    pub(crate) ring_inner: Color32,
     pub(crate) title_size: f32,
     pub(crate) body_size: f32,
     pub(crate) label_size: f32,
@@ -59,8 +57,6 @@ impl OverlayStyle {
             warning_mark: role_colour(tokens, c.warning_mark),
             warning_ink: role_colour(tokens, c.warning_ink),
             error_ink: role_colour(tokens, c.negative_ink),
-            ring_outer: plate,
-            ring_inner: ink,
             title_size: tokens.type_scale.get(TypeRole::BodyStrong).size,
             body_size: tokens.type_scale.get(TypeRole::Body).size,
             label_size: tokens.type_scale.get(TypeRole::Label).size,
@@ -113,12 +109,10 @@ pub(super) enum ActiveHud {
 pub(super) enum HudState {
     StartPick {
         mode: CameraMode,
-        pad_connected: bool,
     },
     Active {
         active: ActiveHud,
         captured: bool,
-        device: Device,
     },
 }
 
@@ -316,10 +310,6 @@ impl Hud {
             self.card_dismiss_at = None;
         }
         self.was_captured = controls.captured;
-        if controls.pad.pressed(GamepadButton::Start) {
-            self.card_open = !self.card_open;
-            self.card_dismiss_at = None;
-        }
         if self.card_open {
             if self.card_dismiss_at.is_none() && controls.moved_or_looked() {
                 self.card_dismiss_at = Some(now + CARD_AUTO_HIDE);
@@ -456,29 +446,16 @@ impl Hud {
         let painter = ui.painter().with_clip_rect(rect);
         let p = points.max(0.5);
         match state {
-            HudState::StartPick {
-                mode,
-                pad_connected,
-            } => {
-                if *pad_connected {
-                    paint_start_ring(&painter, rect.center(), p, style);
-                }
+            HudState::StartPick { mode } => {
                 let mode_name = match mode {
                     CameraMode::Walk => "Walk",
                     _ => "Fly",
                 };
-                let mut rows = vec![row(vec![k("Click")], "Place Start"), row(vec![k("Esc")], "Back To Map")];
-                if *pad_connected {
-                    rows.extend([row(vec![b("A")], "Start At Ring"), row(vec![b("B")], "Back To Map")]);
-                }
+                let rows = vec![row(vec![k("Click")], "Place Start"), row(vec![k("Esc")], "Back To Map")];
                 let content = CardContent { title: mode_name.into(), subtitle: format!("· {CHOOSE_START}"), metric: None, warn: false, rows };
                 paint_card(&painter, rect, rect.bottom() - 20.0 * p, content, p, style);
             }
-            HudState::Active {
-                active,
-                captured,
-                device,
-            } => {
+            HudState::Active { active, captured } => {
                 let mut bottom = rect.bottom() - 20.0 * p;
                 if self
                     .pill
@@ -503,7 +480,7 @@ impl Hud {
                 }
                 if self.card_open {
                     let names = self.key_names();
-                    paint_card(&painter, rect, bottom, card_content(active, *captured, *device, &names), p, style);
+                    paint_card(&painter, rect, bottom, card_content(active, *captured, &names), p, style);
                     if self.card_dismiss_at.is_some() {
                         ui.ctx().request_repaint();
                     }
@@ -537,21 +514,6 @@ fn pill_alpha(pill: &Pill, now: f64, style: &OverlayStyle) -> f32 {
 fn fade(colour: Color32, alpha: f32) -> Color32 {
     let [r, g, b, a] = colour.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha).round() as u8)
-}
-
-fn paint_start_ring(painter: &egui::Painter, center: Pos2, p: f32, style: &OverlayStyle) {
-    let radius = 9.0 * p;
-    painter.circle_stroke(
-        center,
-        radius + 1.0 * p,
-        Stroke::new(1.0 * p, style.ring_outer),
-    );
-    painter.circle_stroke(
-        center,
-        radius,
-        Stroke::new(2.0 * p, style.ring_inner),
-    );
-    painter.circle_filled(center, 1.5 * p, style.ring_inner);
 }
 
 #[expect(clippy::too_many_arguments, reason = "pill layout, bounds, warning flag, fade, scale and semantic overlay style")]
@@ -602,7 +564,6 @@ fn paint_pill(
 #[derive(Clone)]
 enum Token {
     Key(String),
-    Pad(String),
     Note(String),
 }
 
@@ -613,10 +574,6 @@ struct Row {
 
 fn k(text: impl Into<String>) -> Token {
     Token::Key(text.into())
-}
-
-fn b(text: impl Into<String>) -> Token {
-    Token::Pad(text.into())
 }
 
 fn note(text: impl Into<String>) -> Token {
@@ -812,25 +769,6 @@ fn paint_row(
                 );
                 cx += w + 3.0 * p;
             }
-            Token::Pad(text) => {
-                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), style.ink);
-                let w = (galley.size().x + 8.0 * p).max(key_h);
-                let cap = Rect::from_min_size(Pos2::new(cx, cy - key_h * 0.5), Vec2::new(w, key_h));
-                let radius = (key_h * 0.5).round() as u8;
-                painter.rect(
-                    cap,
-                    CornerRadius::same(radius),
-                    style.key_fill,
-                    Stroke::new(1.0 * p, style.key_border),
-                    StrokeKind::Inside,
-                );
-                painter.galley(
-                    Pos2::new(cap.center().x - galley.size().x * 0.5, cy - galley.size().y * 0.5),
-                    galley,
-                    style.ink,
-                );
-                cx += w + 3.0 * p;
-            }
             Token::Note(text) => {
                 let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), style.quiet_ink);
                 let w = galley.size().x;
@@ -849,19 +787,18 @@ fn paint_row(
     );
 }
 
-fn card_content(active: &ActiveHud, captured: bool, device: Device, names: &KeyNames) -> CardContent {
-    let (title, subtitle, metric, warn, mut rows) = card_parts(active, device, names);
-    rows.extend(match (device, captured) {
-        (Device::Controller, _) => vec![row(vec![b("Menu")], "Show Or Hide This"), row(vec![b("View")], "Next Camera")],
-        (Device::Keyboard, true) => vec![row(vec![k("Esc")], "Release Pointer"), row(vec![k("F12")], "Next Camera")],
-        (Device::Keyboard, false) => vec![row(vec![k("Click")], "Look Around"), row(vec![k("F12")], "Next Camera")],
+fn card_content(active: &ActiveHud, captured: bool, names: &KeyNames) -> CardContent {
+    let (title, subtitle, metric, warn, mut rows) = card_parts(active, names);
+    rows.extend(if captured {
+        vec![row(vec![k("Esc")], "Release Pointer"), row(vec![k("F12")], "Next Camera")]
+    } else {
+        vec![row(vec![k("Click")], "Look Around"), row(vec![k("F12")], "Next Camera")]
     });
     CardContent { title, subtitle, metric, warn, rows }
 }
 
 fn card_parts(
     active: &ActiveHud,
-    device: Device,
     names: &KeyNames,
 ) -> (String, String, Option<String>, bool, Vec<Row>) {
     match active {
@@ -888,33 +825,18 @@ fn card_parts(
                 walker::View::Third => "First Person",
             };
             let metric = Some(format!("Size {}", format_multiplier(*scale)));
-            let mut rows = match device {
-                Device::Keyboard => vec![
-                    row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
-                    row(vec![k("Space")], "Jump"),
-                    row(vec![k("Ctrl")], "Sprint"),
-                    row(vec![k("Space"), k("Space")], "Fly / Stop Flying"),
-                    row(vec![k(&names.equals), k(&names.minus)], "Grow / Shrink"),
-                    row(vec![k("Space"), k("Shift")], "Up / Down While Flying"),
-                    row(vec![k(&names.zero)], "Normal Size"),
-                    row(vec![k(&names.v)], toggle_label),
-                ],
-                Device::Controller => vec![
-                    row(vec![b("LS")], "Move · Press To Sprint"),
-                    row(vec![b("A")], "Jump"),
-                    row(vec![b("RS")], "Look · Press To Recentre"),
-                    row(vec![b("A"), b("A")], "Fly / Stop Flying"),
-                    row(vec![k("D-pad ↑↓")], "Grow / Shrink"),
-                    row(vec![b("A"), b("B"), k("RT"), k("LT")], "Up / Down While Flying"),
-                    row(vec![b("X")], "Normal Size"),
-                    row(vec![b("Y")], toggle_label),
-                ],
-            };
+            let mut rows = vec![
+                row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
+                row(vec![k("Space")], "Jump"),
+                row(vec![k("Ctrl")], "Sprint"),
+                row(vec![k("Space"), k("Space")], "Fly / Stop Flying"),
+                row(vec![k(&names.equals), k(&names.minus)], "Grow / Shrink"),
+                row(vec![k("Space"), k("Shift")], "Up / Down While Flying"),
+                row(vec![k(&names.zero)], "Normal Size"),
+                row(vec![k(&names.v)], toggle_label),
+            ];
             if *view == walker::View::Third {
-                match device {
-                    Device::Keyboard => rows.push(row(vec![k("Wheel")], "Camera Distance")),
-                    Device::Controller => rows.push(row(vec![k("LB"), k("RB")], "Camera Distance")),
-                }
+                rows.push(row(vec![k("Wheel")], "Camera Distance"));
             }
             ("Walk".into(), subtitle, metric, warn, rows)
         }
@@ -928,24 +850,14 @@ fn card_parts(
                 AircraftHud::Ready(_) => ("· Free Camera".to_owned(), false),
             };
             let metric = Some(format!("Speed {}", format_multiplier(*speed)));
-            let rows = match device {
-                Device::Keyboard => vec![
-                    row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
-                    row(vec![k("Space")], "Up"),
-                    row(vec![k("Ctrl")], "Boost"),
-                    row(vec![k("Shift")], "Down"),
-                    row(vec![k(&names.equals), k(&names.minus), note("Wheel")], "Speed"),
-                    row(vec![k(&names.zero)], "Starting Speed"),
-                ],
-                Device::Controller => vec![
-                    row(vec![b("LS")], "Move · Press To Boost"),
-                    row(vec![b("A"), k("RT")], "Up"),
-                    row(vec![b("RS")], "Look · Press To Level"),
-                    row(vec![b("B"), k("LT")], "Down"),
-                    row(vec![k("D-pad ↑↓")], "Speed"),
-                    row(vec![b("X")], "Starting Speed"),
-                ],
-            };
+            let rows = vec![
+                row(vec![k(&names.w), k(&names.a), k(&names.s), k(&names.d)], "Move"),
+                row(vec![k("Space")], "Up"),
+                row(vec![k("Ctrl")], "Boost"),
+                row(vec![k("Shift")], "Down"),
+                row(vec![k(&names.equals), k(&names.minus), note("Wheel")], "Speed"),
+                row(vec![k(&names.zero)], "Starting Speed"),
+            ];
             ("Fly".into(), subtitle, metric, warn, rows)
         }
         ActiveHud::FlyAircraft { title, view } => {
@@ -954,23 +866,14 @@ fn card_parts(
                 flight::View::Nose => ("Nose View", "Chase View"),
             };
             let subtitle = format!("· {title} · {view_label}");
-            let rows = match device {
-                Device::Keyboard => vec![
-                    row(vec![k(&names.w), k(&names.s)], "Throttle"),
-                    row(vec![k("Mouse"), k("←"), k("→"), k("↑"), k("↓")], "Steer"),
-                    row(vec![k(&names.a), k(&names.d)], "Turn"),
-                    row(vec![k(&names.c), note("Hold")], "Look Around"),
-                    row(vec![k("Ctrl")], "Boost"),
-                    row(vec![k(&names.v)], next_view),
-                ],
-                Device::Controller => vec![
-                    row(vec![k("RT"), k("LT")], "Throttle"),
-                    row(vec![b("LS")], "Steer · Press To Boost"),
-                    row(vec![b("RS")], "Look Around"),
-                    row(vec![b("A")], "Boost"),
-                    row(vec![b("Y")], next_view),
-                ],
-            };
+            let rows = vec![
+                row(vec![k(&names.w), k(&names.s)], "Throttle"),
+                row(vec![k("Mouse"), k("←"), k("→"), k("↑"), k("↓")], "Steer"),
+                row(vec![k(&names.a), k(&names.d)], "Turn"),
+                row(vec![k(&names.c), note("Hold")], "Look Around"),
+                row(vec![k("Ctrl")], "Boost"),
+                row(vec![k(&names.v)], next_view),
+            ];
             ("Fly".into(), subtitle, None, false, rows)
         }
     }
@@ -1068,7 +971,6 @@ mod tests {
             let state = HudState::Active {
                 active: toggled.clone(),
                 captured: true,
-                device: Device::Keyboard,
             };
             let style = OverlayStyle::default();
             let mut output = ctx.run_ui(
@@ -1265,7 +1167,6 @@ mod tests {
         let state = HudState::Active {
             active: third,
             captured: false,
-            device: Device::Keyboard,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
         let scale = scene_style::Scale::new(1.0).unwrap();

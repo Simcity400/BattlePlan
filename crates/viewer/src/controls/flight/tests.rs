@@ -1,5 +1,4 @@
 use super::*;
-use crate::controls::Pad;
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::f32::consts::FRAC_PI_2;
@@ -81,10 +80,7 @@ fn steering_right_banks_into_a_right_turn_and_letting_go_levels_the_wings() {
     for frame in [
         keys(&[egui::Key::ArrowLeft]),
         Frame {
-            pad: Pad {
-                left: [-1.0, 0.0],
-                ..Pad::default()
-            },
+            steer: [-1.0, 0.0, 0.0],
             ..idle()
         },
     ] {
@@ -206,16 +202,13 @@ fn it_never_stalls_and_the_throttle_and_boost_set_its_speed() {
         "{}",
         flight.speed
     );
-    let mut pad = level(200.0);
-    let triggers = Frame {
-        pad: Pad {
-            triggers: [0.0, 1.0],
-            ..Pad::default()
-        },
+    let mut steered = level(200.0);
+    let throttle = Frame {
+        steer: [0.0, 0.0, 1.0],
         ..idle()
     };
-    fly(&mut pad, &triggers, &flat, 1.0);
-    assert!((pad.throttle - (START_THROTTLE + THROTTLE_RATE)).abs() < 0.02);
+    fly(&mut steered, &throttle, &flat, 1.0);
+    assert!((steered.throttle - (START_THROTTLE + THROTTLE_RATE)).abs() < 0.02);
 }
 
 #[test]
@@ -285,11 +278,7 @@ fn the_nose_view_looks_out_along_the_attitude_and_draws_no_aircraft() {
     }
     flight.step(
         &Frame {
-            pad: Pad {
-                pressed: GamepadButton::North.bit(),
-                held: GamepadButton::North.bit(),
-                ..Pad::default()
-            },
+            pressed: vec![egui::Key::V],
             ..idle()
         },
         &base(),
@@ -340,14 +329,11 @@ fn looking_around_turns_the_chase_camera_and_it_springs_back() {
         [eye[0] - flight.position[0], eye[2] - flight.position[2]]
     };
     let ahead = relative(&flight);
-    let stick = Frame {
-        pad: Pad {
-            right: [1.0, 0.0],
-            ..Pad::default()
-        },
-        ..idle()
+    let look = Frame {
+        look: [17.0, 0.0],
+        ..keys(&[egui::Key::C])
     };
-    fly(&mut flight, &stick, &flat, 1.0);
+    fly(&mut flight, &look, &flat, 1.0);
     let turned = flight.sight(base(), &flat, &PLANE).camera.eye();
     assert!(turned[0] < flight.position[0] - SIZE, "{turned:?}");
     fly(&mut flight, &idle(), &flat, 1.5);

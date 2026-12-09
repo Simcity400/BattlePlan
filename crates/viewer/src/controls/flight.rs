@@ -1,6 +1,5 @@
 
 use super::{Frame, approach};
-use dashboard_core::protocol::GamepadButton;
 use std::f32::consts::{PI, TAU};
 use viewer_gpu::camera::{Camera, Free, Lens, PITCH_LIMIT, Pose, WATER_HEIGHT};
 use viewer_aircraft::aircraft::GroundContact;
@@ -204,8 +203,7 @@ impl Flight {
             Phase::Wrecked { .. } => return,
         }
         let size = airframe.size;
-        let pad = &frame.pad;
-        if frame.pressed_action(crate::keys::FLY_VIEW) || pad.pressed(GamepadButton::North) {
+        if frame.pressed_action(crate::keys::FLY_VIEW) {
             self.view = match self.view {
                 View::Chase => View::Nose,
                 View::Nose => View::Chase,
@@ -213,20 +211,19 @@ impl Flight {
         }
         let free_look = frame.held_action(crate::keys::FLY_FREE_LOOK);
         let mouse = if free_look { [0.0; 2] } else { frame.look };
+        let [steer_turn, steer_climb, steer_throttle] = frame.steer;
         let turn = (frame.axis_action(crate::keys::FLY_TURN_LEFT, crate::keys::FLY_TURN_RIGHT)
-            + pad.left[0])
+            + steer_turn)
             .clamp(-1.0, 1.0);
-        let climb = (frame.axis_action(crate::keys::FLY_DIVE, crate::keys::FLY_CLIMB) + pad.left[1]).clamp(-1.0, 1.0);
+        let climb = (frame.axis_action(crate::keys::FLY_DIVE, crate::keys::FLY_CLIMB) + steer_climb).clamp(-1.0, 1.0);
         let lead = wrap(self.aim[0] - self.yaw) + turn * STEER_RATE[0] * dt + mouse[0] * MOUSE_AIM;
         self.aim[0] = wrap(self.yaw + lead.clamp(-MAX_LEAD, MAX_LEAD));
         self.aim[1] = (self.aim[1] + climb * STEER_RATE[1] * dt - mouse[1] * MOUSE_AIM)
             .clamp(-MAX_PITCH, MAX_PITCH);
         let throttle =
-            (frame.axis_action(crate::keys::FLY_THROTTLE_DOWN, crate::keys::FLY_THROTTLE_UP) + pad.triggers[1] - pad.triggers[0]).clamp(-1.0, 1.0);
+            (frame.axis_action(crate::keys::FLY_THROTTLE_DOWN, crate::keys::FLY_THROTTLE_UP) + steer_throttle).clamp(-1.0, 1.0);
         self.throttle = (self.throttle + throttle * THROTTLE_RATE * dt).clamp(0.0, 1.0);
-        let boost = frame.modifiers.ctrl
-            || pad.held(GamepadButton::South)
-            || pad.held(GamepadButton::LeftStick);
+        let boost = frame.modifiers.ctrl;
         let target_speed = cruise(self.throttle) * if boost { BOOST } else { 1.0 };
         if free_look {
             self.look[0] = (self.look[0] + frame.look[0] * MOUSE_AIM).clamp(-PI, PI);
@@ -236,7 +233,7 @@ impl Flight {
             self.look = [0, 1].map(|axis| {
                 approach(
                     self.look[axis],
-                    pad.right[axis] * LOOK_RANGE[axis],
+                    0.0,
                     LOOK_EASE,
                     dt,
                 )
