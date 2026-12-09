@@ -1175,15 +1175,8 @@ fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&Op
 }
 
 fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, c) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    let value = widget_core::Value::known(widget_core::Fixed::from(i64::try_from(n).unwrap_or(i64::MAX)));
+    widget_core::fact::printed(&value, &widget_core::Format::Integer).drawn
 }
 
 fn kind_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, count: Option<u64>) -> Option<OptionValue> {

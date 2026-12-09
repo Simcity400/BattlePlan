@@ -517,6 +517,7 @@
   "feedDayGap": 6,
   "feedPartGap": 8,
   "feedTick": 12,
+  "feedLeadChevron": 9,
   "feedTargetWideCount": 6,
   "feedTargetNarrowCount": 2,
   "feedWideMin": 600,

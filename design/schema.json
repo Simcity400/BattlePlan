@@ -508,6 +508,7 @@
    "feedDayGap",
    "feedPartGap",
    "feedTick",
+   "feedLeadChevron",
    "feedTargetWideCount",
    "feedTargetNarrowCount",
    "feedWideMin",

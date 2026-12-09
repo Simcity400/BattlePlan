@@ -208,7 +208,7 @@ fn card_height(m: &Moment<'_>, width: f32, density: Density, cx: &Ctx<'_>) -> f3
     let t = card_text(m, width, density, cx);
     let (_, ah) = art_size(density, width, cx);
     let chosen = m.chosen.is_some() && density != Density::Compact;
-    let text = line_h(st.feed_title_font, cx) * t.title.len().max(1) as f32 + line_h(TypeRole::Label, cx) * if chosen { 2.0 } else { 1.0 };
+    let text = line_h(st.feed_title_font, cx) * t.title.len().max(1) as f32 + line_h(TypeRole::Label, cx) + if chosen { line_h(TypeRole::Label, cx) } else { 0.0 };
     (st.feed_row_pad_y + st.feed_row_pad_y + ah.max(text)).round()
 }
 
@@ -480,8 +480,9 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
             }
             x += st.flag_w;
             if let Some(target) = m.targets.first() {
-                let s = 9.0_f32.min(aw - st.flag_w * 2.0).max(0.0);
-                pen.icon(Rect::from_size((x + f32::midpoint(aw - st.flag_w * 2.0, -s)).round(), (art_box.y0 + f32::midpoint(ah, -s)).round(), s, s), Icon::ChevronRight, cx.ink(st.tertiary_ink));
+                let between = aw - st.flag_w - st.flag_w;
+                let s = st.feed_lead_chevron.min(between).max(0.0);
+                pen.icon(Rect::from_size((x + f32::midpoint(between, -s)).round(), (art_box.y0 + f32::midpoint(ah, -s)).round(), s, s), Icon::ChevronRight, cx.ink(st.tertiary_ink));
                 pen.flag(Rect::from_size(art_box.x1 - st.flag_w, y, st.flag_w, st.flag_h), target, flag_key(m.key, key::TARGETS, 0));
             }
         }
