@@ -308,7 +308,7 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
     let b = compose(&m.rows, &cols, &m.spec.0, 1).printed();
     assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Exact));
-    assert!(b.spoken.contains("Not recorded") && !b.spoken.contains("Autonomy is not recorded"), "{}", b.spoken);
+    assert_eq!(b.spoken, "12", "a figure whose maximum is not recorded is not spoken as a fraction; the dash marks the maximum where it is drawn");
 }
 
 fn doctrine() -> MeterModel {

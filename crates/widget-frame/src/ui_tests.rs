@@ -1482,10 +1482,14 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             let labels = vec![widget_core::out::TickLabel { key: Key::of("tick"), at: 25.0, width: 20.0 }];
             out.ticks(widget_core::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels, opacity: 1.0 }, 4.0, 50.0);
         }),
+        ("slide", |out| {
+            out.slide(widget_core::out::Slide { key: Key::of("s"), at: Point::new(3.0, 4.0), offset: Point::new(1.0, 2.0), enter: None, leave: None, opacity: 1.0 });
+        }),
+        ("glide", |out| out.glide(0.25)),
     ]
 }
 
-const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "owned", "area", "still"];
+const NOT_DECLARING: &[&str] = &["begin", "begin_body", "forget", "group", "retain_targets", "node", "owned", "area", "still", "set_root", "hit_frame", "members", "with_frame_out"];
 
 #[test]
 fn every_declaration_through_out_survives_a_kept_group() {
@@ -1682,7 +1686,7 @@ fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut c = content();
     c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
-    let l = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let l = frame::layout(&c, cx.styles.frame.fold_time_width, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
     assert!(matches!(&chip.look, frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
 }
@@ -2913,7 +2917,7 @@ fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     let at = time_node.bounds.centre();
     assert!(p.press(&cx, at, Button::Primary).is_empty());
     assert!(p.release(&cx, at, Button::Primary).is_empty());
-    let compact = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let compact = frame::layout(&c, cx.styles.frame.fold_time_width, 300.0, true, &cx);
     let compact_chip = compact.controls.iter().find(|p| p.control == FrameControl::Time).expect("compact time chip");
     assert_eq!(compact_chip.rect.width(), cx.styles.frame.control_height);
     assert_eq!(compact_chip.rect.height(), cx.styles.frame.control_height);

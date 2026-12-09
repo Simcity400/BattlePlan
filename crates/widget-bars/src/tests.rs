@@ -1785,7 +1785,8 @@ fn every_drawn_fact_is_spoken_and_in_the_tooltip() {
     let m = b.build().unwrap();
     let tip = tip_of(&m, "navy", BarTarget::Row(RowKey::from("navy")));
     let all: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
-    assert!(all.contains("a day") && all.contains("\u{2212}11"), "the race tooltip carries the note and the shortfall: {:?}", tip.rows);
+    let shortfall = tip.rows.iter().find(|r| r.label == crate::facts::SHORTFALL).map(|r| &r.value);
+    assert!(matches!(shortfall, Some(TipValue::Figure(f)) if f == "11") && !all.contains("31 / 42"), "the race tooltip lists the shortfall as a row and does not repeat the readout whose figures are rows: {:?}", tip.rows);
 }
 
 #[test]
@@ -2741,8 +2742,8 @@ fn paired_bars_keep_every_country_name_and_shorten_one_that_overflows_never_to_i
     );
     let untagged = "Extraordinarily Long Non Country Category Row Name";
     assert!(
-        shown_of("untagged").is_none_or(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| untagged.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ')))),
-        "an untagged row is cut after a whole word, or left to its hover: {:?}",
+        shown_of("untagged").is_some_and(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| untagged.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ') || !cut.contains(' ')))),
+        "an untagged row is cut after a whole word, or by letter when not even its first word fits: {:?}",
         shown_of("untagged")
     );
 

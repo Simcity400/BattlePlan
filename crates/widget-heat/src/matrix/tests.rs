@@ -1171,7 +1171,7 @@ fn a_matrix_fits_its_rows_and_add_row_or_ends_on_a_whole_row() {
     assert!(g.extent_y <= g.grid.height() + 0.5 && g.ch >= st.row_min, "ten rows and Add Country fit by trimming rows toward their minimum: {g:?}");
     let cramped = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 170.0));
     let g = cramped.layout.geo;
-    assert_eq!(g.ch, st.row_min, "rows stop at their minimum");
+    assert!(g.ch <= st.row_min && g.ch >= st.row_min - kit.styles.frame.row_tighten, "rows stop at their minimum, less at most the frame's row tighten to fit one more: {}", g.ch);
     let whole = g.grid.height() / g.ch;
     assert!((whole - whole.round()).abs() < 1e-3 && g.extent_y > g.grid.height(), "the grid ends on a row boundary and scrolls for the rest: {g:?}");
 }
