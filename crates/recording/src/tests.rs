@@ -2106,6 +2106,8 @@ fn a_read_of_a_revision_the_recorder_rewrote_is_withheld_by_name_never_called_da
     let rewritten = recording_format::Refused::Superseded { revision: 3 };
     let through_io = crate::reader::unreadable(&std::io::Error::from(rewritten.clone()));
     assert_eq!(through_io.name, crate::SUPERSEDED, "a rewritten revision read through the file is named, not called damaged: {through_io}");
+    let through_epoch = crate::reader::unreadable(&crate::file::damaged_epoch(rewritten.clone(), "Campaign", 0));
+    assert_eq!(through_epoch.name, crate::SUPERSEDED, "a rewritten revision read through an epoch is named, not called damaged: {through_epoch}");
     let refusal = crate::Refusal::from(through_io);
     assert_eq!(refusal, crate::Refusal::Superseded);
     assert!(refusal.is_reading_withheld(), "the read is withheld, so the asker keeps its picture and asks again of the newest revision");

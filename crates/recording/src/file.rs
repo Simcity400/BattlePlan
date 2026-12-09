@@ -738,7 +738,10 @@ struct FileCursor {
     title: Arc<str>,
 }
 
-fn damaged_epoch(error: recording_format::Refused, title: &str, first: Hour) -> io::Error {
+pub(crate) fn damaged_epoch(error: recording_format::Refused, title: &str, first: Hour) -> io::Error {
+    if matches!(error, recording_format::Refused::Superseded { .. }) {
+        return io::Error::from(error);
+    }
     let error = io::Error::from(error);
     if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title} from hour {first}: {error}")) } else { error }
 }
@@ -866,10 +869,7 @@ impl Source for File {
         let mut sink = Sink { convert: Convert { kind, alive: column.field == Field::Alive, run_first }, epoch: None };
         match self.file.epoch_into(entry, chunks.within(entry.chunks()), &mut sink) {
             Ok(()) => sink.epoch.ok_or_else(|| damaged(format!("{} from hour {}: an epoch decoded nothing", info.title, entry.first))),
-            Err(error) => {
-                let error = io::Error::from(error);
-                Err(if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{} from hour {}: {error}", info.title, entry.first)) } else { error })
-            }
+            Err(error) => Err(damaged_epoch(error, &info.title, entry.first)),
         }
     }
 
