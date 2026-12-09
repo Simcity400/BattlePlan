@@ -32,7 +32,6 @@ engine-executable.workspace = true
 game-model.workspace = true
 native-air.workspace = true
 native-economy.workspace = true
-native-intelligence.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
 native-politics.workspace = true

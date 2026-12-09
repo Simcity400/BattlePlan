@@ -44,7 +44,6 @@ pub mod equipment_designer;
 pub mod event_window;
 pub mod facts;
 pub mod industrial_organisation;
-pub mod intelligence_agency;
 mod panel;
 
 pub use facts::{Art, Asked, Facts, View, Window};

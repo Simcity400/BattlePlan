@@ -1,16 +1,12 @@
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW};
-use views::table::{Link, Shown, Subject, TableLook, linked_tipped};
+use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::{Direction, Value};
+use widget_data::Direction;
 use widget_data::model::{Cell, Table, Valid};
 use widget_models::table::TableModel;
 
-use crate::agencies::{AGENCIES, COUNTRY_ID};
-
-pub const DETAIL: &str = "game:intelligence-agency";
-pub const SUBJECT: &str = "agency:";
-pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Cell(COUNTRY_ID, |cell| cell.value().and_then(Value::exact).and_then(|id| u32::try_from(id.trunc()).ok()).map(|id| format!("{SUBJECT}{id}"))) };
+use crate::agencies::AGENCIES;
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 pub const RANK: OptionSpec = OptionSpec {
@@ -72,9 +68,9 @@ fn agencies_table(options: &Options, state: &State, population: &Population, _: 
         _ => &TABLE_LOOK,
     };
     if options.toggle(UNCREATED.name) {
-        linked_tipped(look, &LINK, TIPS, options, state, population, hour)
+        tipped(look, TIPS, options, state, population, hour)
     } else {
-        linked_tipped(look, &LINK, TIPS, options, &created_only(state)?, population, hour)
+        tipped(look, TIPS, options, &created_only(state)?, population, hour)
     }
 }
 

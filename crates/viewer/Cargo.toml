@@ -34,7 +34,6 @@ viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
-engine-native-intelligence.workspace = true
 dashboard-effects.workspace = true
 viewer-aircraft.workspace = true
 viewer-borders.workspace = true

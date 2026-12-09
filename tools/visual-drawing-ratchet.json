@@ -390,8 +390,7 @@
   "crates/widget-core/src/flag.rs": {
     "&mutSceneBuilder": 4,
     "RectStyle::fill": 2,
-    "SceneBuilder.art(": 2,
-    "SceneBuilder.art_lifted(": 1,
+    "SceneBuilder.art(": 1,
     "SceneBuilder.hatch(": 1,
     "SceneBuilder.rect(": 3,
     "styles.chrome": 1,

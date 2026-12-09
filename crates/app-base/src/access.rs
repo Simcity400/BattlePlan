@@ -52,7 +52,7 @@ pub enum Body {
 
 pub fn body(family: views::Family) -> Option<Body> {
     match family {
-        views::Family::Bars | views::Family::Meter | views::Family::Breakdown | views::Family::Card | views::Family::Flow | views::Family::Timeline => Some(Body::ListBox),
+        views::Family::Bars | views::Family::Meter | views::Family::Breakdown | views::Family::Card | views::Family::Flow | views::Family::Timeline | views::Family::Upgrades => Some(Body::ListBox),
         views::Family::TimeChart => Some(Body::Region),
         views::Family::HeatMatrix => Some(Body::Grid),
         views::Family::HeatLanes => Some(Body::Lanes),
@@ -666,6 +666,7 @@ mod tests {
             (views::Family::Card, Some(Body::ListBox)),
             (views::Family::Flow, Some(Body::ListBox)),
             (views::Family::Timeline, Some(Body::ListBox)),
+            (views::Family::Upgrades, Some(Body::ListBox)),
             (views::Family::TimeChart, Some(Body::Region)),
             (views::Family::HeatMatrix, Some(Body::Grid)),
             (views::Family::HeatLanes, Some(Body::Lanes)),

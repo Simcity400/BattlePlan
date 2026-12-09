@@ -37,7 +37,6 @@ pub struct TableLook {
 #[derive(Clone, Copy, Debug)]
 pub enum Subject {
     Key(fn(&str) -> Option<String>),
-    Cell(&'static str, fn(&Cell) -> Option<String>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,10 +183,6 @@ pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State,
     built(look, None, tips, options, state, population, hour)
 }
 
-pub fn linked_tipped(look: &TableLook, link: &Link, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, Some(link), tips, options, state, population, hour)
-}
-
 fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
     let spec = &t.columns()[column];
     Some(match t.cell(row, column) {
@@ -303,9 +298,8 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
         ((0..t.len()).collect(), Vec::new())
     };
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
-    let subject_of = |i: usize, key: &str| match link?.subject {
+    let subject_of = |key: &str| match link?.subject {
         Subject::Key(of) => of(key),
-        Subject::Cell(column, of) => of(t.cell(i, t.column(column)?)),
     };
     for &i in &rows {
         let key = t.rows()[i].key.as_str();
@@ -329,7 +323,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
         }
-        if let Some((link, subject)) = link.zip(subject_of(i, key)) {
+        if let Some((link, subject)) = link.zip(subject_of(key)) {
             r = r.detail(link.detail, &subject);
         }
         if !tipping.is_empty() {

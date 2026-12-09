@@ -2,7 +2,7 @@
 
 Aces and agency comparison follow event-driven panels. Their whole replies determine render identity because their counts change with events. Pinned and hovered views read the requested hour. The ace roster includes an unidentified country only in the all-country view. Its status sort uses the first observed ace date, with unrecorded dates last. A known-empty group short-circuits before reading a historical log.
 
-In the agency table, a name sort requires every chosen country's name and the visible-row flag reads can stay bounded. A head push with identical names and order can reuse those reads. Raw intel is opt-in. While playback runs, the detail keeps its last read hour, which avoids requesting a new detail every hour. A paused detail requests the shown hour and holds the last reply until it arrives. A country is selectable there even when it has no agency.
+In the agency table, a name sort requires every chosen country's name and the visible-row flag reads can stay bounded. A head push with identical names and order can reuse those reads. Raw intel is opt-in. Its rows open nothing.
 
 Active research reads one structure per set of open slots and paints progress, estimates and saved days from live cells. The history's technology tokens are requested together so starting another known technology during playback needs no catalogue read. An opened drill identifies the assignment by its first observation and scopes it to the recording, branch and country. At a recording gap the last observed open slots can be shown as unavailable. Closed slots stay closed. A positive ahead-of-time penalty refers to the technology's authored year.
 
