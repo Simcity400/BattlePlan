@@ -709,10 +709,10 @@ fn numeric_brackets_use_the_country_the_text_is_shown_for() {
             text.expand_in_session("[?my_var|1]", &scopes, 0, &evaluator),
             Ok(expected.into())
         );
-        assert!(
-            text.expand_in_session("[?ROOT.my_var.GetName]", &scopes, 0, &evaluator)
-                .unwrap_err()
-                .contains("property dispatch")
+        assert_eq!(
+            text.expand_in_session("[?ROOT.my_var.GetName]", &scopes, 0, &evaluator),
+            Ok(String::new()),
+            "a property of a variable that holds no scope, under a prefix that names no country, prints nothing, as the game's question-mark handler does"
         );
     }
 }
