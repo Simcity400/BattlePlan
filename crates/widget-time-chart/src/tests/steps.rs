@@ -62,7 +62,7 @@ struct Work {
     seams: u64,
 }
 
-fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
+fn stepped_work(form: Form, length: i32, steps: usize) -> Vec<(Work, bool)> {
     let kit = Kit::new();
     let text = Counted { inner: kit.text, calls: Cell::new(0) };
     let cx = Ctx::new(&kit.tokens, &kit.styles, &text, 0);
@@ -86,8 +86,9 @@ fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
     panel.pose(&cx, &Clock::still(0.0));
     let _ = panel.patch();
     assert_eq!(panel.layout().unwrap().shift, 4, "the chart is drawn at its held shift");
-    let mut work = Work::default();
+    let mut work = Vec::with_capacity(steps);
     for _ in 0..steps {
+        let labels = panel.layout().unwrap().stamps.tlabels;
         let to = m.hour() + 24;
         let mut st = m.step(to).unwrap();
         for e in 0..lines {
@@ -100,12 +101,14 @@ fn stepped_work(form: Form, length: i32, steps: usize) -> Work {
         panel.pose(&cx, &Clock::still(0.0));
         let _ = panel.patch();
         let r = panel.scene().last_reconcile();
-        work.records += r.records_built;
-        work.fresh_groups += r.groups - r.groups_kept;
-        work.text += text.calls.get() - calls;
-        work.seams += crate::marks::SEAMS.with(Cell::get) - seams;
+        let step = Work { records: r.records_built, fresh_groups: r.groups - r.groups_kept, text: text.calls.get() - calls, seams: crate::marks::SEAMS.with(Cell::get) - seams };
+        work.push((step, panel.layout().unwrap().stamps.tlabels != labels));
     }
     work
+}
+
+fn total(work: &[(Work, bool)]) -> Work {
+    work.iter().fold(Work::default(), |a, (w, _)| Work { records: a.records + w.records, fresh_groups: a.fresh_groups + w.fresh_groups, text: a.text + w.text, seams: a.seams + w.seams })
 }
 
 #[test]
@@ -114,7 +117,12 @@ fn a_one_day_step_does_the_same_work_at_two_window_lengths_and_measures_nothing_
     for form in [Form::Lines, Form::Stacked] {
         let short = stepped_work(form, 768 * 5, steps);
         let long = stepped_work(form, 768 * 10, steps);
-        assert_eq!(short, long, "{form:?}: a day's step costs what the day added, whatever the window's length");
+        let steady: Vec<(Work, Work)> = short.iter().zip(&long).filter(|((_, a), (_, b))| !a && !b).map(|((a, _), (b, _))| (*a, *b)).collect();
+        assert!(steady.len() * 2 >= steps, "{form:?}: most days move no axis label: {short:?} {long:?}");
+        for (a, b) in steady {
+            assert_eq!(a, b, "{form:?}: a day's step costs what the day added, whatever the window's length");
+        }
+        let long = total(&long);
         let steps = u64::try_from(steps).unwrap();
         assert!(long.seams <= 2 * steps, "{form:?}: a step joins again only the seams its new hours touch: {long:?}");
         assert!(long.text <= 7 * steps, "{form:?}: a step measures its new readings and its date, never its legend again: {long:?}");

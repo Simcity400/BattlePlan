@@ -483,6 +483,7 @@ pub struct Out<T> {
     replaced: Vec<Replaced<T>>,
     step: u32,
     touched: usize,
+    pub(crate) foot_words: Vec<(String, scene_style::TypeStyle, scene_marks::ShapedText)>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -506,6 +507,7 @@ impl<T: Hash + Clone> Out<T> {
             replaced: Vec::new(),
             step: 0,
             touched: 0,
+            foot_words: Vec::new(),
         }
     }
 
@@ -557,6 +559,7 @@ impl<T: Hash + Clone> Out<T> {
         self.b.forget();
         self.groups.clear();
         self.root = None;
+        self.foot_words.clear();
     }
 
     pub fn group(&mut self, key: Key, stamp: Stamp, draw: impl FnOnce(&mut Self)) {
