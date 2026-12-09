@@ -44,7 +44,10 @@ fn pressure_is_early_targeted_and_only_during_capture() {
     let callback = pipeline.callback();
     assert_eq!(for_role(pipeline.pressure(), Role::Decode.slot()), 0);
     assert_eq!(for_role(pipeline.pressure(), Role::Sizing.slot()), 0);
-    pipeline.claim();
+    for _ in 1..collector_extended_support::hourly::BUFFERS {
+        pipeline.claim();
+    }
+    assert_eq!(pipeline.free_count(), 1);
     assert_eq!(for_role(pipeline.pressure(), Role::Spool.slot()), 1);
     assert_eq!(for_role(pipeline.pressure(), Role::Decode.slot()), 1);
     drop(callback);
