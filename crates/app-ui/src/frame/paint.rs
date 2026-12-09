@@ -620,7 +620,15 @@ impl Painter<'_> {
         let axis = &self.cx.styles.date_axis;
         let ladder = widget_core::date_axis::ladder(axis);
         let level = scale.label_step(&ladder, axis.tick_gap, |text| self.shape(text, c.line_tick_font, None).width / self.s);
-        let parent = level.parent(&ladder);
+        let month = line::Step::new(line::Unit::Month, 1);
+        let (level, parent) = match level.parent(&ladder) {
+            Some(parent) => (level, Some(parent)),
+            None if level.unit == line::Unit::Day => {
+                let wide = self.shape(&line::major(level, view.from), c.line_tick_major_font, None).width / self.s;
+                if month.hours() * f64::from(scale.width) / view.span() >= f64::from(wide + axis.tick_gap) { (level, Some(month)) } else { (month, month.parent(&ladder)) }
+            }
+            None => (level, None),
+        };
         let minor = scale.minor_step(level, &ladder, axis.min_mark_spacing);
         let margin = view.span() * f64::from(c.line_edge_ratio);
         let (from, to) = (view.from - margin, view.to + margin);
