@@ -1028,6 +1028,7 @@ pub fn drop_device(device: &wgpu::Device) {
         devices.shrink_to_fit();
     }
     drop(retired_sources);
+    drop_pipeline_cache_for_device(device);
 }
 
 impl Source {
@@ -3023,6 +3024,7 @@ const PIPELINE_CACHE_MAGIC: [u8; 8] = *b"BPPLC\x00\x01\x00";
 const PIPELINE_CACHE_HEADER: usize = 8 + 32;
 
 struct HeldPipelineCache {
+    device: wgpu::Device,
     path: std::path::PathBuf,
     cache: Arc<wgpu::PipelineCache>,
     saved_bytes: usize,
@@ -3039,6 +3041,29 @@ fn pipeline_cache_slot() -> &'static Mutex<Option<HeldPipelineCache>> {
     PIPELINE_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn drop_pipeline_cache_for_device(device: &wgpu::Device) {
+    let (retired, job) = {
+        let mut guard = pipeline_cache_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let matches = guard.as_ref().is_some_and(|held| held.device == *device);
+        if !matches {
+            return;
+        }
+        let Some(held) = guard.take() else {
+            return;
+        };
+        let job = held.cache.get_data().and_then(|data| {
+            (!data.is_empty() && data.len() != held.saved_bytes).then(|| (held.path.clone(), data))
+        });
+        (held, job)
+    };
+    drop(retired);
+    if let Some(job) = job {
+        spawn_pipeline_cache_write(job);
+    }
+}
+
 pub fn shared_pipeline_cache(device: &wgpu::Device) -> Option<Arc<wgpu::PipelineCache>> {
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
         return None;
@@ -3047,7 +3072,9 @@ pub fn shared_pipeline_cache(device: &wgpu::Device) -> Option<Arc<wgpu::Pipeline
     let mut guard = pipeline_cache_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = guard.as_ref() {
+    if let Some(held) = guard.as_ref()
+        && held.device == *device
+    {
         return Some(Arc::clone(&held.cache));
     }
     let identity = PIPELINE_CACHE_IDENTITY
@@ -3076,6 +3103,7 @@ pub fn shared_pipeline_cache(device: &wgpu::Device) -> Option<Arc<wgpu::Pipeline
         })
     });
     *guard = Some(HeldPipelineCache {
+        device: device.clone(),
         path,
         cache: Arc::clone(&cache),
         saved_bytes,
@@ -3100,6 +3128,10 @@ pub fn flush_pipeline_cache() {
         held.saved_bytes = data.len();
         (held.path.clone(), data)
     };
+    spawn_pipeline_cache_write(job);
+}
+
+fn spawn_pipeline_cache_write(job: (std::path::PathBuf, Vec<u8>)) {
     let _ = std::thread::Builder::new()
         .name("gpu pipeline cache writer".into())
         .spawn(move || {

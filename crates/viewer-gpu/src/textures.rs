@@ -911,23 +911,8 @@ pub fn data_texture(
     Ok(Bound::new(texture, &Default::default()))
 }
 
-const UPLOAD_STRIP_BYTES: usize = 4 << 20;
-static PENDING_TEXTURE_UPLOAD_BYTES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-fn flush_texture_upload(device: &wgpu::Device, queue: &wgpu::Queue, bytes: usize) {
-    let total = PENDING_TEXTURE_UPLOAD_BYTES
-        .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed)
-        + bytes;
-    if total >= UPLOAD_STRIP_BYTES {
-        PENDING_TEXTURE_UPLOAD_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-        queue.submit(std::iter::empty());
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    }
-}
-
 fn write_texture_bounded(
-    device: &wgpu::Device,
+    _device: &wgpu::Device,
     queue: &wgpu::Queue,
     dst: wgpu::TexelCopyTextureInfo<'_>,
     data: &[u8],
@@ -937,56 +922,17 @@ fn write_texture_bounded(
 ) {
     let (_, block_h) = format.block_dimensions();
     let row_blocks_total = size.height.div_ceil(block_h);
-    let bpr = usize::try_from(bytes_per_row).unwrap_or(0);
-    if data.len() <= UPLOAD_STRIP_BYTES
-        || size.depth_or_array_layers != 1
-        || bpr == 0
-        || row_blocks_total <= 1
-    {
-        shader_pipeline::gpu::stats::write_texture(
-            queue,
-            dst,
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(row_blocks_total),
-            },
-            size,
-        );
-        flush_texture_upload(device, queue, data.len());
-        return;
-    }
-    let strip_blocks = (UPLOAD_STRIP_BYTES / bpr).max(1) as u32;
-    let mut block_y = 0u32;
-    while block_y < row_blocks_total {
-        let take_blocks = (row_blocks_total - block_y).min(strip_blocks);
-        let y_px = block_y * block_h;
-        let h_px = (size.height - y_px).min(take_blocks * block_h);
-        let start = block_y as usize * bpr;
-        let end = ((block_y + take_blocks) as usize * bpr).min(data.len());
-        let mut strip_dst = dst;
-        strip_dst.origin.y += y_px;
-        shader_pipeline::gpu::stats::write_texture(
-            queue,
-            strip_dst,
-            &data[start..end],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(take_blocks),
-            },
-            wgpu::Extent3d {
-                width: size.width,
-                height: h_px,
-                depth_or_array_layers: 1,
-            },
-        );
-        PENDING_TEXTURE_UPLOAD_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
-        queue.submit(std::iter::empty());
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        block_y += take_blocks;
-    }
+    shader_pipeline::gpu::stats::write_texture(
+        queue,
+        dst,
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(row_blocks_total),
+        },
+        size,
+    );
 }
 
 fn write_texels(

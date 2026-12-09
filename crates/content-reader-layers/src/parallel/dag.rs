@@ -160,7 +160,7 @@ impl<'a> Dag<'a> {
         let workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get())
             .min(count);
-        super::map(&vec![(); workers], |_| {
+        super::map_with_limit(&vec![(); workers], workers, |_| {
             loop {
                 let (id, work) = {
                     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());

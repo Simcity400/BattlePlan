@@ -351,56 +351,49 @@ fn widest_step(map: [u32; 2]) -> u32 {
     map[0].max(map[1]).div_ceil(SIDE).next_power_of_two().max(256)
 }
 const FILL_GROUP: usize = 64;
-const TERRAIN_UPLOAD_CHUNK_BYTES: usize = 4 << 20;
 
-fn upload_slabs(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+fn fill_slabs(
     slabs: &[wgpu::Buffer],
-    per_slab: usize,
     patches: &[Patch],
     bytes: &[u8],
     map: [u32; 2],
     workers: &Workers,
-) {
-    let positions = positions();
-    let batch_patches = (TERRAIN_UPLOAD_CHUNK_BYTES / PATCH_BYTES).max(1);
-    let mut staging = vec![0u8; batch_patches * PATCH_BYTES];
-    for (slab_index, slab_patches) in patches.chunks(per_slab).enumerate() {
-        let slab = &slabs[slab_index];
-        let mut offset = 0u64;
-        for batch in slab_patches.chunks(batch_patches) {
-            let byte_len = batch.len() * PATCH_BYTES;
-            let out_slice = &mut staging[..byte_len];
-            let mut groups: Vec<Mutex<Vec<(Patch, &mut [u8])>>> = Vec::new();
-            let mut pairs = batch.iter().copied().zip(out_slice.chunks_exact_mut(PATCH_BYTES));
-            loop {
-                let group: Vec<_> = pairs.by_ref().take(FILL_GROUP).collect();
-                if group.is_empty() {
-                    break;
-                }
-                groups.push(Mutex::new(group));
-            }
-            let run_group = |index: usize| {
-                let group = std::mem::take(&mut *groups[index].lock().unwrap_or_else(|e| e.into_inner()));
-                let mut patch_heights = Vec::with_capacity(positions.len());
-                for (patch, out) in group {
-                    heights_into(&positions, bytes, map, patch, &mut patch_heights);
-                    out.copy_from_slice(bytemuck::cast_slice(&patch_heights));
-                }
-            };
-            if workers.threads() > 1 {
-                workers.run(groups.len(), &run_group);
-            } else {
-                let indices: Vec<usize> = (0..groups.len()).collect();
-                viewer_runtime::parallel::map(&indices, |&index| run_group(index));
-            }
-            queue.write_buffer(slab, offset, &staging[..byte_len]);
-            queue.submit(std::iter::empty());
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            offset += byte_len as u64;
+) -> io::Result<()> {
+    let mut views = slabs
+        .iter()
+        .map(|slab| slab.slice(..).get_mapped_range_mut())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| refuse(format!("terrain heights could not be written: {error}")))?;
+    let mut pairs = patches.iter().copied().zip(
+        views
+            .iter_mut()
+            .flat_map(|view| view.slice(..).into_chunks::<PATCH_BYTES>().0),
+    );
+    let mut groups = Vec::new();
+    loop {
+        let group: Vec<_> = pairs.by_ref().take(FILL_GROUP).collect();
+        if group.is_empty() {
+            break;
         }
+        groups.push(Mutex::new(group));
     }
+    let positions = positions();
+    let run_group = |index: usize| {
+        let group = std::mem::take(&mut *groups[index].lock().unwrap_or_else(|e| e.into_inner()));
+        let mut patch_heights = Vec::with_capacity(positions.len());
+        for (patch, out) in group {
+            heights_into(&positions, bytes, map, patch, &mut patch_heights);
+            wgpu::WriteOnly::<[u8]>::from(out)
+                .copy_from_slice(bytemuck::cast_slice(&patch_heights));
+        }
+    };
+    if workers.threads() > 1 {
+        workers.run(groups.len(), &run_group);
+    } else {
+        let indices: Vec<usize> = (0..groups.len()).collect();
+        viewer_runtime::parallel::map(&indices, |&index| run_group(index));
+    }
+    Ok(())
 }
 struct Coasts {
     from: Arc<Effect>,
@@ -492,39 +485,24 @@ fn coastal_heights(
 
 fn coast_slabs(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    _queue: &wgpu::Queue,
     coasts: &Coasts,
     per_slab: usize,
     slabs: &mut Vec<wgpu::Buffer>,
 ) -> BTreeMap<Patch, (usize, u64)> {
     let mut at = BTreeMap::new();
-    let batch_patches = (TERRAIN_UPLOAD_CHUNK_BYTES / PATCH_BYTES).max(1);
-    let mut staging = Vec::new();
     for chunk in coasts.heights.chunks(per_slab) {
         let slab = slabs.len();
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("native terrain coast heights"),
-            size: (chunk.len() * PATCH_BYTES) as u64,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut offset = 0u64;
-        for (batch_idx, batch) in chunk.chunks(batch_patches).enumerate() {
-            let base = batch_idx * batch_patches;
-            staging.clear();
-            staging.reserve(batch.len() * PATCH_BYTES);
-            for (local, (patch, heights)) in batch.iter().enumerate() {
-                at.insert(*patch, (slab, ((base + local) * PATCH_BYTES) as u64));
-                staging.extend_from_slice(bytemuck::cast_slice(heights));
-            }
-            queue.write_buffer(&buffer, offset, &staging);
-            queue.submit(std::iter::empty());
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            offset += staging.len() as u64;
+        let mut contents = Vec::with_capacity(chunk.len() * PATCH_BYTES);
+        for (local, (patch, heights)) in chunk.iter().enumerate() {
+            at.insert(*patch, (slab, (local * PATCH_BYTES) as u64));
+            contents.extend_from_slice(bytemuck::cast_slice(heights));
         }
-        slabs.push(buffer);
+        slabs.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("native terrain coast heights"),
+            contents: &contents,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+        }));
     }
     at
 }
@@ -717,14 +695,15 @@ impl Terrain {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("native terrain heights"),
                     size: (chunk.len() * PATCH_BYTES) as u64,
-                    usage: wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: true,
                 })
             })
             .collect();
-        upload_slabs(device, queue, &slabs, per_slab, &patches, bytes, map, workers);
+        fill_slabs(&slabs, &patches, bytes, map, workers)?;
+        for slab in &slabs {
+            slab.unmap();
+        }
         let sampled_slabs = slabs.len();
         let coasts = Coasts::new(effect, &patches, bytes, map, workers);
         let coast_at = coast_slabs(device, queue, &coasts, per_slab, &mut slabs);

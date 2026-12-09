@@ -2645,7 +2645,7 @@ impl Document {
                     Ok(bitmaps)
                 })
             };
-            let _h_pre_terrain = prebuild_gpu.as_ref().filter(|_| on_early.is_none()).map(|prebuild| {
+            let h_pre_terrain = prebuild_gpu.as_ref().filter(|_| on_early.is_none()).map(|prebuild| {
                 let prebuild = prebuild.clone();
                 let slot = Arc::clone(&prebuilt_terrain_slot);
                 let pipe_slot = Arc::clone(&prebuilt_terrain_pipelines_slot);
@@ -3030,55 +3030,6 @@ impl Document {
                         .map(|playback| (std::sync::Mutex::new(playback), None))
                 }
             });
-            let _h_hour0_warm = {
-                let playback = h_initial.clone();
-                let opening = Arc::clone(opening);
-                dag.add(&[playback.id()], move || -> io::Result<()> {
-                    let _stage = viewer_runtime::load_record::stage("wave2.hour0_warm");
-                    let (branch, hour) = {
-                        let (lock, _) = playback.read()?;
-                        let pb = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        (pb.branch(), pb.hour())
-                    };
-                    let Some(line) = opening.line(branch) else {
-                        return Ok(());
-                    };
-                    let reader = opening.reader();
-                    let at = recording::At {
-                        revision: reader.revision(),
-                        line: line.id,
-                        hour,
-                    };
-                    let generation = recording::Generation::new(0);
-                    let mut batch = reader.batch(&generation);
-                    batch.follow(recording::Follow::Own);
-                    for table in replay_data::rows::TableId::ALL {
-                        if replay_data::rows::LOGS.contains(&table) {
-                            continue;
-                        }
-                        let rec = recording::TableId::from(table);
-                        if !reader.holds(rec) {
-                            continue;
-                        }
-                        let _ = batch.alive(&at, rec, recording::Keys::All);
-                        let fields = table.field_count();
-                        for col in 0..fields {
-                            if let Ok(col_u16) = u16::try_from(col) {
-                                let _ = batch.column(
-                                    &at,
-                                    recording::ColumnId {
-                                        table: rec,
-                                        field: recording::Field::Value(col_u16),
-                                    },
-                                    recording::Keys::All,
-                                );
-                            }
-                        }
-                    }
-                    let _ = batch.run(None);
-                    Ok(())
-                })
-            };
             let h_initial_flags = {
                 let playback = h_initial.clone();
                 let small_flags = h_small_flags;
@@ -3590,7 +3541,11 @@ impl Document {
                     let tex_slot = Arc::clone(&prebuilt_textures_slot);
                     let ter_slot = Arc::clone(&prebuilt_terrain_slot);
                     let t_assets = h_assets.clone();
-                    dag.add(&[h_assets.id()], move || -> io::Result<()> {
+                    let mut deps = vec![h_assets.id()];
+                    if let Some(pre_terrain) = &h_pre_terrain {
+                        deps.push(pre_terrain.id());
+                    }
+                    dag.add(&deps, move || -> io::Result<()> {
                         if content_reader_layers::stop::requested() {
                             return Ok(());
                         }
