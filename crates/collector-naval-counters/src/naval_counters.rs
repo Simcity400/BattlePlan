@@ -717,7 +717,7 @@ impl Captured {
             |pointer, id, _original| {
                 motion.visit(pointer, id);
             },
-            |pointer, _id| {
+            |pointer| {
                 if regions_fast_quiet {
                     None
                 } else {

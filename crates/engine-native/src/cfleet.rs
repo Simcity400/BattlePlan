@@ -1021,7 +1021,7 @@ pub fn visit_task_forces<M: Memory>(
     countries: &ccountry::Reader<'_, M>,
     visit: impl FnMut(Visit) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    visit_task_forces_inner(memory, base, countries, true, |_| false, |_| (), visit)
+    visit_task_forces_inner(memory, base, countries, true, |_| false, |_| (), |_| (), visit)
 }
 
 pub fn visit_fuel_task_forces<M: Memory>(
@@ -1030,7 +1030,7 @@ pub fn visit_fuel_task_forces<M: Memory>(
     countries: &ccountry::Reader<'_, M>,
     visit: impl FnMut(Visit) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    visit_task_forces_inner(memory, base, countries, false, |_| false, |_| (), visit)
+    visit_task_forces_inner(memory, base, countries, false, |_| false, |_| (), |_| (), visit)
 }
 
 fn visit_task_forces_inner<M: Memory>(
@@ -1040,6 +1040,7 @@ fn visit_task_forces_inner<M: Memory>(
     body_fields: bool,
     mut select_page: impl FnMut(&[usize]) -> bool,
     mut select: impl FnMut(usize),
+    mut fleets_before: impl FnMut(&[usize]),
     mut visit: impl FnMut(Visit) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let fleet_vtable = engine_sites::at(base, VTABLE_RVA)
@@ -1353,12 +1354,14 @@ fn visit_task_forces_inner<M: Memory>(
                              task_buf: &mut [u8; 64 * 36],
                              select_page: &mut dyn FnMut(&[usize]) -> bool,
                              select: &mut dyn FnMut(usize),
+                             fleets_before: &mut dyn FnMut(&[usize]),
                              visit: &mut dyn FnMut(Visit) -> Result<(), &'static str>|
      -> Result<(), &'static str> {
         let n = fleet_ptrs.len();
         if n == 0 {
             return Ok(());
         }
+        fleets_before(fleet_ptrs);
         let total_copied = memory.copy_records(
             RecordSources::Pointers(fleet_ptrs),
             &fleet_layout,
@@ -1583,6 +1586,7 @@ fn visit_task_forces_inner<M: Memory>(
                         &mut task_buf,
                         &mut select_page,
                         &mut select,
+                        &mut fleets_before,
                         &mut visit,
                     )?;
                     pending_fleet_len = 0;
@@ -1617,6 +1621,7 @@ fn visit_task_forces_inner<M: Memory>(
                     &mut task_buf,
                     &mut select_page,
                     &mut select,
+                    &mut fleets_before,
                     &mut visit,
                 )?;
                 pending_fleet_len = 0;
@@ -1639,6 +1644,7 @@ fn visit_task_forces_inner<M: Memory>(
                             &mut task_buf,
                             &mut select_page,
                             &mut select,
+                            &mut fleets_before,
                             &mut visit,
                         );
                     }
@@ -1657,6 +1663,7 @@ fn visit_task_forces_inner<M: Memory>(
                             &mut task_buf,
                             &mut select_page,
                             &mut select,
+                            &mut fleets_before,
                             &mut visit,
                         )?;
                     }
@@ -1674,6 +1681,7 @@ fn visit_task_forces_inner<M: Memory>(
             &mut task_buf,
             &mut select_page,
             &mut select,
+            &mut fleets_before,
             &mut visit,
         )?;
     }
@@ -1808,7 +1816,7 @@ pub fn walk_counter_inputs_with_port_observed<M: Memory>(
         inputs,
         (|_: usize| (), visit),
         observe,
-        |_, _| (),
+        |_| (),
         |_, _, _, _| {},
     )
 }
@@ -1826,7 +1834,7 @@ pub fn walk_counter_inputs_with_port_and_fleet_observed<M: Memory, T>(
     (task_forces, names, supply, port): PortCounterInputs<'_, '_, '_, '_, '_, '_, '_, M>,
     (select, visit): (impl FnMut(usize), impl FnMut(usize, u64)),
     observe: impl FnMut(usize, u64, Option<Result<ctask_force::CounterRow, &'static str>>),
-    fleet_regions_before: impl FnMut(usize, u64) -> T,
+    fleet_regions_before: impl FnMut(usize) -> T,
     fleet_regions: impl FnMut(usize, u64, Array, T),
 ) -> CounterWalk {
     walk_counter_inputs_with_port_fleet_and_page_observed(
@@ -1856,7 +1864,7 @@ pub fn walk_counter_inputs_with_port_fleet_and_page_observed<M: Memory, T>(
     (task_forces, names, supply, port): PortCounterInputs<'_, '_, '_, '_, '_, '_, '_, M>,
     (select_page, select, visit): (impl FnMut(&[usize]) -> bool, impl FnMut(usize), impl FnMut(usize, u64)),
     observe: impl FnMut(usize, u64, Option<Result<ctask_force::CounterRow, &'static str>>),
-    fleet_regions_before: impl FnMut(usize, u64) -> T,
+    fleet_regions_before: impl FnMut(usize) -> T,
     fleet_regions: impl FnMut(usize, u64, Array, T),
 ) -> CounterWalk {
     walk_counter_buffers_with_port_observed(
@@ -1904,7 +1912,7 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
         impl FnMut(usize, u64),
     ),
     mut observe: impl FnMut(usize, u64, Option<Result<ctask_force::CounterRow, &'static str>>),
-    mut fleet_regions_before: impl FnMut(usize, u64) -> T,
+    mut fleet_regions_before: impl FnMut(usize) -> T,
     mut fleet_regions: impl FnMut(usize, u64, Array, T),
 ) -> CounterWalk {
     let mut roster_len = 0usize;
@@ -1916,7 +1924,17 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
         let mut keep = false;
         let mut task_count = 0;
         let mut cached_fleet_extra: Option<([u32; 4], Array)> = None;
-        visit_task_forces_inner(memory, base, &countries, true, &mut select_page, &mut select, |event| {
+        let region_tokens = std::cell::RefCell::new((
+            std::array::from_fn::<Option<(usize, T)>, 64, _>(|_| None),
+            &mut fleet_regions_before,
+        ));
+        let take_tokens = |page: &[usize]| {
+            let (tokens, before) = &mut *region_tokens.borrow_mut();
+            for (token, &fleet) in tokens.iter_mut().zip(page) {
+                *token = Some((fleet, before(fleet)));
+            }
+        };
+        visit_task_forces_inner(memory, base, &countries, true, &mut select_page, &mut select, take_tokens, |event| {
             let finished = match event {
                 Visit::Fleet {
                     fleet,
@@ -2001,7 +2019,13 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
                 }
             };
             if let Some((fleet, id)) = finished.filter(|_| keep) {
-                let region_token = fleet_regions_before(fleet, id);
+                let region_token = {
+                    let (tokens, before) = &mut *region_tokens.borrow_mut();
+                    tokens
+                        .iter_mut()
+                        .find_map(|token| token.take_if(|(at, _)| *at == fleet))
+                        .map_or_else(|| before(fleet), |(_, token)| token)
+                };
                 let (rgba, regions) = if let Some((rgba, regions)) = cached_fleet_extra.take() {
                     (rgba, regions)
                 } else {
