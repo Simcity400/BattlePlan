@@ -29,6 +29,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
+      held: ${{ steps.plan.outputs.held }}
       base: ${{ steps.plan.outputs.base }}
       tier: ${{ steps.tier.outputs.tier }}
       exact: ${{ steps.tier.outputs.exact }}
@@ -157,9 +158,11 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.run.result }}
           ANY: ${{ needs.changes.outputs.any }}
+          HELD: ${{ needs.changes.outputs.held }}
         run: |
-          echo "changes: $CHANGES; jobs: $RUN; any gated in: $ANY"
+          echo "changes: $CHANGES; jobs: $RUN; any gated in: $ANY; suites held for a draft: $HELD"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed"; exit 1; }
+          [ "$HELD" != true ] || { echo "The test suites have not run on this draft; mark the pull request ready for review to run them"; exit 1; }
           case "$ANY" in
             true) [ "$RUN" = success ] || { echo "A gated job did not pass"; exit 1; } ;;
             false) [ "$RUN" = skipped ] || { echo "Jobs ran although no gate was needed"; exit 1; } ;;

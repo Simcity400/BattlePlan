@@ -624,6 +624,19 @@ class Sharding(unittest.TestCase):
             taken += cut[0].arguments[1::2]
         self.assertEqual(sorted(taken), ["app", "hub", "mid", "tool"])
 
+    def test_a_draft_holds_the_suites_back_and_says_so_to_the_check(self):
+        ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
+        for draft, held in ((False, "false"), (True, "true")):
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, github_output=output)
+                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), patch.object(ci, "committed_weights", return_value=table), \
+                        patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci.changes(args), 0)
+                lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            jobs = {job for leg in ci.json.loads(lines["matrix"]) for job in leg["jobs"].split()}
+            self.assertEqual((lines["held"], "test" in jobs, "clippy" in jobs), (held, not draft, True), draft)
+
     def test_a_runner_that_would_split_otherwise_fails_its_leg(self):
         ctx, decisions, table = self.sharded(["crates/hub/src/lib.rs"])
         mine = [d for d in decisions if d.job.name == "test"]
