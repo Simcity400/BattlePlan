@@ -1027,6 +1027,12 @@ fn leader_commands_continue_after_a_stop_to_the_same_bytes_in_the_case_of_covera
 }
 
 #[test]
+fn construction_counts_a_deleted_row_as_unplaced_no_longer_in_the_case_of_coverage_seed_8010378677236003201() {
+    let plan = Plan { start: 12, begin: Begin::Unheld, content: Some(Content { renamed: 81, unknown: None }), runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(7) }] };
+    stopped_and_loaded(&plan, 8_010_378_677_236_003_201, 6).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));

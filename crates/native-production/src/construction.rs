@@ -241,6 +241,7 @@ impl Construction {
         let (lo, hi) = Self::slot_bounds(slot);
         let mut keys: BTreeSet<u128> = self.held.range(lo..=hi).map(|(&k, _)| k).collect();
         keys.extend(self.banked.range(lo..=hi).map(|(&k, _)| k));
+        keys.extend(self.unplaced.range(lo..=hi));
         let country = (slot != TagHolderRow::NONE).then(|| holders.country(slot)).flatten();
         let mut parts: BTreeMap<(bool, bool, u32), Acc> = BTreeMap::new();
         for key in keys {
