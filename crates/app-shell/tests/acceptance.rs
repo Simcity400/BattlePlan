@@ -2231,7 +2231,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     draft["dark"]["glow"] = json!("#3a7bd5");
     let end = run.play(script([vec![
         frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "press": app_shell::components::DETAILS }), frames(2), json!({ "snapshot": run.path("draft.json") }),
         app(json!({ "Theme": "Cancel" })), frames(2),
     ]]), &[]);
     let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
@@ -4418,7 +4418,8 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let (main_id, left_id) = (main["id"].as_u64().unwrap(), left["id"].as_u64().unwrap());
     assert_eq!(shown_branch(&probe), Some(main_id), "the main history is shown first");
     let title = labelled(&probe, app_shell::chrome::HISTORY).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's histories");
-    assert!(labels(&probe).iter().any(|label| label.starts_with("Fork · ")), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
+    let fork = held.iter().find_map(|branch| branch["fork"].as_i64()).map(|hour| i32::try_from(hour).unwrap()).expect("the left history records where it forked");
+    assert!(labels(&probe).contains(&app_shell::chrome::loaded_a_save(fork)), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
 
     let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
     let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
