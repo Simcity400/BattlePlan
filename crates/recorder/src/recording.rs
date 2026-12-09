@@ -2220,7 +2220,7 @@ pub(crate) fn capture(
                 replay_io::reconcile_session(&ended, target)?;
             }
             let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_note":content.order_note,"expected_mounts":expected_mounts,"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
-            let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER").or_else(|_| std::env::var("HOI4_WORKER_SAMPLER")) {
+            let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(std::env::VarError::NotUnicode(_)) => {
@@ -2228,7 +2228,7 @@ pub(crate) fn capture(
                 }
             };
             let config = worker_sampler_config(config, sampler);
-            let config = match std::env::var("BATTLEPLAN_MAP_EVENTS").or_else(|_| std::env::var("HOI4_MAP_EVENTS")) {
+            let config = match std::env::var("BATTLEPLAN_MAP_EVENTS") {
                 Ok(families) => map_event_config(config, &families),
                 Err(std::env::VarError::NotPresent) => config,
                 Err(std::env::VarError::NotUnicode(_)) => {

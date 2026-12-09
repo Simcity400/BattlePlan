@@ -17,9 +17,9 @@ def bodies(name, source):
 class Comments(unittest.TestCase):
     def test_source_tokens_distinguish_literals_and_nested_comments(self):
         rust = b'fn text<\'a>() { let _ = r###"/* raw */ // text"###; }\n/* outer /* inner */ end */\n/// Public docs\n'
-        tsx = b'const pattern = /[//]/; const s = `// template ${0 /* expression */}`;\nconst v = <p>// text{/* child */}</p>;'
+        js = b'const pattern = /[//]/; const s = `// template ${0 /* expression */}`;'
         self.assertEqual(bodies("file.rs", rust), [b"/* outer /* inner */ end */", b"/// Public docs\n"])
-        self.assertEqual(bodies("file.tsx", tsx), [b"/* expression */", b"/* child */"])
+        self.assertEqual(bodies("file.mjs", js), [b"/* expression */"])
         self.assertEqual(bodies("index.html", b"<!-- page --><style>/* css */</style><script>// js\n</script>"),
                          [b"<!-- page -->", b"/* css */", b"// js"])
 
@@ -50,13 +50,12 @@ class Comments(unittest.TestCase):
         self.assertEqual(list(lint.added_comments(name, before, b"// replacement\n// kept\n// kept\n")), [1, 3])
         self.assertEqual(list(lint.added_comments(name, b"", b"fn after() {} // copied\n")), [1])
         quarantined = b"// quarantine: #3 why\ntest.skip('name', () => {});\n"
-        self.assertEqual(list(lint.added_comments("ui/src/a.test.ts", b"", quarantined)), [])
         self.assertEqual(list(lint.added_comments("tools/a.test.mjs", b"", quarantined)), [])
-        self.assertEqual(list(lint.added_comments("ui/src/a.ts", b"", quarantined)), [1])
-        self.assertEqual(list(lint.added_comments("ui/src/a.test.ts", b"", b"// quarantine: why\n")), [1])
-        self.assertEqual(list(lint.added_comments("ui/src/a.test.ts", b"", b"// quarantine: #3 why\ntest('name', () => {});\n")), [1])
+        self.assertEqual(list(lint.added_comments("tools/a.mjs", b"", quarantined)), [1])
+        self.assertEqual(list(lint.added_comments("tools/a.test.mjs", b"", b"// quarantine: why\n")), [1])
+        self.assertEqual(list(lint.added_comments("tools/a.test.mjs", b"", b"// quarantine: #3 why\ntest('name', () => {});\n")), [1])
         looped = b"// quarantine: #3 why\r\nfor (const x of [1]) test.skip(`n ${x}`, () => {});\r\n"
-        self.assertEqual(list(lint.added_comments("ui/src/a.test.ts", b"", looped)), [])
+        self.assertEqual(list(lint.added_comments("tools/a.test.mjs", b"", looped)), [])
         pinned = b"    steps:\n      - uses: owner/action@" + b"0123456789abcdef" * 2 + b"01234567 # v2.9.3\n"
         self.assertEqual(list(lint.added_comments(".github/workflows/ci.yml", b"", pinned)), [])
         self.assertEqual(list(lint.added_comments(".github/workflows/ci.yml", b"", pinned.replace(b"# v2.9.3", b"# why"))), [2])
@@ -396,7 +395,7 @@ fn total(cells: &[*const u32]) -> std::io::Result<u32> {
 
     def test_counts_only_comment_lines_that_can_disappear(self):
         source = b"/* first */ /* second */\nconst x = 1; /* inline\n * then standalone */\n// last\n"
-        self.assertEqual(lint.comment_lines(source, lint.comments("code.ts", source)), (4, 3))
+        self.assertEqual(lint.comment_lines(source, lint.comments("code.mjs", source)), (4, 3))
 
     def test_list_escapes_comments_on_an_ascii_output_stream(self):
         with io.BytesIO() as output, io.TextIOWrapper(output, encoding="ascii", newline="\n") as stdout:

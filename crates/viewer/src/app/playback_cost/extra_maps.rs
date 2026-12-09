@@ -14,7 +14,7 @@ fn number(name: &str) -> io::Result<Option<u64>> {
 }
 
 pub(super) fn as_dashboard_map() -> bool {
-    std::env::var("BATTLEPLAN_AS_DASHBOARD_MAP").or_else(|_| std::env::var("HOI4_AS_DASHBOARD_MAP")).is_ok_and(|value| value == "1")
+    std::env::var("BATTLEPLAN_AS_DASHBOARD_MAP").is_ok_and(|value| value == "1")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl Extras {
     pub(super) fn open(document: &Document, main: Option<&SideThread>, speed: f64, orders_policy: OrdersPolicy, viewer: &super::super::Viewer) -> io::Result<Self> {
         let wanted = number("BATTLEPLAN_EXTRA_MAPS")?.unwrap_or(0) as usize;
         let churn = number("BATTLEPLAN_MAP_CHURN")?.filter(|&frames| frames > 0);
-        let hide = match std::env::var("BATTLEPLAN_HIDE").or_else(|_| std::env::var("HOI4_HIDE")) {
+        let hide = match std::env::var("BATTLEPLAN_HIDE") {
             Ok(text) if !text.trim().is_empty() => {
                 let parts: Vec<&str> = text.trim().split(':').collect();
                 let which = match parts.first() {
@@ -90,7 +90,7 @@ impl Extras {
         }
         let mut extras = Self { orders_policy, wanted, churn, hide, clock: main.map(|side| Arc::clone(side.clock())), ..Self::default() };
         extras.start(document, 0, false);
-        if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING").or_else(|_| std::env::var("HOI4_EXTRA_RECORDING"))
+        if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING")
             && !path.trim().is_empty()
         {
             let other = Document::load(std::path::Path::new(path.trim()), &viewer.config.resolve_options()?,

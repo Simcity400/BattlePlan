@@ -161,7 +161,7 @@ static RECORDER: OnceLock<Option<Recorder>> = OnceLock::new();
 pub fn initialize(started: Instant) {
     RECORDER.get_or_init(|| {
         Recorder::start(
-            std::env::var_os("BATTLEPLAN_VIEWER_FRAMES").or_else(|| std::env::var_os("HOI4_VIEWER_FRAMES")),
+            std::env::var_os("BATTLEPLAN_VIEWER_FRAMES"),
             started,
             QUEUED_FRAMES,
             |path| File::create(path).map(BufWriter::new),

@@ -325,6 +325,13 @@
           "crates/scene-text/fonts/theme/LICENSE-SpaceMono.txt",
           "crates/scene-text/fonts/theme/LICENSE-Manrope.txt"
         ]
+      },
+      {
+        "name": "Lucide",
+        "use": "The refresh icon follows Lucide's refresh-cw design.",
+        "files": [
+          "LICENSES/Lucide-LICENSE.txt"
+        ]
       }
     ]
   }

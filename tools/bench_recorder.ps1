@@ -63,7 +63,7 @@ function Resolve-GameExe([string]$Explicit) {
         }
         return (Resolve-Path -LiteralPath $Explicit).ProviderPath
     }
-    foreach ($envDir in @($env:BATTLEPLAN_GAME_DIR, $env:HOI4_GAME_DIR)) {
+    foreach ($envDir in @($env:BATTLEPLAN_GAME_DIR)) {
         if ($envDir) {
             $candidate = Join-Path $envDir 'hoi4.exe'
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -99,7 +99,7 @@ function Resolve-GameExe([string]$Explicit) {
             return (Resolve-Path -LiteralPath $candidate).ProviderPath
         }
     }
-    throw 'Could not locate hoi4.exe. Pass -GameExe or set BATTLEPLAN_GAME_DIR / HOI4_GAME_DIR.'
+    throw 'Could not locate hoi4.exe. Pass -GameExe or set BATTLEPLAN_GAME_DIR.'
 }
 
 function Resolve-SourceUserDir([string]$Explicit) {
@@ -110,7 +110,7 @@ function Resolve-SourceUserDir([string]$Explicit) {
         return (Resolve-Path -LiteralPath $Explicit).ProviderPath
     }
     $candidates = New-Object System.Collections.Generic.List[string]
-    if ($env:HOI4_USER_DIR) { $candidates.Add($env:HOI4_USER_DIR) }
+    if ($env:BATTLEPLAN_USER_DIR) { $candidates.Add($env:BATTLEPLAN_USER_DIR) }
     $myDocs = [Environment]::GetFolderPath('MyDocuments')
     if ($myDocs) {
         $candidates.Add((Join-Path $myDocs 'Paradox Interactive\Hearts of Iron IV'))

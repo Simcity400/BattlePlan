@@ -33,7 +33,7 @@ HOME = re.compile(
 )
 FAST_BYTES = re.compile(rb"hoi4_(?:mp_stats|build)\b|users[\\/]", re.IGNORECASE)
 KINDS = (("checkout", CHECKOUT), ("home", HOME))
-SKIPPED = ("Cargo.lock", "package-lock.json")
+SKIPPED = ("Cargo.lock",)
 
 
 def allowed(text):

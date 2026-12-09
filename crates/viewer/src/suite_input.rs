@@ -180,7 +180,7 @@ fn encode_camera_reply(result: Result<ResolvedCamera, String>) -> String {
 
 fn enabled() -> bool {
     *ENABLED.get_or_init(|| {
-        let Some(address) = std::env::var("BATTLEPLAN_E2E_INPUT").or_else(|_| std::env::var("HOI4_E2E_INPUT")).ok() else {
+        let Some(address) = std::env::var("BATTLEPLAN_E2E_INPUT").ok() else {
             return false;
         };
         let Ok(address) = address.parse::<SocketAddr>() else {

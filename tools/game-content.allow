@@ -15,7 +15,6 @@ crates/content-reader-layers/src/content/testdata/zipcrypto_stored.zip archives 
 crates/content-reader-sound/src/fixtures/synthetic-tone.ogg a sine tone we generated for the music reader test (#156)
 packaging/windows/assets/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
 crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
-crates/recorder-app/icons/icon.png the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
 packaging/windows/assets/icon.ico the Windows desktop app and installer icon, drawn for BattlePlan (#9)
 packaging/windows/assets/nightly.ico the Windows Nightly desktop app and installer icon, drawn for BattlePlan (#9)

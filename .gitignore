@@ -1,10 +1,8 @@
 /target/
 /tools/release-signer/target/
-/.pnpm-store/
 /build_slots/
 /build_slots_check/
 node_modules/
-/crates/recorder-app/gen/
 *.pdb
 *.obj
 *.exe

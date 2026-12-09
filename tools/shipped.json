@@ -43,18 +43,6 @@
     }
   ],
   "notices": {
-    "linux": "packaging/linux/notices.json",
-    "retired": [
-      "LICENSES/tauri-LICENSE-MIT.txt",
-      "LICENSES/tauri-LICENSE-APACHE.txt",
-      "LICENSES/tao-LICENSE-APACHE.txt",
-      "LICENSES/tao-LICENSE.spdx",
-      "LICENSES/Fontsource-inter-LICENSE.txt",
-      "LICENSES/Fontsource-roboto-LICENSE.txt",
-      "LICENSES/Fontsource-roboto-condensed-LICENSE.txt",
-      "LICENSES/Fontsource-source-serif-4-LICENSE.txt",
-      "LICENSES/Fontsource-cascadia-code-LICENSE.txt",
-      "LICENSES/Lucide-LICENSE.txt"
-    ]
+    "linux": "packaging/linux/notices.json"
   }
 }

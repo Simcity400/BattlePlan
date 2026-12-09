@@ -7,7 +7,7 @@
 
 tools/shipped.json indexes the packages: each platform's approved manifest, its asset and listing
 names, the feed that offers it, the platforms each channel requires, the bytes the Linux packages
-must share, and the retired licence files no package ships. `pack` validates its arguments,
+must share, and where the Linux notices are listed. `pack` validates its arguments,
 delegates to the platform's packer (tools/release_pack_windows.py, release_pack_deb.py,
 release_pack_appimage.py) and writes `package.json` beside the asset: its platform, version,
 commit, profile, feed, and the asset's and listing's names, sizes and SHA-256. `aggregate` takes one
@@ -229,16 +229,12 @@ def notice_files(index=None, root=ROOT):
 
 
 def notices_problems(index=None, root=ROOT):
-    """Every licence file in LICENSES/ is shipped by a package's notices or named as retired, and
-    every retired one still exists and ships nowhere."""
+    """Every licence file in LICENSES/ is shipped by a package's notices, and every notice a package
+    ships exists."""
     index = index or load_index()
     shipped = notice_files(index, root)
-    retired = set(index["notices"]["retired"])
     present = {f"LICENSES/{path.name}" for path in (root / "LICENSES").iterdir()} if (root / "LICENSES").is_dir() else set()
-    problems = [f"{name} is in no package's notices and is not named retired in tools/shipped.json"
-                for name in sorted(present - shipped - retired)]
-    problems += [f"{name} is named retired but no longer exists; drop it from tools/shipped.json" for name in sorted(retired - present)]
-    problems += [f"{name} is named retired but a package still ships it" for name in sorted(retired & shipped)]
+    problems = [f"{name} is in no package's notices" for name in sorted(present - shipped)]
     problems += [f"{name} is in a package's notices but missing" for name in sorted(shipped) if not (root / name).is_file()]
     return problems
 
