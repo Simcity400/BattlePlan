@@ -11,7 +11,7 @@ fn invalid(message: &'static str) -> io::Error {
     }
 }
 
-pub const COVERAGE_POLICY_VERSION: u32 = 5;
+pub const COVERAGE_POLICY_VERSION: u32 = 1;
 
 pub fn is_campaign_uuid(bytes: &[u8]) -> bool {
     bytes.len() == 36

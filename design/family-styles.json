@@ -498,7 +498,35 @@
   "showBehindBars": true,
   "showDividers": true,
   "showHeadRule": true,
-  "showRankCues": true
+  "showRankCues": true,
+  "feedArtW": {
+   "compact": 40,
+   "normal": 60,
+   "comfortable": 72
+  },
+  "feedArtH": {
+   "compact": 30,
+   "normal": 44,
+   "comfortable": 54
+  },
+  "feedArtCompressedW": 48,
+  "feedArtCompressedH": 38,
+  "feedRowPadY": 6,
+  "feedDayWidth": 44,
+  "feedChosenMinWidth": 120,
+  "feedDayGap": 6,
+  "feedPartGap": 8,
+  "feedTick": 12,
+  "feedLeadChevron": 9,
+  "feedTargetWideCount": 6,
+  "feedTargetNarrowCount": 2,
+  "feedWideMin": 600,
+  "feedMediumMin": 330,
+  "feedCompressedMin": 230,
+  "feedCardYearMin": 460,
+  "feedChosenRatio": 0.38,
+  "feedTitleFont": "type-body-strong",
+  "feedDayFont": "type-label-strong"
  },
  "timeChart": {
   "yAxisWidth": 44,

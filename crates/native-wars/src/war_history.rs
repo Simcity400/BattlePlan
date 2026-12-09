@@ -20,7 +20,7 @@ use crate::war_view::{self, Follow, Reader, RelationKey, Seen, War, WarId};
 
 pub static PARTICIPANTS: Descriptor = Descriptor {
     name: "wars.participants",
-    version: 2,
+    version: 1,
     title: "War participants",
     shape: Shape::History,
     key: "The war's index among the wars followed on the branch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side",
@@ -66,7 +66,7 @@ const LAST_COLUMNS: [ColumnSpec; 1] = [HOUR];
 
 pub static WAR_LABELS: Descriptor = Descriptor {
     name: "wars.war-labels",
-    version: 2,
+    version: 1,
     title: "War labels",
     shape: Shape::Table,
     key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row, and a war fought across a gap or a load is one war, as wars.participants follows it",

@@ -26,7 +26,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an own
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
-    version: 2,
+    version: 1,
     title: "Casualties between countries",
     shape: Shape::Table,
     key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",

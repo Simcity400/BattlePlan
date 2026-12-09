@@ -151,38 +151,3 @@ fn transport_sibling_refusals_and_signed_extremes_survive_snapshots_and_deltas()
     }
 }
 
-#[test]
-fn nonempty_published_prefix_does_not_invent_execution_or_transport() {
-    let version = crate::rows::compatibility::EFFECT_INPUTS_FORMAT;
-    let format = FormatVersion::read(version).unwrap();
-    let row = plan(Some(OrderExecutionInputs {
-        route_is_ok: Some(1),
-        paradrop: None,
-    }));
-    let mut bytes = Vec::new();
-    row.encode_fields(&mut bytes).unwrap();
-    let mut input = Decoder::new(&bytes);
-    input.format = version;
-    input.recorded_fields = format.fields(TableId::ArmyOrderPlans);
-    let old = ArmyOrderPlanRow::decode_fields(row.key(), &mut input).unwrap();
-    assert_eq!(old.instance, row.instance);
-    assert_eq!(old.execution, Recorded::NotRecorded);
-    let consumed = bytes.len() - input.remaining();
-    let mut input = Decoder::new(&bytes[..consumed]);
-    input.format = version;
-    input.recorded_fields = format.fields(TableId::ArmyOrderPlans);
-    assert_eq!(
-        ArmyOrderPlanRow::decode_fields(row.key(), &mut input).unwrap(),
-        old
-    );
-    input.finish().unwrap();
-    assert!(old.delta(None).is_err());
-
-    assert_eq!(
-        format.table_refusal(TableId::DivisionMovement).unwrap(),
-        format!(
-            "DivisionMovement layout or meaning changed at format {}; this recording is format {version}",
-            crate::rows::compatibility::STORED_ONCE_FORMAT
-        )
-    );
-}

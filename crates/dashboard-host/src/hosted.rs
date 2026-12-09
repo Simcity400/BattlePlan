@@ -308,6 +308,7 @@ pub struct Widget<P: Projection> {
     window_reads: Vec<views::Read>,
     window_beside: Vec<WindowSide>,
     window_at: Vec<Option<i32>>,
+    campaign_windows: Vec<bool>,
     refused: Vec<Option<Body>>,
     pictured: Option<i32>,
     projection: P,
@@ -428,13 +429,15 @@ where
         let presentation = Presentation::default();
         let panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
         let all_reads = placement.view.sides();
-        let starts = placement.view.starts();
+        let (starts, campaigns) = (placement.view.starts(), placement.view.campaigns());
         let mut start_sides = Vec::new();
+        let mut campaign_windows = Vec::new();
         let mut reads = Vec::new();
         let mut window_reads = Vec::new();
         let mut side_index = Vec::with_capacity(all_reads.len());
         for read in all_reads {
             if matches!(read.dataset.shape, dataset::Shape::Log | dataset::Shape::History) {
+                campaign_windows.push(campaigns.get(side_index.len()).copied().unwrap_or(false));
                 side_index.push((true, window_reads.len()));
                 window_reads.push(read);
             } else {
@@ -463,6 +466,7 @@ where
             window_reads,
             window_beside,
             window_at: vec![None; wcount],
+            campaign_windows,
             refused: vec![None; count + wcount],
             pictured: None,
             projection,
@@ -637,7 +641,7 @@ where
     }
 
     fn consistent(&self, hour: i32) -> bool {
-        self.beside_at.iter().zip(&self.start_sides).all(|(at, start)| *start || at.is_none_or(|at| at == hour)) && self.window_at.iter().all(|at| at.is_none_or(|at| at == hour))
+        self.beside_at.iter().zip(&self.start_sides).all(|(at, start)| *start || at.is_none_or(|at| at == hour)) && self.window_at.iter().zip(&self.campaign_windows).all(|(at, campaign)| *campaign || at.is_none_or(|at| at == hour))
     }
 
     fn ready(&self, content: &Content) -> bool {

@@ -7,9 +7,9 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
+use crate::months::{Amount, CLAIMED, COUNTED_LATE, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -32,7 +32,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 2,
+    version: 1,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
@@ -40,7 +40,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour, otherwise not recorded with its reason (the stretch began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -61,6 +61,37 @@ const CLOSED_ROWS: u8 = FIRST_FREE + 1;
 const OPEN_ROWS: u8 = FIRST_FREE + 2;
 
 type Id = (u32, i32, u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Standing {
+    Whole,
+    From(i32),
+    Unknown(Arc<str>),
+}
+
+impl Standing {
+    fn whole_row(&self) -> Value {
+        match self {
+            Standing::Whole => Value::known(Fixed::ZERO),
+            Standing::From(from) => from_hour(Value::known(Fixed::ZERO), *from),
+            Standing::Unknown(why) => Value::NotRecorded(reason(why)),
+        }
+    }
+
+    fn part(&self, value: Value) -> Value {
+        match self {
+            Standing::From(from) => from_hour(value, *from),
+            Standing::Whole | Standing::Unknown(_) => value,
+        }
+    }
+}
+
+fn from_hour(value: Value, from: i32) -> Value {
+    match value.exact() {
+        Some(value) => Value::Partial { value, reason: reason(&format!("From {}, when the recording began", widget_data::date::format_day(from))), bound: Bound::AtLeast },
+        None => value,
+    }
+}
 
 fn put_value(value: &Value, w: &mut Writer) {
     Cell::Value(value.clone()).encode(w);
@@ -94,6 +125,7 @@ pub struct MonthTotals {
     open: BTreeMap<Id, Value>,
     closed_rows: Kept<Id, Value>,
     from: Option<i32>,
+    gapped: bool,
     closed: Option<i32>,
     refused: bool,
     kept_open: bool,
@@ -108,6 +140,7 @@ impl MonthTotals {
             open: BTreeMap::new(),
             closed_rows: Kept::new(),
             from: None,
+            gapped: false,
             closed: None,
             refused: false,
             kept_open: false,
@@ -138,19 +171,31 @@ impl MonthTotals {
         self.closed = Some(open);
     }
 
+    fn standing(&self, month: i32) -> Standing {
+        let late = self.from.filter(|&from| from > month_first_hour(month));
+        if self.gapped && late.is_some() {
+            return Standing::Unknown(Arc::from(STRETCH_LATE));
+        }
+        if let Some(why) = self.counting.month_unknown() {
+            return Standing::Unknown(why);
+        }
+        match (late, self.counting.counted_late()) {
+            (None, None) => Standing::Whole,
+            (Some(from), since) if since.is_none_or(|since| since <= i64::from(from)) => Standing::From(from),
+            _ => Standing::Unknown(Arc::from(COUNTED_LATE)),
+        }
+    }
+
     fn publish(&mut self, hour: i32, tally: &Tally) {
         let month = month_index(hour);
         if self.closed.is_some_and(|closed| closed >= month) {
             return;
         }
-        let unknown = match self.from {
-            Some(from) if from > month_first_hour(month) => Some(Arc::from(STRETCH_LATE)),
-            _ => self.counting.unknown_month(),
-        };
+        let standing = self.standing(month);
         let holding = self.counting.holding();
-        let mut rows: BTreeMap<Id, Value> = holding.slots().filter(|&slot| holding.held(slot)).map(|slot| ((slot, month, WHOLE), unknown.as_deref().map_or_else(|| Value::known(Fixed::ZERO), |why| Value::NotRecorded(reason(why))))).collect();
-        if unknown.is_none() {
-            rows.extend(tally.iter().map(|(&(slot, part), amount)| ((slot, month, part), ic(amount))));
+        let mut rows: BTreeMap<Id, Value> = holding.slots().filter(|&slot| holding.held(slot)).map(|slot| ((slot, month, WHOLE), standing.whole_row())).collect();
+        if !matches!(standing, Standing::Unknown(_)) {
+            rows.extend(tally.iter().map(|(&(slot, part), amount)| ((slot, month, part), standing.part(ic(amount)))));
         }
         let stale: Vec<Id> = self.open.keys().filter(|id| !rows.contains_key(id)).copied().collect();
         for id in stale {
@@ -193,6 +238,7 @@ impl MonthTotals {
         handover::bytes(|w| {
             w.opt(&self.from, |w, from| w.i64(i64::from(*from)));
             w.opt(&self.closed, |w, closed| w.i64(i64::from(*closed)));
+            w.u8(u8::from(self.gapped));
         })
     }
 }
@@ -207,10 +253,7 @@ impl Fold for MonthTotals {
         let closing = month_last_hour(month) == at.hour;
         let was_refused = self.refused;
         let need_publish = closing || was_refused || at.fresh || self.open.is_empty();
-        let prev_unknown = (!need_publish).then(|| match self.from {
-            Some(from) if from > month_first_hour(month) => Some(Arc::from(STRETCH_LATE)),
-            _ => self.counting.unknown_month(),
-        });
+        let prev_unknown = (!need_publish).then(|| self.standing(month));
         match self.counting.hour(at) {
             Err(why) => {
                 self.refused = true;
@@ -220,10 +263,7 @@ impl Fold for MonthTotals {
                 self.refused = false;
                 self.shown.refuse(None);
                 let tally_owned = (need_publish || changed).then(|| tally.clone());
-                let now_unknown = tally_owned.is_none().then(|| match self.from {
-                    Some(from) if from > month_first_hour(month) => Some(Arc::from(STRETCH_LATE)),
-                    _ => self.counting.unknown_month(),
-                });
+                let now_unknown = tally_owned.is_none().then(|| self.standing(month));
                 if let Some(tally) = tally_owned {
                     self.publish(at.hour, &tally);
                 } else if prev_unknown != now_unknown {
@@ -237,6 +277,7 @@ impl Fold for MonthTotals {
     fn gap(&mut self, reason: &str) {
         self.counting.gap();
         self.from = None;
+        self.gapped = true;
         self.refused = true;
         self.shown.refuse(Some(Arc::from(reason)));
     }
@@ -287,9 +328,10 @@ impl Fold for MonthTotals {
             return Err("the spending month totals' loose fields are not one record".to_owned());
         };
         let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
-        let (from, closed) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?)))?;
+        let (from, closed, gapped) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?, !r.is_done() && r.u8()? != 0)))?;
         self.from = from;
         self.closed = closed;
+        self.gapped = gapped;
         self.told.import();
         self.counting.import(records)?;
         self.shown.import(handover::SHOWN, records)?;
@@ -345,9 +387,10 @@ impl Fold for MonthTotals {
             return Err("the spending month totals' loose fields are not one record".to_owned());
         };
         let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
-        let (from, closed) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?)))?;
+        let (from, closed, gapped) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?, !r.is_done() && r.u8()? != 0)))?;
         self.from = from;
         self.closed = closed;
+        self.gapped = gapped;
         self.told.import();
         self.counting.import_kept(records)?;
         self.closed_rows.import_by_key(CLOSED_ROWS, records, value_of)?;

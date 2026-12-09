@@ -59,7 +59,7 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 2,
+    version: 1,
     title: "Land battle details",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation",

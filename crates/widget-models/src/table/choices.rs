@@ -190,6 +190,7 @@ pub struct Menu {
     pub columns: Vec<Arranged>,
     pub widths_set: bool,
     pub order_changed: bool,
+    pub counts: Arc<[(Arc<str>, u64)]>,
     default_order: Vec<Arc<str>>,
 }
 
@@ -209,12 +210,17 @@ impl Menu {
             columns: choices.arranged(model),
             widths_set: choices.widths_set(),
             order_changed: choices.order_changed(model),
+            counts: Arc::clone(&model.spec().counts),
             default_order: keys(Choices::default().ordered(model)),
         }
     }
 
     pub fn with(&self, choices: Choices) -> Saved {
         Saved { choices: Arc::new(choices), sort: self.saved.sort.clone() }
+    }
+
+    pub fn count(&self, option: &str) -> Option<u64> {
+        self.counts.iter().find(|(key, _)| &**key == option).map(|&(_, n)| n)
     }
 
     pub fn choices(&self) -> &Choices {

@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 2,
+    version: 1,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -58,7 +58,7 @@ const BASE_MISSING: &str = "Spending at the end of the month before was not reco
 const UNRESOLVED: &str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly";
 const REPAIRS_LOST: &str = "Repair spending was not recorded at some hours this month";
 const TOO_LARGE: &str = "The month's spending is too large to hold";
-const COUNTED_LATE: &str = "The recording began counting spending after the month began, so the month's total is not known";
+pub(crate) const COUNTED_LATE: &str = "The recording began counting spending after the month began, so the month's total is not known";
 
 const DEFINITIONS: usize = HOLDER_TABLES.len();
 const TOTALS: usize = DEFINITIONS + 1;
@@ -839,11 +839,12 @@ impl Counting {
         &self.cached_tally
     }
 
-    pub fn unknown_month(&self) -> Option<Arc<str>> {
-        if let Some(why) = self.base_all.as_ref().or(self.carried_all.as_ref()).or(self.last_all.as_ref()) {
-            return Some(Arc::clone(why));
-        }
-        self.continued.or(self.observed).is_some_and(|since| since > self.month_first).then(|| Arc::from(COUNTED_LATE))
+    pub fn month_unknown(&self) -> Option<Arc<str>> {
+        self.base_all.as_ref().or(self.carried_all.as_ref()).or(self.last_all.as_ref()).cloned()
+    }
+
+    pub fn counted_late(&self) -> Option<i64> {
+        self.continued.or(self.observed).filter(|&since| since > self.month_first)
     }
 
     pub fn settle(&mut self) {

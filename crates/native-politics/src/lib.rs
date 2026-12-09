@@ -69,4 +69,5 @@ pub static VIEWS: &[&views::View] = &[
     &feed_log_views::DECISIONS_VIEW,
     &feed_log_views::CHOICES_VIEW,
     &feed_view::DEFAULT,
+    &feed_view::CARDS,
 ];

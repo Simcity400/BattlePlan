@@ -1,6 +1,6 @@
-# 1418. Recording cutover (format 19), raw-facts evolution, and versioned form cache
+# 1418. Recording format 1, raw-facts evolution, and versioned form cache
 
-Rebuilding derived forms across a long campaign (Spain: 65,107 hours across 8 runs, 934 MiB) previously took 61.5–76.6 minutes single-threaded (40–90 ms/hour, climbing over long runs) and rebuilt every form whenever any single form changed. Furthermore, BattlePlan now requires full backwards compatibility for recordings from a cutover format onward: every recording created at or after the cutover must open in every later BattlePlan version forever, with raw recorded facts remaining readable and stale derived forms rebuilding automatically on open in seconds.
+Rebuilding derived forms across a long campaign (Spain: 65,107 hours across 8 runs, 934 MiB) previously took 61.5–76.6 minutes single-threaded (40–90 ms/hour, climbing over long runs) and rebuilt every form whenever any single form changed. Furthermore, BattlePlan requires full backwards compatibility for recordings from format 1, the first released format, onward: every released recording must open in every later BattlePlan version forever, with raw recorded facts remaining readable and stale derived forms rebuilding automatically on open in seconds.
 
 ## Measurements on Spain before changes
 
@@ -19,12 +19,13 @@ Measured on the Spain library recording (8 runs, 65,107 hours; initial copy `ce9
 
 ## Decision
 
-### 1. Cutover format 19
+### 1. Format 1
 
-Format 19 (`CUTOVER_FORMAT = 19`, `FORMAT = 19`) is the backwards-compatibility cutover:
+The first released build writes format 1 (`FORMAT = 1`) under the header magic `BPRECORD`, and the compatibility promise starts there:
 
-- Any recording with format `< 19` (including format 18 and `H4RP`) is refused by name (`Refused::OlderFormat`). There is no conversion path from an older format.
-- Any recording with format `19..=FORMAT` opens in every later BattlePlan version. Recordings with format `> FORMAT` are refused by name (`Refused::NewerFormat`).
+- A recording from a development build carries the earlier magic `H4COLUMN` (development formats up to 19) or `H4RP`, and is refused by name with one message (`Refused::DevelopmentBuild`): it was made by a development build of BattlePlan. There is no conversion path. Changing the magic, not only the number, keeps a development file from reading as a newer format, since its numbers run higher than the released ones.
+- Every sub-format a recording stores (row format, frame checkpoints, endpoint steps, witnesses, capture identity, coverage policy, recorded executable tables, content and session facts, the resume entry, derived-form state) starts at version 1 with it. A development file never reaches those readers, so each accepts only its current version.
+- Any recording with format `1..=FORMAT` opens in every later BattlePlan version. Recordings with format `> FORMAT` are refused by name (`Refused::NewerFormat`).
 
 ### 2. Facts separate from derived form cache
 
@@ -35,23 +36,23 @@ Every section in a recording belongs to one of two classes:
 
 ### 3. Raw facts evolution rule and CI enforcement
 
-From format 19 onward, all changes to raw recorded facts must obey these monotonic rules:
+From format 1 onward, all changes to raw recorded facts must obey these monotonic rules:
 
 1. **Additive tables only**: New recorded tables receive new `TableId::Recorded(id)` discriminants. Existing discriminants are never removed, reused, or changed between `Shape::State` and `Shape::Log`. Readers ignore unknown `TableId::Recorded(_)` entries and report absent known tables as `NotRecorded`.
 2. **Additive trailing columns only**: New columns on a recorded table are appended at the end (`Field::Value(n)` for `n >= previous_len`). Existing column indices, storage `ColumnKind` (`Number` vs `Bytes`), and `Kind` width/signedness never change. Retired columns stay in place as unrecorded tombstones.
-3. **Honest absence on older cutover files**: When a recorded table in a format 19+ file has fewer value columns than this build's schema and all overlapping columns match `ColumnKind`, the table opens cleanly: columns `0..recorded_len` read normally and trailing columns `recorded_len..schema_len` read as `Cell::Unrecorded` (never zero, blank, or guessed). Extra trailing columns from a compatible writer are ignored. An overlapping column whose `ColumnKind` disagrees is refused by name (`changed table`).
+3. **Honest absence on older files**: When a recorded table in a file from an earlier released format has fewer value columns than this build's schema and all overlapping columns match `ColumnKind`, the table opens cleanly: columns `0..recorded_len` read normally and trailing columns `recorded_len..schema_len` read as `Cell::Unrecorded` (never zero, blank, or guessed). Extra trailing columns from a compatible writer are ignored. An overlapping column whose `ColumnKind` disagrees is refused by name (`changed table`).
 4. **Forward-compatible container metadata**: `Root`, `FormDecl`, `RunDir`, and `TableSpec` end with a length-prefixed tagged extension list (`0` when empty). Readers skip unknown extension tags, and unknown `Root.named` / `Root.facts` entries are ignored.
 
-**CI enforcement**: [schema-v19.json](../../crates/recording-format/schema-v19.json) commits the format 19 baseline for every `TableId::ALL` discriminant, its shape, key bit width, and ordered columns. Two checks enforce monotonicity:
+**CI enforcement**: [schema-v1.json](../../crates/recording-format/schema-v1.json) commits the format 1 baseline for every `TableId::ALL` discriminant, its shape, key bit width, and ordered columns. Two checks enforce monotonicity:
 
-- `tools/check-recording-schema.py` (registered as the `recording-schema` job in [ci.toml](../../tools/ci.toml)) validates the baseline structure and verifies that `CUTOVER_FORMAT` / `FORMAT`, every `TableId` discriminant, and `LOGS` remain monotonic extensions of the baseline.
-- `recorded_schema_is_monotonic_extension_of_v19_baseline` in [recorded.rs](../../crates/replay/src/campaign/recorded.rs) compares the compiled `TableId::ALL` schemas (`shape`, `key_bits`, `Kind`, `ColumnKind`) against `schema-v19.json`, failing by table and column name on any breaking removal, rename, reordering, or type change.
+- `tools/check-recording-schema.py` (registered as the `recording-schema` job in [ci.toml](../../tools/ci.toml)) validates the baseline structure and verifies that `FORMAT`, every `TableId` discriminant, and `LOGS` remain monotonic extensions of the baseline.
+- `recorded_schema_is_monotonic_extension_of_v1_baseline` in [recorded.rs](../../crates/replay/src/campaign/recorded.rs) compares the compiled `TableId::ALL` schemas (`shape`, `key_bits`, `Kind`, `ColumnKind`) against `schema-v1.json`, failing by table and column name on any breaking removal, rename, reordering, or type change.
 
 ### 4. What counts as a format change vs. a cache rebuild
 
 - **Cache rebuild (no format change)**: Bumping a dataset's `Descriptor::version` or `engagement_fold::form::VERSION`, changing a derived form's logic, layout, or companions, or adding/removing a derived form. Stale detection identifies only the affected form groups and rebuilds them from raw facts.
-- **Additive raw-facts evolution (no format break)**: Appending trailing columns to a recorded table, adding a new recorded table, adding optional metadata extension tags, or adding a new fact pack or named section. Older format 19+ files remain readable.
-- **Breaking format change (forbidden after cutover 19)**: Altering container framing, epoch encoding, or violating the monotonic table/column rules.
+- **Additive raw-facts evolution (no format break)**: Appending trailing columns to a recorded table, adding a new recorded table, adding optional metadata extension tags, or adding a new fact pack or named section. Files from every earlier released format remain readable.
+- **Breaking format change (forbidden from format 1)**: Altering container framing, epoch encoding, or violating the monotonic table/column rules.
 
 ### 5. Per-form version stamps and stale detection
 
@@ -75,15 +76,15 @@ Rebuilding a set of stale form groups `S` uses four complementary techniques:
 
 ### 7. Automatic refresh on open
 
-- **Automatic refresh on open**: When opening a finished Format 19+ recording (`open.is_empty()`) with stale forms, `Recorded::open_with` refreshes stale form groups automatically. When the recording path is writable, the refreshed file is written to a sibling temporary file and atomically renamed into place so subsequent opens pay zero rebuild cost; when read-only or locked, the rebuilt temporary file backs the open reader (`TempReadFile`, removed on drop) without mutating the source path.
+- **Automatic refresh on open**: When opening a finished recording (`open.is_empty()`) with stale forms, `Recorded::open_with` refreshes stale form groups automatically. When the recording path is writable, the refreshed file is written to a sibling temporary file and atomically renamed into place so subsequent opens pay zero rebuild cost; when read-only or locked, the rebuilt temporary file backs the open reader (`TempReadFile`, removed on drop) without mutating the source path.
 
 ## Measured results on Spain after changes
 
-Measured on the refreshed Spain library recording (`b2f2548a03590d1b5fd544c75805063d0c2c7c611eb925b67232273a551eb6f5`, 979,406,431 bytes → 982,636,859 bytes in format 19, 8 runs, 65,107 hours, 199 form groups):
+Measured on the refreshed Spain library recording (`b2f2548a03590d1b5fd544c75805063d0c2c7c611eb925b67232273a551eb6f5`, 979,406,431 bytes → 982,636,859 bytes in development format 19, 8 runs, 65,107 hours, 199 form groups):
 
 | Workload | Before | After | Speedup |
 | --- | --- | --- | --- |
-| Full rebuild (all 199 form groups, v18→v19) | 4,598 s (76.6 min) | **112.17 s** (1 min 52 s) | **41.0×** |
+| Full rebuild (all 199 form groups, development format 18→19) | 4,598 s (76.6 min) | **112.17 s** (1 min 52 s) | **41.0×** |
 | Run 5 full rebuild (13,778 hours) | 1,266 s | **28.83 s** | **43.9×** |
 | 1-form rebuild (`economy.licence-totals`) | 4,598 s | **13.35 s** | **344×** |
 | 1-form rebuild (`land.equipment-losses-months?ledger=combat&stack=type`) | 4,598 s | **17.86 s** | **257×** |
@@ -94,4 +95,4 @@ Measured on the refreshed Spain library recording (`b2f2548a03590d1b5fd544c75805
 | Live recorder fold cost, Run 0 (5,000h, 1936) | — | **3.71 ms/h** (flat 2.88→2.84 ms/h) | — |
 | Live recorder fold cost, Run 7 (4,074h, 1943) | 80.57 ms/h (39.1→87.4 ms/h) | **19.85 ms/h** (15.13→24.07 ms/h) | **4.1×** |
 
-[Header and format check](../../crates/recording-format/src/header.rs) · [Form declarations](../../crates/recording-format/src/forms.rs) · [Reader compatibility](../../crates/recording/src/file.rs) · [Form cache and rebuild](../../crates/recorder-forms/src/lib.rs) · [Schema baseline](../../crates/recording-format/schema-v19.json)
+[Header and format check](../../crates/recording-format/src/header.rs) · [Form declarations](../../crates/recording-format/src/forms.rs) · [Reader compatibility](../../crates/recording/src/file.rs) · [Form cache and rebuild](../../crates/recorder-forms/src/lib.rs) · [Schema baseline](../../crates/recording-format/schema-v1.json)

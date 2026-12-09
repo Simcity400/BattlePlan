@@ -11,7 +11,6 @@ use crate::directory::{
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
 use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot_bytes, encode_snapshot_numbers};
-use crate::facts::{FACT_TABLE, FactTable};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
@@ -1520,10 +1519,6 @@ impl<S: Sink> FileWriter<S> {
 
     pub fn into_sink(self) -> S {
         self.sink
-    }
-
-    pub fn fact_table(&mut self, name: &str, table: &FactTable) -> io::Result<()> {
-        self.fact(name, FACT_TABLE, &table.encode())
     }
 
     pub fn fact(&mut self, name: &str, format: u32, raw: &[u8]) -> io::Result<()> {

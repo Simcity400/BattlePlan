@@ -6,9 +6,11 @@ pub const NEWER_FORMAT: &str =
 
 pub const NOT_A_RECORDING: &str = "This file is not a BattlePlan recording";
 
+pub const DEVELOPMENT_BUILD: &str = "This recording was made by a development build of BattlePlan and can't be opened";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
-    OlderFormat { format: Option<u32> },
+    DevelopmentBuild,
     NewerFormat { format: u32 },
     NotARecording,
     NoRevision,
@@ -21,7 +23,7 @@ pub enum Refused {
 impl Refused {
     pub fn name(&self) -> &'static str {
         match self {
-            Refused::OlderFormat { .. } => "older recording format",
+            Refused::DevelopmentBuild => "development build recording",
             Refused::NewerFormat { .. } => "newer recording format",
             Refused::NotARecording => "not a recording",
             Refused::NoRevision => "no whole revision",
@@ -40,8 +42,7 @@ impl Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refused::OlderFormat { format: Some(format) } => write!(out, "BattlePlan recording format {format} is no longer supported."),
-            Refused::OlderFormat { format: None } => out.write_str("The H4RP recording format is no longer supported."),
+            Refused::DevelopmentBuild => out.write_str(DEVELOPMENT_BUILD),
             Refused::NewerFormat { .. } => out.write_str(NEWER_FORMAT),
             Refused::NotARecording => out.write_str(NOT_A_RECORDING),
             Refused::NoRevision => out.write_str("The recording holds no whole revision: it was cut short before its first commit"),

@@ -31,7 +31,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD
 
 pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
-    version: 3,
+    version: 1,
     title: "Division equipment by type",
     shape: Shape::Table,
     key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them",

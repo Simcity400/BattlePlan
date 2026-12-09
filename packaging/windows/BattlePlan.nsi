@@ -1,7 +1,7 @@
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor zlib
 
 !ifndef BP_VERSION
   !error "BP_VERSION must be defined"

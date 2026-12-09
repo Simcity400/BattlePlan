@@ -1114,46 +1114,6 @@ fn carrying_banked_totals_across_loads_costs_by_the_load_not_by_the_hour() {
 "));
 }
 
-#[test]
-fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_load() {
-    let (case, plan) = cases(plans().prop_filter("a load needs a second run", |plan| plan.runs.len() > 1)).next().expect("a case with a load");
-    let recorded = record(&plan, &covering(case), None, Some(true));
-    let reader = opened(&recorded);
-    let tip = recorded.stretches.last().expect("a run").run;
-    let line = reader.line(u64::from(tip.0), &recording::Choices::default()).expect("the line to the last run");
-    for dataset in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
-        let descriptor = registration(dataset).expect("a registered dataset").descriptor();
-        let written = descriptor.version;
-        for instance in crate::instances(descriptor) {
-            let name = crate::form_name(&instance);
-            for stretch in &recorded.stretches {
-                let loaded = stretch.run != recorded.stretches[0].run;
-                assert_eq!(crate::back::restarted(&reader, &line, stretch.last, &name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
-                let older = crate::back::restarted(&reader, &line, stretch.last, &name, written + 1);
-                assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
-            }
-        }
-    }
-}
-
-#[test]
-fn a_series_formed_before_its_dataset_changed_is_refused_by_name() {
-    let (case, plan) = cases(plans()).next().expect("a case");
-    let recorded = record(&plan, &covering(case), None, None);
-    let reader = opened(&recorded);
-    for (name, least) in crate::decl::REFORMED_FROM {
-        let registration = registration(name).expect("a registered dataset");
-        let current = registration.descriptor().version;
-        let instance = registration.descriptor().instance(registration.descriptor().defaults());
-        assert!(crate::windows::series_form(&reader, registration, &instance).is_ok(), "{name}: this recorder marks the version it formed, so its series reads");
-        let older = crate::decl::formed_since(name, *least, current, |marker| marker == crate::decl::version_form(name, least - 1));
-        assert!(older.as_ref().is_err_and(|why| why.contains(name) && why.contains(crate::decl::OLDER_FORM)), "{name}: a form marked older than {least} is refused by name: {older:?}");
-        let unmarked = crate::decl::formed_since(name, *least, current, |_| false);
-        assert!(unmarked.is_err(), "{name}: a form with no version mark predates the mark, so it is refused");
-        assert_eq!(crate::decl::formed_since(name, *least, current, |marker| marker == crate::decl::version_form(name, current)), Ok(()));
-    }
-}
-
 fn opened(recorded: &Recorded) -> recording::Reader {
     recording::Reader::open_with(Arc::new(recorded.bytes.clone()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording")
 }

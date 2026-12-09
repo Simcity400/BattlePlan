@@ -207,8 +207,16 @@ fn start_bind(time: TimeBind) -> TimeBind {
     }
 }
 
-fn sides_bound(time: TimeBind, starts: &[bool]) -> impl Fn(usize) -> TimeBind + '_ {
-    move |at| if starts.get(at).copied().unwrap_or(false) { start_bind(time) } else { side_bind(time) }
+fn sides_bound<'a>(time: TimeBind, starts: &'a [bool], campaigns: &'a [bool]) -> impl Fn(usize) -> TimeBind + 'a {
+    move |at| {
+        if campaigns.get(at).copied().unwrap_or(false) {
+            TimeBind::Campaign
+        } else if starts.get(at).copied().unwrap_or(false) {
+            start_bind(time)
+        } else {
+            side_bind(time)
+        }
+    }
 }
 
 fn side_scope(instance: &Instance) -> Option<Scope> {
@@ -351,8 +359,8 @@ impl Page {
                     (widget, time)
                 }
             };
-            let starts = widget.placement().view.starts();
-            let bind = sides_bound(time, &starts);
+            let (starts, campaigns) = (widget.placement().view.starts(), widget.placement().view.campaigns());
+            let bind = sides_bound(time, &starts, &campaigns);
             let sides: Vec<SourceId> = beside
                 .into_iter()
                 .enumerate()
@@ -424,8 +432,8 @@ impl Page {
         let scope = scope(placement.view, &placement.options, &instance, rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(old_source)));
         let next_source = self.engine.source_bound(instance, scope, time);
         let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
-        let starts = self.widgets[widget].placement().view.starts();
-        let bind = sides_bound(time, &starts);
+        let (starts, campaigns) = (self.widgets[widget].placement().view.starts(), self.widgets[widget].placement().view.campaigns());
+        let bind = sides_bound(time, &starts, &campaigns);
         let next_sides: Vec<SourceId> = side_instances
             .into_iter()
             .enumerate()
@@ -1334,12 +1342,14 @@ mod side_tests {
     use super::{TimeBind, sides_bound};
 
     #[test]
-    fn a_range_start_side_reads_at_the_ranges_first_hour_and_every_other_side_reads_with_the_widget() {
-        let starts = [false, true];
-        let range = sides_bound(TimeBind::Range { from: 10, to: 40 }, &starts);
+    fn a_range_start_side_reads_at_the_ranges_first_hour_a_campaign_side_reads_the_whole_recording_and_every_other_side_reads_with_the_widget() {
+        let (starts, campaigns) = ([false, true, false], [false, false, true]);
+        let range = sides_bound(TimeBind::Range { from: 10, to: 40 }, &starts, &campaigns);
         assert_eq!((range(0), range(1)), (TimeBind::Pin(40), TimeBind::Pin(10)), "the range's end for its own sides, its start for a start side");
-        let campaign = sides_bound(TimeBind::Campaign, &starts);
+        let campaign = sides_bound(TimeBind::Campaign, &starts, &campaigns);
         assert_eq!((campaign(0), campaign(1)), (TimeBind::Campaign, TimeBind::Campaign), "outside a range a start side reads with the widget, so it costs no other read");
-        assert_eq!(sides_bound(TimeBind::Follow, &starts)(1), TimeBind::Follow);
+        let follow = sides_bound(TimeBind::Follow, &starts, &campaigns);
+        assert_eq!((follow(1), follow(2)), (TimeBind::Follow, TimeBind::Campaign), "a campaign side reads the whole recording whatever the widget's time");
+        assert_eq!(sides_bound(TimeBind::Pin(20), &starts, &campaigns)(2), TimeBind::Campaign);
     }
 }

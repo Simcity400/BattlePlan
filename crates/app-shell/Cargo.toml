@@ -13,11 +13,6 @@ doctest = false
 name = "battleplan"
 path = "src/main.rs"
 
-[[bin]]
-name = "battleplan-cli"
-path = "src/cli.rs"
-test = false
-
 [dependencies]
 widget-models.workspace = true
 widget-timeline.workspace = true

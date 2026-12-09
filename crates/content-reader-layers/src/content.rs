@@ -30,20 +30,20 @@ mod physfs_zip;
 pub mod proof;
 pub mod visual;
 
-const COVERAGE_ROOTS: [(&str, u32); 13] = [
-    ("map", 2),
-    ("common", 2),
-    ("history", 2),
-    ("events", 3),
-    ("localisation", 2),
-    ("interface", 2),
-    ("gfx/flags", 2),
-    ("gfx/interface", 2),
-    ("gfx/texticons", 3),
-    ("gfx/leaders", 3),
-    ("gfx/fonts", 4),
-    ("gfx/fx", 4),
-    ("gfx/posteffect_volumes.txt", 4),
+const COVERAGE_ROOTS: [&str; 13] = [
+    "map",
+    "common",
+    "history",
+    "events",
+    "localisation",
+    "interface",
+    "gfx/flags",
+    "gfx/interface",
+    "gfx/texticons",
+    "gfx/leaders",
+    "gfx/fonts",
+    "gfx/fx",
+    "gfx/posteffect_volumes.txt",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,26 +58,16 @@ impl Default for CoveragePolicy {
 impl CoveragePolicy {
     fn recorded(version: u32) -> io::Result<Self> {
         match version {
-            2..=COVERAGE_POLICY_VERSION => Ok(Self(version)),
+            COVERAGE_POLICY_VERSION => Ok(Self(version)),
             _ => Err(invalid(format!(
-                "unsupported recorded content coverage policy {version} (supported 2 through {COVERAGE_POLICY_VERSION})"
+                "unsupported recorded content coverage policy {version} (supported {COVERAGE_POLICY_VERSION})"
             ))),
         }
     }
 
-    fn roots(self) -> impl Iterator<Item = &'static str> {
-        COVERAGE_ROOTS
-            .iter()
-            .filter_map(move |(root, since)| (*since <= self.0).then_some(*root))
-    }
-
-    fn portable_mod_descriptor(self) -> bool {
-        self.0 >= 5
-    }
-
     fn covered_path(self, path: &[u8]) -> bool {
         let lower = path.to_ascii_lowercase();
-        (is_descriptor(&lower) || self.roots().any(|root| below(&lower, root.as_bytes())))
+        (is_descriptor(&lower) || COVERAGE_ROOTS.iter().any(|root| below(&lower, root.as_bytes())))
             && !lower.split(|byte| *byte == b'/').any(|part| {
                 matches!(
                     part,
@@ -1484,7 +1474,7 @@ fn descriptor_layer(
             "DLC replace_path is not supported by this coverage policy",
         ));
     }
-    let portable = (is_mod && coverage.portable_mod_descriptor())
+    let portable = is_mod
         .then(|| portable_descriptor(&document, &replace_paths))
         .transpose()?;
     Ok((
@@ -2055,9 +2045,9 @@ impl ResolvedLayer {
                     return self.finish_inventory();
                 }
                 self.inventory_witnesses.directory(root)?;
-                let walked = self
-                    .coverage
-                    .roots()
+                let walked = COVERAGE_ROOTS
+                    .iter()
+                    .copied()
                     .filter(|directory| !below(directory.as_bytes(), DESCRIPTOR_ROOT.as_bytes()))
                     .chain(std::iter::once(DESCRIPTOR_ROOT));
                 let mut folder_paths = Vec::new();
@@ -3482,19 +3472,8 @@ impl ResolvedLayers {
 
     #[cfg(any(test, feature = "test-support", feature = "layer-fixtures"))]
     pub fn from_folders(folders: &[(&Path, &[&str])]) -> io::Result<Self> {
-        Self::from_folders_with_coverage_policy(folders, COVERAGE_POLICY_VERSION)
-    }
-
-    #[cfg(any(test, feature = "test-support", feature = "layer-fixtures"))]
-    pub fn from_folders_with_coverage_policy(
-        folders: &[(&Path, &[&str])],
-        coverage_policy: u32,
-    ) -> io::Result<Self> {
         let (mut cache, mut stats) = (HashCache::default(), HashStats::default());
-        let mut layers = Self {
-            coverage: CoveragePolicy::recorded(coverage_policy)?,
-            ..Self::default()
-        };
+        let mut layers = Self { coverage: CoveragePolicy::default(), ..Self::default() };
         for (index, (root, replace_paths)) in folders.iter().enumerate() {
             let mut layer = ResolvedLayer {
                 content_digest: [0; 32],
@@ -5166,9 +5145,9 @@ fn listed_files(
             if directories.is_empty() {
                 return Ok(paths);
             }
-            let covered_inventory = layer
-                .coverage
-                .roots()
+            let covered_inventory = COVERAGE_ROOTS
+                .iter()
+                .copied()
                 .chain(std::iter::once(DESCRIPTOR_ROOT))
                 .any(|known| below(prefix, known.as_bytes()));
             if covered_inventory

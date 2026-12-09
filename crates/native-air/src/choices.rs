@@ -31,7 +31,7 @@ pub static LOSS_REGIONS: Descriptor = Descriptor {
 
 pub static LOSS_CAUSES: Descriptor = Descriptor {
     name: "air.loss-causes",
-    version: 2,
+    version: 1,
     title: "Causes of recorded air losses",
     shape: Shape::Table,
     key: "The recorded cause id; one row for every cause AirLossTotals holds a total for at the hour",

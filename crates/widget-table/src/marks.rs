@@ -44,6 +44,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         }
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
+        Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
     }
 }
@@ -80,6 +81,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Text { .. } => "text",
+        Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
     }
 }
@@ -354,6 +356,9 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
         node = node.grid(Grid::Row { index, level: tree.then_some(p.level.max(1)), expanded: p.open });
     }
     let id = out.b.node_in(node, table_key());
+    if let Some(view) = p.view {
+        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::VIEW_DETAILS));
+    }
     for c in p.cells() {
         let key = base.child(("cell-node", c.column));
         out.node(Node::new(key, Role::Cell, c.rect).parent(id).name(c.label.clone()).value(c.printed.clone(), c.spoken.clone()));

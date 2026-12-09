@@ -34,7 +34,7 @@ pub const TOKEN_NOT_RECORDED: &str = "The doctrine token is not recorded in Lexi
 
 pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
-    version: 2,
+    version: 1,
     title: "Doctrine mastery",
     shape: Shape::Table,
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",

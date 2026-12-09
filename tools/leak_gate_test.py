@@ -88,7 +88,10 @@ class Planted(unittest.TestCase):
                     expected[f"outer.zip/in/{name}"] = {kind}
                 archive.write(inner, "inner.zip")
                 archive.writestr("in/clean.txt", "nothing to see " * 100)
-            (scratch / "plain" / "noreply.txt").write_text(at("1+me", NOREPLY) + " " + at("noreply", "github.com"))
+            (scratch / "plain" / "noreply.txt").write_text(
+                at("1+me", NOREPLY) + " " + at("noreply", "github.com")
+                + " CRYPTOGAMS by <" + at("appro", "openssl.org") + ">"
+            )
             (scratch / "plain" / "LICENSE").write_text("Copyright someone " + SAMPLES["email"])
             inner.unlink()
             result, found = run_gate(self, scratch, "plain", "outer.zip")

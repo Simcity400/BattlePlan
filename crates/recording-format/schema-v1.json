@@ -1,5 +1,5 @@
 {
-  "cutover_format": 19,
+  "format": 1,
   "tables": [
     {
       "columns": [

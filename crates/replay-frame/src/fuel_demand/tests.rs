@@ -2,9 +2,7 @@ use super::*;
 use crate::codec::Decoder;
 use crate::format::FormatVersion;
 use crate::frame::TableView;
-use crate::rows::compatibility::FUEL_DEMAND_PARTS_FORMAT;
 use crate::rows::*;
-use crate::value::Value;
 
 fn unit(reference: u64, rate: i64) -> FuelDemandUnit {
     FuelDemandUnit {
@@ -81,48 +79,6 @@ fn row(demand: FuelDemandRead) -> CountryFuelRow {
 fn split(demand: FuelDemandRead) -> (CountryFuelRow, Vec<FuelDemandPartRow>) {
     let (header, parts) = demand.split(4).unwrap();
     (row(header), parts)
-}
-
-fn encoded<T: Value>(value: &T) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    Value::encode(value, &mut bytes).unwrap();
-    bytes
-}
-
-#[test]
-fn a_pack_hour_read_with_its_row_costs_one_unchanging_byte() {
-    assert_eq!(encoded(&FuelDemandHour::Host), [0]);
-    assert_eq!(
-        encoded(&FuelDemandHour::Stamped(-2)),
-        [1, 0xFE, 0xFF, 0xFF, 0xFF]
-    );
-    for hour in [FuelDemandHour::Host, FuelDemandHour::Stamped(i32::MIN)] {
-        let bytes = encoded(&hour);
-        let mut input = Decoder::new(&bytes);
-        assert_eq!(<FuelDemandHour as Value>::decode(&mut input).unwrap(), hour);
-        input.finish().unwrap();
-    }
-    assert_eq!(FuelDemandHour::Host.at(17), 17);
-    for (hour, bytes) in [
-        (FuelDemandHour::Host, 1),
-        (FuelDemandHour::Stamped(-2), 5),
-        (FuelDemandHour::Historical(-2), 4),
-    ] {
-        assert_eq!(Value::recorded_bytes(&hour).unwrap(), bytes);
-    }
-    assert_eq!(FuelDemandHour::Stamped(-7).at(17), -7);
-    let bytes = crate::rows::with_historical_stamp(41, || encoded(&FuelDemandHour::Host));
-    assert_eq!(bytes, 41_i32.to_le_bytes());
-    let mut input = Decoder::new(&bytes);
-    input.format = FUEL_DEMAND_PARTS_FORMAT - 1;
-    assert_eq!(
-        <FuelDemandHour as Value>::decode(&mut input).unwrap(),
-        FuelDemandHour::Historical(41)
-    );
-    input.finish().unwrap();
-    let (first, _) = split(pack());
-    let (next, _) = split(pack());
-    assert!(next.delta(Some(&first)).unwrap().is_none());
 }
 
 #[test]
@@ -238,37 +194,6 @@ fn missing_or_inconsistent_parts_refuse_only_their_pack() {
     }
 }
 
-#[test]
-fn older_recordings_keep_their_inline_lists_and_refuse_only_the_parts() {
-    let previous = FormatVersion::read(FUEL_DEMAND_PARTS_FORMAT - 1).unwrap();
-    let reason = previous.table_refusal(TableId::FuelDemandParts).unwrap();
-    assert!(reason.contains("FuelDemandParts"), "{reason}");
-    assert!(previous.table_refusal(TableId::CountryFuel).is_none());
-    assert!(
-        FormatVersion::CURRENT
-            .table_refusal(TableId::FuelDemandParts)
-            .is_none()
-    );
-    let mut old = pack();
-    old.hour = FuelDemandHour::Historical(1000);
-    let inline = row(old);
-    let view = TableView::Unavailable {
-        reason: reason,
-    };
-    assert_eq!(
-        with_demand_parts(std::slice::from_ref(&inline), &view, previous).unwrap(),
-        [inline]
-    );
-    let bytes = crate::rows::with_historical_stamp(1000, || encoded(&pack()));
-    let mut input = Decoder::new(&bytes);
-    input.format = previous.version();
-    let decoded = <FuelDemandRead as Value>::decode(&mut input).unwrap();
-    input.finish().unwrap();
-    let mut expected = pack();
-    expected.hour = FuelDemandHour::Historical(1000);
-    assert_eq!(decoded, expected);
-    assert_eq!(Value::recorded_bytes(&decoded).unwrap(), bytes.len());
-}
 
 #[test]
 fn a_list_splits_up_to_the_last_occurrence_its_key_holds() {

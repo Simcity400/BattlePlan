@@ -18,9 +18,9 @@ pub(super) fn invalid(what: impl Into<String>) -> io::Error {
 
 pub const SESSION_FACTS: &str = "session facts";
 
-pub const SESSION_FACTS_FORMAT: u32 = 2;
+pub const SESSION_FACTS_FORMAT: u32 = 1;
 
-const RESUME_FORMAT: u32 = 3;
+const RESUME_FORMAT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Position {

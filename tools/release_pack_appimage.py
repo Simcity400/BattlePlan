@@ -76,6 +76,8 @@ def squashfs(appdir, out, settings, epoch, mksquashfs):
     command = [mksquashfs, str(appdir), str(out), "-noappend", "-all-root", "-no-xattrs", "-quiet", "-no-progress",
                "-comp", settings["compression"], "-b", str(settings["block_size"]),
                "-mkfs-time", str(epoch), "-all-time", str(epoch)]
+    if settings["compression"] == "zstd":
+        command.extend(["-Xcompression-level", "3"])
     try:
         made = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:

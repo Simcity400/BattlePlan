@@ -48,11 +48,36 @@ pub struct Link {
 
 pub const EFFICIENCY_BAR: &str = "efficiencyBar";
 pub const LOOK: &[&str] = &[EFFICIENCY_BAR];
-pub const COUNTRY_EVENTS: &str = "countryEvents";
-pub const WORLD_NEWS: &str = "worldNews";
-pub const WAR_AND_PEACE: &str = "warAndPeace";
-pub const DIPLOMACY_AND_FACTIONS: &str = "diplomacyAndFactions";
-pub const SHOW: &[&str] = &[COUNTRY_EVENTS, WORLD_NEWS, WAR_AND_PEACE, DIPLOMACY_AND_FACTIONS];
+pub mod kinds {
+    pub const COUNTRY_EVENTS: &str = "countryEvents";
+    pub const WORLD_NEWS: &str = "worldNews";
+    pub const WAR_DECLARED: &str = "warDeclared";
+    pub const WAR_STARTED: &str = "warStarted";
+    pub const JOINED_WAR: &str = "joinedWar";
+    pub const CAPITULATED: &str = "capitulated";
+    pub const ANNEXED: &str = "annexed";
+    pub const CEASED_TO_EXIST: &str = "ceasedToExist";
+    pub const PEACE: &str = "peace";
+    pub const PEACE_CONFERENCE: &str = "peaceConference";
+    pub const STATE_TRANSFERRED: &str = "stateTransferred";
+    pub const RELEASED: &str = "released";
+    pub const CIVIL_WAR: &str = "civilWar";
+    pub const NUCLEAR_STRIKE: &str = "nuclearStrike";
+    pub const JOINED_FACTION: &str = "joinedFaction";
+    pub const LEFT_FACTION: &str = "leftFaction";
+    pub const BECAME_SUBJECT: &str = "becameSubject";
+    pub const GUARANTEED: &str = "guaranteed";
+
+    pub const SECTIONS: &[(&str, &[&str])] = &[
+        ("Events", &[COUNTRY_EVENTS, WORLD_NEWS]),
+        ("War And Peace", &[WAR_DECLARED, WAR_STARTED, JOINED_WAR, CAPITULATED, ANNEXED, CEASED_TO_EXIST, PEACE, PEACE_CONFERENCE, STATE_TRANSFERRED, RELEASED, CIVIL_WAR, NUCLEAR_STRIKE]),
+        ("Diplomacy And Factions", &[JOINED_FACTION, LEFT_FACTION, BECAME_SUBJECT, GUARANTEED]),
+    ];
+
+    pub fn section(option: &str) -> Option<&'static str> {
+        SECTIONS.iter().find(|(_, names)| names.contains(&option)).map(|(caption, _)| *caption)
+    }
+}
 
 const NO_NAME: &str = "The recording holds no name for this country.";
 

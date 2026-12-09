@@ -19,7 +19,7 @@ pub const SUCCEEDED: u32 = 1;
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 3,
+    version: 1,
     title: "Raid tally by country",
     shape: Shape::Series,
     key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded",

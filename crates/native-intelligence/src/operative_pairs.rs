@@ -11,7 +11,7 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static PAIRS: Descriptor = Descriptor {
     name: "intelligence.operative-pairs",
-    version: 4,
+    version: 1,
     title: "Operative pairs",
     shape: Shape::Table,
     key: "The spy country's TAG#slot and the target country's TAG#slot (SPY#slot>TARGET#slot), or the spy's TAG#slot and ? (SPY#slot>?) for its working operatives whose target is not known; one row for every such pair holding at least one working operative abroad at the hour",

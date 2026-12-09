@@ -492,11 +492,7 @@ impl Value for TemperatureWitness {
         Ok(())
     }
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        let witness = <u64 as Value>::decode(input)?;
-        Ok(Self(
-            (input.format >= replay_rows::rows::compatibility::PROVINCE_WITNESS_FORMAT)
-                .then_some(witness),
-        ))
+        Ok(Self(Some(<u64 as Value>::decode(input)?)))
     }
 }
 impl replay_rows::checkpoint::values::CheckpointValue for TemperatureWitness {
