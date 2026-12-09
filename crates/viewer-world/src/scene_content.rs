@@ -15,7 +15,7 @@ pub struct MapAssets {
     pub sky_shader: Arc<shader_pipeline::library::Effect>,
     pub name_shader: Arc<shader_pipeline::library::Effect>,
     pub heightmap: Arc<IndexedImage>,
-    pub post: PostAssets,
+    pub post: Arc<PostAssets>,
     pub shadow_blur: Arc<shader_pipeline::library::Effect>,
     pub spawn_city: Arc<Vec<bool>>,
     pub sight: std::sync::OnceLock<viewer_gpu::terrain_sight::TerrainSight>,

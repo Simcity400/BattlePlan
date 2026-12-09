@@ -166,8 +166,18 @@ pub fn load_with_products_and_bitmaps(
         }
     };
     let size = [map.width, map.height];
-    let shader = |name: &str, load: fn(&ResolvedLayers, [u32; 2], Decode) -> io::Result<_>| {
-        layers.artwork(name, |stack| load(stack, size, decode))
+    let shader = |name: &str, load: fn(&ResolvedLayers, [u32; 2], Decode) -> io::Result<Arc<shader_pipeline::library::Effect>>| {
+        layers.artwork(name, |stack| {
+            let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+            h.update_str(name);
+            h.update_u32(size[0]);
+            h.update_u32(size[1]);
+            h.update_bool(decode.force_pow2_textures);
+            let key = h.finish();
+            stack
+                .retained_product("map-shader-v1", 1, &key.0, |s| load(s, size, decode))
+                .map(|arc| Arc::clone(&*arc))
+        })
     };
     let (
         audit_warnings,
@@ -182,22 +192,54 @@ pub fn load_with_products_and_bitmaps(
     ) = std::thread::scope(|scope| -> io::Result<_> {
         let h_audit = content_reader_layers::parallel::spawn(scope, || {
             layers.artwork("shader source audit", |stack| {
-                let mut lines = Vec::new();
-                viewer_scene_base::shader_sources::check(stack, &mut lines).map(|()| lines)
+                let digest = stack.context_digest();
+                let cache_dir = (digest != [0u8; 32]).then(|| stack.cache_dir()).flatten();
+                let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                h.update_str("shader_audit/v1");
+                h.update_fixed(&digest);
+                h.update_fixed(&stack.art_stack_key());
+                h.update_bool(content_reader_layers::content::is_strict());
+                content_reader_layers::disk_cache::load_or_build_serde(
+                    cache_dir.as_deref(),
+                    "shaders",
+                    "audit",
+                    1,
+                    h.finish(),
+                    || {
+                        let mut lines = Vec::new();
+                        viewer_scene_base::shader_sources::check(stack, &mut lines).map(|()| lines)
+                    },
+                )
             })
         });
         let h_arrows = content_reader_layers::parallel::spawn(scope, || {
             layers.artwork("map arrows", |stack| {
+                let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                h.update_str("map-arrows-v1");
+                h.update_u32(size[0]);
+                h.update_u32(size[1]);
+                h.update_bool(decode.force_pow2_textures);
+                let key = h.finish();
+                let arrow = stack
+                    .retained_product("map-shader-v1", 1, &key.0, |s| {
+                        viewer_aircraft::arrow_shader::load(s, size, decode, "map arrows")
+                    })
+                    .map(|arc| Arc::clone(&*arc))?;
+                let label = stack
+                    .retained_product("map-shader-label-v1", 1, &key.0, |s| {
+                        Ok((
+                            viewer_aircraft::arrow_shader::load(s, size, decode, "order labels")?,
+                            viewer_gpu::ribbon_content::ArrowTypes::parse(
+                                &s.read_uncovered(viewer_gpu::ribbon_content::MAPARROWS)?,
+                            )?
+                            .text_technique,
+                        ))
+                    })
+                    .map(|arc| (*arc).clone())?;
                 Ok((
-                    viewer_aircraft::arrow_shader::load(stack, size, decode, "map arrows")?,
+                    arrow,
                     crate::movement_arrows::Assets::load(stack, defines_for(stack), size, decode)?,
-                    (
-                        viewer_aircraft::arrow_shader::load(stack, size, decode, "order labels")?,
-                        viewer_gpu::ribbon_content::ArrowTypes::parse(
-                            &stack.read_uncovered(viewer_gpu::ribbon_content::MAPARROWS)?,
-                        )?
-                        .text_technique,
-                    ),
+                    label,
                 ))
             })
         });
@@ -218,7 +260,15 @@ pub fn load_with_products_and_bitmaps(
         });
         let h_post = content_reader_layers::parallel::spawn(scope, || {
             layers.artwork("post-processing", |stack| {
-                PostAssets::load(stack, defines_for(stack), map, decode)
+                let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                h.update_str("post-assets-v1");
+                h.update_u32(map.width);
+                h.update_u32(map.height);
+                h.update_bool(decode.force_pow2_textures);
+                let key = h.finish();
+                stack.retained_product("map-post-assets-v1", 1, &key.0, |s| {
+                    PostAssets::load(s, defines_for(s), map, decode)
+                })
             })
         });
         let shadow_blur = shader("shadow blur shader", viewer_scene_base::shadow_blur::load)?;

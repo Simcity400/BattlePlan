@@ -1693,26 +1693,7 @@ impl Document {
         Self::load_reading(&path, &reader, options, allow_unverified, initial, visual_mods, texture_quality, None)
     }
 
-    pub fn load_interactive(
-        path: &Path,
-        options: &ResolveOptions,
-        allow_unverified: bool,
-        initial: &InitialHour,
-        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
-        texture_quality: u8,
-    ) -> io::Result<Self> {
-        Self::load_interactive_with_gpu(
-            path,
-            options,
-            allow_unverified,
-            initial,
-            visual_mods,
-            texture_quality,
-            None,
-        )
-    }
-
-    pub fn load_interactive_with_gpu(
+    pub fn load_with_gpu(
         path: &Path,
         options: &ResolveOptions,
         allow_unverified: bool,
@@ -1723,7 +1704,7 @@ impl Document {
     ) -> io::Result<Self> {
         let path = fs::canonicalize(path)?;
         let reader = crate::on_reader::OnReader::open(&path, initial.branch)?;
-        Self::load_reading_interactive_with_gpu(
+        Self::load_reading_with_gpu(
             &path,
             &reader,
             options,
@@ -1747,25 +1728,11 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
-        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, false, None)
+        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, None)
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
-    pub fn load_reading_interactive(
-        path: &Path,
-        on: &Arc<crate::on_reader::OnReader>,
-        options: &ResolveOptions,
-        allow_unverified: bool,
-        initial: &InitialHour,
-        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
-        texture_quality: u8,
-        visual_fallback: Option<VisualFallback<'_>>,
-    ) -> io::Result<Self> {
-        Self::load_reading_interactive_with_gpu(path, on, options, allow_unverified, initial, visual_mods, texture_quality, visual_fallback, None)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
-    pub fn load_reading_interactive_with_gpu(
+    pub fn load_reading_with_gpu(
         path: &Path,
         on: &Arc<crate::on_reader::OnReader>,
         options: &ResolveOptions,
@@ -1776,7 +1743,7 @@ impl Document {
         visual_fallback: Option<VisualFallback<'_>>,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
-        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, true, prebuild_gpu)
+        Self::load_opening(path, options, allow_unverified, initial, on, visual_mods, texture_quality, visual_fallback, None, prebuild_gpu)
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
@@ -1801,7 +1768,6 @@ impl Document {
             texture_quality,
             visual_fallback,
             Some(Box::new(on_early)),
-            false,
             None,
         )
     }
@@ -1817,7 +1783,6 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
         mut on_early: Option<Box<dyn FnOnce(EarlyMap) + Send>>,
-        flags_only_bootstrap: bool,
         mut prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
@@ -1857,7 +1822,6 @@ impl Document {
                         texture_quality,
                         visual_fallback,
                         &mut on_early,
-                        flags_only_bootstrap,
                         prebuild_gpu.take(),
                     );
                     let document = match document {
@@ -1913,7 +1877,6 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
         on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
-        flags_only_bootstrap: bool,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let tables = opening.facts().ok().and_then(|pack| pack.tables().ok());
@@ -1930,7 +1893,6 @@ impl Document {
                 texture_quality,
                 visual_fallback,
                 on_early,
-                flags_only_bootstrap,
                 prebuild_gpu,
             )
         })
@@ -1949,7 +1911,6 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
         on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
-        flags_only_bootstrap: bool,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _generation = content_reader_layers::content::Generation::inherit();
@@ -2072,7 +2033,6 @@ impl Document {
             fallback,
             uncovered_reads,
             on_early,
-            flags_only_bootstrap,
             prebuild_gpu,
         )
     }
@@ -2095,7 +2055,6 @@ impl Document {
         fallback: Option<crate::visual_fallback::Built>,
         uncovered_reads: content_reader_layers::content::UncoveredReads,
         on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
-        flags_only_bootstrap: bool,
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let serial = viewer_runtime::load_record::stage("content.serial");
@@ -2407,36 +2366,6 @@ impl Document {
                 })
             };
             let shared_lazy = viewer_native_gui::lazy_icons::LazyTextures::new();
-            let small_flags_cell = Arc::new((
-                std::sync::Mutex::new(None::<Result<Arc<viewer_native_gui::lazy_icons::LazyFlags>, String>>),
-                std::sync::Condvar::new(),
-            ));
-            let h_small_flags = {
-                let lazy = Arc::clone(&shared_lazy);
-                let cell = Arc::clone(&small_flags_cell);
-                dag.add(&[], move || -> io::Result<_> {
-                    let _stage = viewer_runtime::load_record::stage("wave1.small_flags");
-                    let res = layers.artwork("small flags", |stack| {
-                        let flag_cell = content_reader_gui::flags::FlagSet::Small.cell(defines_for(stack))?;
-                        let shared = Arc::new(stack.clone());
-                        viewer_native_gui::lazy_icons::flag_set(
-                            &shared,
-                            content_reader_gui::flags::FlagSet::Small,
-                            flag_cell,
-                            |_| {},
-                            &lazy,
-                        )
-                    });
-                    let mut guard = cell.0.lock().unwrap_or_else(|e| e.into_inner());
-                    *guard = Some(match &res {
-                        Ok(flags) => Ok(Arc::clone(flags)),
-                        Err(e) => Err(e.to_string()),
-                    });
-                    cell.1.notify_all();
-                    drop(guard);
-                    res
-                })
-            };
             let h_intel_cells = {
                 let map = &*map;
                 let map_cache = &map_cache;
@@ -2492,7 +2421,6 @@ impl Document {
             };
             let h_icons = {
                 let lazy = Arc::clone(&shared_lazy);
-                let small_cell = Arc::clone(&small_flags_cell);
                 let defines = &defines;
                 let regions = &regions;
                 let recorded_language = &recorded_language;
@@ -2502,16 +2430,6 @@ impl Document {
                     let _stage = viewer_runtime::load_record::stage("wave1.icons");
                     let _startup = crate::perf_log::StartupSpan::new("document_icons");
                     layers.artwork("map icons and interface", |stack| {
-                        let wait_small_flags = || {
-                            let mut guard = small_cell.0.lock().unwrap_or_else(|e| e.into_inner());
-                            while guard.is_none() {
-                                guard = small_cell.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-                            }
-                            match guard.as_ref().expect("ready") {
-                                Ok(flags) => Ok(Some(Arc::clone(flags))),
-                                Err(msg) => Err(io::Error::other(msg.clone())),
-                            }
-                        };
                         MapIcons::load_core_with_products(
                             Some(product_loader),
                             stack,
@@ -2522,7 +2440,6 @@ impl Document {
                             asset_viewport,
                             decode,
                             Arc::clone(&lazy),
-                            wait_small_flags,
                         )
                     })
                 })
@@ -2657,11 +2574,18 @@ impl Document {
                 let _stage = viewer_runtime::load_record::stage("wave1.resources");
                 product_loader.resources()
             });
-            let h_initial = dag.add(&[], || {
+            let flags_only_bootstrap = prebuild_gpu.is_some();
+            let h_initial = dag.add(&[], move || {
                 let _stage = viewer_runtime::load_record::stage("wave1.initial");
                 if flags_only_bootstrap {
-                    Self::initial_playback_flags_only(Arc::clone(opening), initial)
-                        .map(|(playback, flags)| (std::sync::Mutex::new(playback), Some(flags)))
+                    let mut playback = Playback::reading(Arc::clone(opening))?;
+                    let branch = initial.branch.unwrap_or_else(|| playback.branch());
+                    let hour = match initial.hour {
+                        Some(hour) => hour,
+                        None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
+                    };
+                    let flags = playback.seek_flags_only(branch, hour)?;
+                    Ok((std::sync::Mutex::new(playback), Some(flags)))
                 } else {
                     Self::initial_playback(Arc::clone(opening), initial)
                         .map(|playback| (std::sync::Mutex::new(playback), None))
@@ -2669,11 +2593,11 @@ impl Document {
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
-                let small_flags = h_small_flags;
-                dag.add(&[playback.id(), small_flags.id()], move || {
+                let icons = h_icons.clone();
+                dag.add(&[playback.id(), icons.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.initial_flags");
                     let (playback_lock, flag_frame) = playback.read()?;
-                    let flags = Arc::clone(small_flags.read()?);
+                    let flags = Arc::clone(&icons.read()?.counters.flags);
                     let keys = if let Some(crate::map_source::Current::Frame(frame)) = flag_frame {
                         counters::initial_flags::initial_small_flag_keys(frame).ok()
                     } else if let crate::map_source::Current::Frame(frame) = playback_lock
@@ -4088,20 +4012,6 @@ impl Document {
         };
         playback.seek(branch, hour)?;
         Ok(playback)
-    }
-
-    fn initial_playback_flags_only(
-        reader: Arc<crate::on_reader::OnReader>,
-        initial: &InitialHour,
-    ) -> io::Result<(Playback, crate::map_source::Current)> {
-        let mut playback = Playback::reading(reader)?;
-        let branch = initial.branch.unwrap_or_else(|| playback.branch());
-        let hour = match initial.hour {
-            Some(hour) => hour,
-            None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
-        };
-        let flags = playback.seek_flags_only(branch, hour)?;
-        Ok((playback, flags))
     }
 
     pub fn hour(&self) -> io::Result<Hour<'_>> {

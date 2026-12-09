@@ -741,13 +741,6 @@ impl TextureCache {
         Ok(rebound)
     }
 
-    pub fn register_built(&self, device: &wgpu::Device, built: &Arc<SceneTextures>) {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let entry = uploads.entry_mut(device);
-        entry.icons = Arc::downgrade(&built.icon_textures);
-        entry.terrain = Arc::downgrade(built);
-    }
-
     pub fn set_icon_sources(&self, icon_images: Vec<viewer_gpu::textures::GuiSource>) {
         let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
         uploads.icon_sources = icon_images.into();
@@ -1832,6 +1825,22 @@ impl Scene {
 
     pub fn has_map_frame(&self) -> bool {
         self.native_map_frame.is_some()
+    }
+
+    pub fn has_borders(&self) -> bool {
+        self.borders.is_some() && self.demilitarized.is_some()
+    }
+
+    pub fn has_political(&self) -> bool {
+        self.political.is_some()
+    }
+
+    pub fn has_rivers(&self) -> bool {
+        self.rivers.is_some()
+    }
+
+    pub fn has_orders(&self) -> bool {
+        self.orders.is_some()
     }
 
     pub fn set_map_frame(
@@ -3189,160 +3198,6 @@ impl Scene {
         effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
     ) {
         self.sprite_pass.warm(device, effects);
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "Independent startup GPU passes built in parallel.")]
-    pub fn prepare_startup_passes(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        border_assets: &BorderAssets,
-        border_meshes: &BorderMeshes,
-        straits: &[StraitVertex],
-        map: &content_reader_map::map::MapData,
-        strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
-        field: &viewer_gpu::gradient_math::FieldDefines,
-        political_cache: &viewer_map_modes::political_gpu::Cache,
-        rivers: Option<(&RiverAssets, &RiverMesh)>,
-        orders: Option<&OrderAssets>,
-    ) -> io::Result<()> {
-        let samples = self.graphics.samples;
-        let need_borders = self.borders.is_none();
-        let need_demil = self.demilitarized.is_none();
-        let need_political = self.political.is_none();
-        let rivers = rivers.filter(|_| self.rivers.is_none());
-        let orders = orders.filter(|_| self.orders.is_none());
-        if !need_borders && !need_demil && !need_political && rivers.is_none() && orders.is_none() {
-            return Ok(());
-        }
-        let arrow_effect = &self.arrow_effect;
-        let (borders, demilitarized, political, built_rivers, built_orders) =
-            std::thread::scope(|scope| -> io::Result<_> {
-                let h_borders = need_borders.then(|| {
-                    content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                        let mut pass =
-                            BorderPass::new(device, samples, queue, SCENE_FORMAT, border_assets)?;
-                        pass.upload(device, border_meshes, straits)?;
-                        Ok(pass)
-                    })
-                });
-                let h_demil = need_demil.then(|| {
-                    content_reader_layers::parallel::spawn(scope, move || {
-                        DemilitarizedPass::new(device, samples, queue, SCENE_FORMAT, border_assets)
-                    })
-                });
-                let h_rivers = rivers.map(|(assets, mesh)| {
-                    content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                        let mut pass =
-                            RiverPass::new(device, samples, queue, SCENE_FORMAT, assets)?;
-                        pass.upload(device, mesh)?;
-                        Ok(pass)
-                    })
-                });
-                let h_orders = orders.map(|assets| {
-                    content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                        let mut radar = None;
-                        let mut radar_refusal = None;
-                        let mut air_ranges = None;
-                        let mut air_ranges_refusal = None;
-                        let mut air_transfers = None;
-                        let mut air_transfers_refusal = None;
-                        Self::warm_radar_parts(
-                            [
-                                (&mut radar, &mut radar_refusal),
-                                (&mut air_ranges, &mut air_ranges_refusal),
-                                (&mut air_transfers, &mut air_transfers_refusal),
-                            ],
-                            (device, queue),
-                            (samples, arrow_effect),
-                            assets,
-                        );
-                        let pass = OrderPass::new(device, samples, queue, assets, arrow_effect)?;
-                        Ok((
-                            pass,
-                            radar,
-                            radar_refusal,
-                            air_ranges,
-                            air_ranges_refusal,
-                            air_transfers,
-                            air_transfers_refusal,
-                        ))
-                    })
-                });
-                let political = if need_political {
-                    let strategic =
-                        viewer_map_modes::political::strategic_regions_of(map, strategic_regions)?;
-                    let base = political_cache.warm(
-                        device,
-                        queue,
-                        viewer_map_modes::political_gpu::Inputs {
-                            map: ProvinceMap {
-                                width: map.width,
-                                height: map.height,
-                                ids: &map.province_ids,
-                            },
-                            strategic: &strategic,
-                            field,
-                        },
-                    )?;
-                    Some(viewer_map_modes::political_gpu::View::new(
-                        base, device, queue,
-                    )?)
-                } else {
-                    None
-                };
-                let borders = match h_borders {
-                    Some(h) => Some(content_reader_layers::parallel::join(h)?),
-                    None => None,
-                };
-                let demilitarized = match h_demil {
-                    Some(h) => Some(content_reader_layers::parallel::join(h)?),
-                    None => None,
-                };
-                let built_rivers = match h_rivers {
-                    Some(h) => Some(content_reader_layers::parallel::join(h)?),
-                    None => None,
-                };
-                let built_orders = match h_orders {
-                    Some(h) => Some(content_reader_layers::parallel::join(h)?),
-                    None => None,
-                };
-                Ok((borders, demilitarized, political, built_rivers, built_orders))
-            })?;
-        self.surface_view = None;
-        if let Some(borders) = borders {
-            self.borders = Some(borders);
-        }
-        if let Some(demilitarized) = demilitarized {
-            self.demilitarized = Some(demilitarized);
-        }
-        self.faction_highlight_regions.clear();
-        self.selection_outlined = false;
-        if let Some(political) = political {
-            self.political = Some(political);
-        }
-        if let Some(rivers) = built_rivers {
-            self.rivers = Some(rivers);
-        }
-        if let Some((
-            pass,
-            radar,
-            radar_refusal,
-            air_ranges,
-            air_ranges_refusal,
-            air_transfers,
-            air_transfers_refusal,
-        )) = built_orders
-        {
-            self.orders = Some(pass);
-            self.radar = radar;
-            self.radar_refusal = radar_refusal;
-            self.air_ranges = air_ranges;
-            self.air_ranges_refusal = air_ranges_refusal;
-            self.air_transfers = air_transfers;
-            self.air_transfers_refusal = air_transfers_refusal;
-        }
-        Ok(())
     }
 
     pub fn warm_startup(

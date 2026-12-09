@@ -560,7 +560,6 @@ struct LoadedReplay {
     revision: Option<String>,
     source: Option<Arc<playback_cost::harness_map::Source>>,
     config: Config,
-    prebuilt_side: Option<(viewer_playback::side::SideThread, replay_data::BranchId)>,
 }
 
 type MatchGame = ((u64, usize), (Raster, Option<String>));
@@ -909,21 +908,9 @@ pub struct Viewer {
     )>,
     failure: Arc<Mutex<Option<String>>>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
-    preopen_live: Option<Arc<Mutex<PreopenLive>>>,
     profile_frame: u32,
     gpu_time_seq: u64,
     laps: Option<Laps>,
-}
-
-#[derive(Clone)]
-struct PreopenLive {
-    layer_view: viewer_layer_core::layers::View,
-    counter_view: CounterView,
-    host_graphics: bool,
-    pane: Option<(egui::Vec2, f32)>,
-    ui_scale: Setting,
-    camera: Option<viewer_gpu::camera::Placement>,
-    zoom_target: Option<f32>,
 }
 
 pub(crate) fn load_scene(
@@ -1050,6 +1037,10 @@ fn first_scene(
         )?
     };
     let has_map_frame = scene.has_map_frame();
+    let has_borders = scene.has_borders();
+    let has_political = scene.has_political();
+    let has_rivers = scene.has_rivers();
+    let has_orders = scene.has_orders();
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
         content_reader_layers::stop::check()?;
         let _stage = stage(name);
@@ -1064,6 +1055,27 @@ fn first_scene(
     )?;
     if !has_map_frame {
         apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
+    }
+    if !has_borders {
+        apply(
+            "scene.borders",
+            SceneInput::SetBorders {
+                assets: &document.border_assets,
+                meshes: &document.border_meshes,
+                straits: &document.straits,
+            },
+        )?;
+    }
+    if !has_political {
+        apply(
+            "scene.political",
+            SceneInput::WarmPolitical {
+                map: &document.map,
+                strategic_regions: &document.strategic_regions,
+                field: &document.map_defines.gradient_field,
+                cache: &document.political_gpu,
+            },
+        )?;
     }
     if warm_zoom_gated {
         apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
@@ -1080,23 +1092,20 @@ fn first_scene(
             "scene.weather",
             SceneInput::WarmWeather(Arc::clone(document.weather_effects.try_load()?)),
         )?;
-    }
-    content_reader_layers::stop::check()?;
-    {
-        let _stage = stage("scene.startup_passes");
-        scene.prepare_startup_passes(
-            device,
-            queue,
-            &document.border_assets,
-            &document.border_meshes,
-            &document.straits,
-            &document.map,
-            &document.strategic_regions,
-            &document.map_defines.gradient_field,
-            &document.political_gpu,
-            (!warm_zoom_gated).then_some((&document.river_assets, &document.river_mesh)),
-            (!warm_zoom_gated).then_some(&document.orders),
-        )?;
+    } else {
+        let maker = (!has_rivers || !has_orders).then(|| scene.maker());
+        if let Some(maker) = &maker {
+            if !has_rivers {
+                content_reader_layers::stop::check()?;
+                let _stage = stage("scene.rivers");
+                scene.install(maker.prepare(device, queue, late_input(document, Part::Rivers)?)?);
+            }
+            if !has_orders {
+                content_reader_layers::stop::check()?;
+                let _stage = stage("scene.orders");
+                scene.install(maker.prepare(device, queue, late_input(document, Part::Orders)?)?);
+            }
+        }
     }
     content_reader_layers::stop::check()?;
     {
@@ -1575,7 +1584,6 @@ impl Viewer {
             video_preload: None,
             failure,
             gpu,
-            preopen_live: None,
             profile_frame: 0,
             gpu_time_seq: 0,
             laps: None,
@@ -1779,7 +1787,6 @@ impl Viewer {
                 .nato_counters
                 .unwrap_or_else(|| self.options.counter_settings(&document.game_options).nato);
         }
-        self.sync_preopen_live();
     }
 
     pub(crate) fn configure_video_source(
@@ -2101,24 +2108,6 @@ impl Viewer {
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
         self.host_perspective(options);
         self.apply_host_options(options);
-        self.sync_preopen_live();
-    }
-
-    fn sync_preopen_live(&self) {
-        let Some(live) = &self.preopen_live else {
-            return;
-        };
-        if let Ok(mut guard) = live.lock() {
-            guard.layer_view = self.layer_view();
-            guard.counter_view = self.counter_view.clone();
-            guard.host_graphics = self.host_graphics;
-            if self.known_pane_size.is_some() {
-                guard.pane = self.known_pane_size;
-            }
-            guard.ui_scale = self.ui_scale;
-            guard.camera = self.camera;
-            guard.zoom_target = self.zoom.target().map(|target| target.height);
-        }
     }
 
     pub(crate) fn restyle(
@@ -3254,44 +3243,6 @@ impl Viewer {
                     .map_or_else(Default::default, |pool| pool.workers()),
             }
         });
-        let preopen_wake = ctx.clone();
-        let preopen_orders_policy = self.orders_policy();
-        let preopen_layer_view = self.layer_view();
-        let preopen_host_graphics = self.host_graphics;
-        let preopen_embedded_settings = self
-            .harness_map()
-            .zip(self.source.as_ref())
-            .map(|(map, source)| map.campaign_settings(&source.reader));
-        let preopen_counter_view = self.counter_view.clone();
-        let preopen_playing = self.playing;
-        let preopen_speed = self.speed;
-        let preopen_pane = self.known_pane_size.or_else(|| {
-            let rect = ctx.content_rect().size();
-            if rect.x > 0.0 && rect.y > 0.0 {
-                Some((rect, ctx.pixels_per_point()))
-            } else {
-                Some((
-                    egui::vec2(self.options.size[0] as f32, self.options.size[1] as f32),
-                    1.0,
-                ))
-            }
-        });
-        let preopen_pinned = self.capture.as_ref().and_then(|capture| capture.pinned);
-        let preopen_capture_paced = self.capture.as_ref().map(|capture| capture.paced);
-        let preopen_ui_scale = self.ui_scale;
-        let preopen_camera = self.camera;
-        let preopen_zoom_target = self.zoom.target().map(|target| target.height);
-        let preopen_hosted = self.hosted.is_some();
-        let preopen_live = Arc::new(Mutex::new(PreopenLive {
-            layer_view: preopen_layer_view,
-            counter_view: preopen_counter_view,
-            host_graphics: preopen_host_graphics,
-            pane: preopen_pane,
-            ui_scale: preopen_ui_scale,
-            camera: preopen_camera,
-            zoom_target: preopen_zoom_target,
-        }));
-        self.preopen_live = Some(Arc::clone(&preopen_live));
         let spawned = content_load::start(
             &content_load::LANE,
             move || viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint()),
@@ -3374,7 +3325,7 @@ impl Viewer {
                                     &initial,
                                 )
                             }
-                            None => Document::load_reading_interactive_with_gpu(
+                            None => Document::load_reading_with_gpu(
                                 &path,
                                 &source.reader,
                                 &resolve,
@@ -3408,7 +3359,7 @@ impl Viewer {
                                             viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
                                         },
                                     ),
-                                    None => Document::load_reading_interactive_with_gpu(
+                                    None => Document::load_reading_with_gpu(
                                         &path,
                                         on,
                                         &resolve,
@@ -3421,7 +3372,7 @@ impl Viewer {
                                     ),
                                 }
                             }
-                            None => Document::load_interactive_with_gpu(
+                            None => Document::load_with_gpu(
                                 &path,
                                 &resolve,
                                 options.allow_unverified,
@@ -3434,139 +3385,11 @@ impl Viewer {
                         },
                     }
                     .map_err(|error| error.to_string())?;
-                    let prebuilt_side = if content_reader_layers::stop::requested() {
-                        None
-                    } else {
-                        let branch = document.playback.branch();
-                        let hour = document.playback.hour();
-                        let at = crate::playhead_host::At {
-                            branch,
-                            hour,
-                            fraction: f64::from(document.hour_fraction),
-                            playing: preopen_playing,
-                            speed: preopen_speed,
-                        };
-                        let live = preopen_live
-                            .lock()
-                            .map(|g| g.clone())
-                            .unwrap_or_else(|e| e.into_inner().clone());
-                        let preopen_layer_view = live.layer_view;
-                        let preopen_counter_view = live.counter_view;
-                        let preopen_host_graphics = live.host_graphics;
-                        let preopen_pane = live.pane.or(preopen_pane);
-                        let preopen_ui_scale = live.ui_scale;
-                        let preopen_camera = live.camera;
-                        let preopen_zoom_target = live.zoom_target;
-                        let opening_view = match preopen_pinned {
-                            Some((sz, _)) => {
-                                let raster = Raster::direct(options.ui_scale.unwrap_or(1.0));
-                                let map_size = MapSize::of(&document.map);
-                                let camera = preopen_camera.map_or_else(
-                                    || Camera::fit(map_size, document.map_defines, sz),
-                                    |placement| placement.on(map_size, document.map_defines),
-                                );
-                                Some(View {
-                                    camera,
-                                    viewport: sz,
-                                    ui_scale: raster.ui_scale,
-                                })
-                            }
-                            None => preopen_pane.and_then(|(size, ppp)| {
-                                if size.x <= 0.0 || size.y <= 0.0 {
-                                    return None;
-                                }
-                                let raster = match preopen_ui_scale {
-                                    Setting::Manual(scale) => Raster::direct(scale),
-                                    Setting::MatchGame => Raster::direct(1.0),
-                                };
-                                let pixels = raster.target([
-                                    (size.x * ppp).round() as u32,
-                                    (size.y * ppp).round() as u32,
-                                ]);
-                                let map_size = MapSize::of(&document.map);
-                                let camera = preopen_camera.map_or_else(
-                                    || Camera::fit(map_size, document.map_defines, pixels),
-                                    |placement| placement.on(map_size, document.map_defines),
-                                );
-                                Some(View {
-                                    camera,
-                                    viewport: pixels,
-                                    ui_scale: raster.ui_scale,
-                                })
-                            }),
-                        };
-                        let mut initial_view = preopen_layer_view;
-                        if !preopen_host_graphics {
-                            initial_view.graphics.day_night =
-                                options.day_night.unwrap_or(document.game_options.day_night);
-                            initial_view.graphics.show_allied_plans = options
-                                .allied_plans
-                                .unwrap_or(document.game_options.allied_plans);
-                            initial_view.graphics.full_resolution = document.game_full_resolution;
-                            initial_view.audio = document.game_audio;
-                        }
-                        if let Some(settings) = &preopen_embedded_settings {
-                            initial_view.graphics = settings.graphics;
-                            initial_view.audio = settings.audio;
-                        }
-                        if let Some(view) = &opening_view {
-                            initial_view.camera_height = view.camera.height;
-                            initial_view.camera = Some(view.camera.placement());
-                            initial_view.viewport = view.viewport;
-                        }
-                        if preopen_orders_policy.may_lag() {
-                            initial_view.overlay.raids =
-                                initial_view.graphics.counter(initial_view.graphics.raid_icons);
-                            initial_view.overlay.raids_hovered = true;
-                        }
-                        let wake_side: Arc<dyn Fn() + Send + Sync> = {
-                            let wake_ctx = preopen_wake.clone();
-                            Arc::new(viewer_runtime::worker_priority::waking(move || {
-                                wake_ctx.request_repaint()
-                            }))
-                        };
-                        viewer_playback::map_open::for_document_with_view(
-                            &document,
-                            Some(at),
-                            initial_view.clone(),
-                            preopen_orders_policy,
-                        )
-                        .and_then(|side| viewer_playback::side::SideThread::new(side, wake_side))
-                        .ok()
-                        .map(|side| {
-                            if !side.has_campaign_scripts() {
-                                initial_view.overlay.raids = false;
-                                initial_view.overlay.raids_hovered = false;
-                            }
-                            let overlay_ask = opening_view.as_ref().map(|last| {
-                                let mut overlay_view = preopen_counter_view;
-                                overlay_view.set_mode(&initial_view.map_mode);
-                                viewer_playback::overlay::Ask {
-                                    camera: last.camera,
-                                    target: preopen_zoom_target,
-                                    pixels: last.viewport,
-                                    ui_scale: last.ui_scale,
-                                    view: overlay_view,
-                                    rosters: document.playback.air_rosters(),
-                                }
-                            });
-                            let head = if preopen_hosted {
-                                crate::playhead_host::Head::Sample(hour, preopen_playing)
-                            } else if preopen_capture_paced == Some(false) || options.window_dump {
-                                crate::playhead_host::Head::Stepped(hour)
-                            } else {
-                                crate::playhead_host::Head::Still(hour)
-                            };
-                            side.ask(initial_view, head, overlay_ask, None);
-                            (side, branch)
-                        })
-                    };
                     Ok(LoadedReplay {
                         document,
                         revision,
                         source,
                         config,
-                        prebuilt_side,
                     })
                 });
                 std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
@@ -3748,7 +3571,6 @@ impl Viewer {
                 revision,
                 source,
                 config,
-                prebuilt_side,
             }))) => {
                 let _stage = viewer_runtime::load_record::stage("install");
                 self.revision = revision;
@@ -3803,36 +3625,9 @@ impl Viewer {
                 self.installed();
                 self.uploaded = Uploaded::default();
                 self.loading = None;
-                self.preopen_live = None;
                 if let (Some(map), Some(source)) = (self.harness_map(), &self.source) {
                     let settings = map.campaign_settings(&source.reader);
                     self.set_embedded_graphics(&settings);
-                }
-                if let Some((side, branch)) = prebuilt_side {
-                    if self.playhead.is_some_and(|clock| clock.branch == branch)
-                        && let Some(doc) = self.document.take()
-                    {
-                        if self.last_view.is_none() && self.opening_view.is_none() {
-                            self.opening_view = self.compute_opening_view(&doc, ctx);
-                        }
-                        self.follow_content(Arc::as_ptr(&doc.content));
-                        self.follow_branch();
-                        self.playhead_opened = true;
-                        self.playhead_for = Some(branch);
-                        if let Some(hosted) = &mut self.hosted {
-                            hosted.opening = hosted.followed.map(|sample| sample.generation);
-                        }
-                        if self.rendered.is_some() {
-                            self.head_rows.open_clicks(side.views());
-                        }
-                        self.presented.reopened = true;
-                        self.playhead_refused = None;
-                        self.side_opened(side);
-                        self.ask_live(&doc);
-                        self.document = Some(doc);
-                    } else {
-                        self.drop_later(side);
-                    }
                 }
             }
             Some(Ok(Err(error))) => {
@@ -3929,41 +3724,21 @@ impl Viewer {
             if let Some(hosted) = &mut self.hosted {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
             }
-            let wake_ctx = ctx.clone();
-            let initial_view = self.layer_view();
-            let opened = crate::playhead_host::open_document_with_view(
-                &document,
-                Some(at),
-                initial_view,
-                self.orders_policy(),
-                move || wake_ctx.request_repaint(),
-            );
-            match opened {
-                Ok(opening) => self.playhead_opening = Some(opening),
-                Err(error) => self.playhead_refused = Some(refusal(&error)),
-            }
-        }
-        if let Some(made) = self
-            .playhead_opening
-            .as_ref()
-            .and_then(crate::playhead_host::Opening::poll)
-        {
-            self.playhead_opening = None;
             let wake: Arc<dyn Fn() + Send + Sync> = {
                 let wake_ctx = ctx.clone();
                 Arc::new(viewer_runtime::worker_priority::waking(move || {
                     wake_ctx.request_repaint()
                 }))
             };
-            match made.and_then(|side| viewer_playback::side::SideThread::new(side, wake)) {
-                Ok(side)
-                    if self
-                        .playhead
-                        .is_some_and(|clock| side.branch().is_some_and(|branch| branch != clock.branch)) =>
-                {
-                    self.drop_later(side);
-                    self.playhead_opened = false;
-                }
+            let initial_view = self.layer_view();
+            match viewer_playback::map_open::for_document_with_view(
+                &document,
+                Some(at),
+                initial_view,
+                self.orders_policy(),
+            )
+            .and_then(|side| viewer_playback::side::SideThread::new(side, wake))
+            {
                 Ok(side) => {
                     if self.rendered.is_some() {
                         self.head_rows.open_clicks(side.views());
@@ -3972,13 +3747,6 @@ impl Viewer {
                     self.playhead_refused = None;
                     self.side_opened(side);
                     self.ask_live(&document);
-                }
-                Err(_)
-                    if self
-                        .playhead
-                        .is_some_and(|clock| Some(clock.branch) != self.playhead_for) =>
-                {
-                    self.playhead_opened = false
                 }
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
             }
@@ -8652,7 +8420,6 @@ impl Viewer {
                     let pane = ui.available_size();
                     if pane.x > 0.0 && pane.y > 0.0 {
                         self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
-                        self.sync_preopen_live();
                     }
                     let deferred_submit = self.hosted.is_some() && !self.options.window_dump && self.capture.is_none();
                     if (self.loading.is_some() || self.building_scene())

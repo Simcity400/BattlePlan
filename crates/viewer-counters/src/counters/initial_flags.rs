@@ -15,14 +15,6 @@ pub fn warm_initial_flags(frame: &DecodedFrame, assets: &CounterArt) -> io::Resu
     Ok(())
 }
 
-pub fn warm_initial_small_flags(
-    frame: &DecodedFrame,
-    flags: &viewer_native_gui::lazy_icons::LazyFlags,
-) -> io::Result<()> {
-    countries(frame)?.warm_flag_set(flags);
-    Ok(())
-}
-
 pub fn initial_small_flag_keys(frame: &DecodedFrame) -> io::Result<Vec<String>> {
     Ok(countries(frame)?.small_flag_keys())
 }

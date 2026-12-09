@@ -35,7 +35,7 @@ pub struct LoadedCoreIcons {
 }
 
 impl MapIcons {
-    #[expect(clippy::too_many_arguments, reason = "The content stack plus the client's settings and prebuilt lazy flags.")]
+    #[expect(clippy::too_many_arguments, reason = "The content stack plus the client's settings.")]
     pub fn load_core_with_products(
         products: Option<&map_content::loader::Loader>,
         layers: &ResolvedLayers,
@@ -49,17 +49,10 @@ impl MapIcons {
         gui_viewport: [u32; 2],
         decode: Decode,
         lazy: Arc<LazyTextures>,
-        small_flags: impl FnOnce() -> io::Result<Option<Arc<viewer_native_gui::lazy_icons::LazyFlags>>> + Send,
     ) -> io::Result<LoadedCoreIcons> {
         std::thread::scope(|scope| {
             let mut images = Vec::new();
             let shared = Arc::new(layers.clone());
-            let flags_shared = Arc::clone(&shared);
-            let flags_lazy = Arc::clone(&lazy);
-            let h_flags = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                let prebuilt_small = small_flags()?;
-                CounterAssets::load_flags(&flags_shared, graphics, &flags_lazy, prebuilt_small)
-            });
             let window_cache = Arc::new(WindowCache::new(Arc::clone(&shared)));
             let h_windows = {
                 let cache = Arc::clone(&window_cache);
@@ -110,7 +103,7 @@ impl MapIcons {
                 .and_then(|land| land.count.font.clone());
             let (mut counters, (fonts, font_warnings)) = {
                 let _stage = viewer_runtime::load_record::stage("icons.counters");
-                CounterAssets::load_with_prebuilt_flags_alongside(
+                CounterAssets::load_alongside(
                     &shared,
                     (layouts, windows, window_cache),
                     graphics,
@@ -118,7 +111,6 @@ impl MapIcons {
                     (language, map_size, decode),
                     &mut images,
                     &lazy,
-                    move || content_reader_layers::parallel::join(h_flags),
                     |images| {
                         let _stage = viewer_runtime::load_record::stage("icons.fonts");
                         let mut warnings = Vec::new();

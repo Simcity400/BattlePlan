@@ -919,16 +919,16 @@ impl HourTables {
             }
         }
         if !parallel_fills.is_empty() {
-            if parallel_fills.len() <= 2 {
+            let workers = job_priority::usable_processors()
+                .min(8)
+                .min(parallel_fills.len());
+            if parallel_fills.len() <= 2 || workers <= 1 {
                 for (_, mut mirror, alive, held_columns) in parallel_fills {
                     let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
                     mirror.fill(table_kinds, &alive, &held_columns, hour, names);
                     filling.insert(mirror);
                 }
             } else {
-                let workers = std::thread::available_parallelism()
-                    .map_or(4, |n| n.get().clamp(2, 8))
-                    .min(parallel_fills.len());
                 let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
                     parallel_fills
                         .into_iter()
@@ -943,7 +943,7 @@ impl HourTables {
                         let slots = &slots;
                         let next = &next;
                         let shared_names = &shared_names;
-                        handles.push(scope.spawn(move || {
+                        handles.push(job_priority::spawn_in(scope, move || {
                             let mut done = Vec::new();
                             loop {
                                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

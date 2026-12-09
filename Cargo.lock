@@ -14926,6 +14926,7 @@ dependencies = [
  "engine-native-land",
  "foldhash 0.2.0",
  "getrandom 0.4.3",
+ "job-priority",
  "map-content",
  "map-display-data",
  "map-products",

@@ -108,13 +108,6 @@ impl MapCache {
         )
     }
 
-    pub fn try_load_borders(&self, border_width: f32) -> Option<(Vec<StraitVertex>, BorderMeshes)> {
-        let dir = self.dir()?;
-        let key = self.border_key(border_width);
-        let path = disk_cache::entry_path(dir, NAMESPACE, "borders");
-        disk_cache::read_verified_with(&path, VERSION_BORDERS, key, decode_borders)
-    }
-
     pub fn borders(
         &self,
         border_width: f32,

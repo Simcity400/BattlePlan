@@ -201,7 +201,7 @@ impl CounterAssets {
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
     ) -> io::Result<Self> {
-        Self::load_with_prebuilt_flags_alongside(
+        Self::load_alongside(
             shared,
             (layouts, windows, window_cache),
             defines,
@@ -209,92 +209,13 @@ impl CounterAssets {
             (language, map_size, decode),
             images,
             lazy,
-            || Self::load_flags(shared, defines, lazy, None),
             |_| Ok(()),
         )
         .map(|(counters, ())| counters)
     }
-}
 
-pub struct PrebuiltFlags {
-    flags: Arc<viewer_native_gui::lazy_icons::LazyFlags>,
-    medium_flags: Arc<viewer_native_gui::lazy_icons::LazyFlags>,
-    large_flags: Arc<viewer_native_gui::lazy_icons::LazyFlags>,
-    overlay_missing: Option<String>,
-}
-
-impl CounterAssets {
-    pub fn load_flags(
-        shared: &Arc<ResolvedLayers>,
-        defines: &Defines,
-        lazy: &Arc<LazyTextures>,
-        prebuilt_small_flags: Option<Arc<viewer_native_gui::lazy_icons::LazyFlags>>,
-    ) -> io::Result<PrebuiltFlags> {
-        let _s = viewer_runtime::load_record::stage("counters.flags");
-        let layers: &ResolvedLayers = shared;
-        let small_cell = FlagSet::Small.cell(defines)?;
-        let medium_cell = FlagSet::Medium.cell(defines)?;
-        let normal_cell = FlagSet::Normal.cell(defines)?;
-        let overlay_of = |stack: &ResolvedLayers| {
-            stack
-                .read(MEDIUM_FLAG_OVERLAY)
-                .ok()
-                .and_then(|bytes| flags::decode(&bytes, medium_cell))
-        };
-        let overlay = overlay_of(layers).or_else(|| {
-            let overlay = overlay_of(&layers.without_overlays()?)?;
-            layers.note_overlay_refusal(format!(
-                "{MEDIUM_FLAG_OVERLAY} (not a {} x {} Targa)",
-                medium_cell[0], medium_cell[1]
-            ));
-            Some(overlay)
-        });
-        let overlay_missing = overlay.is_none().then(|| {
-            format!(
-                "{MEDIUM_FLAG_OVERLAY} is missing or not a {} x {} Targa; medium counter flags are drawn without it.",
-                medium_cell[0], medium_cell[1]
-            )
-        });
-        let (flags, medium_flags, large_flags) = std::thread::scope(|s| -> io::Result<_> {
-            let h_small = prebuilt_small_flags.is_none().then(|| {
-                content_reader_layers::parallel::spawn(s, move || {
-                    flag_set(shared, FlagSet::Small, small_cell, |_| {}, lazy)
-                })
-            });
-            let h_large = content_reader_layers::parallel::spawn(s, move || {
-                flag_set(shared, FlagSet::Normal, normal_cell, |_| {}, lazy)
-            });
-            let medium_flags = flag_set(
-                shared,
-                FlagSet::Medium,
-                medium_cell,
-                move |image| {
-                    if let Some(overlay) = &overlay {
-                        blend_flag_overlay(&mut image.pixels, &overlay.pixels);
-                    }
-                },
-                lazy,
-            )?;
-            let flags = match (prebuilt_small_flags, h_small) {
-                (Some(flags), _) => flags,
-                (None, Some(h)) => content_reader_layers::parallel::join(h)?,
-                (None, None) => unreachable!(),
-            };
-            let large_flags = content_reader_layers::parallel::join(h_large)?;
-            Ok((flags, medium_flags, large_flags))
-        })?;
-        Ok(PrebuiltFlags {
-            flags,
-            medium_flags,
-            large_flags,
-            overlay_missing,
-        })
-    }
-}
-
-impl CounterAssets {
-    #[expect(clippy::too_many_arguments, reason = "The content stack plus prebuilt flags provider, textures, and concurrent image-producing task.")]
-    pub fn load_with_prebuilt_flags_alongside<R: Send>(
+    #[expect(clippy::too_many_arguments, reason = "The content stack, textures, and concurrent image-producing task.")]
+    pub fn load_alongside<R: Send>(
         shared: &Arc<ResolvedLayers>,
         (layouts, windows, window_cache): (Layouts, SharedNativeWindows, Arc<WindowCache>),
         defines: &Defines,
@@ -302,7 +223,6 @@ impl CounterAssets {
         (language, map_size, decode): (&str, [u32; 2], content_reader_image::native::Decode),
         images: &mut Vec<viewer_gpu::textures::GuiSource>,
         lazy: &Arc<LazyTextures>,
-        load_flags: impl FnOnce() -> io::Result<PrebuiltFlags> + Send,
         alongside: impl FnOnce(&mut Vec<viewer_gpu::textures::GuiSource>) -> io::Result<R> + Send,
     ) -> io::Result<(Self, R)> {
         let layers: &ResolvedLayers = shared;
@@ -320,7 +240,7 @@ impl CounterAssets {
         let (
             side_result,
             decoded,
-            built_flags,
+            (flags, medium_flags, large_flags, overlay_missing),
             (mut types, type_recipe, type_warnings),
             (portraits, portrait_warnings),
             ability_sprites,
@@ -336,7 +256,57 @@ impl CounterAssets {
                     viewer_native_gui::sprites::load_deferred_sheet(shared, sprites, name, decode)
                 })
             });
-            let h_flags = content_reader_layers::parallel::spawn(scope, load_flags);
+            let h_flags = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let _s = viewer_runtime::load_record::stage("counters.flags");
+                let small_cell = FlagSet::Small.cell(defines)?;
+                let medium_cell = FlagSet::Medium.cell(defines)?;
+                let normal_cell = FlagSet::Normal.cell(defines)?;
+                let overlay_of = |stack: &ResolvedLayers| {
+                    stack
+                        .read(MEDIUM_FLAG_OVERLAY)
+                        .ok()
+                        .and_then(|bytes| flags::decode(&bytes, medium_cell))
+                };
+                let overlay = overlay_of(layers).or_else(|| {
+                    let overlay = overlay_of(&layers.without_overlays()?)?;
+                    layers.note_overlay_refusal(format!(
+                        "{MEDIUM_FLAG_OVERLAY} (not a {} x {} Targa)",
+                        medium_cell[0], medium_cell[1]
+                    ));
+                    Some(overlay)
+                });
+                let overlay_missing = overlay.is_none().then(|| {
+                    format!(
+                        "{MEDIUM_FLAG_OVERLAY} is missing or not a {} x {} Targa; medium counter flags are drawn without it.",
+                        medium_cell[0], medium_cell[1]
+                    )
+                });
+                let (flags, medium_flags, large_flags) = std::thread::scope(|s| -> io::Result<_> {
+                    let h_small = content_reader_layers::parallel::spawn(s, move || {
+                        flag_set(shared, FlagSet::Small, small_cell, |_| {}, lazy)
+                    });
+                    let h_large = content_reader_layers::parallel::spawn(s, move || {
+                        flag_set(shared, FlagSet::Normal, normal_cell, |_| {}, lazy)
+                    });
+                    let medium_flags = flag_set(
+                        shared,
+                        FlagSet::Medium,
+                        medium_cell,
+                        move |image| {
+                            if let Some(overlay) = &overlay {
+                                blend_flag_overlay(&mut image.pixels, &overlay.pixels);
+                            }
+                        },
+                        lazy,
+                    )?;
+                    Ok((
+                        content_reader_layers::parallel::join(h_small)?,
+                        medium_flags,
+                        content_reader_layers::parallel::join(h_large)?,
+                    ))
+                })?;
+                Ok((flags, medium_flags, large_flags, overlay_missing))
+            });
             let h_types = content_reader_layers::parallel::spawn(scope, move || {
                 let _s = viewer_runtime::load_record::stage("counters.types");
                 templates::TypeAtlas::load_deferred(shared, sprites, decode)
@@ -416,12 +386,6 @@ impl CounterAssets {
                 gui_bundle,
             ))
         })?;
-        let PrebuiltFlags {
-            flags,
-            medium_flags,
-            large_flags,
-            overlay_missing,
-        } = built_flags;
         let mut sheets = BTreeMap::new();
         let mut warnings: Vec<String> = layouts
             .missing
