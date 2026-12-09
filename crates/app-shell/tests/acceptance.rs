@@ -542,7 +542,7 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
         tile(),
         vec![json!({ "snapshot": run.path("tile.json") }), json!({ "a11y-click": BRING_BACK }), frames(3), json!({ "snapshot": run.path("back.json") })],
         tile(),
-        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "snapshot": run.path("lost.json") })],
+        vec![json!({ "snapshot": run.path("two.json") }), app(json!({ "PopOut": "Open" })), frames(3), json!("popout-lost"), frames(3), json!({ "press": app_shell::chrome::NOTICES }), frames(2), json!({ "snapshot": run.path("lost.json") })],
     ]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let popped = run.snapshot("popped.json");
@@ -694,7 +694,7 @@ fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = notices(&shown).into_iter().find(|text| text.contains("version 99")).expect("the unreadable file is named");
-    assert!(find(&shown, &text).is_some(), "the notice is on screen");
+    assert!(find(&shown, app_base::notices::PAGES_NOT_RESTORED).is_some(), "the notice is on screen by what was not restored");
     assert!(!notices(&end).contains(&text), "dismissed through the machine");
     assert_eq!(std::fs::read(config(&run).join("pages.json")).unwrap(), br#"{"version":99,"document":{}}"#, "the unreadable file is kept");
 }
@@ -1032,6 +1032,8 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
         app(json!({ "Pages": "Back" })),
         frames(1),
         json!("settle"),
+        frames(2),
+        json!({ "press": app_shell::chrome::NOTICES }),
         frames(2),
         json!({ "snapshot": run.path("failed.json") }),
         json!({ "press": app_shell::chrome::TRY_AGAIN }),
@@ -2067,8 +2069,8 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     let closed = run.snapshot("closed.json");
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
-    let said = |n: &Value| n["label"].as_str().filter(|l| !l.is_empty()).or(n["value"].as_str()).unwrap_or("").to_owned();
-    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| { let l = said(n); texts.contains(&l) || l.starts_with("Couldn’t save") }).count();
+    let titles = [app_base::notices::SETTINGS_NOT_RESTORED, app_base::notices::PAGES_NOT_RESTORED, app_shell::chrome::SETTINGS_NOT_SAVED];
+    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["label"].as_str().is_some_and(|l| titles.contains(&l))).count();
     assert_eq!(shown(&closed), 0, "closed, no notice is drawn over the page");
     let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
@@ -2821,9 +2823,7 @@ fn driver_failure_preserves_the_latest_edit_in_both_modes() {
 fn an_unconfirmed_document_save_is_reported() {
     app_shell::install();
     let run = Run::new("unconfirmed-save");
-    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    changed["appearance"]["scheme"] = json!("Light");
-    let steps = script([vec![frames(1), json!({ "unconfirm-writes": 1 }), app(json!({ "Settings": changed })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
+    let steps = script([vec![frames(1), json!({ "press": "Appearance" }), frames(2), json!({ "unconfirm-writes": 1 }), json!({ "press": LIGHT }), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
     let notices = notices(&run.snapshot("saved.json"));
     assert!(notices.iter().any(|text| text.contains(app_shell::shell::UNCONFIRMED) && text.contains("settings") && text.contains(app_shell::shell::UNCONFIRMED_BY_SCRIPT)), "the app says the save was made but not confirmed: {notices:?}");
