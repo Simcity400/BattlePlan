@@ -593,6 +593,9 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
     );
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
         acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows))));
+        if !multi {
+            m.scope.close();
+        }
     }
 }
 

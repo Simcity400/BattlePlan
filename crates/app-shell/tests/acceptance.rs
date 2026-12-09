@@ -4562,7 +4562,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         vec![json!({ "snapshot": run.path("unchosen.json") })],
         vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
-        vec![json!({ "a11y-click": "Choose Country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "a11y-click": "Faction Goals: measure, Choose A Faction" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
         vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
         at(40),
@@ -4575,8 +4575,8 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert!(shows(&following, roads) && !shows(&following, ports), "Zedland's faction's goal and only it, its unnamed goal said as missing data: {:?}", rows(&following));
 
     let opened_snap = run.snapshot("opened.json");
-    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
-    assert!(find(&opened_snap, "Find A Faction").is_some(), "the one chooser offers the faction search beside the country's");
+    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the faction dropdown beside the title opens its chooser: {:#}", opened_snap["intents"]);
+    assert!(find(&opened_snap, "Find A Faction").is_some(), "the chooser offers the faction search");
     assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
     let follow = find(&opened_snap, "Follow Header Country’s Faction").expect("unset, the faction row that follows the header is offered");
     assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");
@@ -4593,10 +4593,10 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
     assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
-    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction Goals" }), frames(2)]]), &[]);
+    let restarted = run.play(script([opened(&recording), at(10)]), &[]);
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, ports), "and draws the chosen faction's goals: {:?}", rows(&restarted));
-    assert!(find(&restarted, "Faction: Bexmark Compact").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+    assert!(find(&restarted, "Faction Goals: measure, Bexmark Compact").is_some(), "the dropdown beside the title names the kept faction: {:?}", labels(&restarted));
 }
 
 #[test]
