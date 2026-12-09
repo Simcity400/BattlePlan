@@ -597,7 +597,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
     assert_eq!(end["app"]["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
-    assert_eq!(shared(&run).recordings, Some(folder.clone()), "the chosen folder is written to the shared folders");
+    assert_eq!(shared(&run).recordings, Some(folder), "the chosen folder is written to the shared folders");
     assert_eq!(end["app"]["library"]["state"], "listed", "{:#}", end["app"]["library"]);
     assert_eq!(end["app"]["library"]["entries"][0]["name"], "first");
     assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
