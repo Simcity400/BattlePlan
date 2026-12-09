@@ -731,9 +731,9 @@ impl HourTables {
             *seek += 1;
             filling.set_epoch(*seek);
         }
-        if only.is_some() {
-            let taken_tables: BTreeSet<TableId> = declared.iter().zip(&taken).filter(|&(_, &t)| t).map(|(d, _)| d.table).collect();
-            standing_in.retain(|(table, _)| !taken_tables.contains(table));
+        if only.is_some() || !whole {
+            let untaken: BTreeSet<TableId> = declared.iter().zip(&taken).filter(|&(_, &t)| !t).map(|(d, _)| d.table).collect();
+            standing_in.retain(|(table, _)| untaken.contains(table));
         } else {
             standing_in.clear();
         }
