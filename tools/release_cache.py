@@ -216,7 +216,7 @@ def stage_xwin(out_dir: Path, msvc: Path | None = None, sdk_include: Path | None
 
 
 def lowercase_xwin(root_dir: Path) -> int:
-    """Create lowercase symlinks in `xwin/{crt,sdk}` for case-sensitive Linux builds."""
+    """Create lowercase symlinks and a case-insensitive Clang VFS overlay in `xwin/{crt,sdk}`."""
     xwin = root_dir / "xwin"
     linked = 0
     for tree in (xwin / "crt", xwin / "sdk"):
@@ -237,6 +237,32 @@ def lowercase_xwin(root_dir: Path) -> int:
             if not alias.exists() and not alias.is_symlink():
                 os.symlink("x86_64", alias)
                 linked += 1
+    roots = []
+    for inc in (
+        xwin / "crt" / "include",
+        xwin / "sdk" / "include" / "ucrt",
+        xwin / "sdk" / "include" / "um",
+        xwin / "sdk" / "include" / "shared",
+    ):
+        if not inc.is_dir():
+            continue
+        for current, _, files in os.walk(inc):
+            if not files:
+                continue
+            folder = Path(current).resolve()
+            roots.append({
+                "type": "directory",
+                "name": str(folder),
+                "contents": [
+                    {"type": "file", "name": name, "external-contents": str(folder / name)}
+                    for name in sorted(files)
+                ],
+            })
+    if roots:
+        (xwin / "vfs.yaml").write_text(
+            json.dumps({"version": 0, "case-sensitive": False, "roots": roots}),
+            encoding="utf-8",
+        )
     return linked
 
 

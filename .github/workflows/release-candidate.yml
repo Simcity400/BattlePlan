@@ -203,7 +203,9 @@ jobs:
           #!/usr/bin/env python3
           import os, sys
           args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
-          os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *args])
+          vfs = os.path.join(os.environ.get('XWIN_CACHE_DIR', ''), 'xwin', 'vfs.yaml')
+          extra = ['-Xclang', '-ivfsoverlay', '-Xclang', vfs] if os.path.isfile(vfs) and not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
+          os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
           EOF
           chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
           echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
