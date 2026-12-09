@@ -25,7 +25,7 @@ pub const MAX_LIVE_BYTES: u64 = 4096 * 1024 * 1024;
 
 const SURPLUS_CAP: usize = STEADY + 6;
 
-const SURPLUS_STREAK: u32 = 2400;
+pub(crate) const SURPLUS_STREAK: u32 = 2400;
 
 const STEADY_IDLE_STREAK: u32 = 120;
 

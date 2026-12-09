@@ -2028,6 +2028,22 @@ impl Shared {
         freed
     }
 
+    #[cfg(test)]
+    pub(crate) fn idle_until_steady(&self) {
+        let steady = crate::frame_pool::STEADY;
+        let bound = self.frames.live().saturating_sub(steady) * crate::frame_pool::SURPLUS_STREAK as usize;
+        for _ in 0..=bound {
+            if self.frames.live() <= steady {
+                return;
+            }
+            // SAFETY: Tests call this only while they hold no frame of this fixture.
+            let slot = unsafe { self.take_frame(&mut 0) }.expect("an idle frame");
+            // SAFETY: The frame was just taken and nothing else uses it.
+            unsafe { self.recycle_frame_prepared(slot) };
+        }
+        panic!("surplus frames leave after their idle streak");
+    }
+
     pub fn drain_surplus_parked(&self) -> bool {
         if self.frames.live() > crate::frame_pool::STEADY {
             return false;

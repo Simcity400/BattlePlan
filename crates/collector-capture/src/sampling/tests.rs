@@ -1399,6 +1399,7 @@ fn a_stalled_spool_never_holds_the_game_and_the_pool_returns_to_its_steady_frame
         unsafe { shared.frames.pop_decode() },
         None
     );
+    shared.idle_until_steady();
     let caught_up = shared.frames.gauge();
     assert_eq!(
         (caught_up.live, caught_up.free, caught_up.in_flight),

@@ -309,15 +309,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert!(!shared.has_retired_parked());
     assert!(!shared.drain_retired_parked());
 
-    let mut returns = 0;
-    while pool.live() > STEADY {
-        // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
-        let slot = unsafe { shared.take_frame(&mut 0) }.unwrap();
-        // SAFETY: This fixture owns its frame and worker state and runs without a live attachment.
-        unsafe { shared.recycle_frame_prepared(slot) };
-        returns += 1;
-        assert!(returns <= 2 * SURPLUS_STREAK, "surplus frames leave after their idle streak");
-    }
+    shared.idle_until_steady();
     let box_bytes = size_of::<crate::extended::ParkedPacks>() as u64;
     let parked = shared.parked_bytes();
     assert!(parked > box_bytes);
