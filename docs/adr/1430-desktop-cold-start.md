@@ -10,7 +10,9 @@ This ADR sets the startup architecture and budget that bring normal relaunch to 
 
 On Windows, when `WGPU_BACKEND` is unset, `viewer::embed::Gpu::open_with` creates a Vulkan-only `wgpu::Instance` first and enumerates Vulkan adapters. If a hardware Vulkan adapter (`device_type != Cpu`) is chosen, DirectX 12 is never touched—avoiding ~1.4 s of `D3D12CreateDevice` probes across discrete and integrated GPUs—and the Vulkan instance is shared with `shader_pipeline::gpu::share_instance`.
 
-If Vulkan yields no hardware adapter (or fails), `open_with` falls back cleanly to `Backends::DX12` (or keeps a software Vulkan adapter if DX12 also fails). Explicit `WGPU_BACKEND` overrides are honoured verbatim.
+If Vulkan yields no hardware adapter (or fails), `open_with` falls back cleanly to `Backends::DX12`, whose adapters include the WARP software renderer (or keeps a software Vulkan adapter if DX12 also fails). Explicit `WGPU_BACKEND` overrides are honoured verbatim.
+
+The shared instance `shader_pipeline::gpu::instance()` that offscreen, artwork and test devices use before or without a map makes the same choice through the same `shader_pipeline::gpu::vulkan_then_dx12`, judging by the adapters each backend enumerates. A machine with a hardware Vulkan adapter therefore never creates DX12 there either, and a machine without Vulkan (VMs, CI runners, older GPUs) still gets DX12 or WARP.
 
 ### 2. Validated Windows Vulkan ICD startup cache
 
