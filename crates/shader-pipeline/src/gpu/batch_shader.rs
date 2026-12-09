@@ -375,7 +375,6 @@ fn stage(
     let mut inputs = Vec::new();
     let mut calls = Vec::new();
     let mut fetches = Vec::new();
-    let mut position = None;
     for (index, (argument, binding)) in native.arguments.iter().zip(&argument_bindings).enumerate()
     {
         let name = format!("replay_batch_arg{index}");
@@ -425,22 +424,6 @@ fn stage(
             name,
             ty(&written, argument.ty)?
         ));
-        if matches!(binding, Some(Binding::BuiltIn(BuiltIn::Position { .. }))) {
-            position = Some(name.clone());
-        }
-        if let TypeInner::Struct { members, .. } = &written.types[argument.ty].inner {
-            for member in members {
-                if matches!(
-                    member.binding,
-                    Some(Binding::BuiltIn(BuiltIn::Position { .. }))
-                ) {
-                    position = Some(format!(
-                        "{name}.{}",
-                        member.name.as_deref().ok_or("unnamed interface member")?
-                    ));
-                }
-            }
-        }
         calls.push(name);
     }
     let result = native
@@ -450,11 +433,15 @@ fn stage(
     let result_type = ty(&written, result.ty)?;
     let mut fields = Vec::new();
     let mut copies = Vec::new();
+    let mut clip_position = None;
     if vertex && carry {
         match &written.types[result.ty].inner {
             TypeInner::Struct { members, .. } => {
                 for (index, member) in members.iter().enumerate() {
                     let field = format!("value{index}");
+                    if matches!(member.binding, Some(Binding::BuiltIn(BuiltIn::Position { .. }))) {
+                        clip_position = Some(format!("out.{field}"));
+                    }
                     fields.push(format!(
                         "{}{}: {},",
                         attribute(member.binding.as_ref())?,
@@ -470,6 +457,9 @@ fn stage(
             _ => {
                 fields.push(format!("{result_attribute}value: {result_type},"));
                 copies.push("out.value = value;".into());
+                if result_attribute.contains("@builtin(position)") {
+                    clip_position = Some("out.value".into());
+                }
             }
         }
     }
@@ -583,6 +573,11 @@ fn stage(
             )
         } else {
             fields.push(format!("@location({varying}) @interpolate(flat) id: u32,"));
+            if rows.batch() {
+                let position = clip_position.ok_or("a batched vertex stage writes no position")?;
+                fields.push(format!("@location({}) replay_batch_clip: vec4<f32>,", varying + 1));
+                copies.push(format!("out.replay_batch_clip = {position};"));
+            }
             format!(
                 "struct ReplayBatchOutput {{ {} }}\n@vertex fn main({}) -> ReplayBatchOutput {{ replay_batch_index = {id}; {body} let value = {native_name}({}); var out: ReplayBatchOutput; {} out.id = {id}; return out; }}\n",
                 fields.join("\n"),
@@ -602,12 +597,9 @@ fn stage(
                 calls.join(", ")
             )
         } else {
-            let position = position.unwrap_or_else(|| {
-                inputs.push("@builtin(position) replay_batch_position: vec4<f32>".into());
-                "replay_batch_position".into()
-            });
+            inputs.push(format!("@location({}) replay_batch_clip: vec4<f32>", varying + 1));
             format!(
-                "@fragment fn main({}) -> {result_attribute}{result_type} {{ replay_batch_index = replay_batch_id; let value = {native_name}({}); let clip = replay_batch_meta[replay_batch_index].scissor; if ({position}.x < clip.x || {position}.y < clip.y || {position}.x >= clip.z || {position}.y >= clip.w) {{ discard; }} return value; }}\n",
+                "@fragment fn main({}) -> {result_attribute}{result_type} {{ replay_batch_index = replay_batch_id; let value = {native_name}({}); let clip = replay_batch_meta[replay_batch_index].scissor; let at = replay_batch_clip.xy / replay_batch_clip.w; if (at.x < clip.x || at.y <= clip.y || at.x >= clip.z || at.y > clip.w) {{ discard; }} return value; }}\n",
                 inputs.join(", "),
                 calls.join(", ")
             )

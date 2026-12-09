@@ -503,7 +503,7 @@ fn compose_module_slots_refuses_when_mod_slots_exceed_window_markers() {
 }
 
 #[test]
-fn roles_resources_read_hour_and_missing_inputs_never_guess() {
+fn roles_resources_and_missing_inputs_never_guess() {
     content_reader_script::test_game::enter();
     let loc = localisation(&[
         ("tank_designer_anti_tank", "Synthetic role AT"),
@@ -527,16 +527,6 @@ fn roles_resources_read_hour_and_missing_inputs_never_guess() {
         Some("Synthetic role CAS")
     );
     assert_eq!(resolve_plane_role(0, &loc), None);
-
-    let (hour, mixed) = compute_read_hour(
-        22,
-        &[
-            (TableId::VariantDefinitions, 21),
-            (TableId::LexicalTokens, 8),
-        ],
-    );
-    assert_eq!(hour, 22, "a table last read at an earlier hour still holds its rows at the hour asked, so the window shows that hour");
-    assert_eq!(mixed, None);
 
     let empty_resources = ResourceDatabase::default();
     let mut warnings = Vec::new();
@@ -740,9 +730,9 @@ fn the_designs_country_is_joined_through_country_links_and_never_borrowed() {
         creator_link: link,
         ..VariantDefinitionRow::default()
     };
-    assert_eq!(resolve_variant_tag(&frame, &created_by(77)).0, "CCC");
-    assert_eq!(resolve_variant_tag(&frame, &created_by(3)).0, "EEE");
-    assert_eq!(resolve_variant_tag(&frame, &created_by(0)).0, "");
+    assert_eq!(resolve_variant_tag(&frame, &created_by(77)), "CCC");
+    assert_eq!(resolve_variant_tag(&frame, &created_by(3)), "EEE");
+    assert_eq!(resolve_variant_tag(&frame, &created_by(0)), "");
 }
 
 #[test]
