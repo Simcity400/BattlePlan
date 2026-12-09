@@ -821,9 +821,9 @@ const BUILDING_BASE: View = View {
     reads: BUILDING_READS,
     options: &[COUNTRY, USE_DECIMALS, LABELS_ON_BAR],
     choose: Some(Choose { option: COUNTRY.name, prompt: BUILDING_CHOOSE }),
-    program: Program::Stamped(views::Stamped::Breakdown(building_parts)),
+    program: Program::Breakdown(building_parts),
 };
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
-pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING], program: Program::Stamped(views::Stamped::Breakdown(building_ring)), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Stamped(views::Stamped::Breakdown(building_mosaic)), ..BUILDING_BASE };
+pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
+pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };

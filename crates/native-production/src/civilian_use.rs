@@ -258,7 +258,7 @@ impl CivilianUse {
     fn rows(&self, reading: &Reading, lexical: &In<'_>) -> Vec<Row> {
         let mut rows = Vec::new();
         let whole = reading.figures[0].zip(reading.figures[UNAVAILABLE]).and_then(|(used, held)| used.checked_add(held));
-        rows.push(Row { code: 0, part: None, parent: None, name: None, rate: whole.map_or_else(|| Value::NotRecorded(reason("The civilian factories in use were not recorded at this hour")), |n| factories(n * ONE)) });
+        rows.push(Row { code: 0, part: None, parent: None, name: fixed("Civilian Factory Use", None), rate: whole.map_or_else(|| Value::NotRecorded(reason("The civilian factories in use were not recorded at this hour")), |n| factories(n * ONE)) });
         let named = reading.figures[..TOPS.len()].iter().try_fold(0_i64, |sum, figure| figure.and_then(|n| sum.checked_add(n)));
         if let Some(rest) = whole.zip(named).map(|(whole, named)| whole - named).filter(|&rest| rest != 0) {
             let name = Some(NameKey::List(vec![NameKey::Code(OTHER_PART), NameKey::Recorded(Arc::from(UNNAMED_USE))]));

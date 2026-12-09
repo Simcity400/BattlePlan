@@ -1130,6 +1130,11 @@ impl ShardWorker {
                                     None => self.store.table(tidx)?.insert(key)?,
                                 };
                                 wt.ord_to_slot[ord as usize] = placed;
+                                for &c in &wt.needed_cols {
+                                    if !sc.val_cols.iter().any(|vc| vc.col == c) {
+                                        self.store.table(tidx)?.put_value(placed, c, SValue::Unrecorded)?;
+                                    }
+                                }
                             }
                         }
                         if sc.has_slot && !slot_updates.is_empty() {
