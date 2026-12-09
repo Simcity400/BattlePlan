@@ -20,7 +20,7 @@ DESKTOP=(
   fonts-dejavu-core fonts-noto-core fonts-noto-cjk
   libdbus-1-3 xdg-desktop-portal xdg-desktop-portal-gtk dbus-bin xdg-utils
 )
-RELEASE=(dpkg-dev squashfs-tools lld)
+RELEASE=(dpkg-dev squashfs-tools)
 
 case "${1:-}" in
   --packages) PACKAGES=("${BUILD_AND_TEST[@]}") ;;

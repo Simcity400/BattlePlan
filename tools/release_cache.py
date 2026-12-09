@@ -67,7 +67,7 @@ def is_final_binary(entry: Path) -> bool:
     return False
 
 
-def prune_profile(profile: Path, live: set[str]) -> int:
+def prune_profile(profile: Path, live: set[str], *, is_host: bool = False) -> int:
     """Remove unused units, final binaries/PDBs and incremental directories from `profile`."""
     removed = 0
     for folder in (".fingerprint", "build", "deps"):
@@ -91,9 +91,10 @@ def prune_profile(profile: Path, live: set[str]) -> int:
             entry.unlink()
             removed += 1
     deps = profile / "deps"
+    dep_drop = tuple(s for s in DROP_SUFFIXES if s != ".dll") if is_host else DROP_SUFFIXES
     if deps.is_dir():
         for entry in list(deps.iterdir()):
-            if entry.is_file() and entry.name.lower().endswith(DROP_SUFFIXES):
+            if entry.is_file() and entry.name.lower().endswith(dep_drop):
                 entry.unlink()
                 removed += 1
     return removed
@@ -107,10 +108,39 @@ def head_commit(root: Path = ROOT) -> str:
 def prune_target(target: Path, messages_path: Path, commit: str | None = None, root: Path = ROOT) -> tuple[int, int]:
     messages = messages_path.read_text(encoding="utf-8", errors="replace")
     live = live_units(messages)
-    removed = sum(prune_profile(profile, live) for profile in profile_dirs(target))
+    removed = sum(prune_profile(profile, live, is_host=(profile.parent == target)) for profile in profile_dirs(target))
+    timings = target / "cargo-timings"
+    if timings.is_dir():
+        shutil.rmtree(timings)
+        removed += 1
     target.mkdir(parents=True, exist_ok=True)
     (target / BUILT_FROM).write_text((commit or head_commit(root)) + "\n", encoding="utf-8")
     return len(live), removed
+
+
+def summarize_timings(target: Path, top: int = 12) -> list[str]:
+    """Summarize the newest Cargo `--timings` HTML report (slowest units + aws-lc-*)."""
+    timings_dir = target / "cargo-timings"
+    if not timings_dir.is_dir():
+        return []
+    reports = sorted(timings_dir.glob("cargo-timing*.html"), key=lambda p: p.stat().st_mtime)
+    if not reports:
+        return []
+    text = reports[-1].read_text(encoding="utf-8", errors="replace")
+    match = re.search(r"const UNIT_DATA = (\[.*?\]);", text, re.S)
+    if not match:
+        return []
+    units = json.loads(match.group(1))
+    lines = []
+    aws = [u for u in units if str(u.get("name", "")).startswith("aws-lc")]
+    if aws:
+        lines.append("aws-lc timings:")
+        for u in aws:
+            lines.append(f"  {u['duration']:6.1f}s  {u['name']} {u.get('target', '')}".rstrip())
+    lines.append(f"top {top} units:")
+    for u in sorted(units, key=lambda item: float(item.get("duration", 0.0)), reverse=True)[:top]:
+        lines.append(f"  {u['duration']:6.1f}s  {u['name']} {u.get('target', '')}".rstrip())
+    return lines
 
 
 def main(argv=None) -> int:
@@ -120,10 +150,15 @@ def main(argv=None) -> int:
     prune_cmd.add_argument("--target", required=True, type=Path)
     prune_cmd.add_argument("--messages", required=True, type=Path)
     prune_cmd.add_argument("--commit")
+    timings_cmd = commands.add_parser("timings", help="print slowest units and aws-lc timings from cargo-timings")
+    timings_cmd.add_argument("--target", required=True, type=Path)
     args = parser.parse_args(argv)
     if args.command == "prune":
         live_count, removed = prune_target(args.target, args.messages, args.commit)
         print(f"release cache: kept {live_count} live units, pruned {removed} entries in {args.target}", flush=True)
+    elif args.command == "timings":
+        for line in summarize_timings(args.target):
+            print(line, flush=True)
     return 0
 
 

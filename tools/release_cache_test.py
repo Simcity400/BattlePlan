@@ -31,8 +31,14 @@ class ReleaseCacheTests(unittest.TestCase):
             (cross_prof / "battleplan.exe").write_bytes(b"exe")
             (cross_prof / "battleplan.pdb").write_bytes(b"pdb")
             (cross_prof / "deps" / f"battleplan-{live_hash}.exe").write_bytes(b"exe")
+            (cross_prof / "deps" / f"collector-{live_hash}.dll").write_bytes(b"dll")
             (host_prof / "battleplan").write_bytes(b"elf")
             (host_prof / "deps" / f"libproc-{live_hash}.so").write_bytes(b"proc")
+            (host_prof / "deps" / f"proc_macro-{live_hash}.dll").write_bytes(b"proc-win")
+            (target / "thinlto-cache").mkdir()
+            (target / "thinlto-cache" / "llvmcache-1").write_bytes(b"obj")
+            (target / "cargo-timings").mkdir()
+            (target / "cargo-timings" / "cargo-timing.html").write_text("const UNIT_DATA = [];", encoding="utf-8")
 
             messages = root / "cargo.jsonl"
             messages.write_text(
@@ -45,11 +51,15 @@ class ReleaseCacheTests(unittest.TestCase):
 
             live_count, removed = rc.prune_target(target, messages, commit="a" * 40)
             self.assertEqual(live_count, 1)
-            self.assertGreaterEqual(removed, 8)
+            self.assertGreaterEqual(removed, 10)
             self.assertTrue((cross_prof / "deps" / f"libfoo-{live_hash}.rlib").is_file())
             self.assertTrue((cross_prof / ".fingerprint" / f"foo-{live_hash}").is_dir())
             self.assertTrue((cross_prof / "build" / f"foo-{live_hash}").is_dir())
             self.assertTrue((host_prof / "deps" / f"libproc-{live_hash}.so").is_file())
+            self.assertTrue((host_prof / "deps" / f"proc_macro-{live_hash}.dll").is_file())
+            self.assertTrue((target / "thinlto-cache" / "llvmcache-1").is_file())
+            self.assertFalse((target / "cargo-timings").exists())
+            self.assertFalse((cross_prof / "deps" / f"collector-{live_hash}.dll").exists())
             self.assertFalse((cross_prof / "deps" / f"libbar-{dead_hash}.rlib").exists())
             self.assertFalse((cross_prof / ".fingerprint" / f"bar-{dead_hash}").exists())
             self.assertFalse((cross_prof / "build" / f"bar-{dead_hash}").exists())

@@ -93,47 +93,30 @@ jobs:
   windows-build:
     name: Windows x64 ${{ matrix.label }}
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
           - id: app
-            label: app
-            package: app-shell
-            target_args: "--bin battleplan"
-            artifact_file: battleplan.exe
+            label: app + CLI
             cache_slot: win-app
-            save_cache: true
-          - id: cli
-            label: CLI
-            package: app-shell
-            target_args: "--bin battleplan-cli"
-            artifact_file: battleplan-cli.exe
-            cache_slot: win-app
-            save_cache: false
           - id: recorder
             label: recorder
-            package: recorder-app
-            target_args: "--bin battleplan-recorder"
-            artifact_file: battleplan-recorder.exe
             cache_slot: win-recorder
-            save_cache: true
           - id: collector
             label: collector
-            package: collector
-            target_args: "--lib"
-            artifact_file: collector.dll
             cache_slot: win-collector
-            save_cache: true
     env:
       VERSION: ${{ needs.version.outputs.version }}
       PROFILE: ${{ needs.version.outputs.profile }}
       FEED: ${{ needs.version.outputs.feed }}
       COMMIT: ${{ needs.version.outputs.commit }}
       CARGO_PROFILE_RELEASE_LTO: 'false'
-      XWIN_ARCH: x86_64
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -143,49 +126,24 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: Exclude build folders from Defender
+        shell: powershell
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+          try {
+            Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Install cross-compilation tools
-        run: |
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-            clang-19 lld-19 llvm-19 cmake ninja-build pkg-config
-          python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
-          mkdir -p "$RUNNER_TEMP/xwin-bin"
-          cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
-          #!/usr/bin/env python3
-          import os, sys
-          args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
-          os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *args])
-          EOF
-          chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
-          echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
-          echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
-          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin" >> "$GITHUB_ENV"
-
       - name: Install the Rust toolchain
         run: rustup toolchain install
-
-      - name: Restore Windows SDK cache
-        id: xwin-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/xwin
-          key: release-xwin-0.23.1-x86_64
-
-      - name: Populate Windows SDK
-        if: steps.xwin-cache.outputs.cache-hit != 'true'
-        run: cargo xwin cache xwin
-
-      - name: Save Windows SDK cache
-        if: steps.xwin-cache.outputs.cache-hit != 'true' && matrix.id == 'app'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/xwin
-          key: release-xwin-0.23.1-x86_64
 
       - name: Restore Cargo cache
         id: cargo-cache
@@ -196,32 +154,77 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: release-v1-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          key: release-v2-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
           restore-keys: |
-            release-v1-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-            release-v1-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-
+            release-v2-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            release-v2-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-
 
       - name: Set cached file times
         run: python tools/ci.py times --target target
 
-      - name: Build ${{ matrix.artifact_file }}
+      - name: Build ${{ matrix.label }}
+        shell: powershell
+        env:
+          BUILD_ID: ${{ matrix.id }}
         run: |
-          [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
-          export BATTLEPLAN_VERSION="$VERSION"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$GITHUB_WORKSPACE=/battleplan --remap-path-prefix=$GITHUB_WORKSPACE/target=/target --remap-path-prefix=$XWIN_CACHE_DIR=/xwin -Clink-arg=/PDBALTPATH:%_PDB% -Clink-arg=/Brepro"
-          cargo xwin build --locked --profile "$PROFILE" --target x86_64-pc-windows-msvc \
-            -p "${{ matrix.package }}" ${{ matrix.target_args }} \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
-          mkdir -p "$RUNNER_TEMP/out"
-          cp "target/x86_64-pc-windows-msvc/$PROFILE/${{ matrix.artifact_file }}" "$RUNNER_TEMP/out/"
-          ls -lh "$RUNNER_TEMP/out/${{ matrix.artifact_file }}"
+          $ErrorActionPreference = 'Stop'
+          if ($env:FEED -ne 'none') { $env:BATTLEPLAN_RELEASES = $env:FEED }
+          $env:BATTLEPLAN_VERSION = $env:VERSION
+          $userHome = $env:USERPROFILE
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $userHome '.cargo' }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $userHome '.rustup' }
+          $sysroot = (rustc --print sysroot).Trim()
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          $maps = @(
+            "$userHome=/home", "$cargoHome=/cargo", "$rustupHome=/rustup",
+            "$env:GITHUB_WORKSPACE=/battleplan", "$(Join-Path $env:GITHUB_WORKSPACE 'target')=/target")
+          $flags = @($maps | ForEach-Object { "--remap-path-prefix=$_" }) + @(
+            '-Clink-arg=/Brepro', '-Clink-arg=/PDBALTPATH:%_PDB%')
+          if ($env:PROFILE -eq 'release-lto') {
+            $env:CARGO_PROFILE_RELEASE_LTO_LTO = 'off'
+            $ltoCache = Join-Path $env:GITHUB_WORKSPACE 'target\thinlto-cache'
+            $flags += @(
+              '-Clinker-plugin-lto',
+              "-Clink-arg=/lldltocache:$ltoCache",
+              '-Clink-arg=/opt:lldlto=3',
+              '-Clink-arg=/lldltocachepolicy:cache_size_bytes=2g')
+          }
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
+          $jsonl = Join-Path $env:RUNNER_TEMP 'cargo.jsonl'
+          $outDir = Join-Path $env:RUNNER_TEMP 'out'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $profDir = Join-Path $env:GITHUB_WORKSPACE "target\x86_64-pc-windows-msvc\$($env:PROFILE)"
+          function Run-Cargo([string[]]$cargoArgs, [bool]$append) {
+            if ($append) {
+              cargo build --locked --profile $env:PROFILE --target x86_64-pc-windows-msvc @cargoArgs --timings --message-format=json-render-diagnostics >> $jsonl
+            } else {
+              cargo build --locked --profile $env:PROFILE --target x86_64-pc-windows-msvc @cargoArgs --timings --message-format=json-render-diagnostics > $jsonl
+            }
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+            python tools/release_cache.py timings --target target
+          }
+          if ($env:BUILD_ID -eq 'app') {
+            Run-Cargo @('-p', 'app-shell', '--bin', 'battleplan') $false
+            Copy-Item (Join-Path $profDir 'battleplan.exe') $outDir
+            Run-Cargo @('-p', 'app-shell', '--bin', 'battleplan-cli') $true
+            Copy-Item (Join-Path $profDir 'battleplan-cli.exe') $outDir
+          } elseif ($env:BUILD_ID -eq 'recorder') {
+            Run-Cargo @('-p', 'recorder-app', '--bin', 'battleplan-recorder') $false
+            Copy-Item (Join-Path $profDir 'battleplan-recorder.exe') $outDir
+          } elseif ($env:BUILD_ID -eq 'collector') {
+            Run-Cargo @('-p', 'collector', '--lib') $false
+            Copy-Item (Join-Path $profDir 'collector.dll') $outDir
+          } else {
+            throw "Unknown BUILD_ID: $($env:BUILD_ID)"
+          }
+          Get-ChildItem $outDir | Format-Table Name, Length -AutoSize
 
       - name: Prune Cargo cache
-        if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
         run: python tools/release_cache.py prune --target target --messages "$RUNNER_TEMP/cargo.jsonl" --commit "$COMMIT"
 
       - name: Save Cargo cache
-        if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -229,13 +232,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: release-v1-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          key: release-v2-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
-      - name: Keep ${{ matrix.artifact_file }}
+      - name: Keep ${{ matrix.label }}
         uses: actions/upload-artifact@v7
         with:
           name: win-bin-${{ matrix.id }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/out/${{ matrix.artifact_file }}
+          path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
@@ -371,10 +374,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: release-v1-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          key: release-v2-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
           restore-keys: |
-            release-v1-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-            release-v1-linux-${{ needs.version.outputs.profile }}-
+            release-v2-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+            release-v2-linux-${{ needs.version.outputs.profile }}-
 
       - name: Set cached file times
         run: python tools/ci.py times --target target
@@ -387,12 +390,22 @@ jobs:
                 "$GITHUB_WORKSPACE=/battleplan" "$GITHUB_WORKSPACE/target=/target")
           flags=()
           for map in "${maps[@]}"; do flags+=("--remap-path-prefix=$map"); done
-          flags+=("-Clink-arg=-fuse-ld=lld")
+          if [[ "$PROFILE" == release-lto ]]; then
+            export CARGO_PROFILE_RELEASE_LTO_LTO=off
+            flags+=(
+              "-Clinker-plugin-lto"
+              "-Clink-arg=-Wl,--thinlto-cache-dir=$GITHUB_WORKSPACE/target/thinlto-cache"
+              "-Clink-arg=-Wl,--lto-O3"
+              "-Clink-arg=-Wl,--thinlto-cache-policy=cache_size_bytes=2g"
+            )
+          fi
           export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
-          cargo build --locked --profile "$PROFILE" -p app-shell --bin battleplan \
+          cargo build --locked --profile "$PROFILE" --target x86_64-unknown-linux-gnu \
+            -p app-shell --bin battleplan --timings \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
+          python tools/release_cache.py timings --target target
           mkdir -p "$RUNNER_TEMP/bin"
-          cp "target/$PROFILE/battleplan" "$RUNNER_TEMP/bin/battleplan"
+          cp "target/x86_64-unknown-linux-gnu/$PROFILE/battleplan" "$RUNNER_TEMP/bin/battleplan"
           ls -lh "$RUNNER_TEMP/bin/battleplan"
 
       - name: Prune Cargo cache
@@ -408,7 +421,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: release-v1-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+          key: release-v2-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
       - name: Fetch the pinned shader compiler and AppImage runtime
         run: |
