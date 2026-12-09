@@ -26,6 +26,15 @@ pub enum Threads {
 }
 
 impl Threads {
+    pub fn bounded() -> Self {
+        let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
+        if cores <= 1 {
+            Threads::Inline
+        } else {
+            Threads::Global
+        }
+    }
+
     pub(crate) fn spread(&self, items: usize, inline: usize) -> bool {
         items > inline && !matches!(self, Threads::Inline) && INLINE_DEPTH.with(|depth| depth.get() == 0)
     }

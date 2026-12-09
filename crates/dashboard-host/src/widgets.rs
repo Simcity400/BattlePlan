@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dashboard_engine::core::{Content, SourceId};
 use dashboard_engine::hosted::{Carried, Detached, Hosted, Presentation};
 use dashboard_engine::page::Placement;
-use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, PanelControls, Projection, Stamped as StampedProj, Steps, Widget, gain_rows, table, window_rows};
+use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, PanelControls, Projection, Stamped as StampedProj, Steps, Widget, gain_rows, table};
 use dataset::State;
 use dataset::log_read::Page;
 use dataset::rows::Population;
@@ -194,13 +194,11 @@ impl Projection for Logs {
         let options = views::log::options_for(&self.program, options, beside)?;
         let through = hour.min(slice.through);
         let held = self.page.take().filter(|(window, page)| Arc::ptr_eq(window, &slice.window) && page.hour >= from && page.hour <= through);
-        let (page, read) = match held {
-            Some((_, page)) => {
-                let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
-                (views::log::step(&page, fresh, through)?, gain_rows(fresh))
-            }
-            None => (views::log::page(slice, hour)?, window_rows(slice, hour)),
+        let Some((_, page)) = held else {
+            return Err("This log window was replaced and must project from its start".to_owned());
         };
+        let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
+        let (page, read) = (views::log::step(&page, fresh, through)?, gain_rows(fresh));
         let rows = read + page.rows.len() as u64;
         *model = self.table(&options, &page, beside, hour)?;
         self.page = Some((Arc::clone(&slice.window), page));

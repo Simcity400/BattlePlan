@@ -277,6 +277,10 @@ impl TableRead {
         }
     }
 
+    pub fn owner_read(&self) -> Option<TableRead> {
+        self.owner.map(|owner| owner.by.read())
+    }
+
     #[cfg(test)]
     pub(crate) fn reads_row(&self, key: u128, frame: &'_ DecodedFrame) -> bool {
         self.rows

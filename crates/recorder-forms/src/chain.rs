@@ -185,14 +185,20 @@ pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &RowKey, name_key_bytes: Opt
     *out = w.bytes;
 }
 
+#[cfg(test)]
 pub(crate) fn unpack_row(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<NameKey>), widget_data::model::CodecError> {
+    let (key, cells, raw) = unpack_row_raw(bytes, kept_columns, width)?;
+    let name_key = raw.as_deref().map(NameKey::of).transpose()?;
+    Ok((key, cells, name_key))
+}
+
+pub(crate) fn unpack_row_raw(bytes: &[u8], kept_columns: &[usize], width: usize) -> Result<(RowKey, Vec<Cell>, Option<Vec<u8>>), widget_data::model::CodecError> {
     use widget_data::Codec as _;
     let mut r = widget_data::model::Reader::new(bytes);
     let key = RowKey::from(&*r.str()?);
     let name_key = r.opt(|r| {
         let len = r.usize()?;
-        let raw = r.raw(len)?;
-        NameKey::of(raw)
+        Ok(r.raw(len)?.to_vec())
     })?;
     let mut cells = vec![Cell::Empty; width];
     for &col in kept_columns {

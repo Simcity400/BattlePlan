@@ -324,6 +324,10 @@ impl MapView {
         }
     }
 
+    pub fn take_gpu_ms(&mut self) -> Option<f64> {
+        self.held.as_mut()?.map.take_gpu_ms()
+    }
+
     pub fn frame(&mut self, view: embed::View) -> Frame {
         let Some(held) = self.held.as_mut() else { return Frame::default() };
         let mut output = held.map.frame(view);
@@ -389,6 +393,12 @@ impl MapView {
         }
     }
 
+    pub fn set_tile(&mut self, tile: bool) {
+        if let Some(held) = &mut self.held {
+            held.map.set_tile(tile);
+        }
+    }
+
     pub fn apart_bounds(&self) -> Option<egui::Rect> {
         self.held.as_ref().and_then(|held| held.map.apart_bounds())
     }
@@ -438,6 +448,10 @@ impl MapView {
 
     pub fn game_buttons(&mut self) -> Option<Result<Vec<(String, String)>, String>> {
         self.held.as_mut().and_then(|held| held.map.game_buttons())
+    }
+
+    pub fn keys_signature(&self) -> (Option<usize>, Option<bool>, usize) {
+        self.held.as_ref().map_or((None, None, 0), |held| held.map.keys_signature())
     }
 
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {

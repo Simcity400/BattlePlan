@@ -297,17 +297,7 @@ impl PreparedBases {
             }
             *reads = Some(Reads::of(inputs, held_countries));
         }
-        let countries = held_countries.map(|countries| &**countries);
-        let ticks: [_; 2] = std::array::from_fn(|at| wings[at].tick(time));
-        let flags = viewer_counter_kit::gui_windows::window_flags(inputs, countries);
-        let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
-        let context = Context {
-            resources: &resources,
-            windows: inputs.windows,
-            viewport: gui_resources_viewport(inputs.viewport, inputs.ui_scale),
-            time: Some(time),
-        };
-        let schedule = inputs.schedule.lock().unwrap_or_else(|p| p.into_inner());
+        let viewport = gui_resources_viewport(inputs.viewport, inputs.ui_scale);
         let families = [
             (
                 Family::AirBase,
@@ -352,11 +342,52 @@ impl PreparedBases {
                 inputs.priority(PriorityIcon::StrategicLocation),
             ),
         ];
+        if self.placed.iter().all(Vec::is_empty)
+            && pools
+                .iter()
+                .zip(written.iter())
+                .all(|(view, written)| written.is_empty() && view.stands_empty(inputs.windows, viewport))
+        {
+            let _ticks: [_; 2] = std::array::from_fn(|at| wings[at].tick(time));
+            for (view, &(_, name, _, _)) in pools.iter_mut().zip(&families) {
+                view.stand_empty(name, inputs.windows, viewport);
+                viewer_counter_kit::plan_probe::record(|counts| {
+                    counts.pools_presented += 1;
+                    counts.pools_kept += 1;
+                });
+            }
+            batch.at_anchor(None);
+            for painted in painted {
+                painted.finish();
+            }
+            return;
+        }
+        let countries = held_countries.map(|countries| &**countries);
+        let ticks: [_; 2] = std::array::from_fn(|at| wings[at].tick(time));
+        let flags = viewer_counter_kit::gui_windows::window_flags(inputs, countries);
+        let resources = viewer_counter_kit::gui_windows::gui_assets(inputs, flags.as_ref());
+        let context = Context {
+            resources: &resources,
+            windows: inputs.windows,
+            viewport,
+            time: Some(time),
+        };
+        let schedule = inputs.schedule.lock().unwrap_or_else(|p| p.into_inner());
         let quiet = pools.iter().any(PoolView::quiet);
         let mut layouts = Vec::new();
         for (index, ((view, written), &(family, name, kind, priority))) in
             pools.iter_mut().zip(written.iter_mut()).zip(&families).enumerate()
         {
+            if self.placed[family as usize].is_empty()
+                && written.is_empty()
+                && view.stand_empty(name, inputs.windows, viewport)
+            {
+                viewer_counter_kit::plan_probe::record(|counts| {
+                    counts.pools_presented += 1;
+                    counts.pools_kept += 1;
+                });
+                continue;
+            }
             let named = family != Family::StrategicLocation;
             for sprite in self.placed[family as usize]
                 .iter()

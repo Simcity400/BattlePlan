@@ -97,6 +97,21 @@ impl Countries {
         out.sort_by_key(Country::sort_key);
         out
     }
+
+    pub fn valid_range(&self, hour: i32) -> (i32, i32) {
+        let (mut first, mut last) = self.identities.valid_range(hour);
+        for (_, start, end) in self.holders.values().flatten() {
+            if (*start..=*end).contains(&hour) {
+                first = first.max(*start);
+                last = last.min(*end);
+            } else if *end < hour {
+                first = first.max(end.saturating_add(1));
+            } else {
+                last = last.min(start.saturating_sub(1));
+            }
+        }
+        (first, last)
+    }
 }
 
 #[cfg(test)]
@@ -138,5 +153,27 @@ mod tests {
         assert_eq!(list[1].tag, "ZZB");
         assert!(list[0].name.is_none());
         assert!(list[0].name_missing.is_some());
+    }
+
+    #[test]
+    fn valid_range_bounds_exact_tenure_and_identity_interval() {
+        let mut identities = dataset::Identities::default();
+        identities.known(0, 100);
+        identities.push("ZZA", 0, dataset::Identity::unknown("ZZA", "first"));
+        identities.push("ZZA", 60, dataset::Identity::unknown("ZZA", "renamed"));
+        let mut holders = BTreeMap::new();
+        holders.insert(1, vec![("ZZA".to_owned(), 0, 100)]);
+        holders.insert(2, vec![("ZZB".to_owned(), 20, 40), ("ZZC".to_owned(), 70, 100)]);
+        let countries = Countries { holders, identities: Arc::new(identities), idea_presets: Vec::new() };
+        assert_eq!(countries.valid_range(10), (0, 19));
+        assert_eq!(countries.valid_range(25), (20, 40));
+        assert_eq!(countries.valid_range(50), (41, 59));
+        assert_eq!(countries.valid_range(65), (60, 69));
+        assert_eq!(countries.valid_range(80), (70, 100));
+        for hour in 41..=59 {
+            assert_eq!(countries.at(hour), countries.at(50));
+        }
+        assert_ne!(countries.at(59), countries.at(60));
+        assert_ne!(countries.at(19), countries.at(20));
     }
 }

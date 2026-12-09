@@ -92,8 +92,8 @@ impl Drop for InFlight {
     }
 }
 
-const DELAY: Duration = Duration::from_millis(10);
-const MAX_KEPT_BYTES: usize = 4 << 20;
+const DELAY: Duration = Duration::from_millis(20);
+const MAX_KEPT_BYTES: usize = 2 << 20;
 
 #[repr(C)]
 struct Node {

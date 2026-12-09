@@ -1133,15 +1133,12 @@ pub fn loading_state_with(
     }
     let parts = ctx.data(|data| data.get_temp::<String>(parts_key)).unwrap_or_default();
     let detail_text = ctx.data(|data| data.get_temp::<String>(detail_key)).unwrap_or_default();
-    let (opacity, offset_y) = if active && time > 0.0 {
+    let (opacity, offset_y) = if active && time > 0.0 && shown < 1.0 {
         let eased = enter.progress(shown * time);
         (eased, c.empty_rise_offset * (1.0 - eased))
     } else {
         (shown, 0.0)
     };
-    if !kit.reduced {
-        ctx.request_repaint();
-    }
     let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
     let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
     let shown_area = egui::Area::new(id)
@@ -1173,6 +1170,9 @@ pub fn loading_state_with(
         });
     let plate = shown_area.response.rect;
     let fit = (area.width() / plate.width()).min(area.height() / plate.height()).min(1.0);
+    if !kit.reduced && (!active || shown < 1.0 || fit < 1.0) {
+        ctx.request_repaint();
+    }
     let transform = if fit < 1.0 && fit > 0.0 {
         let centre = area.center().to_vec2();
         egui::emath::TSTransform::from_translation(centre) * egui::emath::TSTransform::from_scaling(fit) * egui::emath::TSTransform::from_translation(-centre)
@@ -1198,10 +1198,25 @@ fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
     let centre = rect.center();
     let ring = f32::midpoint(rect.width().min(rect.height()), 0.0) - f32::midpoint(stroke, 0.0);
     ui.painter().circle_stroke(centre, ring, Stroke::new(stroke, kit.ink(c.shell_track)));
-    let turn = if kit.reduced { 0.0 } else { (ui.input(|input| input.time) as f32 / widget_core::pose::seconds(kit.frame.spinner_turn_ms)).fract() * std::f32::consts::TAU };
-    let steps = ring.ceil().max(1.0) as usize;
-    let points: Vec<egui::Pos2> = (0..=steps).map(|at| centre + Vec2::angled(turn - FRAC_PI_2 + FRAC_PI_2 * at as f32 / steps as f32) * ring).collect();
-    ui.painter().add(egui::Shape::line(points, Stroke::new(stroke, kit.ink(c.shell_accent_tint))));
+    let ink = kit.ink(c.shell_accent_tint);
+    if kit.reduced {
+        let steps = ring.ceil().max(1.0) as usize;
+        let points: Vec<egui::Pos2> = (0..=steps).map(|at| centre + Vec2::angled(-FRAC_PI_2 + FRAC_PI_2 * at as f32 / steps as f32) * ring).collect();
+        ui.painter().add(egui::Shape::line(points, Stroke::new(stroke, ink)));
+    } else {
+        let time = ui.input(|input| input.time);
+        crate::kept::piece(
+            ui,
+            crate::kept::Piece::Spinner(crate::kept::SpinnerPiece {
+                centre,
+                ring,
+                stroke,
+                ink,
+                turn_seconds: widget_core::pose::seconds(kit.frame.spinner_turn_ms),
+            }),
+            crate::kept::Now { hour: None, position: None, time },
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

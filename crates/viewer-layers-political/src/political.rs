@@ -1896,6 +1896,7 @@ impl Political {
             if let Some(previous) = &self.classes {
                 classes.share(previous);
             }
+            classes.warm_background();
             let zone_plan = ZonePlan::new(&self.content.meshes, &regions, &zone);
             (self.classes, self.zone_plan) = (Some(classes), Some(zone_plan));
             (self.edges_changed, self.zone_plan_stale) = (false, false);
@@ -1920,6 +1921,7 @@ impl Political {
             };
             if let Some(classes) = &mut self.classes {
                 classes.patch_chunks(meshes, &content.draws, &chunks, patch);
+                classes.warm_background();
             }
             self.prepared_plans = true;
         }

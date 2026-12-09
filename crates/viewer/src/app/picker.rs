@@ -37,6 +37,27 @@ pub enum ViewEvent {
     Observe(dashboard_core::protocol::ObservedCountry),
 }
 
+#[derive(Clone, PartialEq)]
+struct PickerCacheKey {
+    content: usize,
+    mode: String,
+    toggles: Toggles,
+    extent: [u32; 2],
+    hovers: bool,
+    four: bool,
+    open: Open,
+    slots: Vec<String>,
+    camera: Option<[u32; 3]>,
+    slide: i32,
+    ping: Option<bool>,
+    shortcuts: Vec<(usize, Option<String>)>,
+}
+
+struct PickerCache {
+    key: PickerCacheKey,
+    drawn: picker::PickerDrawn,
+}
+
 pub struct PickerState {
     pub radar: bool,
     pub picker: picker::Picker,
@@ -48,6 +69,7 @@ pub struct PickerState {
     pub country_pinned: bool,
     labels: Option<PickerLabels>,
     modes_for: Option<Weak<Content>>,
+    cached: Option<PickerCache>,
     pub minimap: super::minimap::MinimapState,
     pub find: super::find_view::FindState,
     pub shortcuts: Vec<(usize, Option<String>)>,
@@ -67,6 +89,7 @@ impl Default for PickerState {
             country_pinned: false,
             labels: None,
             modes_for: None,
+            cached: None,
             minimap: Default::default(),
             find: Default::default(),
         }
@@ -649,6 +672,41 @@ impl Viewer {
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
         self.refresh_find_view(document);
         self.picker.shortcuts = (0..DEFAULT_SLOTS.len()).filter_map(|slot| self.keys.given(&crate::keys::slot_id(slot)).map(|chords| (slot, chords.first().map(|chord| chord.game.clone())))).collect();
+        let idle_input = input.as_ref().is_none_or(|input| {
+            input.place.is_none() && input.buttons.is_empty() && !input.held
+        });
+        let cacheable = idle_input
+            && !self.picker.find.open
+            && !self.picker.holding()
+            && !self.picker.pointing()
+            && !self.options.window_dump;
+        let cache_key = cacheable.then(|| {
+            let slide = document
+                .minimap_defines
+                .as_ref()
+                .map_or(0, |defines| self.picker.minimap.slide.offset(time, *defines));
+            PickerCacheKey {
+                content: Arc::as_ptr(&document.content) as usize,
+                mode: self.map_mode.token(),
+                toggles,
+                extent: [extent[0].to_bits(), extent[1].to_bits()],
+                hovers,
+                four,
+                open: self.picker.open,
+                slots: self.picker.slots.clone(),
+                camera: self.camera.map(|c| [c.center[0].to_bits(), c.center[1].to_bits(), c.height.to_bits()]),
+                slide,
+                ping: self.picker.minimap.ping,
+                shortcuts: self.picker.shortcuts.clone(),
+            }
+        });
+        if let Some(key) = &cache_key
+            && let Some(cached) = &self.picker.cached
+            && cached.key == *key
+        {
+            self.picker.minimap.now = time;
+            return Some(Ok(cached.drawn.clone()));
+        }
         let drawn = self.picker.draw(
             document,
             &self.map_mode,
@@ -662,6 +720,11 @@ impl Viewer {
         );
         Some(drawn.map(|mut drawn| {
             self.draw_map_windows(document, extent, hovers, time, advance, input, &mut drawn);
+            if let Some(key) = cache_key {
+                self.picker.cached = Some(PickerCache { key, drawn: drawn.clone() });
+            } else {
+                self.picker.cached = None;
+            }
             drawn
         }))
     }
@@ -724,11 +787,22 @@ impl Viewer {
         if self.game_buttons.as_ref().is_some_and(Result::is_ok) {
             return;
         }
+        let Some(key) = self
+            .document
+            .as_ref()
+            .map(|document| (std::sync::Arc::as_ptr(&document.content) as usize, self.picker.labels.is_some()))
+        else {
+            return;
+        };
+        if self.game_buttons.is_some() && self.game_buttons_for == Some(key) {
+            return;
+        }
         let Some(document) = self.document.take() else { return };
         let extent = viewer_gpu::ui_scale::extent(self.options.size, self.options.ui_scale.unwrap_or(1.0));
         let tables = document.content.tables;
         let read = engine_executable::executable_tables::scope(tables, || self.authored_buttons(&document, extent));
         self.game_buttons = Some(read);
+        self.game_buttons_for = Some(key);
         self.document = Some(document);
     }
 

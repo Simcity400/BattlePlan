@@ -17,7 +17,7 @@ use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
     AliveAt, At, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
-    Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, Upcoming,
+    Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, TableMaskChanges, Upcoming,
 };
 
 pub const INLINE_LANES: usize = 16;
@@ -73,8 +73,9 @@ impl From<Keys<'_>> for Scope {
 pub(crate) enum Ask {
     Column { at: At, column: ColumnId, scope: Scope, events: bool },
     Alive { at: At, table: TableId, scope: Scope, events: bool },
-    Rows { at: At, tables: Vec<TableId> },
+    Rows { at: At, tables: Vec<TableId>, since: Option<Hour> },
     Changed { from: At, to: At, columns: Vec<ColumnId> },
+    TableChanges { from: At, to: At, watched: Vec<(TableId, u64)> },
     Moves { from: At, to: At, column: ColumnId },
     Next { at: At, columns: Vec<ColumnId>, scope: Scope },
     History { line: Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour> },
@@ -106,7 +107,7 @@ impl Ask {
             | Ask::Appended { at, .. }
             | Ask::Sampled { at, .. }
             | Ask::Cells { at, .. } => [Some(at.line), None],
-            Ask::Changed { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
+            Ask::Changed { from, to, .. } | Ask::TableChanges { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
             Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Lifetimes { line, .. } | Ask::Standings { line, .. } => [Some(line.id), None],
         }
     }
@@ -268,11 +269,19 @@ impl<'r> Batch<'r> {
     }
 
     pub fn rows(&mut self, at: &At, tables: &[TableId]) -> Slot<HourRows> {
-        self.ask(Ask::Rows { at: *at, tables: tables.to_vec() })
+        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: None })
+    }
+
+    pub fn rows_since(&mut self, at: &At, tables: &[TableId], since: Hour) -> Slot<HourRows> {
+        self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: Some(since) })
     }
 
     pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {
         self.ask(Ask::Changed { from: *from, to: *to, columns: columns.to_vec() })
+    }
+
+    pub fn table_changes(&mut self, from: &At, to: &At, watched: &[(TableId, u64)]) -> Slot<TableMaskChanges> {
+        self.ask(Ask::TableChanges { from: *from, to: *to, watched: watched.to_vec() })
     }
 
     pub fn moves(&mut self, from: &At, to: &At, column: ColumnId) -> Slot<Moves> {
@@ -828,7 +837,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let owner = owner_need(needs, run, info, scope, at.hour)?;
             Ok(Planned::Alive { placed, standing, alive, owner })
         }
-        Ask::Rows { at, tables } => {
+        Ask::Rows { at, tables, .. } => {
             let placed = ctx.place(at)?;
             let planned = crate::rows::plan(ctx, needs, &placed, tables)?;
             Ok(Planned::Rows { placed, tables: planned })
@@ -868,7 +877,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -933,7 +942,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
             let filter = filter(scope, &keys, owner);
             Ok(Answer::Alive(AliveAt { at: *at, standing, frontier: placed.frontier(), keys: AliveRef::new(alive, keys, opened, filter) }))
         }
-        (Ask::Rows { at, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes).map(|rows| Answer::Rows(Box::new(rows))),
+        (Ask::Rows { at, since, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes, *since).map(|rows| Answer::Rows(Box::new(rows))),
         (Ask::Spans { at, form, scope }, Planned::Spans { placed, standing, alive, from, began, values, owner }) => {
             let run = placed.stretch.run;
             let keys = keys_of(ctx, needs, alive, run, TableId::Form(*form))?;
@@ -963,6 +972,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Carried { at, .. }, Planned::Carried(plan)) => crate::carry::answer(ctx, at, plan, planes).map(Answer::Carried),
         (Ask::CarriedView { at, .. }, Planned::Carried(plan)) => crate::carry::answer_view(ctx, at, plan, planes).map(Answer::CarriedView),
         (Ask::Changed { from, to, columns }, Planned::Later) => crate::scan::changed(ctx, from, to, columns).map(Answer::Changed),
+        (Ask::TableChanges { from, to, watched }, Planned::Later) => crate::scan::table_changes(ctx, from, to, watched).map(|c| Answer::TableChanges(Box::new(c))),
         (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
         (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),

@@ -12,6 +12,7 @@ use crate::{At, Field, Kind, Refusal, RunId, Standing, TableId};
 #[derive(Clone, Debug)]
 pub struct HourRows {
     frame: DecodedFrame,
+    unchanged: [bool; replay_frame::rows::TABLE_COUNT],
 }
 
 impl HourRows {
@@ -21,6 +22,10 @@ impl HourRows {
 
     pub fn into_frame(self) -> DecodedFrame {
         self.frame
+    }
+
+    pub fn kept_unchanged(&self, table: replay_frame::rows::TableId) -> bool {
+        self.unchanged[table.index()]
     }
 }
 
@@ -151,8 +156,15 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
     })
 }
 
-fn table_view(ctx: &Ctx<'_>, at: &At, run: RunId, planned: &Planned, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<TableView, Refusal> {
-    Ok(match &planned.standing {
+fn table_view(
+    ctx: &Ctx<'_>,
+    at: &At,
+    run: RunId,
+    planned: &Planned,
+    planes: &[Result<Arc<Plane>, Refusal>],
+    since: Option<crate::Hour>,
+) -> Result<Option<TableView>, Refusal> {
+    Ok(Some(match &planned.standing {
         Err(reason) => TableView::Unavailable { reason: reason.clone() },
         Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
         Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture },
@@ -161,21 +173,44 @@ fn table_view(ctx: &Ctx<'_>, at: &At, run: RunId, planned: &Planned, planes: &[R
             crate::logs::view(ctx, at, planned.table, planned.recorded, &info.kinds, standing)?
         }
         Ok(standing) => {
-            let keys = ctx.keys(run, planned.table)?;
             let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;
             let columns = planned.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?;
             let read = plane(planes, planned.read)?;
+            if let Some(prev) = since
+                && ctx.table(run, planned.table).ok().is_some_and(|(_, info)| info.standing_at(prev) == *standing)
+                && alive.touched_since(prev).is_some_and(<[u32]>::is_empty)
+                && columns.iter().all(|column| column.touched_since(prev).is_some_and(<[u32]>::is_empty))
+                && read.as_ref().is_none_or(|plane| plane.touched_since(prev).is_some_and(<[u32]>::is_empty))
+            {
+                return Ok(None);
+            }
+            let keys = ctx.keys(run, planned.table)?;
             view(planned, &keys, &alive, &columns, read.as_deref(), standing).unwrap_or_else(|error| TableView::Unavailable { reason: error.to_string() })
         }
-    })
+    }))
 }
 
-pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, placed: &Placed, tables: Vec<Planned>, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<HourRows, Refusal> {
+pub(crate) fn answer(
+    ctx: &Ctx<'_>,
+    at: &At,
+    placed: &Placed,
+    tables: Vec<Planned>,
+    planes: &[Result<Arc<Plane>, Refusal>],
+    since: Option<crate::Hour>,
+) -> Result<HourRows, Refusal> {
     let run = placed.stretch.run;
+    let same_run_since = since.filter(|&prev| {
+        prev <= at.hour && ctx.place(&At { hour: prev, ..*at }).ok().is_some_and(|before| before.stretch.run == run)
+    });
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
+    let mut unchanged = [false; replay_frame::rows::TABLE_COUNT];
     for planned in tables {
-        let made = match table_view(ctx, at, run, &planned, planes) {
-            Ok(made) => made,
+        let made = match table_view(ctx, at, run, &planned, planes, same_run_since) {
+            Ok(Some(made)) => made,
+            Ok(None) => {
+                unchanged[planned.recorded.index()] = true;
+                continue;
+            }
             Err(Refusal::Refused { name, detail }) => TableView::Unavailable { reason: format!("{name}: {detail}") },
             Err(refusal) => return Err(refusal),
         };
@@ -187,5 +222,5 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, placed: &Placed, tables: Vec<Planne
         }
         views[planned.recorded.index()] = shared;
     }
-    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() } })
+    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() }, unchanged })
 }

@@ -363,6 +363,9 @@ pub struct Scene {
     encode_lane: viewer_scene_base::lane::Lane<wgpu::CommandBuffer>,
     models_lane: viewer_scene_base::lane::Lane<wgpu::CommandBuffer>,
     beside_lane: viewer_scene_base::lane::Lane<step::Beside>,
+    submit_lane: viewer_scene_base::lane::Lane<()>,
+    deferred_submit: bool,
+    pending_submit: bool,
     bridges: Option<ModelPass>,
     unit_models: Option<ModelPass>,
     unit_gates: Option<UnitGates>,
@@ -1098,6 +1101,9 @@ impl Scene {
             encode_lane: viewer_scene_base::lane::Lane::new("map encode"),
             models_lane: viewer_scene_base::lane::Lane::new("map models encode"),
             beside_lane: viewer_scene_base::lane::Lane::new("map step beside"),
+            submit_lane: viewer_scene_base::lane::Lane::new("map submit"),
+            deferred_submit: false,
+            pending_submit: false,
             bridges: None,
             unit_models: None,
             unit_gates: None,
@@ -1246,6 +1252,8 @@ impl Scene {
             unit_models,
             aircraft,
             trains,
+            name_pass,
+            near_name_pass,
             ..
         } = self;
         let models = [
@@ -1280,6 +1288,10 @@ impl Scene {
             for pass in models.into_iter().flatten() {
                 spawn(scope, move || pass.warm_pipelines(device, map, samples));
             }
+            spawn(scope, move || {
+                name_pass.warm_pages();
+                near_name_pass.warm_pages();
+            });
             (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
         });
         if let Some(built) = built_sky {
@@ -2386,6 +2398,28 @@ impl Scene {
         }
     }
 
+    pub fn release_political(&mut self) {
+        self.political = None;
+    }
+
+    pub fn warm_map_frame_residency(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> io::Result<()> {
+        if let Some(pass) = self.native_map_frame.as_mut() {
+            pass.make_all_resident(device, queue)?;
+            pass.warm_geometry(&self.arena, self.map_size)?;
+            let mut uploads =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("map frame geometry warmup"),
+                });
+            self.arena.flush_into(&mut uploads);
+            queue.submit(std::iter::once(uploads.finish()));
+        }
+        Ok(())
+    }
+
     pub fn set_political(
         &mut self,
         device: &wgpu::Device,
@@ -2739,12 +2773,29 @@ impl Scene {
         };
     }
 
+    pub fn set_deferred_submit(&mut self, deferred: bool) {
+        self.deferred_submit = deferred;
+    }
+
+    pub fn flush_pending_submit(&mut self) {
+        if std::mem::take(&mut self.pending_submit) {
+            let _ = self.submit_lane.take();
+            if let Some(frame_timer) = &mut self.frame_timer {
+                frame_timer.submitted();
+            }
+            if let Some(targets) = self.targets.as_mut() {
+                targets.surface_motion.submitted();
+            }
+        }
+    }
+
     pub fn render(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         request: Request<'_>,
     ) -> io::Result<()> {
+        self.flush_pending_submit();
         let _cost = replay_frame::cpu::scope("viewer", Some("render-submit"));
         shader_pipeline::gpu::stats::mark_window_thread();
         let mut timer = self.pass_timer.take();
@@ -2796,9 +2847,15 @@ impl Scene {
         sprawl: &mut Option<ModelPass>,
         city_presentation: &mut Option<viewer_buildings::sprawl::Presentation>,
     ) {
-        *aircraft = beside.aircraft;
-        *sprawl = beside.sprawl;
-        *city_presentation = beside.city_presentation;
+        if let Some(held) = beside.aircraft {
+            *aircraft = Some(held);
+        }
+        if let Some(held) = beside.sprawl {
+            *sprawl = Some(held);
+        }
+        if let Some(held) = beside.city_presentation {
+            *city_presentation = Some(held);
+        }
         viewer_runtime::profiling::adopt_thread_records(beside.records);
     }
 
@@ -3011,20 +3068,31 @@ impl Scene {
         let pose_tick = posing != self.posed_tick;
         viewer_runtime::view_record::add("poses", "ticks", u64::from(pose_tick));
         let province_frame = self.province_frame.take();
-        let beside = step::Beside {
-            graphics: self.graphics,
-            aircraft: self.aircraft.take(),
-            sprawl: self.sprawl.take(),
-            city_presentation: self.city_presentation.take(),
-            camera,
-            size,
-            animation_time,
-            pose_tick,
-            records: None,
-        };
-        self.beside_lane.start(move || beside.step());
+        let aircraft_active = self.aircraft.is_some()
+            && self.graphics.aircraft()
+            && viewer_aircraft::aircraft::draws(&camera);
+        let sprawl_active = self.sprawl.as_ref().is_some_and(|pass| {
+            (self.graphics.city_sprawl && draws_city_sprawl(&camera)) || pass.has_instances()
+        });
+        let run_beside = aircraft_active || sprawl_active;
+        if run_beside {
+            let beside = step::Beside {
+                graphics: self.graphics,
+                aircraft: aircraft_active.then(|| self.aircraft.take()).flatten(),
+                sprawl: sprawl_active.then(|| self.sprawl.take()).flatten(),
+                city_presentation: sprawl_active.then(|| self.city_presentation.take()).flatten(),
+                camera,
+                size,
+                animation_time,
+                pose_tick,
+                records: None,
+            };
+            self.beside_lane.start(move || beside.step());
+        }
         let (beside_lane, aircraft, sprawl, city_presentation) =
             (&mut self.beside_lane, &mut self.aircraft, &mut self.sprawl, &mut self.city_presentation);
+        let missiles_active = self.graphics.missile_explosions
+            && camera.height - viewer_models::WATER_HEIGHT < camera.defines.map_objects_cutoff;
         let mut withheld_buildings;
         let building_history = if self.buildings_suspended {
             withheld_buildings = BuildingHistory::default();
@@ -3057,12 +3125,18 @@ impl Scene {
             pose_tick,
         }
         .step(camera, size, animation_time, rails_shown, |from| {
-            let beside = beside_lane.take().expect("the beside step was started");
-            Self::take_back(beside, aircraft, sprawl, city_presentation);
-            aircraft.as_mut().map(|(_, _, plan)| {
-                let _missiles_span = viewer_runtime::profiling::span("step_missiles");
-                plan.missile_explosions(from, animation_time)
-            })
+            if run_beside {
+                let beside = beside_lane.take().expect("the beside step was started");
+                Self::take_back(beside, aircraft, sprawl, city_presentation);
+            }
+            missiles_active
+                .then(|| {
+                    aircraft.as_mut().map(|(_, _, plan)| {
+                        let _missiles_span = viewer_runtime::profiling::span("step_missiles");
+                        plan.missile_explosions(from, animation_time)
+                    })
+                })
+                .flatten()
         });
         if let Some(weather) = &mut self.weather_effects {
             let schedule = self.unit_history.schedule().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3339,9 +3413,10 @@ impl Scene {
         self.near_name_pass
             .set_strategic_names(overlay.strategic_names);
         self.name_pass
-            .upload(device, names, camera, size, overlay.layer_alpha, &offsets);
+            .upload(device, queue, names, camera, size, overlay.layer_alpha, &offsets);
         self.near_name_pass.upload(
             device,
+            queue,
             names.near.as_deref().unwrap_or(&self.empty_placements),
             camera,
             size,
@@ -3368,7 +3443,7 @@ impl Scene {
                 ArrowMode::Seethrough,
                 ArrowMode::Late,
             ]) {
-                pass.upload(device, &self.order_labels, camera, size, 1.0, &offsets);
+                pass.upload(device, queue, &self.order_labels, camera, size, 1.0, &offsets);
                 pass.select_arrows(&orders.labels(mode));
             }
         }
@@ -3805,14 +3880,7 @@ impl Scene {
         mark(&mut encoder, "shadow");
         #[cfg(any(test, feature = "test-support"))]
         faults.after(failure_tests::Point::Shadow)?;
-        drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene clear"),
-            color_attachments: &[Some(
-                targets.scene_attachment(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
-            )],
-            depth_stencil_attachment: Some(targets.depth_attachment(wgpu::LoadOp::Clear(1.))),
-            ..Default::default()
-        }));
+        let mut scene_cleared = false;
         let retained_scene = &self.retained_scene;
         let _native_frame = ShaderFrame::new(retained_scene);
         macro_rules! draw_world {
@@ -3915,8 +3983,28 @@ impl Scene {
             ));
             if let Some(prepared) = prepared {
                 let animated = self.compiled_terrain.motion(mode, fog, pulses);
-                let mut pass = viewer_scene_base::shader_scene::surface_pass(&mut encoder, targets, "map world", animated);
+                let clear = !scene_cleared;
+                scene_cleared = true;
+                let mut pass = viewer_scene_base::shader_scene::surface_pass_with_load(
+                    &mut encoder,
+                    targets,
+                    "map world",
+                    animated,
+                    clear,
+                );
                 self.compiled_terrain.draw(&mut pass, &prepared);
+            } else if !scene_cleared {
+                scene_cleared = true;
+                drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene clear"),
+                    color_attachments: &[Some(
+                        targets.scene_attachment(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+                    )],
+                    depth_stencil_attachment: Some(
+                        targets.depth_attachment(wgpu::LoadOp::Clear(1.)),
+                    ),
+                    ..Default::default()
+                }));
             }
             mark(&mut encoder, "terrain");
             if hatch_coverage.is_some() {
@@ -4183,6 +4271,18 @@ impl Scene {
             }
             mark(&mut encoder, "straits");
         }
+        if !scene_cleared {
+            drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene clear"),
+                color_attachments: &[Some(
+                    targets.scene_attachment(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+                )],
+                depth_stencil_attachment: Some(
+                    targets.depth_attachment(wgpu::LoadOp::Clear(1.)),
+                ),
+                ..Default::default()
+            }));
+        }
         let draw_orders = |encoder: &mut wgpu::CommandEncoder,
                            mode: ArrowMode,
                            label_index: usize|
@@ -4336,11 +4436,6 @@ impl Scene {
             viewer_runtime::view_record::add("weather packets", "packets", packets.count() as u64);
         }
         cpu_mark("weather_packets");
-        let leading = std::mem::replace(
-            &mut encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map") }),
-        );
-        self.encode_lane.start(move || leading.finish());
         let [
             map_frame,
             sprawl,
@@ -4370,12 +4465,26 @@ impl Scene {
             ),
             (trains, trains_visible, rail_alpha, "trains"),
         ];
+        let player = self.player.as_ref();
+        let split_encoders = player.is_some()
+            || particle_packets
+                .as_ref()
+                .is_some_and(|packets| packets.count() > 0)
+            || mesh_layers[1..]
+                .iter()
+                .any(|(model, enabled, _, _)| *enabled && model.is_some_and(ModelPass::has_instances));
+        if split_encoders {
+            let leading = std::mem::replace(
+                &mut encoder,
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map") }),
+            );
+            self.encode_lane.start(move || leading.finish());
+        }
         for (model, _, _, _) in mesh_layers {
             if let Some(model) = model {
                 model.reset_drawn();
             }
         }
-        let player = self.player.as_ref();
         if let Some(player) = player {
             player.pass.reset_drawn();
         }
@@ -4405,7 +4514,7 @@ impl Scene {
                     let mut model_draws = Vec::new();
                     let prepared = (|| -> io::Result<()> {
                         for (model, enabled, alpha, label) in mesh_layers {
-                            if let Some(model) = model.filter(|_| enabled) {
+                            if let Some(model) = model.filter(|model| enabled && model.has_instances()) {
                                 let frame = ModelFrame {
                                     camera: actor_camera,
                                     offsets: &actor_offsets[view..view + 1],
@@ -4533,11 +4642,13 @@ impl Scene {
                 mark(&mut encoder, "player");
             }
         }
-        let models = std::mem::replace(
-            &mut encoder,
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map") }),
-        );
-        self.models_lane.start(move || models.finish());
+        if split_encoders {
+            let models = std::mem::replace(
+                &mut encoder,
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map") }),
+            );
+            self.models_lane.start(move || models.finish());
+        }
         draw_orders(&mut encoder, ArrowMode::Seethrough, 1)?;
         mark(&mut encoder, "orders_seethrough");
         draw_orders(&mut encoder, ArrowMode::Late, 2)?;
@@ -4644,39 +4755,80 @@ impl Scene {
         if let Some(frame_timer) = &self.frame_timer {
             frame_timer.end(&mut encoder);
         }
-        if let Some(leading) = self.encode_lane.take() {
-            command_buffers.push(MapBuffer(leading));
+        let encoded;
+        let defer = !split_encoders && self.deferred_submit && timed.borrow().is_none();
+        if split_encoders {
+            if let Some(leading) = self.encode_lane.take() {
+                command_buffers.push(MapBuffer(leading));
+            }
+            self.encode_lane.start(move || encoder.finish());
+            let mut uploads =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map uploads") });
+            self.arena.flush_into(&mut uploads);
+            command_buffers.insert(0, MapBuffer(uploads.finish()));
+            cpu_mark("arena_flush");
+            encoded = clock.map(|clock| clock.elapsed());
+            if let Some(models) = self.models_lane.take() {
+                command_buffers.push(MapBuffer(models));
+            }
+            let trailing = self
+                .encode_lane
+                .take()
+                .expect("the trailing buffer was started");
+            cpu_mark("encoder_finish");
+            command_buffers.push(MapBuffer(trailing));
+            cpu_mark("encoder_join");
+        } else if defer {
+            let mut uploads =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map uploads") });
+            self.arena.flush_into(&mut uploads);
+            cpu_mark("arena_flush");
+            encoded = clock.map(|clock| clock.elapsed());
+            if let Some(why) = self.icon_textures.failure() {
+                return Err(invalid(why));
+            }
+            let queue = queue.clone();
+            let leading: Vec<wgpu::CommandBuffer> = std::mem::take(&mut command_buffers)
+                .into_iter()
+                .map(|MapBuffer(buffer)| buffer)
+                .collect();
+            self.submit_lane.start(move || {
+                let mut buffers = Vec::with_capacity(leading.len() + 2);
+                buffers.push(uploads.finish());
+                buffers.extend(leading);
+                buffers.push(encoder.finish());
+                queue.submit(buffers);
+            });
+            self.pending_submit = true;
+            cpu_mark("encoder_finish");
+            cpu_mark("encoder_join");
+            cpu_mark("queue_submit");
+        } else {
+            let mut uploads =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map uploads") });
+            self.arena.flush_into(&mut uploads);
+            command_buffers.insert(0, MapBuffer(uploads.finish()));
+            cpu_mark("arena_flush");
+            encoded = clock.map(|clock| clock.elapsed());
+            command_buffers.push(MapBuffer(encoder.finish()));
+            cpu_mark("encoder_finish");
+            cpu_mark("encoder_join");
         }
-        self.encode_lane.start(move || encoder.finish());
-        let mut uploads =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map uploads") });
-        self.arena.flush_into(&mut uploads);
-        command_buffers.insert(0, MapBuffer(uploads.finish()));
-        cpu_mark("arena_flush");
-        let encoded = clock.map(|clock| clock.elapsed());
-        if let Some(models) = self.models_lane.take() {
-            command_buffers.push(MapBuffer(models));
+        if !defer {
+            if let Some(why) = self.icon_textures.failure() {
+                return Err(invalid(why));
+            }
+            queue.submit(command_buffers.into_iter().map(|MapBuffer(buffer)| buffer).collect::<Vec<_>>());
+            if let Some(frame_timer) = &mut self.frame_timer {
+                frame_timer.submitted();
+            }
+            self.targets
+                .as_mut()
+                .expect("rendered above")
+                .surface_motion
+                .submitted();
+            cpu_mark("queue_submit");
         }
-        let trailing = self
-            .encode_lane
-            .take()
-            .expect("the trailing buffer was started");
-        cpu_mark("encoder_finish");
-        command_buffers.push(MapBuffer(trailing));
-        cpu_mark("encoder_join");
-        if let Some(why) = self.icon_textures.failure() {
-            return Err(invalid(why));
-        }
-        queue.submit(command_buffers.into_iter().map(|MapBuffer(buffer)| buffer).collect::<Vec<_>>());
-        if let Some(frame_timer) = &mut self.frame_timer {
-            frame_timer.submitted();
-        }
-        self.targets
-            .as_mut()
-            .expect("rendered above")
-            .surface_motion
-            .submitted();
-        cpu_mark("queue_submit");
         self.compiled_terrain.submitted();
         if let Some(political) = political {
             political.submitted();

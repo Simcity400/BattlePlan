@@ -103,12 +103,35 @@ pub fn map_hour(shell: &Shell) -> Option<i32> {
     shell.map.showing().and_then(|showing| showing.shown).map(|(_, hour, _)| hour)
 }
 
+pub fn widget_standing(
+    is_map: bool,
+    map_live: bool,
+    body: Option<&Body>,
+    shown: Option<Shown>,
+    map: impl FnOnce() -> Standing,
+    wanted: impl Fn(i32) -> bool,
+) -> Standing {
+    if is_map && map_live && matches!(body, Some(Body::Picture)) {
+        return map();
+    }
+    standing(body, shown, wanted)
+}
+
 pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
     if on_map(shell) {
         return Census { widgets: vec![(MAP, map_standing(shell, wanted))] };
     }
     let dashboard = &shell.dashboard;
-    let widgets = dashboard.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden).map(|(at, _)| (at, standing(dashboard.body(at), dashboard.shown_hour(at), &wanted))).collect();
+    let widgets = dashboard
+        .widgets()
+        .iter()
+        .enumerate()
+        .filter(|(_, widget)| !widget.hidden)
+        .map(|(at, widget)| {
+            let live = widget.map && shell.app.map_shows(app_state::map::MapSurface::Widget(widget.placement)) == app_state::map::Shows::Live;
+            (at, widget_standing(widget.map, live, dashboard.body(at), dashboard.shown_hour(at), || map_standing(shell, &wanted), &wanted))
+        })
+        .collect();
     Census { widgets }
 }
 
@@ -125,6 +148,12 @@ fn page(shell: &Shell) -> Option<String> {
 
 fn shows(shell: &Shell, at: usize) -> Option<i32> {
     if at == MAP {
+        return map_hour(shell);
+    }
+    if let Some(widget) = shell.dashboard.widgets().get(at)
+        && widget.map
+        && shell.app.map_shows(app_state::map::MapSurface::Widget(widget.placement)) == app_state::map::Shows::Live
+    {
         return map_hour(shell);
     }
     match (shell.dashboard.body(at), shell.dashboard.shown_hour(at)) {
@@ -232,7 +261,7 @@ impl Default for Pace {
     }
 }
 
-pub type Turn<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>) -> Result<(), String> + 'a;
+pub type Turn<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>, Vec<egui::Event>) -> Result<(), String> + 'a;
 
 fn presented(shell: &Shell) -> Result<(), String> {
     shell.gpu().device().poll(wgpu::PollType::wait_indefinitely()).map(drop).map_err(|error| error.to_string())
@@ -394,7 +423,8 @@ fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64,
     let mut out = Settled { frames: 0, passes: Passes::default(), first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
     loop {
         let dt = pace.wait();
-        turn(shell, dt, first.take().unwrap_or_default())?;
+        turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
+        let _ = shell.take_gpu_frame_ms();
         out.frames += 1;
         out.passes.add(shell);
         let elapsed = round(start.at.elapsed().as_secs_f64() * 1000.0);
@@ -750,7 +780,7 @@ impl Session {
 
     pub fn seeks(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
-        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)])?;
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
         let extent = extent(shell)?;
         let hours: Vec<i32> = at.iter().map(|share| hour_at(extent, *share)).collect();
         let mut passes = Map::new();
@@ -789,7 +819,7 @@ impl Session {
 
     pub fn drag(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, sweeps: &[u32], seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
-        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)])?;
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
         let extent = extent(shell)?;
         let mut runs = Vec::new();
         let (mut all_exact, mut all_frames) = (0usize, 0usize);
@@ -797,7 +827,7 @@ impl Session {
             let frames = frames.max(2);
             let begun = Reading::now(shell);
             let hours: Vec<i32> = (0..frames).map(|i| hour_at(extent, f64::from(if forward { i } else { frames - 1 - i }) / f64::from(frames - 1))).collect();
-            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubBegin(f64::from(hours[0])))])?;
+            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubBegin(f64::from(hours[0])))], Vec::new())?;
             let mut pace = Pace::new();
             let mut seen: BTreeMap<i32, usize> = BTreeMap::new();
             let (mut frame_ms, mut lag_frames, mut lag_hours) = (Vec::new(), Vec::new(), Vec::new());
@@ -809,8 +839,9 @@ impl Session {
             for (index, &hour) in hours.iter().enumerate() {
                 let dt = pace.wait();
                 let began = Instant::now();
-                turn(shell, dt, vec![playback(PlaybackEvent::ScrubMove(f64::from(hour)))])?;
+                turn(shell, dt, vec![playback(PlaybackEvent::ScrubMove(f64::from(hour)))], Vec::new())?;
                 presented(shell)?;
+                let _ = shell.take_gpu_frame_ms();
                 frame_ms.push(began.elapsed().as_secs_f64() * 1000.0);
                 work.add(shell);
                 passes.add(shell);
@@ -847,7 +878,7 @@ impl Session {
                     }
                 }
             }
-            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubEnd)])?;
+            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubEnd)], Vec::new())?;
             let after = settle(shell, turn, &Reading::now(shell), seconds, None, Vec::new())?;
             all_exact += exact;
             all_frames += widget_frames;
@@ -876,29 +907,39 @@ impl Session {
         Ok(())
     }
 
-    pub fn play(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, speeds: &[u8], from: f64, seconds: f64) -> Result<(), String> {
+    #[expect(clippy::too_many_arguments, reason = "playback run takes the shell, turn driver, step label, speed list, start position, duration and optional hover sweep")]
+    pub fn play(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, speeds: &[u8], from: f64, seconds: f64, hover: &[[f32; 2]]) -> Result<(), String> {
         let start = self.begun(shell, &name);
         let extent = extent(shell)?;
         let from = hour_at(extent, from);
         let mut runs = Vec::new();
         for &index in speeds {
             let speed = Speed::try_from(index)?;
-            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)])?;
+            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
             let ready = settle(shell, turn, &Reading::now(shell), seconds.max(60.0), Some(from), vec![playback(PlaybackEvent::Seek(from))])?;
             let begun = Reading::now(shell);
             let mut pace = Pace::new();
             let mut first = Some(vec![playback(PlaybackEvent::Speed(speed)), playback(PlaybackEvent::Play)]);
-            let (mut frame_ms, mut frame_cpu_ms) = (Vec::new(), Vec::new());
+            let (mut frame_ms, mut frame_cpu_ms, mut gpu_ms) = (Vec::new(), Vec::new(), Vec::new());
             let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
             let mut last = from;
             let mut work = Work::default();
             let mut passes = Passes::default();
             while begun.at.elapsed().as_secs_f64() < seconds {
                 let dt = pace.wait();
+                let pointer = if !hover.is_empty() && frames % 4 == 0 {
+                    let [x, y] = hover[(frames / 4) % hover.len()];
+                    vec![egui::Event::PointerMoved(egui::pos2(x, y))]
+                } else {
+                    Vec::new()
+                };
                 let began = Instant::now();
-                turn(shell, dt, first.take().unwrap_or_default())?;
+                turn(shell, dt, first.take().unwrap_or_default(), pointer)?;
                 presented(shell)?;
                 let wall = began.elapsed();
+                if let Some(gpu) = shell.take_gpu_frame_ms() {
+                    gpu_ms.push(gpu);
+                }
                 frames += 1;
                 frame_ms.push(wall.as_secs_f64() * 1000.0);
                 frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
@@ -917,7 +958,8 @@ impl Session {
                     break;
                 }
             }
-            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)])?;
+            turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], if hover.is_empty() { Vec::new() } else { vec![egui::Event::PointerGone] })?;
+            let _ = shell.take_gpu_frame_ms();
             let end = Reading::now(shell);
             let wall = end.at.duration_since(begun.at).as_secs_f64();
             let mut cpu = end.since(&begun);
@@ -937,6 +979,7 @@ impl Session {
                 "widgetFrames": widget_frames,
                 "frameMs": spread(&mut frame_ms),
                 "frameThreadCpuMsPerFrame": spread(&mut frame_cpu_ms),
+                "gpuMs": (!gpu_ms.is_empty()).then(|| spread(&mut gpu_ms)),
                 "work": work.report(),
                 "passes": passes.report(),
                 "cpu": cpu,
@@ -960,14 +1003,20 @@ impl Session {
         Ok(())
     }
 
-    pub fn print(&self) -> Result<(), String> {
+    pub fn print(&self, shell: &Shell) -> Result<(), String> {
         if self.report.is_empty() {
             return Ok(());
         }
+        let info = shell.gpu_info();
         let out = json!({
             "measure": VERSION,
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
+            "gpu": {
+                "name": info.name,
+                "deviceType": format!("{:?}", info.device_type),
+                "backend": format!("{:?}", info.backend),
+            },
             "clockReadNs": round(clock_read_ns()),
             "steps": self.report,
             "timeline": timeline(),
@@ -1141,5 +1190,24 @@ mod tests {
         assert_eq!(all["p50"], json!(20.0));
         assert_eq!(all["p95"], Value::Null, "the slowest sample never finished, so its percentile is unknown");
         assert_eq!(all["timedOut"], json!(1));
+    }
+
+    #[test]
+    fn a_live_map_tile_on_an_analytics_page_is_judged_by_the_maps_shown_hour() {
+        let at = |hour| move |shown: i32| shown == hour;
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Current, at(40)),
+            Standing::Current,
+            "a live map tile draws outside the dashboard engine so its hour comes from the map, not dashboard.shown_hour"
+        );
+        assert_eq!(
+            widget_standing(true, true, Some(&Body::Picture), None, || Standing::Pending("map-other-hour"), at(40)),
+            Standing::Pending("map-other-hour")
+        );
+        assert_eq!(
+            widget_standing(true, false, Some(&Body::Unavailable { message: "In Pop-Out".into() }), None, || Standing::Current, at(40)),
+            Standing::Named("unavailable"),
+            "a map tile showing a plate falls back to its panel body"
+        );
     }
 }

@@ -1205,8 +1205,16 @@ impl SpritePass {
                         device,
                         &selection,
                         (default_blend, Alpha::Accumulate),
-                        (format, 1, topology),
+                        (BAKE_FORMAT, 1, topology),
                     );
+                    if format != BAKE_FORMAT {
+                        self.fade_stream.warm(
+                            device,
+                            &selection,
+                            (default_blend, Alpha::Accumulate),
+                            (format, 1, topology),
+                        );
+                    }
                 }
                 for default_blend in [false, true] {
                     self.bake_stream.warm(

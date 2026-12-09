@@ -31,9 +31,11 @@ impl Widget {
 pub struct Seen {
     widgets: HashMap<PlacementId, Widget>,
     frames: Vec<Frame>,
+    frame_index: HashMap<u32, usize>,
     spots: Vec<Spot>,
     revision: u64,
     rebuilt: usize,
+    spots_open: Option<PlacementId>,
 }
 
 fn points(rect: scene_marks::Rect, ppp: f32) -> egui::Rect {
@@ -98,9 +100,10 @@ impl Seen {
         let widgets = dashboard.widgets();
         self.rebuilt = 0;
         let mut moved = false;
-        let mut live = HashSet::with_capacity(widgets.len());
+        let mut spots_dirty = false;
+        let mut live_count = 0usize;
         for (at, widget) in widgets.iter().enumerate().filter(|(_, widget)| !widget.excluded) {
-            live.insert(widget.placement);
+            live_count += 1;
             let epoch = dashboard.semantics_epoch(at);
             let shown = dashboard.shown_rect(widget);
             if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
@@ -117,38 +120,58 @@ impl Seen {
             let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
             let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: widget.title.clone(), rect, nodes, spoken };
             let controls = controls(&semantics, rect, &widget.title, ppp, header_height);
-            self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, semantics, controls });
-            match self.frames.iter_mut().find(|held| held.placement == frame.placement) {
-                Some(held) if held.same(&frame) => {}
-                Some(held) => {
+            let prev = self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, semantics, controls });
+            if prev.as_ref().is_none_or(|p| {
+                let now = &self.widgets[&widget.placement];
+                p.rect != now.rect || p.name != now.name || p.controls != now.controls || p.scale.0 != now.scale.0
+            }) {
+                spots_dirty = true;
+            }
+            match self.frame_index.get(&frame.placement).copied() {
+                Some(idx) if self.frames[idx].same(&frame) => {}
+                Some(idx) => {
                     self.revision += 1;
                     frame.revision = self.revision;
-                    moved |= held.rect != frame.rect;
-                    *held = frame;
+                    moved |= self.frames[idx].rect != frame.rect;
+                    self.frames[idx] = frame;
                 }
                 None => {
                     self.revision += 1;
                     frame.revision = self.revision;
                     moved = true;
+                    let idx = self.frames.len();
+                    self.frame_index.insert(frame.placement, idx);
                     self.frames.push(frame);
                 }
             }
         }
-        let before = self.frames.len();
-        self.frames.retain(|frame| live.contains(&PlacementId(frame.placement)));
-        self.widgets.retain(|placement, _| live.contains(placement));
-        moved |= self.frames.len() != before;
+        if live_count != self.widgets.len() || self.frames.len() != live_count {
+            let live: HashSet<PlacementId> = widgets.iter().filter(|w| !w.excluded).map(|w| w.placement).collect();
+            let before = self.frames.len();
+            self.frames.retain(|frame| live.contains(&PlacementId(frame.placement)));
+            self.widgets.retain(|placement, _| live.contains(placement));
+            if self.frames.len() != before {
+                moved = true;
+                spots_dirty = true;
+            }
+        }
         for frame in &mut self.frames {
             frame.stamp = generation;
         }
         if moved {
             crate::access::reading_order(&mut self.frames);
+            self.frame_index.clear();
+            for (idx, frame) in self.frames.iter().enumerate() {
+                self.frame_index.insert(frame.placement, idx);
+            }
         }
         let open = match app.frames() {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
             _ => None,
         };
-        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some() || !spot.held.is_empty()) || self.spots.len() != live.len() {
+        let had_open = self.spots_open.is_some();
+        if spots_dirty || moved || open.is_some() || had_open || self.spots.len() != live_count {
+            self.spots_open = open;
             self.spots = widgets
                 .iter()
                 .enumerate()

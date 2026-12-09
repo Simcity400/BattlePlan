@@ -141,6 +141,7 @@ pub(crate) struct Chain {
     down: wgpu::RenderPipeline,
     gauss: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    copy: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     lights: wgpu::Buffer,
 }
@@ -216,6 +217,7 @@ impl Chain {
             down: pipe("down", BLUR_FORMAT),
             gauss: pipe("gauss", BLUR_FORMAT),
             blit: pipe("blit", target),
+            copy: pipe("copy", target),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene backdrop"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -518,6 +520,29 @@ impl Backdrop {
         }
     }
 
+    pub fn draw_sharp_rects(&self, pass: &mut wgpu::RenderPass<'_>, rects: &[[u32; 4]]) {
+        if let Some(bind) = &self.sharp_bind {
+            pass.set_pipeline(&self.chain.blit);
+            pass.set_bind_group(0, bind, &[]);
+            for d in rects {
+                pass.set_scissor_rect(d[0], d[1], d[2] - d[0], d[3] - d[1]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+    }
+
+    pub fn bind_copy(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::TextureView) -> wgpu::BindGroup {
+        let mut scratch = Counters::default();
+        let pb = Chain::pass_buffer(device, queue, &mut scratch, PassGpu::default());
+        self.chain.bind(device, &mut scratch, &pb, src)
+    }
+
+    pub fn draw_copy(&self, pass: &mut wgpu::RenderPass<'_>, bind: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.chain.copy);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn chain(&self) -> Chain {
         self.chain.clone()
     }
@@ -597,8 +622,11 @@ impl Live {
         true
     }
 
-    pub fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
-        for c in &self.captures {
+    pub fn capture(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, mask: u32) {
+        for (i, c) in self.captures.iter().enumerate() {
+            if mask & (1u32 << i) == 0 {
+                continue;
+            }
             let r = c.region;
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d { x: r[0], y: r[1], z: 0 }, aspect: wgpu::TextureAspect::All },
