@@ -555,6 +555,17 @@ impl Menu<'_> {
         self.boxed(style, |m| m.labelled(label, control))
     }
 
+    pub fn setting_row_filled<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
+        let style = self.row_style(Height::Row);
+        let (role, ink, gap) = (self.kit.row().label, self.kit.c.overlay_ink, self.kit.row().gap);
+        self.boxed(style, |m| {
+            m.row(gap, |m| {
+                m.label(label, role, ink, false);
+                m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, control)
+            })
+        })
+    }
+
     pub fn edited_dot(&mut self) {
         let c = self.kit.c;
         let dot = c.calendar_dot_size;
