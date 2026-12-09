@@ -372,7 +372,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
 
     let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("VXX"))))]).unwrap();
     let model_f = program(&followed, &state, &Population::default(), &Beside::NONE, 10).unwrap();
-    assert_eq!(model_f.spec().followed, Some(RowKey::from("VXX")));
+    assert_eq!(model_f.spec().followed, Some(RowKey::from("VXX#3")));
 
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("VXX")]))]).unwrap();
     let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -415,4 +415,180 @@ fn an_agency_row_links_the_agency_window_of_the_country_its_holder_holds_at_the_
     let link = |key: &str, country: u32| (key.to_owned(), agency_comparison::DETAIL.to_owned(), format!("{}{country}", agency_comparison::SUBJECT));
     assert_eq!(links(2), [link("KRR#0", 100), link("MNN#1", 101), link("VXX#3", 103)], "each row opens the agency of the country its holder holds");
     assert_eq!(links(6), [link("KRR#0", 100), link("MNN#3", 103), link("VXX#5", 105)], "after VXX moves to slot 5 its row opens country 105's agency, and slot 3's new holder opens 103's, never by the tag's earlier slot");
+}
+
+struct UpgradeDays;
+
+impl dataset::definitions::DefinitionSource for UpgradeDays {
+    fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
+        Ok(None)
+    }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> {
+        Ok(None)
+    }
+    fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> {
+        Ok(None)
+    }
+    fn faction_template(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn faction_goal(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
+        Ok(None)
+    }
+    fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+    fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
+        Ok(None)
+    }
+    fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        match (section, name) {
+            ("NOperatives", "AGENCY_UPGRADE_DAYS") => Ok(45),
+            _ => Err(format!("Define {section}.{name} is absent from synthetic test definitions")),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-agency-upgrade-days-v1");
+    }
+}
+
+struct ModNames;
+
+impl NameSource for ModNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok((key == "md_upgrade_signals_intercept").then(|| "Signals Intercept".to_owned()))
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-agency-mod-names-v1");
+    }
+}
+
+#[test]
+fn the_upgrade_in_progress_reads_a_mod_key_level_progress_and_cost_and_names_every_absence() {
+    use replay_data::rows::{LexicalTokenRow, Recorded};
+    let recording = recording(1, |synthetic, _| {
+        let tags = ["KRR", "MNN", "PQQ", "VXX", "ZYY"];
+        let names: Vec<TagNameRow> = tags.iter().enumerate().map(|(at, tag)| TagNameRow { number: at as u32, tag: tag.as_bytes().to_vec() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let holders: Vec<TagHolderRow> = tags.iter().enumerate().map(|(at, tag)| holder(tag, at as u32, at as u32, 100 + at as u32)).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(
+            synthetic,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: 900, literal: b"md_upgrade_signals_intercept".to_vec() },
+                LexicalTokenRow { token: 901, literal: b"md_branch_signals".to_vec() },
+            ],
+        );
+        let agency = |country: u32, status: Recorded<u8>, token: Option<u32>, level: Option<i32>, time: Option<i64>| IntelligenceAgencyRow {
+            country,
+            created: 1,
+            name: b"Bureau".to_vec(),
+            upgrade_progress_raw: 1_250_000,
+            upgrade_token: token.into(),
+            upgrade_branch_token: token.map(|_| 901).into(),
+            upgrade_level: level.into(),
+            upgrade_identity_status: status,
+            upgrade_time_modifier_raw: time.into(),
+            ..Default::default()
+        };
+        let not_recorded = IntelligenceAgencyRow {
+            upgrade_token: Recorded::NotRecorded,
+            upgrade_branch_token: Recorded::NotRecorded,
+            upgrade_level: Recorded::NotRecorded,
+            upgrade_identity_status: Recorded::NotRecorded,
+            upgrade_time_modifier_raw: Recorded::NotRecorded,
+            ..agency(104, 0.into(), None, None, None)
+        };
+        snapshot(
+            synthetic,
+            TableId::IntelligenceAgencies,
+            &[
+                agency(100, 0.into(), Some(900), Some(7), Some(-25_000)),
+                agency(101, 1.into(), None, None, None),
+                agency(102, 6.into(), None, Some(1), Some(0)),
+                agency(103, 0.into(), Some(900), Some(2), None),
+                not_recorded,
+            ],
+        );
+    });
+    let facts = Facts {
+        identities: Arc::new(synthetic_identities()),
+        names: Arc::new(Names::with_source(Arc::new(ModNames))),
+        definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(UpgradeDays))),
+        ..Facts::default()
+    };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), witnessed: BTreeMap::new() };
+    let h0 = &capture(&campaign)[&0];
+    let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let whole = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
+    assert_eq!(cell(h0, "KRR#0", "upgrade"), &text("Signals Intercept"));
+    assert_eq!(cell(h0, "KRR#0", "upgrade-key"), &text("md_upgrade_signals_intercept"));
+    assert_eq!(cell(h0, "KRR#0", "upgrade-branch"), &text("md_branch_signals"));
+    assert_eq!(cell(h0, "KRR#0", "upgrade-level"), &whole(7));
+    assert_eq!(cell(h0, "KRR#0", "upgrade-progress"), &Cell::Value(Value::known(Fixed::new(1_250_000, 5).unwrap())));
+    assert_eq!(cell(h0, "KRR#0", "upgrade-cost"), &whole(33), "45 days times 0.75, truncated as the game truncates");
+    assert!(matches!(cell(h0, "MNN#1", "upgrade-key"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str().contains("No agency upgrade")));
+    assert!(matches!(cell(h0, "MNN#1", "upgrade-cost"), Cell::Value(Value::NotApplicable(_))));
+    assert!(matches!(cell(h0, "PQQ#2", "upgrade-key"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
+    assert!(matches!(cell(h0, "VXX#3", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("agency_upgrade_time")));
+    assert_eq!(cell(h0, "VXX#3", "upgrade-level"), &whole(2));
+    assert!(matches!(cell(h0, "ZYY#4", "upgrade-level"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("predates")));
+
+    let mut undefined = campaign;
+    undefined.facts.definitions = Arc::new(dataset::definitions::Definitions::default());
+    let h0 = &capture(&undefined)[&0];
+    assert!(matches!(cell(h0, "KRR#0", "upgrade-cost"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AGENCY_UPGRADE_DAYS")));
+}
+
+#[test]
+fn agency_upgrade_levels_name_mod_keys_and_the_hour_each_level_was_reached() {
+    use native_intelligence::agency_upgrades::{AGENCY_UPGRADES, DATASET as UPGRADES};
+    use replay_data::rows::LexicalTokenRow;
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(
+            synthetic,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: 900, literal: b"branch_cyber".to_vec() },
+                LexicalTokenRow { token: 901, literal: b"upgrade_offensive_cyber_operations".to_vec() },
+                LexicalTokenRow { token: 902, literal: b"upgrade_cyber_elite".to_vec() },
+            ],
+        );
+        let level = |ordinal: u32, upgrade: u32, level: i32| AgencyUpgradeLevelRow { country: 100, ordinal, upgrade_token: Some(upgrade), branch_token: Some(900), level, identity_status: 0, ..Default::default() };
+        let mut rows = vec![level(0, 901, if hour >= 3 { 2 } else { 1 })];
+        if hour >= 4 {
+            rows.push(level(1, 902, if hour >= 8 { 2 } else { 1 }));
+            rows.push(level(3, 901, 9));
+        }
+        rows.push(AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: 4, identity_status: 6, ..Default::default() });
+        snapshot(synthetic, TableId::AgencyUpgradeLevels, &rows);
+    });
+    let facts = Facts { identities: Arc::new(synthetic_identities()), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 5), (0, 8, 10)], span: Span::new(0, 10).unwrap(), witnessed: BTreeMap::new() };
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&UPGRADES), &AGENCY_UPGRADES.instance(AGENCY_UPGRADES.defaults()));
+    let hour = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
+    let late = |at: &State, key: &str, n: i64| matches!(cell(at, key, "reached"), Cell::Value(Value::Partial { value, .. }) if *value == Fixed::from(n));
+    let (offensive, elite) = ("0/branch_cyber/upgrade_offensive_cyber_operations", "0/branch_cyber/upgrade_cyber_elite");
+    let h0 = &states[&0];
+    assert_eq!(cell(h0, offensive, "branch"), &Cell::Text(TextValue::Known(Text::new("branch_cyber").unwrap())));
+    assert_eq!(cell(h0, offensive, "upgrade"), &Cell::Text(TextValue::Known(Text::new("upgrade_offensive_cyber_operations").unwrap())));
+    assert!(late(h0, offensive, 0), "a level held at the branch's first hour was reached no later than it");
+    assert_eq!(cell(h0, offensive, "country"), &hour(0), "the holder's slot, which world.countries names");
+    assert!(matches!(cell(h0, "0/#2", "upgrade"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("status 6")));
+    assert_eq!(cell(h0, "0/#2", "level"), &hour(4), "a refused identity keeps its recorded level");
+    let h4 = &states[&4];
+    assert_eq!((cell(h4, offensive, "level"), cell(h4, offensive, "reached")), (&hour(2), &hour(3)), "a level reached while the hour before was read is exact");
+    assert_eq!(cell(h4, elite, "reached"), &hour(4));
+    assert_eq!(h4.table.len(), 3, "a repeated entry of an upgrade is read once, at its first level, as the game reads it");
+    let h9 = &states[&9];
+    assert_eq!(cell(h9, offensive, "reached"), &hour(3), "a level unchanged across a gap keeps its hour");
+    assert!(late(h9, elite, 8), "a level first seen after the gap was reached no later than that hour");
 }

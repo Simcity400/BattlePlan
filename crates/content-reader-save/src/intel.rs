@@ -53,6 +53,7 @@ pub struct Agency {
     pub name: Option<Vec<u8>>,
     pub created: bool,
     pub upgrade_progress: Decimal,
+    pub upgrade: Option<Vec<u8>>,
     pub upgrades: Vec<AgencyUpgradeLevel>,
     pub defense: Decimal,
     pub active_count: i32,
@@ -353,6 +354,7 @@ fn parse_agency(items: &[Item]) -> io::Result<Agency> {
             .transpose()?
             .unwrap_or(false),
         upgrade_progress: decimal(items, b"upgrade_progress")?.unwrap_or(Decimal::parse(b"0")?),
+        upgrade: bytes(items, b"upgrade")?,
         upgrades: field(items, b"upgrades")?
             .map(parse_agency_upgrades)
             .transpose()?
@@ -1646,12 +1648,14 @@ mod tests {
             br#"countries={GER={intelligence_agency={
             defense=90071992547.40993 max_operative_count=-1 usable_operative_slots=-2147483648
             operative={id={id=4294967295 type=4713}} operative={id={id=4294967295 type=4713}}
+            upgrade=upgrade_cyber_elite
         }} FRA={}}"#,
         )
         .unwrap();
         let agency = pack.countries[b"GER".as_slice()].agency.as_ref().unwrap();
         assert_eq!(agency.defense.raw, 9_007_199_254_740_993);
         assert_eq!(agency.upgrade_progress.raw, 0);
+        assert_eq!(agency.upgrade.as_deref(), Some(b"upgrade_cyber_elite".as_slice()));
         assert_eq!((agency.active_count, agency.unknown_f0), (2, u32::MAX));
         assert_eq!(agency.admission_ceiling, i32::MIN);
         assert!(pack.countries[b"FRA".as_slice()].agency.is_none());

@@ -23,6 +23,7 @@ pub const NAME: usize = 0x80;
 pub const ICON: usize = 0xa0;
 pub const CREATED: usize = 0xc0;
 pub const UPGRADE_PROGRESS: usize = 0xc8;
+pub const CURRENT_UPGRADE: usize = 0xd0;
 pub const OPERATIVES: usize = 0xf0;
 #[cfg(test)]
 pub const OPERATIVE_COUNT: usize = 0xfc;
@@ -44,10 +45,11 @@ pub struct Row {
     pub unknown_f0: u32,
     pub created: u8,
     pub name: engine_native::crelation::subject::Name,
+    pub upgrade: crate::agency_upgrade_levels::Current,
 }
 
 pub fn count(memory: &impl Memory, base: usize, game_state: usize) -> engine_native::crelation::subject::NameWalk {
-    walk_shared(memory, base, game_state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, |_, _| {})
+    walk_shared(memory, base, game_state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, |_, _, _| Default::default())
 }
 
 pub struct UpgradeWalk {
@@ -79,7 +81,7 @@ pub fn walk_with_upgrades_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
-    output: engine_native_memory::walk::Buffer<'_, Row>,
+    mut output: engine_native_memory::walk::Buffer<'_, Row>,
     names: engine_native_memory::walk::Buffer<'_, u8>,
     upgrades: engine_native_memory::walk::Buffer<'_, crate::agency_upgrade_levels::Row>,
     catalog: &mut crate::agency_upgrade_levels::Catalog,
@@ -89,18 +91,26 @@ pub fn walk_with_upgrades_buffer(
         memory,
         base,
         game_state,
-        output,
+        output.suffix(0),
         names,
-        |country, agency| {
-            capture.agency(memory, base, country, agency);
-        },
+        |country, agency, current| capture.agency(memory, base, country, agency, current),
     );
     if let Outcome::Unavailable { reason } = agencies.outcome {
         capture.failed(reason);
     }
+    let lexer_changed = capture.lexer_changed(memory, base);
+    if lexer_changed {
+        for row in output.iter_mut().take(agencies.outcome.len()) {
+            if row.upgrade.identity_status != crate::agency_upgrade_levels::NULL_DEFINITION {
+                row.upgrade.identity_status = crate::agency_upgrade_levels::LEXER_CHANGED;
+                row.upgrade.upgrade_token = None;
+                row.upgrade.branch_token = None;
+            }
+        }
+    }
     UpgradeWalk {
         agencies,
-        upgrades: capture.finish(memory, base),
+        upgrades: capture.finish(lexer_changed),
     }
 }
 
@@ -110,7 +120,7 @@ fn walk_shared(
     game_state: usize,
     mut output: engine_native_memory::walk::Buffer<'_, Row>,
     mut names: engine_native_memory::walk::Buffer<'_, u8>,
-    mut each: impl FnMut(u32, usize),
+    mut each: impl FnMut(engine_native_memory::country_identity::Country, usize, usize) -> crate::agency_upgrade_levels::Current,
 ) -> engine_native::crelation::subject::NameWalk {
     use engine_native_memory::msvc_string::Literal;
     use engine_native::crelation::subject::{Name, NameWalk};
@@ -136,7 +146,16 @@ fn walk_shared(
             let Some((pointer, whole)) = root else {
                 continue;
             };
-            each(country.id, pointer);
+            let current = if whole {
+                u64::from_le_bytes(block[CURRENT_UPGRADE..CURRENT_UPGRADE + 8].try_into().unwrap())
+            } else {
+                field(memory, pointer, CURRENT_UPGRADE)?
+            };
+            let upgrade = each(
+                country,
+                pointer,
+                usize::try_from(current).map_err(|_| "agency current upgrade pointer overflow")?,
+            );
             let name = if whole {
                 Literal::from_header(
                     at(pointer, NAME)?,
@@ -181,6 +200,7 @@ fn walk_shared(
                     start: bytes_len,
                     len: name.len,
                 },
+                upgrade,
             };
             bytes_len += name.len;
             len += 1;
@@ -699,7 +719,7 @@ mod tests {
     ) -> [(engine_native::crelation::subject::NameWalk, Vec<Row>, Vec<u8>); 2] {
         let mut walks = [(); 2].map(|_| (vec![Row::default(); rows], vec![0; names]));
         let [(new_rows, new_names), (old_rows, old_names)] = &mut walks;
-        let new = super::walk_shared(memory, 0, w.game_state(), engine_native_memory::walk::Buffer::Growing(new_rows), engine_native_memory::walk::Buffer::Growing(new_names), |_, _| {});
+        let new = super::walk_shared(memory, 0, w.game_state(), engine_native_memory::walk::Buffer::Growing(new_rows), engine_native_memory::walk::Buffer::Growing(new_names), |_, _, _| Default::default());
         let old = baseline::walk(serial_memory, 0, w.game_state(), old_rows, old_names);
         let [(new_rows, new_names), (old_rows, old_names)] = walks;
         [(new, new_rows, new_names), (old, old_rows, old_names)]
@@ -714,7 +734,7 @@ mod tests {
         let prior = ReadCounts::take_current();
         let mut rows = vec![Row::default(); COUNT as usize];
         let mut names = vec![0; COUNT as usize * 6];
-        let new = super::walk_shared(&memory, 0, w.game_state(), engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _| {});
+        let new = super::walk_shared(&memory, 0, w.game_state(), engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _| Default::default());
         let new_reads = ReadCounts::take_current();
         let mut old_rows = vec![Row::default(); COUNT as usize];
         let mut old_names = vec![0; COUNT as usize * 6];
@@ -729,9 +749,9 @@ mod tests {
         );
         assert_eq!((new, &rows, &names), (old, &old_rows, &old_names));
         let n = u64::from(COUNT);
-        assert_eq!(new_reads.copy_calls + 8 * n, old_reads.copy_calls);
+        assert_eq!(new_reads.copy_calls + 9 * n, old_reads.copy_calls);
         assert_eq!(new_reads.record_calls, old_reads.record_calls);
-        assert_eq!(new_reads.spans + 8 * n, old_reads.spans);
+        assert_eq!(new_reads.spans + 9 * n, old_reads.spans);
     }
 
     fn fault_sites(w: &engine_native::ccountry::synthetic::World) -> [std::ops::Range<usize>; 4] {
@@ -844,7 +864,10 @@ mod tests {
                 let mut names = vec![0; 78];
                 let (rows_buffer, names_buffer) =
                     (Buffer::Growing(&mut rows), Buffer::Growing(&mut names));
-                let visit = |country: u32, agency: usize| visits.push((country, agency));
+                let visit = |country: engine_native_memory::country_identity::Country, agency: usize, current: usize| {
+                    visits.push((country.id, agency, current));
+                    crate::agency_upgrade_levels::Current::default()
+                };
                 let walk = if serial {
                     baseline::walk_shared(
                         &memory,
@@ -870,11 +893,11 @@ mod tests {
     }
 
     fn walk(memory: &impl Memory, base: usize, state: usize, rows: &mut Vec<Row>) -> Outcome {
-        super::walk_shared(memory, base, state, engine_native_memory::walk::Buffer::Growing(rows), engine_native_memory::walk::Buffer::Count, |_, _| {}).outcome
+        super::walk_shared(memory, base, state, engine_native_memory::walk::Buffer::Growing(rows), engine_native_memory::walk::Buffer::Count, |_, _, _| Default::default()).outcome
     }
 
     fn count(memory: &impl Memory, base: usize, state: usize) -> Outcome {
-        super::walk_shared(memory, base, state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, |_, _| {}).outcome
+        super::walk_shared(memory, base, state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count, |_, _, _| Default::default()).outcome
     }
 
     fn put<const N: usize>(bytes: &mut [u8], offset: usize, value: [u8; N]) {
@@ -957,7 +980,7 @@ mod tests {
             };
             let mut expected_rows = vec![Row::default(); 1];
             let mut expected_names = vec![0; count];
-            let expected = super::walk_shared(&memory, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut expected_rows), engine_native_memory::walk::Buffer::Growing(&mut expected_names), |_, _| {});
+            let expected = super::walk_shared(&memory, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut expected_rows), engine_native_memory::walk::Buffer::Growing(&mut expected_names), |_, _, _| Default::default());
             assert_eq!(expected.outcome, Outcome::Rows { len: 1 });
             let actual = walk_with_upgrades(
                 &memory,
@@ -1090,6 +1113,7 @@ mod tests {
                 unknown_f0: u32::MAX,
                 created: 0x7f,
                 name: Default::default(),
+                upgrade: Default::default(),
             }
         );
         assert_eq!(
@@ -1172,7 +1196,7 @@ mod tests {
         let read = super::walk_shared(&SliceMemory {
                 base: 0,
                 bytes: &bytes,
-            }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _| {});
+            }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _| Default::default());
         assert_eq!(read.outcome, Outcome::Rows { len: 1 });
         assert_eq!(read.required_bytes, text.len());
         assert_eq!(names, text);
@@ -1181,7 +1205,7 @@ mod tests {
             super::walk_shared(&SliceMemory {
                     base: 0,
                     bytes: &bytes
-                }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _| {})
+                }, 0, 0x100, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut names), |_, _, _| Default::default())
             .outcome,
             Outcome::Unavailable { .. }
         ));

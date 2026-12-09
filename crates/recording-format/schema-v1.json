@@ -3538,6 +3538,31 @@
           "kind": "U8",
           "name": "created",
           "stored": "number"
+        },
+        {
+          "kind": "OptionalU32",
+          "name": "upgrade_token",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalU32",
+          "name": "upgrade_branch_token",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "upgrade_level",
+          "stored": "number"
+        },
+        {
+          "kind": "U8",
+          "name": "upgrade_identity_status",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI64",
+          "name": "upgrade_time_modifier_raw",
+          "stored": "number"
         }
       ],
       "id": 82,

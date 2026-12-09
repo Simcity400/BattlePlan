@@ -249,6 +249,7 @@ pub struct Decoded {
     doctrines: Loaded<Doctrines>,
     factory_buildings: Loaded<Vec<dataset::definitions::FactoryBuilding>>,
     operations: Loaded<Intelligence>,
+    agency_upgrades: Loaded<Vec<dataset::definitions::AgencyUpgradeBranch>>,
     regions: Loaded<StrategicRegions>,
     provinces: Loaded<BTreeMap<u32, ProvinceDefinition>>,
     terrain: Loaded<TerrainDefinitions>,
@@ -268,6 +269,34 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
+        loaded(&self.agency_upgrades, || {
+            let layers = from.layers()?;
+            let read = scripted(from, || content_reader_military::intelligence::read_agency_upgrades(layers))?
+                .map_err(|error| format!("The recording's agency upgrade definitions are unreadable: {error}"))?;
+            if !read.refusals.is_empty() {
+                return Err(format!("The recording's agency upgrade definitions are refused: {}", read.refusals.join("; ")));
+            }
+            read.branches
+                .iter()
+                .map(|(branch, keys)| {
+                    let upgrades = keys
+                        .iter()
+                        .map(|key| {
+                            let upgrade = read
+                                .branch_definitions
+                                .get(&(branch.clone(), key.clone()))
+                                .ok_or_else(|| format!("Agency upgrade {branch}/{key} has no definition"))?;
+                            Ok(dataset::definitions::AgencyUpgrade { key: upgrade.token.clone(), name_key: upgrade.name.clone(), sprite: upgrade.sprite.clone(), levels: upgrade.levels })
+                        })
+                        .collect::<Result<_, String>>()?;
+                    Ok(dataset::definitions::AgencyUpgradeBranch { key: branch.clone(), upgrades })
+                })
+                .collect()
+        })
+        .cloned()
+    }
+
     pub fn factory_buildings(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
         loaded(&self.factory_buildings, || {
             let buildings = self.buildings(from)?;
@@ -1603,6 +1632,10 @@ mod source {
 
         fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
             self.decoded.factory_buildings(&*self.content)
+        }
+
+        fn agency_upgrades(&self) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
+            self.decoded.agency_upgrades(&*self.content)
         }
 
         fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {

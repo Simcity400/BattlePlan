@@ -1,4 +1,5 @@
 pub mod agencies;
+pub mod agency_upgrades;
 pub mod agency_comparison;
 pub mod operative_pairs;
 pub mod operatives;
@@ -19,6 +20,7 @@ pub mod raid_log_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&agencies::DATASET),
+    dataset::Registration::Chain(&agency_upgrades::DATASET),
     dataset::Registration::Chain(&operatives::DATASET),
     dataset::Registration::Chain(&operative_pairs::DATASET),
     dataset::Registration::Stream(&raids::DATASET),

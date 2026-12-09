@@ -117,6 +117,20 @@ pub struct Building {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgencyUpgradeBranch {
+    pub key: String,
+    pub upgrades: Vec<AgencyUpgrade>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgencyUpgrade {
+    pub key: String,
+    pub name_key: String,
+    pub sprite: String,
+    pub levels: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactoryBuilding {
     pub name_key: String,
     pub military_production: bool,
@@ -676,6 +690,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn agency_upgrades(&self) -> Result<Vec<AgencyUpgradeBranch>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1028,6 +1046,10 @@ impl Definitions {
 
     pub fn factory_buildings(&self) -> Result<Vec<FactoryBuilding>, String> {
         self.source()?.factory_buildings()
+    }
+
+    pub fn agency_upgrades(&self) -> Result<Vec<AgencyUpgradeBranch>, String> {
+        self.source()?.agency_upgrades()
     }
 
     pub fn leader_trait_values(&self) -> Result<Vec<LeaderTraitValues>, String> {

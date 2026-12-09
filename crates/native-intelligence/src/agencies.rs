@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
+use dataset::definitions::{Definitions, LEXICON, Lexicon};
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
@@ -43,16 +44,40 @@ pub static AGENCIES: Descriptor = Descriptor {
             .label("Counter-Intelligence Level"),
         ColumnSpec::new(COUNTRY_ID, CellKind::Value, "The recorded country id of the agency's holder at the hour, the id the agency belongs to").label("Country ID"),
         ColumnSpec::new("status", CellKind::Text, "Not created for a country that has not created its agency at the hour; empty for a created agency").label("Agency"),
+        ColumnSpec::new(UPGRADE, CellKind::Text, "The localised name of the agency upgrade in progress at the hour, its game key looked up in the recording's localisation; not applicable when none is in progress; not recorded naming why when the recording predates this reading, the recorder refused the upgrade's identity, or its key is not in the recorded lexicon").label("Upgrade"),
+        ColumnSpec::new(UPGRADE_KEY, CellKind::Text, "The game's key of the agency upgrade in progress, as common/intelligence_agency_upgrades of the recorded mod stack names it; not applicable or not recorded as upgrade is").label("Upgrade Key"),
+        ColumnSpec::new(UPGRADE_BRANCH, CellKind::Text, "The game's key of the branch that holds the upgrade in progress; not applicable or not recorded as upgrade is").label("Upgrade Branch"),
+        ColumnSpec::new(UPGRADE_LEVEL, CellKind::Value, "The level the upgrade in progress will reach: one more than the level of its first entry in the agency's acquired list, or 1 when it has none; not applicable or not recorded as upgrade is, or when the acquired list was not read").label("Upgrade Level"),
+        ColumnSpec::new(UPGRADE_PROGRESS, CellKind::Value, "Days of progress on the upgrade in progress, the recorded upgrade_progress_raw; the game fills its bar with the whole days of this over the cost; not applicable or not recorded as upgrade is").label("Upgrade Progress").decimals(5),
+        ColumnSpec::new(UPGRADE_COST, CellKind::Value, "Days the upgrade in progress needs, as the game computes it: NOperatives.AGENCY_UPGRADE_DAYS from the recorded defines times one plus the holder's recorded agency_upgrade_time modifier, truncated to whole days; not applicable or not recorded as upgrade is, or naming the missing define or modifier").label("Upgrade Cost"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why",
+    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing",
 };
 
 pub const COUNTRY_ID: &str = "country-id";
+pub const UPGRADE: &str = "upgrade";
+pub const UPGRADE_KEY: &str = "upgrade-key";
+pub const UPGRADE_BRANCH: &str = "upgrade-branch";
+pub const UPGRADE_LEVEL: &str = "upgrade-level";
+pub const UPGRADE_PROGRESS: &str = "upgrade-progress";
+pub const UPGRADE_COST: &str = "upgrade-cost";
 
-const AGENCY_FIELDS: [&str; 5] = ["created", "name", "defense_raw", "active_count", "unknown_f0"];
+const AGENCY_FIELDS: [&str; 11] = [
+    "created",
+    "name",
+    "defense_raw",
+    "active_count",
+    "unknown_f0",
+    "upgrade_progress_raw",
+    "upgrade_token",
+    "upgrade_branch_token",
+    "upgrade_level",
+    "upgrade_identity_status",
+    "upgrade_time_modifier_raw",
+];
 const LEVEL_FIELDS: [&str; 2] = ["level", "identity_status"];
 
 pub static DATASET: Dataset = Dataset {
@@ -62,12 +87,34 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[1],
         Input { table: TableId::IntelligenceAgencies, columns: &AGENCY_FIELDS, keyed: false },
         Input { table: TableId::AgencyUpgradeLevels, columns: &LEVEL_FIELDS, keyed: false },
+        LEXICON,
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Agencies::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Agencies::with_definitions(Arc::clone(&facts.names), &facts.definitions), facts, DATASET.inputs),
 };
+
+pub const NO_IDENTITY: u8 = 1;
+const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
+const UPGRADE_NOT_RECORDED: &str = "The upgrade in progress is not recorded: the recording predates this reading";
+const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no key in the recorded lexicon";
+const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
+const UPGRADE_TIME_MISSING: &str = "The holder's agency_upgrade_time modifier was not readable at this hour";
+const DAYS_DEFINE: (&str, &str) = ("NOperatives", "AGENCY_UPGRADE_DAYS");
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InProgress {
+    NotRecorded,
+    None,
+    Refused(u8),
+    Upgrade { token: Option<u32>, branch: Option<u32>, level: Option<i32>, time: Option<i64> },
+}
+
+pub fn upgrade_days(days: i32, time_modifier_raw: i64) -> Option<i64> {
+    let scaled = time_modifier_raw.checked_add(100_000)?.checked_mul(i64::from(days))?;
+    Some(i64::from((scaled / 100_000) as i32))
+}
 
 const AUTHENTICATED: u8 = 0;
 const UNPLACED_WHY: &str = "Some intelligence agencies could not be placed on a country because who holds a tag is not known at this hour";
@@ -140,6 +187,8 @@ struct AgencyReading {
     defense_raw: Option<i64>,
     active: Option<i32>,
     maximum: Option<i32>,
+    progress_raw: Option<i64>,
+    upgrade: InProgress,
 }
 
 fn columns(defense_label: &str) -> Vec<Column> {
@@ -148,7 +197,7 @@ fn columns(defense_label: &str) -> Vec<Column> {
         .iter()
         .map(|c| match c.key {
             "defense" => Column::new(c.key, defense_label),
-            "defense-level" => Column::new(c.key, c.label).format(Format::Amount),
+            "defense-level" | UPGRADE_PROGRESS => Column::new(c.key, c.label).format(Format::Amount),
             _ if c.kind == CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
@@ -212,11 +261,13 @@ fn int_cell(value: Option<i32>, why: &str) -> Cell {
 
 pub struct Agencies {
     names: Arc<Names>,
+    days: Result<i32, String>,
+    lexicon: Lexicon,
     defense: Result<DefenseTemplate, String>,
     shown: Shown<u32>,
     agencies: HashMap<u32, AgencyReading>,
     levels: HashMap<u32, BTreeMap<u32, (i32, u8)>>,
-    agency_fields: [usize; 5],
+    agency_fields: [usize; 11],
     level_fields: [usize; 2],
     levels_refusal: Option<String>,
     refused: bool,
@@ -232,10 +283,16 @@ impl Default for Agencies {
 
 impl Agencies {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::with_definitions(names, &Definitions::default())
+    }
+
+    pub fn with_definitions(names: Arc<Names>, definitions: &Definitions) -> Self {
         let defense = DefenseTemplate::load(&names);
         let defense_label = defense.as_ref().map_or("Counter-Intelligence", |t| t.label.as_str()).to_owned();
         Self {
             names,
+            days: definitions.define_i32(DAYS_DEFINE.0, DAYS_DEFINE.1).map_err(|why| format!("{}.{}: {why}", DAYS_DEFINE.0, DAYS_DEFINE.1)),
+            lexicon: Lexicon::default(),
             defense,
             shown: Shown::new(columns(&defense_label)),
             agencies: HashMap::new(),
@@ -256,7 +313,80 @@ impl Agencies {
             defense_raw: at.number(self.agency_fields[2], slot),
             active: at.number(self.agency_fields[3], slot).map(|v| v as i32),
             maximum: at.number(self.agency_fields[4], slot).map(|v| (v as u32) as i32),
+            progress_raw: at.number(self.agency_fields[5], slot),
+            upgrade: self.read_upgrade(at, slot),
         }
+    }
+
+    fn read_upgrade(&self, at: &fold::In<'_>, slot: u32) -> InProgress {
+        let [token, branch, level, status, time] = [6, 7, 8, 9, 10].map(|at| self.agency_fields[at]);
+        if !at.recorded(status, slot) {
+            return InProgress::NotRecorded;
+        }
+        match at.number(status, slot).map(|v| v as u8) {
+            Some(NO_IDENTITY) => InProgress::None,
+            Some(AUTHENTICATED) => InProgress::Upgrade {
+                token: at.number(token, slot).map(|v| v as u32),
+                branch: at.number(branch, slot).map(|v| v as u32),
+                level: at.number(level, slot).map(|v| v as i32),
+                time: at.number(time, slot),
+            },
+            Some(status) => InProgress::Refused(status),
+            None => InProgress::NotRecorded,
+        }
+    }
+
+    fn upgrade_cells(&self, tokens: &In<'_>, agency: &AgencyReading) -> [Cell; 6] {
+        let all = |text: TextValue, value: Value| {
+            [
+                Cell::Text(text.clone()),
+                Cell::Text(text.clone()),
+                Cell::Text(text),
+                Cell::Value(value.clone()),
+                Cell::Value(value.clone()),
+                Cell::Value(value),
+            ]
+        };
+        let (token, branch, level, time) = match &agency.upgrade {
+            InProgress::NotRecorded => return all(TextValue::NotRecorded(reason(UPGRADE_NOT_RECORDED)), Value::NotRecorded(reason(UPGRADE_NOT_RECORDED))),
+            InProgress::Refused(status) => {
+                let why = reason(&format!("The recorder refused the identity of the upgrade in progress (agency upgrade identity status {status})"));
+                return all(TextValue::NotRecorded(why.clone()), Value::NotRecorded(why));
+            }
+            InProgress::None => return all(TextValue::NotApplicable(reason(NO_UPGRADE)), Value::NotApplicable(reason(NO_UPGRADE))),
+            InProgress::Upgrade { token, branch, level, time } => (*token, *branch, *level, *time),
+        };
+        let spelled = |token: Option<u32>| -> Result<Text, String> {
+            let token = token.ok_or_else(|| UPGRADE_KEY_MISSING.to_owned())?;
+            let spelling = self.lexicon.spelling(tokens, token)?.ok_or_else(|| UPGRADE_KEY_MISSING.to_owned())?;
+            Text::new(spelling).map_err(|_| UPGRADE_KEY_MISSING.to_owned())
+        };
+        let text = |value: Result<Text, String>| Cell::Text(value.map_or_else(|why| TextValue::NotRecorded(reason(&why)), TextValue::Known));
+        let key = spelled(token);
+        let name = match &key {
+            Ok(key) => self.names.text(key.as_str()),
+            Err(why) => TextValue::NotRecorded(reason(why)),
+        };
+        let cost = match (&self.days, time) {
+            (Err(why), _) => Value::NotRecorded(reason(why)),
+            (Ok(days), Some(time)) => match upgrade_days(*days, time) {
+                Some(days) => Value::known(Fixed::integer(i128::from(days))),
+                None => Value::NotRecorded(reason(UPGRADE_TIME_MISSING)),
+            },
+            (Ok(_), None) => Value::NotRecorded(reason(UPGRADE_TIME_MISSING)),
+        };
+        let progress = match agency.progress_raw.map(|raw| Fixed::new(i128::from(raw), 5)) {
+            Some(Ok(days)) => Value::known(days),
+            Some(Err(_)) | None => Value::NotRecorded(reason(UPGRADE_NOT_RECORDED)),
+        };
+        [
+            Cell::Text(name),
+            text(key),
+            text(spelled(branch)),
+            int_cell(level, UPGRADE_LEVEL_MISSING),
+            Cell::Value(progress),
+            Cell::Value(cost),
+        ]
     }
 
     fn defense_cell(&self, raw: Option<i64>) -> Cell {
@@ -319,7 +449,7 @@ impl Agencies {
         (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, tokens: &In<'_>) {
         let holding = holders.holding();
         let found = holding
             .ids_of_slot(slot)
@@ -344,6 +474,7 @@ impl Agencies {
             Cell::Value(Value::known(Fixed::integer(i128::from(id)))),
             status,
         ];
+        let values: Vec<Cell> = values.into_iter().chain(self.upgrade_cells(tokens, agency)).collect();
         if whole || !self.shown.has(slot) {
             let mut cells = Vec::with_capacity(FIGURES + values.len());
             cells.extend(country.cells.iter().cloned());
@@ -361,7 +492,9 @@ impl Fold for Agencies {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let (holders, agencies, levels) = (at.input(0), at.input(2), at.input(3));
+        let (holders, agencies, levels, tokens) = (at.input(0), at.input(2), at.input(3), at.input(4));
+        self.lexicon.hour(&tokens);
+        let tokens_changed = tokens.whole || tokens.moved || !tokens.quiet();
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         let mut counted = holding.version() != self.seen;
@@ -423,7 +556,7 @@ impl Fold for Agencies {
                 }
             }
         }
-        if levels_refusal_changed {
+        if levels_refusal_changed || tokens_changed {
             all = true;
         }
         let why = holding
@@ -457,13 +590,15 @@ impl Fold for Agencies {
         }
         touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, all || rekeyed.contains(&slot), held);
+            self.row(slot, all || rekeyed.contains(&slot), held, &tokens);
         }
     }
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
+        let days = self.days.clone();
         *self = Agencies::new(Arc::clone(&self.names));
+        self.days = days;
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

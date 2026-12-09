@@ -85,6 +85,7 @@ fn agency_view() -> AgencyView {
         branches: Ok(Vec::new()),
         operations: Ok(Vec::new()),
         upgrade_progress: "7.0".to_owned(),
+        upgrade: Ok(None),
         read_hour: 19,
         warnings: Vec::new(),
     }

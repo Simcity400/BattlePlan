@@ -143,9 +143,14 @@ pub struct IntelligenceAgencyRow {
     pub unknown_f0: u32,
     pub name: Vec<u8>,
     pub created: u8,
+    pub upgrade_token: Recorded<Option<u32>>,
+    pub upgrade_branch_token: Recorded<Option<u32>>,
+    pub upgrade_level: Recorded<Option<i32>>,
+    pub upgrade_identity_status: Recorded<u8>,
+    pub upgrade_time_modifier_raw: Recorded<Option<i64>>,
 }
-typed_codec!(IntelligenceAgencyRow, 32, |row| row.country as u128, |key| Self { country: key as u32, upgrade_progress_raw: Default::default(), defense_raw: Default::default(), active_count: Default::default(), admission_ceiling: Default::default(), unknown_f0: Default::default(), name: Default::default(), created: Default::default() },
- { 0 => (upgrade_progress_raw): I64, 1 => (defense_raw): I64, 2 => (active_count): I32, 3 => (admission_ceiling): I32, 4 => (unknown_f0): U32, 5 => (name): Bytes, 6 => (created): U8 }, |_row| Ok(()));
+typed_codec!(IntelligenceAgencyRow, 32, |row| row.country as u128, |key| Self { country: key as u32, ..Default::default() },
+ { 0 => (upgrade_progress_raw): I64, 1 => (defense_raw): I64, 2 => (active_count): I32, 3 => (admission_ceiling): I32, 4 => (unknown_f0): U32, 5 => (name): Bytes, 6 => (created): U8, 7 => (upgrade_token): OptionalU32, 8 => (upgrade_branch_token): OptionalU32, 9 => (upgrade_level): OptionalI32, 10 => (upgrade_identity_status): U8, 11 => (upgrade_time_modifier_raw): OptionalI64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
