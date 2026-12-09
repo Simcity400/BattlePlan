@@ -288,7 +288,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let mut args = args.into_iter();
     let (mut recording, mut target_text, mut out, mut data, mut chosen_size, mut branch) = (None, None, None, None, None, None);
     let (mut hour, mut from, mut to, mut fps, mut speed, mut linear, mut cut, mut overwrite) = (None, None, None, None, None, false, None, false);
-    let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::FullPage, app_state::export::Quality::High);
+    let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::Viewport, app_state::export::Quality::High);
     let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
     let video = command == EXPORT_VIDEO;
     let (mut format, mut seam) = (None, None);
