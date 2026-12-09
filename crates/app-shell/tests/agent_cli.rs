@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ struct Dir(PathBuf);
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let _ = Command::new(program()).args(["session", "stop", "--all"]).env("BATTLEPLAN_AGENT_DIR", self.0.join("agent")).output();
+        let _ = program().args(["session", "stop", "--all"]).env("BATTLEPLAN_AGENT_DIR", self.0.join("agent")).output();
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -20,17 +20,14 @@ fn dir(name: &str) -> Dir {
     Dir(root)
 }
 
-fn program() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan-cli").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan-cli")) {
-        return path.to_string_lossy().into_owned();
-    }
-    let test = std::env::current_exe().expect("the test knows its own path");
-    let profile = test.parent().and_then(Path::parent).expect("a test runs from target/<profile>/deps");
-    profile.join(format!("battleplan-cli{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
+fn program() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.env("BATTLEPLAN_CLI_SHIM", "1");
+    command
 }
 
 fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
-    let output = Command::new(program()).args(args).env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).output().expect("the program starts");
+    let output = program().args(args).env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
     (output, reply)
 }
@@ -59,10 +56,10 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     assert_eq!(dev["unstable"], true, "developer tools are marked unstable");
     let one = ok(&root, &["schema", "data", "read"]);
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);
-    let help = Command::new(program()).args(["render", "--help"]).output().unwrap();
+    let help = program().args(["render", "--help"]).output().unwrap();
     assert!(help.status.success(), "help is not an error");
     assert!(String::from_utf8_lossy(&help.stdout).contains("Needs --confirm: ask the user"));
-    let overview = String::from_utf8_lossy(&Command::new(program()).arg("--help").output().unwrap().stdout).into_owned();
+    let overview = String::from_utf8_lossy(&program().arg("--help").output().unwrap().stdout).into_owned();
     assert!(overview.contains("Developer (unstable"), "the overview lists the developer tools under their own heading");
     let (gone, reply) = cli(&root, &["export-video", "a.battleplan"]);
     assert_eq!((gone.status.code(), reply["error"]["code"].as_str()), (Some(2), Some("command.unknown")), "export-video is refused by name and points at export");
@@ -73,7 +70,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let root = dir("mcp");
     let recording = root.0.join("campaign.battleplan");
     dashboard_base::test_fixtures::fixture_recording(&recording, b"mcp-campaign", 48);
-    let mut child = Command::new(program()).arg("mcp").env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = program().arg("mcp").env("BATTLEPLAN_AGENT_DIR", root.0.join("agent")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {

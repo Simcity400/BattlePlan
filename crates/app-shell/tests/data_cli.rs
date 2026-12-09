@@ -10,7 +10,7 @@ impl Drop for Dir {
 }
 
 fn cli(args: &[&str]) -> Output {
-    Command::new(program()).args(args).output().expect("the program starts")
+    program().args(args).output().expect("the program starts")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -56,11 +56,8 @@ fn the_program_reads_a_recorded_table_as_json_and_csv() {
     assert!(listed["result"]["datasets"].as_array().unwrap().iter().any(|d| d["name"] == "world.factories"));
 }
 
-fn program() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan-cli").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan-cli")) {
-        return path.to_string_lossy().into_owned();
-    }
-    let test = std::env::current_exe().expect("the test knows its own path");
-    let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
-    profile.join(format!("battleplan-cli{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
+fn program() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.env("BATTLEPLAN_CLI_SHIM", "1");
+    command
 }

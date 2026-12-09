@@ -288,8 +288,12 @@ mod tests {
         let mut listener = Listener::bind(&name).unwrap();
         assert_eq!(Listener::bind(&name).err().map(|error| error.kind()), Some(io::ErrorKind::AddrInUse), "one server per endpoint");
         let served = std::thread::spawn(move || {
-            let mut stream = listener.accept().unwrap();
-            let asked = read_frame(&mut stream).unwrap().unwrap();
+            let (mut stream, asked) = loop {
+                let mut stream = listener.accept().unwrap();
+                if let Ok(Some(asked)) = read_frame(&mut stream) {
+                    break (stream, asked);
+                }
+            };
             write_frame(&mut stream, &json!({ "progress": 0.5 })).unwrap();
             write_frame(&mut stream, &json!({ "echo": asked })).unwrap();
         });
