@@ -118,6 +118,7 @@ const LINE: &str = "A production line's design, its category and its organisatio
 const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
 const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
 const LICENSED_DESIGN: &str = "A licensed design is named and pictured from its kept design key, which this row keeps none of";
+const CIVILIAN_PART: &str = "A civilian factory use part is named from its fixed name, its building token's spelling or the game's source key and localisation, which this row keeps none of";
 const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -309,6 +310,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
     resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &SPENT_PARTS, native_production::spending::named),
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
+    resolved(naming("production.civilian-use", None, CIVILIAN_PART), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::PAINT.key], native_production::civilian_use::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
     resolved(naming("production.lines", None, LINE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "mio-art"], native_production::lines::named),
     resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key", "type-key"], native_production::produced_types::named),

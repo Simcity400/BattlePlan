@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{NAME, PAINT, PARENT, PART};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
@@ -116,9 +117,47 @@ struct Row {
     code: u64,
     part: Option<String>,
     parent: Option<String>,
-    name: TextValue,
-    paint: Option<Paint>,
+    name: Option<NameKey>,
     rate: Value,
+}
+
+const FIXED: u8 = 0;
+const BUILDING: u8 = 1;
+const RAILWAY: u8 = 2;
+const SOURCE: u8 = 3;
+const MISSING: u8 = 4;
+const OTHER_PART: u8 = 5;
+const NO_PAINT: u8 = 255;
+
+fn fixed(name: &str, paint: Option<u8>) -> Option<NameKey> {
+    Some(NameKey::List(vec![NameKey::Code(FIXED), NameKey::Recorded(Arc::from(name)), NameKey::Code(paint.unwrap_or(NO_PAINT))]))
+}
+
+fn missing(why: &str) -> Option<NameKey> {
+    Some(NameKey::List(vec![NameKey::Code(MISSING), NameKey::Recorded(Arc::from(why))]))
+}
+
+fn name_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; 2]> {
+    let named = |name: TextValue| Some([Cell::Text(name), Cell::Empty]);
+    match key.list() {
+        [NameKey::Code(FIXED), NameKey::Recorded(name), NameKey::Code(paint)] => Some([Cell::Text(text(name)), if *paint == NO_PAINT { Cell::Empty } else { Cell::Paint(Paint::Series(*paint)) }]),
+        [NameKey::Code(BUILDING), NameKey::Spelling(spelling)] => named(match definitions.building(spelling) {
+            Ok(Some(building)) => names.text(&building.name_key),
+            Ok(None) | Err(_) => names.text(spelling),
+        }),
+        [NameKey::Code(RAILWAY)] => named(match definitions.building("rail_way") {
+            Ok(Some(building)) => names.text(&building.name_key),
+            _ => text("Railways"),
+        }),
+        [NameKey::Code(SOURCE), NameKey::Recorded(source)] => named(names.text(source)),
+        [NameKey::Code(MISSING), NameKey::Recorded(why)] => named(TextValue::NotRecorded(reason(why))),
+        [NameKey::Code(OTHER_PART), NameKey::Recorded(why)] => named(TextValue::Partial { text: Text::new("Other").expect("a fixed name"), reason: reason(why), bound: widget_data::Bound::Partial }),
+        _ => None,
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    name_cells(&facts.names, &facts.definitions, key?).map(|cells| Named::Cells(cells.to_vec()))
 }
 
 type Id = (u32, u64);
@@ -132,6 +171,8 @@ pub struct CivilianUse {
     readings: HashMap<u32, Reading>,
     emitted: HashMap<u32, Vec<Id>>,
     shown: Shown<Id>,
+    keyed: Keyed,
+    pruned: bool,
     refused: Option<String>,
 }
 
@@ -172,6 +213,8 @@ impl CivilianUse {
             readings: HashMap::new(),
             emitted: HashMap::new(),
             shown: Shown::new(columns()),
+            keyed: Keyed::default(),
+            pruned: false,
             refused: None,
         }
     }
@@ -182,6 +225,7 @@ impl CivilianUse {
         }
         self.shown.clear();
         self.emitted.clear();
+        self.keyed.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.refused = Some(why);
@@ -200,36 +244,25 @@ impl CivilianUse {
         Reading { figures: self.fields.map(|field| table.number(field, slot)), sinks }
     }
 
-    fn building(&self, lexical: &In<'_>, token: u32) -> TextValue {
+    fn building(&self, lexical: &In<'_>, token: u32) -> Option<NameKey> {
         if !lexical.complete() {
-            return TextValue::NotRecorded(reason(&lexical.refusal(TableId::LexicalTokens)));
+            return missing(&lexical.refusal(TableId::LexicalTokens));
         }
-        let spelling = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8);
-        match spelling {
-            Some(Ok(spelling)) => match self.definitions.building(spelling) {
-                Ok(Some(building)) => self.names.text(&building.name_key),
-                Ok(None) | Err(_) => self.names.text(spelling),
-            },
-            Some(Err(_)) => TextValue::NotRecorded(reason("The building type token is not UTF-8")),
-            None => TextValue::NotRecorded(reason(&format!("Lexical tokens lack building type token {token}"))),
-        }
-    }
-
-    fn railways(&self) -> TextValue {
-        match self.definitions.building("rail_way") {
-            Ok(Some(building)) => self.names.text(&building.name_key),
-            _ => text("Railways"),
+        match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
+            Some(Ok(spelling)) => Some(NameKey::List(vec![NameKey::Code(BUILDING), NameKey::Spelling(Arc::from(spelling))])),
+            Some(Err(_)) => missing("The building type token is not UTF-8"),
+            None => missing(&format!("Lexical tokens lack building type token {token}")),
         }
     }
 
     fn rows(&self, reading: &Reading, lexical: &In<'_>) -> Vec<Row> {
         let mut rows = Vec::new();
         let whole = reading.figures[0].zip(reading.figures[UNAVAILABLE]).and_then(|(used, held)| used.checked_add(held));
-        rows.push(Row { code: 0, part: None, parent: None, name: text("Civilian Factory Use"), paint: None, rate: whole.map_or_else(|| Value::NotRecorded(reason("The civilian factories in use were not recorded at this hour")), |n| factories(n * ONE)) });
+        rows.push(Row { code: 0, part: None, parent: None, name: None, rate: whole.map_or_else(|| Value::NotRecorded(reason("The civilian factories in use were not recorded at this hour")), |n| factories(n * ONE)) });
         let named = reading.figures[..TOPS.len()].iter().try_fold(0_i64, |sum, figure| figure.and_then(|n| sum.checked_add(n)));
         if let Some(rest) = whole.zip(named).map(|(whole, named)| whole - named).filter(|&rest| rest != 0) {
-            let name = TextValue::Partial { text: Text::new("Other").expect("a fixed name"), reason: reason(UNNAMED_USE), bound: widget_data::Bound::Partial };
-            rows.push(Row { code: top_code(TOPS.len()), part: Some(OTHER.to_owned()), parent: None, name, paint: None, rate: factories(rest * ONE) });
+            let name = Some(NameKey::List(vec![NameKey::Code(OTHER_PART), NameKey::Recorded(Arc::from(UNNAMED_USE))]));
+            rows.push(Row { code: top_code(TOPS.len()), part: Some(OTHER.to_owned()), parent: None, name, rate: factories(rest * ONE) });
         }
         for (top, (&(key, name), figure)) in TOPS.iter().zip(reading.figures).enumerate() {
             let rate = match figure {
@@ -237,7 +270,7 @@ impl CivilianUse {
                 Some(n) => factories(n * ONE),
                 None => Value::NotRecorded(reason("Not recorded at this hour")),
             };
-            rows.push(Row { code: top_code(top), part: Some(key.to_owned()), parent: None, name: text(name), paint: Some(Paint::Series(top as u8)), rate });
+            rows.push(Row { code: top_code(top), part: Some(key.to_owned()), parent: None, name: fixed(name, Some(top as u8)), rate });
         }
         let Sinks::Read(sinks) = &reading.sinks else {
             if let Sinks::Unreadable(why) = &reading.sinks {
@@ -275,16 +308,16 @@ impl CivilianUse {
             let mid = if entry.repairing { REPAIR } else { NEW };
             let (key, name) = match entry.kind {
                 CONSTRUCTION_BUILDING => (format!("b{}", entry.building_type), self.building(lexical, entry.building_type)),
-                CONSTRUCTION_RAILWAY => ("railway".to_owned(), self.railways()),
-                CONSTRUCTION_RAILWAY_GUN_REPAIR => ("railway-gun".to_owned(), text("Railway Gun Repairs")),
+                CONSTRUCTION_RAILWAY => ("railway".to_owned(), Some(NameKey::List(vec![NameKey::Code(RAILWAY)]))),
+                CONSTRUCTION_RAILWAY_GUN_REPAIR => ("railway-gun".to_owned(), fixed("Railway Gun Repairs", None)),
                 _ => continue,
             };
             let leaf = (u64::from(entry.kind) + 1) << 32 | u64::from(entry.building_type);
-            rows.push(Row { code: top_code(0) | mid_code(entry.repairing) | leaf, part: Some(key), parent: Some(format!("{CONSTRUCTION}/{mid}")), name, paint: None, rate: factories(i64::from(entry.factories) * ONE) });
+            rows.push(Row { code: top_code(0) | mid_code(entry.repairing) | leaf, part: Some(key), parent: Some(format!("{CONSTRUCTION}/{mid}")), name, rate: factories(i64::from(entry.factories) * ONE) });
         }
         for (repairing, sum) in mids {
             let (key, name, paint) = if repairing { (REPAIR, "Repairs", 1) } else { (NEW, "New Buildings", 0) };
-            rows.push(Row { code: top_code(0) | mid_code(repairing), part: Some(key.to_owned()), parent: Some(CONSTRUCTION.to_owned()), name: text(name), paint: Some(Paint::Series(paint)), rate: factories(sum * ONE) });
+            rows.push(Row { code: top_code(0) | mid_code(repairing), part: Some(key.to_owned()), parent: Some(CONSTRUCTION.to_owned()), name: fixed(name, Some(paint)), rate: factories(sum * ONE) });
         }
     }
 
@@ -306,10 +339,10 @@ impl CivilianUse {
         }
         for (code, (name, raw)) in merged {
             let name = match std::str::from_utf8(name) {
-                Ok(key) if !key.is_empty() => self.names.text(key),
-                _ => TextValue::NotRecorded(reason("The game names this source with no readable text")),
+                Ok(key) if !key.is_empty() => Some(NameKey::List(vec![NameKey::Code(SOURCE), NameKey::Recorded(Arc::from(key))])),
+                _ => missing("The game names this source with no readable text"),
             };
-            rows.push(Row { code, part: Some(format!("s{:x}", code & MID_MASK)), parent: Some(NATIONAL_PROJECTS.to_owned()), name, paint: None, rate: factories(raw) });
+            rows.push(Row { code, part: Some(format!("s{:x}", code & MID_MASK)), parent: Some(NATIONAL_PROJECTS.to_owned()), name, rate: factories(raw) });
         }
     }
 
@@ -317,6 +350,7 @@ impl CivilianUse {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let reading = holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id));
         let (Some(reading), Some(_)) = (reading, holders.country(slot)) else {
+            self.pruned |= !old.is_empty();
             for id in old {
                 self.shown.remove(id);
             }
@@ -326,26 +360,41 @@ impl CivilianUse {
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
             let id = (slot, row.code);
-            let paint = row.paint.map_or(Cell::Empty, Cell::Paint);
+            let [name, paint] = row.name.as_ref().and_then(|key| name_cells(&self.names, &self.definitions, key)).unwrap_or([Cell::Empty, Cell::Empty]);
+            let row_key = RowKey::new(format!("?>{slot}>{}", row.code));
+            if let Some(key) = &row.name {
+                self.keyed.set(&row_key, key.clone());
+            }
             let opt = |text: Option<String>| text.map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(Text::new(t.as_str()).expect("a part key is never blank"))));
             let cells = vec![
                 Cell::Empty,
                 Cell::Value(Value::known(Fixed::from(i64::from(slot)))),
                 opt(row.part),
                 opt(row.parent),
-                if row.code == 0 { Cell::Empty } else { Cell::Text(row.name) },
+                name,
                 paint,
                 Cell::Value(row.rate),
             ];
-            self.shown.set(id, RowKey::new(format!("?>{slot}>{}", row.code)), cells);
+            self.shown.set(id, row_key, cells);
             ids.push(id);
         }
         for id in old {
             if !ids.contains(&id) {
                 self.shown.remove(id);
+                self.pruned = true;
             }
         }
         self.emitted.insert(slot, ids);
+    }
+}
+
+impl CivilianUse {
+    fn settle_keys(&mut self) {
+        if std::mem::take(&mut self.pruned) {
+            let table = &self.shown.shown().table;
+            self.keyed.retain(|row| table.position(&RowKey::from(row)).is_some());
+        }
+        self.keyed.settle();
     }
 }
 
@@ -354,7 +403,7 @@ const fn mid_code(repairing: bool) -> u64 {
 }
 
 fn unsplit(top: usize, why: &str, rate: i64) -> Row {
-    Row { code: top_code(top) | UNSPLIT_MID << MID_SHIFT, part: Some(UNSPLIT.to_owned()), parent: Some(TOPS[top].0.to_owned()), name: TextValue::NotRecorded(reason(why)), paint: None, rate: factories(rate) }
+    Row { code: top_code(top) | UNSPLIT_MID << MID_SHIFT, part: Some(UNSPLIT.to_owned()), parent: Some(TOPS[top].0.to_owned()), name: missing(why), rate: factories(rate) }
 }
 
 impl Fold for CivilianUse {
@@ -374,7 +423,7 @@ impl Fold for CivilianUse {
             self.shown.refuse(None);
         }
         let mut touched: BTreeSet<u32> = held.changed().iter().copied().collect();
-        if table.whole || table.moved {
+        if all || table.moved {
             self.readings = table.rows().into_iter().map(|(slot, key)| (key as u32, self.read(&table, slot))).collect();
             all = true;
         } else {
@@ -408,11 +457,23 @@ impl Fold for CivilianUse {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.shown.take(out)
+        let taken = self.shown.take(out);
+        self.settle_keys();
+        taken
     }
 
     fn settle(&mut self) -> bool {
-        self.shown.settle()
+        let settled = self.shown.settle();
+        self.settle_keys();
+        settled
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
