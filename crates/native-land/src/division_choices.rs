@@ -622,7 +622,9 @@ impl DivisionChoices {
         }
         if let Some(div) = next {
             self.by_template.entry(div.template).or_default().insert(id);
-            self.removals.remove(&id);
+            if self.remembered.get(&id).is_some_and(|row| row.serving == 0) {
+                self.removals.remove(&id);
+            }
         }
         true
     }
