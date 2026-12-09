@@ -2916,15 +2916,16 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
     let run = Run::new("cache-size");
     let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
+    let show = || vec![json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2)];
     let probe_and_measure = 2;
-    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
+    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), show(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
     run.play(steps, &[]);
     let failed = diagnostics_report(&run.snapshot("failed.json"));
     assert!(failed["cache"]["bytes"].is_null() && failed["cache"]["failed"].is_string(), "a measure that failed is not a size: {:#}", failed["cache"]);
     let first = diagnostics_report(&run.snapshot("first.json"));
     let before = first["cache"]["bytes"].as_u64().expect("measured again on entering");
     std::fs::write(config(&run).join("grown.bin"), vec![0u8; 1 << 20]).unwrap();
-    let again = run.play(script([open(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
+    let again = run.play(script([open(), show(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
     drop(again);
     let after = diagnostics_report(&run.snapshot("again.json"))["cache"]["bytes"].as_u64().unwrap();
     assert!(after >= before + (1 << 20), "the size is measured again, not kept: {before} then {after}");
@@ -3035,9 +3036,19 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
         }
     };
     let mut row: Option<String> = None;
+    let mut group: Option<u64> = None;
     for at in (close + 1..tree.len()).take_while(|&at| depth(at) >= depth(close)) {
+        if group.is_some_and(|within| depth(at) <= within) {
+            group = None;
+        }
         match role(at) {
             "TextRun" => continue,
+            "RadioGroup" => {
+                offer(name(at));
+                group = Some(depth(at));
+                continue;
+            }
+            "RadioButton" if group.is_some() => continue,
             "Label" => {
                 row = Some(name(at));
                 continue;
@@ -3580,7 +3591,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
     let script_path = run.dir.join("repoint.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
@@ -3824,7 +3835,7 @@ fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement()
     for seed in [1u64, 2, 3, 4] {
         let run = Run::new(&format!("diagnostics-visits-{seed}"));
         let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
-        let steps = script([vec![frames(1), json!("hold-pool"), go("About"), frames(1), go("Folders"), frames(1), go("About"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
+        let steps = script([vec![frames(1), json!("hold-pool"), go("About"), frames(1), go("Folders"), frames(1), go("About"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2), json!({ "press": app_shell::settings_page::SHOW_REPORT }), frames(2)]]);
         let end = run.play(steps, &[]);
         let cache = &diagnostics_report(&end)["cache"];
         assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
