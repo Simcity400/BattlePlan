@@ -106,6 +106,15 @@ impl Asked {
     fn made_at(&self, hour: Hour) -> bool {
         !self.open || (self.rows_at(hour) && self.wanted.is_empty() && self.building.is_empty() && self.answered.as_ref() == Some(&hour))
     }
+
+    fn declare(&self) {
+        if self.open
+            && self.refused.as_ref().is_none()
+            && let Some(reader) = &self.views
+        {
+            reader.declare_only(&self.tables);
+        }
+    }
 }
 
 struct Shared {
@@ -170,6 +179,7 @@ impl Rosters {
                 asked.decided.clear();
                 asked.answers.clear();
             }
+            asked.declare();
             asked.woken = true;
             drop(asked);
             self.shared.wake.notify_all();
@@ -366,9 +376,9 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
         }
         if reader.is_none() {
             reader = asked.views.clone();
-            if let Some(reader) = &reader {
+            if reader.is_some() {
                 asked.let_go = false;
-                reader.declare_only(&asked.tables);
+                asked.declare();
             }
         }
         let before = reader.as_ref().map(|reader| reader.published());
@@ -719,6 +729,7 @@ impl Ships {
         let reader = store.reader("ship_rosters", &[]);
         let mut asked = self.rosters.shared.lock();
         asked.views = Some(Arc::new(reader));
+        asked.declare();
         asked.woken = true;
         drop(asked);
         self.rosters.shared.wake.notify_all();
