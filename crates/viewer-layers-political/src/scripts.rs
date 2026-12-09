@@ -62,9 +62,18 @@ impl Clock {
 }
 
 static PRIMED: std::sync::OnceLock<Vec<Need>> = std::sync::OnceLock::new();
+static LEARNED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
 
 pub fn prime(needs: Vec<Need>) {
     let _ = PRIMED.set(needs);
+}
+
+fn remember_learned(missed: &[(TableId, u64)]) {
+    if missed.is_empty() {
+        return;
+    }
+    let mut learned = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    joined(&mut learned, missed.iter().copied());
 }
 
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
@@ -82,12 +91,27 @@ pub struct Held {
     raids: Arc<RaidAssets>,
     triggers: Arc<TriggerContent>,
     audio: Option<Arc<viewer_audio::Content>>,
+    deferred_audio: Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>>,
     tables: Option<engine_executable::executable_tables::Tables>,
 }
 
 impl Held {
     pub fn new(raids: Arc<RaidAssets>, triggers: Arc<TriggerContent>, audio: Option<Arc<viewer_audio::Content>>, tables: Option<engine_executable::executable_tables::Tables>) -> Self {
-        Self { raids, triggers, audio, tables }
+        Self { raids, triggers, audio, deferred_audio: None, tables }
+    }
+
+    pub fn with_deferred_audio(
+        mut self,
+        deferred: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
+    ) -> Self {
+        self.deferred_audio = Some(deferred);
+        self
+    }
+
+    fn audio_content(&self) -> Option<&Arc<viewer_audio::Content>> {
+        self.audio
+            .as_ref()
+            .or_else(|| self.deferred_audio.as_ref()?.get()?.as_ref())
     }
 }
 
@@ -265,6 +289,7 @@ impl Evaluating {
     }
 
     fn evaluate(&mut self, job: &Job, missed: &mut Missed) -> Option<Product> {
+        let _stage = viewer_runtime::load_record::stage("side.scripts.eval");
         let frame: &DecodedFrame = &job.frame;
         let ours = if job.viewer == Some(None) {
             Err("the map's vision did not resolve a viewing country".to_owned())
@@ -287,7 +312,7 @@ impl Evaluating {
 
     fn music(&mut self, job: &Job, ours: Result<u32, String>, missed: &mut Missed) -> Option<(Hour, Arc<viewer_audio::Chances>)> {
         let frame: &DecodedFrame = &job.frame;
-        let audio = job.content.audio.as_ref().filter(|audio| !audio.music.songs.is_empty());
+        let audio = job.content.audio_content().filter(|audio| !audio.music.songs.is_empty());
         let (Some(audio), Ok(ours)) = (audio, ours) else {
             self.kept = None;
             return None;
@@ -505,56 +530,130 @@ impl Scripts {
     }
 
     pub fn new(held: Held) -> Self {
-        use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
         let mut needs = PRIMED.get().cloned().unwrap_or_default();
+        {
+            let learned = LEARNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            joined(&mut needs, learned.iter().map(|need| (need.table, need.columns)));
+        }
         joined(&mut needs, [
+            (TableId::AceRangeInputs, u64::MAX),
+            (TableId::ActiveIdeas, u64::MAX),
+            (TableId::AdvisorRoles, u64::MAX),
+            (TableId::AdvisorTokens, u64::MAX),
+            (TableId::AirBases, u64::MAX),
+            (TableId::AirWings, u64::MAX),
+            (TableId::ArmyOrderPlans, u64::MAX),
+            (TableId::ArmyOrders, u64::MAX),
+            (TableId::Capitulation, u64::MAX),
+            (TableId::CharacterRoleTraits, u64::MAX),
+            (TableId::Characters, u64::MAX),
+            (TableId::CompletedFocuses, u64::MAX),
             (TableId::Countries, u64::MAX),
-            (TableId::CountryLinks, u64::MAX),
-            (TableId::Provinces, u64::MAX),
-            (TableId::States, u64::MAX),
-            (TableId::LocalPlayer, u64::MAX),
-            (TableId::RaidPathDistances, u64::MAX),
-            (TableId::RaidCountries, u64::MAX),
-            (TableId::RaidTargetStatuses, u64::MAX),
-            (TableId::Raids, u64::MAX),
-            (TableId::RaidPlayerAllowedTypes, u64::MAX),
-            (TableId::RaidTargets, u64::MAX),
-            (TableId::ScriptVariables, u64::MAX),
-            (TableId::ScriptVariableNames, u64::MAX),
-            (TableId::ScriptFlags, u64::MAX),
-            (TableId::Politics, u64::MAX),
-            (TableId::PoliticalParties, u64::MAX),
             (TableId::CountryAppearance, u64::MAX),
+            (TableId::CountryBuildingResources, u64::MAX),
+            (TableId::CountryCharacters, u64::MAX),
+            (TableId::CountryCivilWars, u64::MAX),
             (TableId::CountryCommandPower, u64::MAX),
             (TableId::CountryCounterInputs, u64::MAX),
+            (TableId::CountryFactories, u64::MAX),
+            (TableId::CountryGameScoreInputs, u64::MAX),
+            (TableId::CountryIntel, u64::MAX),
+            (TableId::CountryLeaderRoles, u64::MAX),
+            (TableId::CountryLinks, u64::MAX),
+            (TableId::CountryResources, u64::MAX),
+            (TableId::CountryRetiredCharacters, u64::MAX),
             (TableId::CountryStabilityInputs, u64::MAX),
-            (TableId::FactionMembers, u64::MAX),
-            (TableId::GlobalSavedEventTargets, u64::MAX),
             (TableId::CountryWars, u64::MAX),
-            (TableId::CountryCivilWars, u64::MAX),
-            (TableId::WarRelations, u64::MAX),
-            (TableId::Subjects, u64::MAX),
+            (TableId::Cryptology, u64::MAX),
+            (TableId::DivisionEquipment, u64::MAX),
+            (TableId::DivisionMovement, u64::MAX),
+            (TableId::Divisions, u64::MAX),
+            (TableId::DivisionStatus, u64::MAX),
+            (TableId::DivisionTemplateIcons, u64::MAX),
+            (TableId::DivisionTemplates, u64::MAX),
+            (TableId::DynamicModifiers, u64::MAX),
+            (TableId::FactionAdvisors, u64::MAX),
+            (TableId::FactionMembers, u64::MAX),
+            (TableId::Focus, u64::MAX),
+            (TableId::GlobalSavedEventTargets, u64::MAX),
+            (TableId::HiredAdvisors, u64::MAX),
+            (TableId::HumanControllers, u64::MAX),
+            (TableId::IndustrialOrganisationDetails, u64::MAX),
+            (TableId::IndustrialOrganisations, u64::MAX),
+            (TableId::IntelNetworks, u64::MAX),
+            (TableId::InvasionPreparations, u64::MAX),
+            (TableId::LandCombats, u64::MAX),
+            (TableId::LandTheatres, u64::MAX),
             (TableId::LexicalTokens, u64::MAX),
-            (TableId::UnitLeaders, u64::MAX),
-            (TableId::CompletedFocuses, u64::MAX),
+            (TableId::LocalPlayer, u64::MAX),
             (TableId::ModifierDefinitions, u64::MAX),
-            (TableId::AdvisorTokens, u64::MAX),
-            (TableId::ReservedCountryNaming, u64::MAX),
-            (TableId::ActiveIdeas, u64::MAX),
-            (TableId::ResourceDefinitions, u64::MAX),
-            (TableId::StateDynamicModifiers, u64::MAX),
+            (TableId::NavalBases, u64::MAX),
+            (TableId::Nukes, u64::MAX),
+            (TableId::OrdersGroupPlans, u64::MAX),
+            (TableId::OrdersGroups, u64::MAX),
+            (TableId::PartyLeaders, u64::MAX),
+            (TableId::Players, u64::MAX),
+            (TableId::PoliticalParties, u64::MAX),
+            (TableId::Politics, u64::MAX),
+            (TableId::PowerBalanceMembers, u64::MAX),
+            (TableId::PowerBalances, u64::MAX),
+            (TableId::Projects, u64::MAX),
             (TableId::ProvinceBuildings, u64::MAX),
+            (TableId::Provinces, u64::MAX),
+            (TableId::RadarCoverage, u64::MAX),
+            (TableId::RaidAirScores, u64::MAX),
+            (TableId::RaidAirSites, u64::MAX),
+            (TableId::RaidCooldowns, u64::MAX),
+            (TableId::RaidCountries, u64::MAX),
+            (TableId::RaidCountryInputs, u64::MAX),
+            (TableId::RaidEquipment, u64::MAX),
+            (TableId::RaidFacilities, u64::MAX),
+            (TableId::RaidIntelInputs, u64::MAX),
+            (TableId::RaidPathDistances, u64::MAX),
+            (TableId::RaidPlayerAllowedTypes, u64::MAX),
+            (TableId::Raids, u64::MAX),
+            (TableId::RaidSpeedInputs, u64::MAX),
+            (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidTargetStatuses, u64::MAX),
+            (TableId::RaidTooltipOperands, u64::MAX),
+            (TableId::RelationLinks, u64::MAX),
+            (TableId::RelationOpinions, u64::MAX),
+            (TableId::ResearchModifiers, u64::MAX),
+            (TableId::ResearchTechnologies, u64::MAX),
+            (TableId::ReservedCountryNaming, u64::MAX),
+            (TableId::ResourceDefinitions, u64::MAX),
+            (TableId::Scientists, u64::MAX),
+            (TableId::ScientistSkills, u64::MAX),
+            (TableId::ScriptFlags, u64::MAX),
+            (TableId::ScriptVariableNames, u64::MAX),
+            (TableId::ScriptVariables, u64::MAX),
+            (TableId::ScriptVariableValues, u64::MAX),
+            (TableId::Ships, u64::MAX),
+            (TableId::SimulationFeatures, u64::MAX),
+            (TableId::SliceReads, u64::MAX),
+            (TableId::StateBaseResources, u64::MAX),
+            (TableId::StateBuildings, u64::MAX),
+            (TableId::StateCores, u64::MAX),
+            (TableId::StateDynamicModifiers, u64::MAX),
+            (TableId::StateFlags, u64::MAX),
+            (TableId::StateResistance, u64::MAX),
             (TableId::StateResourceInputs, u64::MAX),
             (TableId::StateResources, u64::MAX),
-            (TableId::SliceReads, u64::MAX),
-            (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
-            (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
-            (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),
-            (TableId::DivisionEquipment, mask::<DivisionEquipmentRow>(&["variant_handle", "amount_raw"])),
+            (TableId::States, u64::MAX),
+            (TableId::StockpileArchetypes, u64::MAX),
+            (TableId::Stockpiles, u64::MAX),
+            (TableId::Subjects, u64::MAX),
+            (TableId::TaskForces, u64::MAX),
+            (TableId::TechnologyDefinitions, u64::MAX),
+            (TableId::TrainInventory, u64::MAX),
+            (TableId::UnitLeaders, u64::MAX),
+            (TableId::VariantDefinitions, u64::MAX),
+            (TableId::VariantModules, u64::MAX),
+            (TableId::VariantStats, u64::MAX),
+            (TableId::VolunteerHosts, u64::MAX),
+            (TableId::WarOverviewCountries, u64::MAX),
+            (TableId::WarRelations, u64::MAX),
             (TableId::WingEquipment, u64::MAX),
-            (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
-            (TableId::Nukes, u64::MAX),
-            (TableId::RaidCooldowns, u64::MAX),
         ]);
         Self::with(held, needs)
     }
@@ -722,8 +821,10 @@ impl Scripts {
             return false;
         }
         let done = done.into_inner();
+        let _miss = viewer_runtime::load_record::stage("side.scripts.learning_miss");
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
+        remember_learned(&done.missed);
         joined(&mut self.needs, done.missed);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
@@ -955,7 +1056,8 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(false);
+        let whole = self.lag_after_first_picture && !self.policy.may_lag();
+        self.offer(whole);
         self.ask_rows();
         Ok(true)
     }

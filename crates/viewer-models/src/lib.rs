@@ -535,6 +535,27 @@ impl ModelLibrary {
         Self::load_with(layers, decode, descriptors, names, warnings, |_, _| None)
     }
 
+    pub fn load_immediate<'a>(
+        layers: &ResolvedLayers,
+        decode: Decode,
+        descriptors: impl Into<DescriptorView<'a>>,
+        names: &[String],
+        warnings: &mut Vec<content_reader_parser::Diagnostic>,
+    ) -> io::Result<Self> {
+        Self::load_with_spans(
+            layers,
+            layers,
+            decode,
+            descriptors.into(),
+            names,
+            warnings,
+            |_, _| None,
+            &mut BuilderSpans::new(false),
+            BakeLabels::SHOWN,
+            false,
+        )
+    }
+
     pub fn load_profiled<'a>(
         layers: &ResolvedLayers,
         decode: Decode,
@@ -553,6 +574,7 @@ impl ModelLibrary {
             |_, _| None,
             spans,
             BakeLabels::SHOWN,
+            true,
         )
     }
 
@@ -574,6 +596,7 @@ impl ModelLibrary {
             refused,
             &mut BuilderSpans::new(false),
             BakeLabels::SHOWN,
+            true,
         )
     }
 
@@ -588,6 +611,7 @@ impl ModelLibrary {
         refused: fn(&mesh::DescriptorJob<'_>, &str) -> Option<String>,
         spans: &mut BuilderSpans,
         labels: BakeLabels,
+        bake_priority: bool,
     ) -> io::Result<Self> {
         let mut seen = BTreeSet::new();
         let unique: Vec<&String> = names
@@ -605,7 +629,7 @@ impl ModelLibrary {
                 let asset_namespace = Arc::clone(&asset_namespace);
                 let shared_layers = Arc::clone(&shared_layers);
                 handles.push(job_priority::spawn_in(scope, move || {
-                    let baked = viewer_runtime::worker_priority::at_bake_priority(|| {
+                    let run = || {
                         worker.measure(labels.worker, |_| {
                             let mut library = ModelLibrary {
                                 layers: Some(shared_layers),
@@ -621,7 +645,12 @@ impl ModelLibrary {
                             }
                             (library, missing)
                         })
-                    });
+                    };
+                    let baked = if bake_priority {
+                        viewer_runtime::worker_priority::at_bake_priority(run)
+                    } else {
+                        run()
+                    };
                     (baked, worker)
                 }));
             }
@@ -669,6 +698,7 @@ impl ModelLibrary {
                     |_, _| None,
                     spans,
                     BakeLabels::RECORDED,
+                    bake_priority,
                 )?;
                 spans.measure(BakeLabels::RECORDED.merge, |_| {
                     library.merge(baked.isolated(false));
@@ -699,6 +729,7 @@ impl ModelLibrary {
                     |_, _| None,
                     spans,
                     BakeLabels::RECORDED,
+                    bake_priority,
                 )?;
                 spans.measure(BakeLabels::RECORDED.merge, |_| {
                     library.merge(counterparts.isolated(true));
@@ -822,6 +853,7 @@ impl ModelLibrary {
             |_, _| None,
             spans,
             BakeLabels::RECORDED,
+            true,
         )?;
         for name in names.iter().filter(|name| baked.slot(name).is_some()) {
             layers.note_overlay_refusal(format!("model {name} ({})", why(name)));

@@ -105,10 +105,14 @@ pub struct TypeAtlasRecipe {
     columns: u32,
     sheet_size: [u32; 2],
     sheets: Vec<(String, [u32; 2])>,
+    prebuilt: Option<Arc<dds::Texture>>,
 }
 
 impl TypeAtlasRecipe {
     pub fn build(&self) -> io::Result<dds::Texture> {
+        if let Some(prebuilt) = &self.prebuilt {
+            return Ok((**prebuilt).clone());
+        }
         let (texture, warnings) = self.build_tolerant();
         if let Some(first) = warnings.into_iter().next() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, first));
@@ -117,6 +121,9 @@ impl TypeAtlasRecipe {
     }
 
     pub fn build_tolerant(&self) -> (dds::Texture, Vec<String>) {
+        if let Some(prebuilt) = &self.prebuilt {
+            return ((**prebuilt).clone(), Vec::new());
+        }
         let mut unique_paths = Vec::new();
         let mut seen = BTreeSet::new();
         for (path, _) in &self.sheets {
@@ -213,6 +220,7 @@ fn blit_sheet(
     }
 }
 
+#[derive(Clone)]
 pub struct TypeAtlas {
     pub texture: usize,
     pub size: [u32; 2],
@@ -364,6 +372,84 @@ impl TypeAtlas {
         sprites: &SpriteSet,
         decode: Decode,
     ) -> io::Result<(Self, TypeAtlasRecipe, Vec<String>)> {
+        if layers.cache_dir().is_some() {
+            let key = type_atlas_cache_key(layers, sprites, decode);
+            let cached = layers.retained_product("type-atlas-v1", 1, &key.0, |layers_ref| {
+                if let Some(cache_dir) = layers_ref.cache_dir() {
+                    let path = content_reader_layers::disk_cache::entry_path(
+                        &cache_dir,
+                        "type-atlas-v1",
+                        key,
+                        "atlas",
+                    );
+                    if let Some(decoded_cache) = content_reader_layers::disk_cache::read_verified(
+                        &path,
+                        TYPE_ATLAS_CACHE_VERSION,
+                        key,
+                    )
+                    .and_then(|bytes| decode_cached_type_atlas(&bytes))
+                    {
+                        return Ok(decoded_cache);
+                    }
+                }
+                let (atlas, recipe, decoded, warnings) = Self::prepare(layers, sprites, decode)?;
+                let mut pixels = vec![0u8; recipe.size[0] as usize * recipe.size[1] as usize * 4];
+                for (sheet, (path, dimensions)) in recipe.sheets.iter().enumerate() {
+                    let Some(Ok(texture)) = decoded.get(path.as_str()) else {
+                        continue;
+                    };
+                    blit_sheet(
+                        &mut pixels,
+                        recipe.size,
+                        recipe.columns,
+                        recipe.sheet_size,
+                        sheet as u32,
+                        *dimensions,
+                        &texture.base().data,
+                    );
+                }
+                let texture = Arc::new(dds::Texture::from_rgba8(Rgba8Image {
+                    width: recipe.size[0],
+                    height: recipe.size[1],
+                    pixels,
+                }));
+                let built = CachedTypeAtlas {
+                    atlas,
+                    columns: recipe.columns,
+                    sheet_size: recipe.sheet_size,
+                    sheets: recipe.sheets,
+                    warnings,
+                    texture,
+                };
+                if let Some(cache_dir) = layers_ref.cache_dir() {
+                    let path = content_reader_layers::disk_cache::entry_path(
+                        &cache_dir,
+                        "type-atlas-v1",
+                        key,
+                        "atlas",
+                    );
+                    let payload = encode_cached_type_atlas(&built);
+                    let frame = content_reader_layers::disk_cache::encode_frame(
+                        TYPE_ATLAS_CACHE_VERSION,
+                        key,
+                        &payload,
+                    );
+                    content_reader_layers::disk_cache::write_async(path, frame);
+                }
+                Ok(built)
+            })?;
+            let recipe = TypeAtlasRecipe {
+                layers: Arc::clone(layers),
+                recorded: layers.without_overlays().map(Arc::new),
+                decode,
+                size: cached.atlas.size,
+                columns: cached.columns,
+                sheet_size: cached.sheet_size,
+                sheets: cached.sheets.clone(),
+                prebuilt: Some(Arc::clone(&cached.texture)),
+            };
+            return Ok((cached.atlas.clone(), recipe, cached.warnings.clone()));
+        }
         let (atlas, recipe, _decoded, warnings) = Self::prepare(layers, sprites, decode)?;
         Ok((atlas, recipe, warnings))
     }
@@ -534,6 +620,7 @@ impl TypeAtlas {
             columns,
             sheet_size,
             sheets,
+            prebuilt: None,
         };
         let warnings = rejected
             .into_iter()
@@ -565,6 +652,181 @@ impl TypeAtlas {
             warnings,
         ))
     }
+}
+
+const TYPE_ATLAS_CACHE_VERSION: u32 = 1;
+
+struct CachedTypeAtlas {
+    atlas: TypeAtlas,
+    columns: u32,
+    sheet_size: [u32; 2],
+    sheets: Vec<(String, [u32; 2])>,
+    warnings: Vec<String>,
+    texture: Arc<dds::Texture>,
+}
+
+fn type_atlas_cache_key(
+    layers: &ResolvedLayers,
+    sprites: &SpriteSet,
+    decode: Decode,
+) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("type_atlas/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_fixed(&layers.art_stack_key());
+    hasher.update_u32(u32::from(decode.force_pow2_textures));
+    for refused in &sprites.refused {
+        hasher.update_str(refused);
+    }
+    hasher.finish()
+}
+
+fn encode_cached_type_atlas(cached: &CachedTypeAtlas) -> Vec<u8> {
+    let pixels = &cached.texture.base().data;
+    let mut out = Vec::with_capacity(pixels.len() + 32 * 1024);
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+    let push_f32 = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    push_u32(&mut out, cached.atlas.size[0]);
+    push_u32(&mut out, cached.atlas.size[1]);
+    push_u32(&mut out, cached.columns);
+    push_u32(&mut out, cached.sheet_size[0]);
+    push_u32(&mut out, cached.sheet_size[1]);
+    push_u32(&mut out, cached.atlas.cells.len() as u32);
+    for (uv, fs) in &cached.atlas.cells {
+        for v in uv {
+            push_f32(&mut out, *v);
+        }
+        for v in fs {
+            push_f32(&mut out, *v);
+        }
+    }
+    push_u32(&mut out, cached.atlas.index.len() as u32);
+    for ((name, frame), &cell) in &cached.atlas.index {
+        push_str(&mut out, name);
+        push_u32(&mut out, *frame);
+        push_u32(&mut out, cell);
+    }
+    push_u32(&mut out, cached.atlas.source_dimensions.len() as u32);
+    for (name, &(dims, grid)) in &cached.atlas.source_dimensions {
+        push_str(&mut out, name);
+        push_u32(&mut out, dims[0]);
+        push_u32(&mut out, dims[1]);
+        push_u32(&mut out, grid[0] as u32);
+        push_u32(&mut out, grid[1] as u32);
+    }
+    push_u32(&mut out, cached.atlas.declared.len() as u32);
+    for name in &cached.atlas.declared {
+        push_str(&mut out, name);
+    }
+    push_u32(&mut out, cached.sheets.len() as u32);
+    for (path, dims) in &cached.sheets {
+        push_str(&mut out, path);
+        push_u32(&mut out, dims[0]);
+        push_u32(&mut out, dims[1]);
+    }
+    push_u32(&mut out, cached.warnings.len() as u32);
+    for warning in &cached.warnings {
+        push_str(&mut out, warning);
+    }
+    push_u32(&mut out, pixels.len() as u32);
+    out.extend_from_slice(pixels);
+    out
+}
+
+fn decode_cached_type_atlas(mut bytes: &[u8]) -> Option<CachedTypeAtlas> {
+    let read_u32 = |cur: &mut &[u8]| -> Option<u32> {
+        let head = cur.get(..4)?;
+        *cur = &cur[4..];
+        Some(u32::from_le_bytes(head.try_into().ok()?))
+    };
+    let read_f32 = |cur: &mut &[u8]| -> Option<f32> {
+        let head = cur.get(..4)?;
+        *cur = &cur[4..];
+        Some(f32::from_le_bytes(head.try_into().ok()?))
+    };
+    let read_str = |cur: &mut &[u8]| -> Option<String> {
+        let len = read_u32(cur)? as usize;
+        let slice = cur.get(..len)?;
+        *cur = &cur[len..];
+        std::str::from_utf8(slice).ok().map(str::to_owned)
+    };
+    let size = [read_u32(&mut bytes)?, read_u32(&mut bytes)?];
+    let columns = read_u32(&mut bytes)?;
+    let sheet_size = [read_u32(&mut bytes)?, read_u32(&mut bytes)?];
+    let cell_count = read_u32(&mut bytes)? as usize;
+    let mut cells = Vec::with_capacity(cell_count.min(65536));
+    for _ in 0..cell_count {
+        let uv = [
+            read_f32(&mut bytes)?,
+            read_f32(&mut bytes)?,
+            read_f32(&mut bytes)?,
+            read_f32(&mut bytes)?,
+        ];
+        let fs = [read_f32(&mut bytes)?, read_f32(&mut bytes)?];
+        cells.push((uv, fs));
+    }
+    let index_count = read_u32(&mut bytes)? as usize;
+    let mut index = BTreeMap::new();
+    for _ in 0..index_count {
+        let name = read_str(&mut bytes)?;
+        let frame = read_u32(&mut bytes)?;
+        let cell = read_u32(&mut bytes)?;
+        index.insert((name, frame), cell);
+    }
+    let dim_count = read_u32(&mut bytes)? as usize;
+    let mut source_dimensions = BTreeMap::new();
+    for _ in 0..dim_count {
+        let name = read_str(&mut bytes)?;
+        let dims = [read_u32(&mut bytes)?, read_u32(&mut bytes)?];
+        let grid = [read_u32(&mut bytes)? as i32, read_u32(&mut bytes)? as i32];
+        source_dimensions.insert(name, (dims, grid));
+    }
+    let decl_count = read_u32(&mut bytes)? as usize;
+    let mut declared = BTreeSet::new();
+    for _ in 0..decl_count {
+        declared.insert(read_str(&mut bytes)?);
+    }
+    let sheet_count = read_u32(&mut bytes)? as usize;
+    let mut sheets = Vec::with_capacity(sheet_count.min(65536));
+    for _ in 0..sheet_count {
+        let path = read_str(&mut bytes)?;
+        let dims = [read_u32(&mut bytes)?, read_u32(&mut bytes)?];
+        sheets.push((path, dims));
+    }
+    let warn_count = read_u32(&mut bytes)? as usize;
+    let mut warnings = Vec::with_capacity(warn_count.min(4096));
+    for _ in 0..warn_count {
+        warnings.push(read_str(&mut bytes)?);
+    }
+    let pixel_len = read_u32(&mut bytes)? as usize;
+    let expected_len = size[0].checked_mul(size[1])?.checked_mul(4)? as usize;
+    if pixel_len != expected_len || bytes.len() != pixel_len {
+        return None;
+    }
+    let texture = Arc::new(dds::Texture::from_rgba8(Rgba8Image {
+        width: size[0],
+        height: size[1],
+        pixels: bytes.to_vec(),
+    }));
+    Some(CachedTypeAtlas {
+        atlas: TypeAtlas {
+            texture: 0,
+            size,
+            cells,
+            index,
+            source_dimensions,
+            declared,
+        },
+        columns,
+        sheet_size,
+        sheets,
+        warnings,
+        texture,
+    })
 }
 
 #[cfg(test)]

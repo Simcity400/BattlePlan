@@ -791,6 +791,7 @@ pub struct ResolvedLayers {
     effective: Arc<BTreeMap<LayerPath, EffectiveFile>>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
+    cache_dir: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 #[derive(Default)]
@@ -1820,6 +1821,10 @@ impl ResolvedLayer {
     }
 
     fn inventory(&mut self) -> io::Result<()> {
+        self.inventory_cached(None, false)
+    }
+
+    fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool) -> io::Result<()> {
         let _collection = generation::Collect::enter(Arc::clone(&self.inventory_witnesses));
         if let LayerSource::Folder(root) = &mut self.source {
             if let Some(graph) = generation::current() {
@@ -1830,34 +1835,123 @@ impl ResolvedLayer {
         }
         match &self.source {
             LayerSource::Folder(root) => {
-                self.inventory_witnesses.directory(root)?;
                 let listed_as_game = self.listed_as_game();
+                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
+                    && let Some((cached_files, cached_extra_paths, cached_dirs)) =
+                        load_cached_folder_inventory(
+                            cache_dir,
+                            root,
+                            self.coverage.0,
+                            listed_as_game,
+                            art_only,
+                        )
+                {
+                    self.inventory_witnesses.restore_paths(cached_dirs);
+                    let mut all_paths: Vec<InventoryPath> =
+                        Vec::with_capacity(cached_files.len() + cached_extra_paths.len());
+                    let files: BTreeMap<InventoryPath, Member> = cached_files
+                        .into_iter()
+                        .map(|(path, size)| {
+                            let shared: InventoryPath = Arc::from(path);
+                            all_paths.push(Arc::clone(&shared));
+                            (
+                                shared,
+                                Member {
+                                    size,
+                                    archive_entry: None,
+                                    stamp: None,
+                                },
+                            )
+                        })
+                        .collect();
+                    if !cached_extra_paths.is_empty() {
+                        for path in cached_extra_paths {
+                            all_paths.push(Arc::from(path));
+                        }
+                        all_paths.sort();
+                    }
+                    let paths: BTreeSet<InventoryPath> = all_paths.into_iter().collect();
+                    self.files = Arc::new(files);
+                    self.inventory_paths = Some(Arc::new(paths));
+                    return self.finish_inventory();
+                }
+                self.inventory_witnesses.directory(root)?;
                 let walked = self
                     .coverage
                     .roots()
                     .filter(|directory| !below(directory.as_bytes(), DESCRIPTOR_ROOT.as_bytes()))
                     .chain(std::iter::once(DESCRIPTOR_ROOT));
-                let mut paths = BTreeSet::new();
+                let mut folder_paths = Vec::new();
                 for directory in walked {
-                    for path in folded_paths(root, directory)? {
-                        collect_folder(
-                            root,
-                            &path,
-                            std::sync::Arc::make_mut(&mut self.files),
-                            self.coverage,
-                            listed_as_game,
-                            &mut paths,
-                        )?;
-                    }
+                    folder_paths.extend(folded_paths(root, directory)?);
+                }
+                let witnesses = Arc::clone(&self.inventory_witnesses);
+                let coverage = self.coverage;
+                let per_folder = crate::parallel::map(&folder_paths, |path| {
+                    let _collection = generation::Collect::enter(Arc::clone(&witnesses));
+                    let mut local_files = BTreeMap::new();
+                    let mut local_paths = BTreeSet::new();
+                    collect_folder(
+                        root,
+                        path,
+                        &mut local_files,
+                        coverage,
+                        listed_as_game,
+                        &mut local_paths,
+                    )?;
+                    Ok::<_, io::Error>((local_files, local_paths))
+                });
+                let files = std::sync::Arc::make_mut(&mut self.files);
+                let mut paths = BTreeSet::new();
+                for entry in per_folder {
+                    let (local_files, local_paths) = entry?;
+                    files.extend(local_files);
+                    paths.extend(local_paths);
+                }
+                if art_only
+                    && let Some(facts) = &self.facts
+                {
+                    let pack = &facts.pack;
+                    files.retain(|path, _| pack.is_art(path));
+                    paths.retain(|path| !(fact_class(path) && !pack.is_art(path)));
+                }
+                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty()) {
+                    let dirs = self.inventory_witnesses.snapshot_paths();
+                    save_cached_folder_inventory(
+                        cache_dir,
+                        root,
+                        self.coverage.0,
+                        listed_as_game,
+                        art_only,
+                        files,
+                        &paths,
+                        &dirs,
+                    );
                 }
                 self.inventory_paths = Some(Arc::new(paths));
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
                 let stamp = Stamp::read(path)?;
-                let mut archive = physfs_zip::Archive::open(path)?;
-                let mounted = archive.mount()?;
-                for entry in &mounted.entries {
+                let index = if let Some(cache_dir) =
+                    cache_dir.filter(|d| !d.as_os_str().is_empty())
+                    && let Some(cached) = load_cached_archive_index(cache_dir, path, &stamp)
+                {
+                    cached
+                } else {
+                    let mut archive = physfs_zip::Archive::open(path)?;
+                    let mounted = archive.mount()?;
+                    let built = archive.index(mounted)?;
+                    if Stamp::read(path)? != stamp {
+                        return Err(invalid("archive changed during inventory"));
+                    }
+                    if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty()) {
+                        save_cached_archive_index(cache_dir, path, &stamp, &built);
+                    }
+                    built
+                };
+                let mut entries_to_insert = Vec::new();
+                for entry in &index.mounted.entries {
                     if entry.directory {
                         continue;
                     }
@@ -1868,20 +1962,23 @@ impl ResolvedLayer {
                         )));
                     }
                     if self.coverage.covered_path(&entry.name) {
-                        std::sync::Arc::make_mut(&mut self.files).insert(
+                        entries_to_insert.push((
                             Arc::from(entry.name.as_slice()),
                             Member {
                                 size: entry.size,
                                 archive_entry: Some(entry.clone()),
                                 stamp: None,
                             },
-                        );
+                        ));
                     }
                 }
-                std::sync::Arc::make_mut(&mut self.lookup).archive = Some(archive.index(mounted)?);
-                if Stamp::read(path)? != stamp {
-                    return Err(invalid("archive changed during inventory"));
+                if !entries_to_insert.is_empty() {
+                    let files = std::sync::Arc::make_mut(&mut self.files);
+                    for (name, member) in entries_to_insert {
+                        files.insert(name, member);
+                    }
                 }
+                std::sync::Arc::make_mut(&mut self.lookup).archive = Some(index);
                 self.archive_stamp = Some(stamp);
             }
         }
@@ -1889,27 +1986,28 @@ impl ResolvedLayer {
     }
 
     fn finish_inventory(&mut self) -> io::Result<()> {
-        let mut folded = BTreeMap::new();
+        let mut pairs: Vec<(InventoryPath, InventoryPath)> = Vec::with_capacity(self.files.len());
         for path in self.files.keys() {
             let lower = if path.iter().any(u8::is_ascii_uppercase) {
                 Arc::from(path.to_ascii_lowercase())
             } else {
                 Arc::clone(path)
             };
-            if self.listed_as_game() && folded.contains_key(&lower) {
-                continue;
-            }
-            if folded.insert(lower, Arc::clone(path)).is_some() {
-                return Err(invalid(format!(
-                    "layer contains case-ambiguous path: {}",
-                    display(path)
-                )));
-            }
+            pairs.push((lower, Arc::clone(path)));
+        }
+        pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        if self.listed_as_game() {
+            pairs.dedup_by(|(a, _), (b, _)| a == b);
+        } else if let Some(pair) = pairs.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(invalid(format!(
+                "layer contains case-ambiguous path: {}",
+                display(&pair[1].1)
+            )));
         }
         if let LayerSource::Folder(root) = &self.source {
             let verifies = self.verifies();
             let lookup = std::sync::Arc::make_mut(&mut self.lookup);
-            lookup.folders = folded;
+            lookup.folders = pairs.into_iter().collect();
             #[cfg(windows)]
             if verifies {
                 lookup.short_names = collect_folder_short_names(root, &self.files)?;
@@ -2764,6 +2862,24 @@ impl ResolvedLayers {
         Ok((product, built))
     }
 
+    pub fn peek_retained_product<T: Send + Sync + 'static>(
+        &self,
+        parser: &'static str,
+        schema: u32,
+        parameters: &[u8],
+    ) -> Option<Arc<T>> {
+        let cache = self.derived::<RetainedProducts>();
+        let cell = {
+            let map = cache.values.lock().unwrap_or_else(|error| error.into_inner());
+            map.get(&(parser, schema, parameters.to_vec())).cloned()?
+        };
+        let product = {
+            let kept = cell.lock().unwrap_or_else(|error| error.into_inner());
+            kept.as_ref().map(Arc::clone)?
+        };
+        product.value().ok()
+    }
+
     pub fn retained_product<T: Send + Sync + 'static>(
         &self,
         parser: &'static str,
@@ -3025,36 +3141,36 @@ impl ResolvedLayers {
                 }
             }
         }
-        fn field(hash: &mut Sha256, value: &[u8]) {
-            hash.update((value.len() as u64).to_le_bytes());
+        fn field(hash: &mut blake3::Hasher, value: &[u8]) {
+            hash.update(&(value.len() as u64).to_le_bytes());
             hash.update(value);
         }
-        let mut context = Sha256::new();
-        context.update(b"content-generation-stack/v2");
-        context.update(self.coverage.0.to_le_bytes());
-        context.update([u8::from(self.defines_visible)]);
+        let mut context = blake3::Hasher::new();
+        context.update(b"content-generation-stack/v3");
+        context.update(&self.coverage.0.to_le_bytes());
+        context.update(&[u8::from(self.defines_visible)]);
         for layer in &mut self.layers {
-            let mut hash = Sha256::new();
-            hash.update(b"resolved-layer-content/v2");
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"resolved-layer-content/v3");
             field(&mut hash, layer.id.as_bytes());
             field(&mut hash, format!("{:?}", layer.source).as_bytes());
-            hash.update([u8::from(layer.verifies())]);
+            hash.update(&[u8::from(layer.verifies())]);
             if let Some(facts) = &layer.facts {
-                hash.update(facts.layer().hash);
+                hash.update(&facts.layer().hash);
                 if let Some(dlc_name) = &facts.layer().dlc_name {
                     field(&mut hash, dlc_name.as_bytes());
                 }
             }
             if let Some(reason) = &layer.art_unmounted {
-                hash.update([1]);
+                hash.update(&[1]);
                 field(&mut hash, reason.as_bytes());
             } else {
-                hash.update([0]);
+                hash.update(&[0]);
             }
             if let Some(stamp) = &layer.archive_stamp {
-                hash.update(stamp.size.to_le_bytes());
-                hash.update(stamp.modified_seconds.to_le_bytes());
-                hash.update(stamp.modified_nanos.to_le_bytes());
+                hash.update(&stamp.size.to_le_bytes());
+                hash.update(&stamp.modified_seconds.to_le_bytes());
+                hash.update(&stamp.modified_nanos.to_le_bytes());
             }
             for (path, digest) in layer.hashes.iter() {
                 field(&mut hash, path);
@@ -3062,21 +3178,21 @@ impl ResolvedLayers {
             }
             for (path, member) in layer.files.iter() {
                 field(&mut hash, path);
-                hash.update(member.size.to_le_bytes());
+                hash.update(&member.size.to_le_bytes());
                 if let Some(stamp) = &member.stamp {
-                    hash.update(stamp.size.to_le_bytes());
-                    hash.update(stamp.modified_seconds.to_le_bytes());
-                    hash.update(stamp.modified_nanos.to_le_bytes());
+                    hash.update(&stamp.size.to_le_bytes());
+                    hash.update(&stamp.modified_seconds.to_le_bytes());
+                    hash.update(&stamp.modified_nanos.to_le_bytes());
                 }
             }
-            layer.content_digest = hash.finalize().into();
-            context.update([layer.role.byte()]);
-            context.update(layer.content_digest);
+            layer.content_digest = *hash.finalize().as_bytes();
+            context.update(&[layer.role.byte()]);
+            context.update(&layer.content_digest);
             for path in &layer.replace_paths {
                 field(&mut context, path);
             }
         }
-        let context = context.finalize().into();
+        let context = *context.finalize().as_bytes();
         if self.context != context {
             self.derived = Default::default();
             self.recorded_projection = Default::default();
@@ -3666,6 +3782,26 @@ impl ResolvedLayers {
 
     pub fn context_digest(&self) -> [u8; 32] {
         self.context
+    }
+
+    pub fn set_cache_dir(&self, dir: &Path) {
+        *self
+            .cache_dir
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(dir.to_path_buf());
+        if let Some(presentation) = &self.presentation {
+            presentation.set_cache_dir(dir);
+        }
+        if let Some(defines) = &self.presentation_defines {
+            defines.set_cache_dir(dir);
+        }
+    }
+
+    pub fn cache_dir(&self) -> Option<PathBuf> {
+        self.cache_dir
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub fn art_stack_key(&self) -> [u8; 32] {
@@ -5544,8 +5680,11 @@ pub fn playback(
         coverage,
         ..ResolvedLayers::default()
     };
-    let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref());
-    for (index, recorded) in pack.layers.iter().enumerate() {
+    let needs_mods = pack.layers.iter().any(|layer| layer.role == LayerRole::Mod);
+    let descriptors = Descriptors::installed(game_dir.as_deref(), user_dir.as_deref(), needs_mods);
+    let indexed: Vec<usize> = (0..pack.layers.len()).collect();
+    let built = crate::parallel::map(&indexed, |&index| {
+        let recorded = &pack.layers[index];
         let installed = match &game_dir {
             Some(game_dir) => {
                 installed_source(recorded, &descriptors, game_dir, coverage)
@@ -5575,30 +5714,35 @@ pub fn playback(
             display_name: Some(layer_display_name(recorded, identity)),
             art_unmounted: None,
         };
+        let mut local_unshown = None;
         match installed {
             Ok((source, descriptor)) => {
                 layer.source = source;
                 layer.descriptor = descriptor;
-                if let Err(error) = layer.inventory() {
+                if let Err(error) = layer.inventory_cached(Some(&options.cache_dir), true) {
                     let why = error.to_string();
-                    unshown.push(format!("{} ({why})", layer_name(recorded, identity)));
+                    local_unshown = Some(format!("{} ({why})", layer_name(recorded, identity)));
                     layer.source = LayerSource::Folder(missing.clone());
                     layer.descriptor = None;
                     layer.files = Default::default();
                     layer.lookup = Default::default();
                     layer.archive_stamp = None;
                     layer.art_unmounted = Some(why);
-                } else {
+                } else if matches!(layer.source, LayerSource::Archive(_)) {
                     Arc::make_mut(&mut layer.files).retain(|path, _| pack.is_art(path));
-                    Arc::make_mut(&mut layer.lookup)
-                        .folders
-                        .retain(|_, path| pack.is_art(path));
                 }
             }
             Err(why) => {
-                unshown.push(format!("{} ({why})", layer_name(recorded, identity)));
+                local_unshown = Some(format!("{} ({why})", layer_name(recorded, identity)));
                 layer.art_unmounted = Some(why);
             }
+        }
+        (index, layer, local_unshown)
+    });
+    for (index, layer, local_unshown) in built {
+        let recorded = &pack.layers[index];
+        if let Some(why) = local_unshown {
+            unshown.push(why);
         }
         if let Some(reason) = recorded.withheld() {
             notes.push(format!(
@@ -5647,7 +5791,7 @@ pub fn playback_shared(
         Ready(Weak<ResolvedContent>),
     }
     struct Guard<'a> {
-        cache: &'a Mutex<HashMap<[u8; 32], Entry>>,
+        cache: &'a Mutex<HashMap<[u8; 32], ([u8; 32], Entry)>>,
         key: [u8; 32],
         wait: Arc<(Mutex<bool>, Condvar)>,
         armed: bool,
@@ -5656,7 +5800,7 @@ pub fn playback_shared(
         fn drop(&mut self) {
             if self.armed {
                 let mut map = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-                if matches!(map.get(&self.key), Some(Entry::Building(held)) if Arc::ptr_eq(held, &self.wait)) {
+                if matches!(map.get(&self.key), Some((_, Entry::Building(held))) if Arc::ptr_eq(held, &self.wait)) {
                     map.remove(&self.key);
                 }
             }
@@ -5665,8 +5809,8 @@ pub fn playback_shared(
             signal.notify_all();
         }
     }
-    static SHARED: OnceLock<Mutex<HashMap<[u8; 32], Entry>>> = OnceLock::new();
-    let key = {
+    static SHARED: OnceLock<Mutex<HashMap<[u8; 32], ([u8; 32], Entry)>>> = OnceLock::new();
+    let (base_key, key) = {
         let mut hasher = Sha256::new();
         let identity_text = format!("{identity:?}");
         hasher.update((identity_text.len() as u64).to_le_bytes());
@@ -5682,50 +5826,103 @@ pub fn playback_shared(
                 hasher.update(reason.as_bytes());
             }
         }
-        for path in [&options.game_dir, &options.user_dir, &options.cache_dir] {
+        for path in [&options.game_dir, &options.user_dir] {
             let bytes = path.as_os_str().as_encoded_bytes();
             hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
         }
-        let digest: [u8; 32] = hasher.finalize().into();
-        digest
+        let base: [u8; 32] = hasher.clone().finalize().into();
+        let cache_bytes = options.cache_dir.as_os_str().as_encoded_bytes();
+        hasher.update((cache_bytes.len() as u64).to_le_bytes());
+        hasher.update(cache_bytes);
+        let full: [u8; 32] = hasher.finalize().into();
+        (base, full)
     };
     let cache = SHARED.get_or_init(Mutex::default);
     let wait = loop {
+        enum Lookup {
+            Exact(Arc<ResolvedContent>),
+            Sibling(Arc<ResolvedContent>),
+            Wait(Arc<(Mutex<bool>, Condvar)>),
+        }
         let existing = {
             let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-            map.retain(|_, entry| match entry {
+            map.retain(|_, (_, entry)| match entry {
                 Entry::Building(_) => true,
                 Entry::Ready(weak) => weak.strong_count() > 0,
             });
             match map.get(&key) {
-                Some(Entry::Ready(weak)) => match weak.upgrade() {
-                    Some(shared) => Ok(shared),
+                Some((_, Entry::Ready(weak))) => match weak.upgrade() {
+                    Some(shared) => Lookup::Exact(shared),
                     None => {
                         let wait = Arc::new((Mutex::new(false), Condvar::new()));
-                        map.insert(key, Entry::Building(Arc::clone(&wait)));
+                        map.insert(key, (base_key, Entry::Building(Arc::clone(&wait))));
                         break wait;
                     }
                 },
-                Some(Entry::Building(wait)) => Err(Arc::clone(wait)),
+                Some((_, Entry::Building(wait))) => Lookup::Wait(Arc::clone(wait)),
                 None => {
-                    let wait = Arc::new((Mutex::new(false), Condvar::new()));
-                    map.insert(key, Entry::Building(Arc::clone(&wait)));
-                    break wait;
+                    let sibling = map.values().find_map(|(entry_base, entry)| {
+                        if *entry_base != base_key {
+                            return None;
+                        }
+                        match entry {
+                            Entry::Ready(weak) => weak.upgrade(),
+                            Entry::Building(_) => None,
+                        }
+                    });
+                    if let Some(sibling) = sibling {
+                        Lookup::Sibling(sibling)
+                    } else {
+                        let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                        map.insert(key, (base_key, Entry::Building(Arc::clone(&wait))));
+                        break wait;
+                    }
                 }
             }
         };
         match existing {
-            Ok(shared) => {
-                if shared.layers.generation_is_current() && shared.layers.validate_generation().is_ok() {
+            Lookup::Exact(shared) => {
+                if shared.layers.generation_is_current() && shared.layers.admit_generation().is_ok() {
                     return Ok(shared);
                 }
                 let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-                if matches!(map.get(&key), Some(Entry::Ready(weak)) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
+                if matches!(map.get(&key), Some((_, Entry::Ready(weak))) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
                     map.remove(&key);
                 }
             }
-            Err(wait) => {
+            Lookup::Sibling(sibling) => {
+                if sibling.layers.layers.iter().all(|l| l.art_unmounted.is_none())
+                    && sibling.layers.generation_is_current()
+                    && sibling.layers.admit_generation().is_ok()
+                {
+                    let mut forked_layers = sibling.layers.clone();
+                    forked_layers.recorded_projection = Default::default();
+                    forked_layers.uncovered_reads = Default::default();
+                    forked_layers.derived = Default::default();
+                    forked_layers.cache_dir = Arc::new(Mutex::new(
+                        (!options.cache_dir.as_os_str().is_empty())
+                            .then(|| options.cache_dir.clone()),
+                    ));
+                    let forked = Arc::new(ResolvedContent {
+                        layers: forked_layers,
+                        stats: sibling.stats.clone(),
+                        changed: sibling.changed.clone(),
+                        notes: sibling.notes.clone(),
+                    });
+                    let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+                    map.insert(key, (base_key, Entry::Ready(Arc::downgrade(&forked))));
+                    return Ok(forked);
+                }
+                let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+                if map.contains_key(&key) {
+                    continue;
+                }
+                let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                map.insert(key, (base_key, Entry::Building(Arc::clone(&wait))));
+                break wait;
+            }
+            Lookup::Wait(wait) => {
                 let (done, signal) = &*wait;
                 let mut finished = done.lock().unwrap_or_else(|error| error.into_inner());
                 while !*finished {
@@ -5738,7 +5935,7 @@ pub fn playback_shared(
     let built = Arc::new(playback(identity, facts, options)?);
     {
         let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
-        map.insert(key, Entry::Ready(Arc::downgrade(&built)));
+        map.insert(key, (base_key, Entry::Ready(Arc::downgrade(&built))));
         guard.armed = false;
     }
     Ok(built)
@@ -5808,26 +6005,41 @@ struct Descriptors {
 }
 
 impl Descriptors {
-    fn installed(game_dir: Option<&Path>, user_dir: Option<&Path>) -> Self {
-        let mut found = Self::default();
-        let mut dlc = Vec::new();
-        if let Some(game_dir) = game_dir
-            && find_descriptors(&game_dir.join("dlc"), &mut dlc).is_ok()
-        {
-            for path in dlc {
-                if let Some(id) = path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .and_then(|name| name.to_str())
-                {
-                    found.dlc.entry(id.to_owned()).or_default().push(path);
+    fn installed(game_dir: Option<&Path>, user_dir: Option<&Path>, needs_mods: bool) -> Self {
+        let read_dlc = || {
+            let mut dlc_map: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+            let mut dlc = Vec::new();
+            if let Some(game_dir) = game_dir
+                && find_descriptors(&game_dir.join("dlc"), &mut dlc).is_ok()
+            {
+                for path in dlc {
+                    if let Some(id) = path
+                        .parent()
+                        .and_then(Path::file_name)
+                        .and_then(|name| name.to_str())
+                    {
+                        dlc_map.entry(id.to_owned()).or_default().push(path);
+                    }
                 }
             }
+            dlc_map
+        };
+        if !needs_mods {
+            return Self {
+                dlc: read_dlc(),
+                mods: Vec::new(),
+            };
         }
-        if let Ok(mods) = visual::discover_installed(game_dir, user_dir, &AtomicBool::new(false)) {
-            found.mods = mods;
-        }
-        found
+        let (dlc, mods) = std::thread::scope(|scope| {
+            let h_mods = crate::parallel::spawn(scope, || {
+                visual::discover_installed(game_dir, user_dir, &AtomicBool::new(false))
+                    .unwrap_or_default()
+            });
+            let dlc = read_dlc();
+            let mods = crate::parallel::join(h_mods);
+            (dlc, mods)
+        });
+        Self { dlc, mods }
     }
 
     fn find_mod(&self, id: &str) -> Result<(LayerSource, Option<PathBuf>), String> {
@@ -5987,6 +6199,7 @@ fn gather_selected(
             effective: Arc::new(BTreeMap::new()),
             uncovered_reads: Default::default(),
             derived: Default::default(),
+            cache_dir: Default::default(),
             read_trace: None,
             above_mods: 0,
             presentation: None,
@@ -6290,6 +6503,228 @@ fn publish_hash_cache(path: &Path, mut cache: HashCache) -> io::Result<()> {
         let _ = fs::remove_file(&staged);
     }
     published
+}
+
+const FOLDER_INVENTORY_MAGIC: &[u8; 8] = b"BPFI0003";
+
+type CachedFolderInventory = (
+    Vec<(Vec<u8>, u64)>,
+    Vec<Vec<u8>>,
+    Vec<(PathBuf, Option<generation::Stamp>)>,
+);
+
+fn folder_inventory_cache_path(
+    cache_dir: &Path,
+    root: &Path,
+    coverage: u32,
+    listed_as_game: bool,
+    art_only: bool,
+) -> Option<PathBuf> {
+    let root_str = root.to_str()?;
+    let mut hasher = Sha256::new();
+    hasher.update(FOLDER_INVENTORY_MAGIC);
+    hasher.update(coverage.to_le_bytes());
+    hasher.update([u8::from(listed_as_game), u8::from(art_only)]);
+    hasher.update((root_str.len() as u64).to_le_bytes());
+    hasher.update(root_str.as_bytes());
+    let digest: [u8; 32] = hasher.finalize().into();
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    Some(cache_dir.join("folder-inventory-v2").join(format!("{hex}.bin")))
+}
+
+fn load_cached_folder_inventory(
+    cache_dir: &Path,
+    root: &Path,
+    coverage: u32,
+    listed_as_game: bool,
+    art_only: bool,
+) -> Option<CachedFolderInventory> {
+    let path = folder_inventory_cache_path(cache_dir, root, coverage, listed_as_game, art_only)?;
+    let bytes = fs::read(&path).ok()?;
+    if bytes.len() < 8 + 32 || &bytes[..8] != FOLDER_INVENTORY_MAGIC {
+        return None;
+    }
+    let payload_end = bytes.len() - 32;
+    let actual_digest = blake3::hash(&bytes[..payload_end]);
+    if actual_digest.as_bytes() != &bytes[payload_end..] {
+        return None;
+    }
+    let mut cur = &bytes[8..payload_end];
+    let read_u32 = |c: &mut &[u8]| -> Option<u32> {
+        let v = u32::from_le_bytes(c.get(..4)?.try_into().ok()?);
+        *c = &c[4..];
+        Some(v)
+    };
+    let read_u64 = |c: &mut &[u8]| -> Option<u64> {
+        let v = u64::from_le_bytes(c.get(..8)?.try_into().ok()?);
+        *c = &c[8..];
+        Some(v)
+    };
+    let read_bytes = |c: &mut &[u8]| -> Option<Vec<u8>> {
+        let len = read_u32(c)? as usize;
+        let slice = c.get(..len)?.to_vec();
+        *c = &c[len..];
+        Some(slice)
+    };
+    let file_count = read_u32(&mut cur)? as usize;
+    let mut files = Vec::with_capacity(file_count);
+    for _ in 0..file_count {
+        let p = read_bytes(&mut cur)?;
+        let size = read_u64(&mut cur)?;
+        files.push((p, size));
+    }
+    let path_count = read_u32(&mut cur)? as usize;
+    let mut paths = Vec::with_capacity(path_count);
+    for _ in 0..path_count {
+        paths.push(read_bytes(&mut cur)?);
+    }
+    let dir_count = read_u32(&mut cur)? as usize;
+    if dir_count == 0 {
+        return None;
+    }
+    let mut dirs = Vec::with_capacity(dir_count);
+    for _ in 0..dir_count {
+        let p_bytes = read_bytes(&mut cur)?;
+        let p_str = String::from_utf8(p_bytes).ok()?;
+        let present = *cur.first()?;
+        cur = &cur[1..];
+        let stamp = if present != 0 {
+            Some(generation::Stamp::decode(&mut cur)?)
+        } else {
+            None
+        };
+        dirs.push((PathBuf::from(p_str), stamp));
+    }
+    if !cur.is_empty() {
+        return None;
+    }
+    let valid = crate::parallel::map(&dirs, |(dir_path, expected)| {
+        generation::Stamp::path_stamp(dir_path)
+            .ok()
+            .is_some_and(|actual| actual == *expected)
+    });
+    if !valid.into_iter().all(|ok| ok) {
+        return None;
+    }
+    Some((files, paths, dirs))
+}
+
+fn save_cached_folder_inventory(
+    cache_dir: &Path,
+    root: &Path,
+    coverage: u32,
+    listed_as_game: bool,
+    art_only: bool,
+    files: &BTreeMap<InventoryPath, Member>,
+    paths: &BTreeSet<InventoryPath>,
+    dirs: &[(PathBuf, Option<generation::Stamp>)],
+) {
+    let Some(path) =
+        folder_inventory_cache_path(cache_dir, root, coverage, listed_as_game, art_only)
+    else {
+        return;
+    };
+    let extra_paths: Vec<&InventoryPath> =
+        paths.iter().filter(|p| !files.contains_key(*p)).collect();
+    let mut buf = Vec::with_capacity(files.len() * 48 + extra_paths.len() * 40 + dirs.len() * 96 + 64);
+    buf.extend_from_slice(FOLDER_INVENTORY_MAGIC);
+    buf.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for (p, m) in files {
+        buf.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        buf.extend_from_slice(p);
+        buf.extend_from_slice(&m.size.to_le_bytes());
+    }
+    buf.extend_from_slice(&(extra_paths.len() as u32).to_le_bytes());
+    for p in extra_paths {
+        buf.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        buf.extend_from_slice(p);
+    }
+    buf.extend_from_slice(&(dirs.len() as u32).to_le_bytes());
+    for (dir_path, stamp) in dirs {
+        let Some(p_str) = dir_path.to_str() else {
+            return;
+        };
+        buf.extend_from_slice(&(p_str.len() as u32).to_le_bytes());
+        buf.extend_from_slice(p_str.as_bytes());
+        match stamp {
+            Some(s) => {
+                buf.push(1);
+                s.encode(&mut buf);
+            }
+            None => buf.push(0),
+        }
+    }
+    let digest = blake3::hash(&buf);
+    buf.extend_from_slice(digest.as_bytes());
+    crate::disk_cache::write_async(path, buf);
+}
+
+const ARCHIVE_INVENTORY_MAGIC: &[u8; 8] = b"BPAI0002";
+
+fn archive_inventory_cache_path(cache_dir: &Path, archive_path: &Path) -> Option<PathBuf> {
+    let mut hasher = Sha256::new();
+    hasher.update(ARCHIVE_INVENTORY_MAGIC);
+    let path_bytes = archive_path.as_os_str().as_encoded_bytes();
+    hasher.update((path_bytes.len() as u64).to_le_bytes());
+    hasher.update(path_bytes);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    Some(cache_dir.join("archive-inventory-v1").join(format!("{hex}.bin")))
+}
+
+fn load_cached_archive_index(
+    cache_dir: &Path,
+    archive_path: &Path,
+    expected_stamp: &Stamp,
+) -> Option<physfs_zip::Index> {
+    let path = archive_inventory_cache_path(cache_dir, archive_path)?;
+    let bytes = fs::read(&path).ok()?;
+    if bytes.len() < 8 + 20 + 32 || &bytes[..8] != ARCHIVE_INVENTORY_MAGIC {
+        return None;
+    }
+    let payload_end = bytes.len() - 32;
+    let actual_digest = blake3::hash(&bytes[..payload_end]);
+    if actual_digest.as_bytes() != &bytes[payload_end..] {
+        return None;
+    }
+    let mut cur = &bytes[8..payload_end];
+    let size = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
+    cur = &cur[8..];
+    let modified_seconds = u64::from_le_bytes(cur.get(..8)?.try_into().ok()?);
+    cur = &cur[8..];
+    let modified_nanos = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
+    cur = &cur[4..];
+    if size != expected_stamp.size
+        || modified_seconds != expected_stamp.modified_seconds
+        || modified_nanos != expected_stamp.modified_nanos
+    {
+        return None;
+    }
+    let index = physfs_zip::Index::decode_bytes(&mut cur)?;
+    if !cur.is_empty() {
+        return None;
+    }
+    Some(index)
+}
+
+fn save_cached_archive_index(
+    cache_dir: &Path,
+    archive_path: &Path,
+    stamp: &Stamp,
+    index: &physfs_zip::Index,
+) {
+    let Some(path) = archive_inventory_cache_path(cache_dir, archive_path) else {
+        return;
+    };
+    let mut buf = Vec::with_capacity(index.mounted.entries.len() * 96 + 64);
+    buf.extend_from_slice(ARCHIVE_INVENTORY_MAGIC);
+    buf.extend_from_slice(&stamp.size.to_le_bytes());
+    buf.extend_from_slice(&stamp.modified_seconds.to_le_bytes());
+    buf.extend_from_slice(&stamp.modified_nanos.to_le_bytes());
+    index.encode_bytes(&mut buf);
+    let digest = blake3::hash(&buf);
+    buf.extend_from_slice(digest.as_bytes());
+    crate::disk_cache::write_async(path, buf);
 }
 
 #[cfg(test)]

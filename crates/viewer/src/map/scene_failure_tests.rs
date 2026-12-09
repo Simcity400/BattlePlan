@@ -195,17 +195,18 @@ impl Fixture {
         scene.set_map_frame(&d.frame_assets)?;
         let (buildings, _) = d.map_building_field(&perspective)?;
         scene.set_city_damage(&buildings, true);
-        scene.set_map_buildings(&d.map_buildings, buildings, None)?;
+        scene.set_map_buildings(d.map_buildings.try_load()?, buildings, None)?;
         let rails = d.rail_mesh()?;
-        scene.set_railways(device, queue, &d.rail_assets, &rails)?;
-        scene.set_bridges(&d.bridges, d.bridges.field(&rails))?;
+        scene.set_railways(device, queue, d.rail_assets.try_load()?, &rails)?;
+        let bridges = d.bridges.try_load()?;
+        scene.set_bridges(bridges, bridges.field(&rails))?;
         let _ = scene.set_aircraft(
-            d.aircraft.clone(),
+            Arc::clone(d.aircraft.try_load()?),
             d.aircraft_plan(&perspective)?,
             Continuity::Reset,
         )?;
         let _ = scene.set_trains(
-            d.trains.clone(),
+            Arc::clone(d.trains.try_load()?),
             d.train_plan(&perspective)?,
             Continuity::Reset,
         )?;
@@ -220,7 +221,7 @@ impl Fixture {
         scene.set_weather_effects(
             device,
             queue,
-            d.weather_effects.clone(),
+            Arc::clone(d.weather_effects.try_load()?),
             d.hour()?.weather_field()?,
         )?;
         let snow = Arc::new(d.snow_mud()?);

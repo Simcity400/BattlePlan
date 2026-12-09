@@ -46,6 +46,31 @@ impl MapSource {
     }
 
     pub fn read(&mut self, branch: BranchId, hour: Hour) -> io::Result<Current> {
+        let tables = self.tables.clone();
+        self.read_tables(branch, hour, &tables)
+    }
+
+    pub fn read_flag_tables(&mut self, branch: BranchId, hour: Hour) -> io::Result<Current> {
+        const FLAG_TABLES: [TableId; 5] = [
+            TableId::CountryLinks,
+            TableId::Countries,
+            TableId::CountryAppearance,
+            TableId::Politics,
+            TableId::PoliticalParties,
+        ];
+        let tables: Vec<recording::TableId> = FLAG_TABLES
+            .iter()
+            .map(|&table| recording::TableId::from(table))
+            .collect();
+        self.read_tables(branch, hour, &tables)
+    }
+
+    fn read_tables(
+        &mut self,
+        branch: BranchId,
+        hour: Hour,
+        tables: &[recording::TableId],
+    ) -> io::Result<Current> {
         let refused = |reason: String| Current::Refused { branch, hour, reason };
         let line = match self.line(branch) {
             Ok(line) => line,
@@ -53,7 +78,7 @@ impl MapSource {
         };
         let at = recording::At { revision: self.reader.revision(), line: line.id, hour };
         let mut batch = self.reader.batch(&self.generation);
-        let slot = batch.rows(&at, &self.tables);
+        let slot = batch.rows(&at, tables);
         let answer = batch.run(None).take(slot);
         let gap = |reason: String| Current::Gap { branch, hour, reason };
         Ok(match answer {

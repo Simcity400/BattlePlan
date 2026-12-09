@@ -102,6 +102,9 @@ fn run(args: Args) -> Result<(), String> {
     let size = args.size.unwrap_or(DEFAULT_SIZE);
     viewer_runtime::parallel::name_shared_pool();
     if args.headless {
+        if std::env::var_os("BATTLEPLAN_MAP_LOAD_RECORD").is_some_and(|v| !v.is_empty()) {
+            viewer_runtime::load_record::begin(dashboard_base::stamps::start());
+        }
         let headless = move || {
             let instance = viewer::embed::instance();
             let gpu = Gpu::new(&instance, None, None)?;

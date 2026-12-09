@@ -121,6 +121,9 @@ impl Layer for Weather {
 
     fn viewed(&mut self, view: &View, _mirrors: &Mirrors) {
         self.view = view.camera.map(|camera| (camera, view.viewport));
+        if self.installed.is_some_and(|(_, pushed)| !pushed) {
+            self.kinds_changed = true;
+        }
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
@@ -199,9 +202,13 @@ impl Layer for Weather {
             defines: content.map_defines,
             pose: placement.pose,
         };
-        let assets = &content.weather_effects;
+        if camera.height > content.weather_distance_cutoff && !content.weather_effects.is_ready() {
+            (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
+            return Ok(());
+        }
+        let assets = content.weather_effects.try_load()?;
         let prepared = viewer_weather_effects::weather_effects::prepare(assets, field, camera, viewport);
-        let continuity = if self.installed.is_some() { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
+        let continuity = if self.installed.is_some_and(|(_, pushed)| pushed) { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };
         drop(gpu.scene.set_prepared_weather_effects(gpu.device, gpu.queue, Arc::clone(assets), prepared, continuity)?);
         (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
         Ok(())

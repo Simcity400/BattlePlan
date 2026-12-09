@@ -455,7 +455,7 @@ fn module_field(field: &Field<'_>, keyword: Option<&[u8]>) -> Shape<Node> {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleSlot {
     pub required: bool,
     pub categories: Vec<Vec<u8>>,
@@ -489,7 +489,28 @@ impl ModuleSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+mod stats_array_serde {
+    use super::STAT_COUNT;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        stats: &[i64; STAT_COUNT],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        stats.as_slice().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[i64; STAT_COUNT], D::Error> {
+        let vec = Vec::<i64>::deserialize(deserializer)?;
+        vec.try_into().map_err(|bad: Vec<i64>| {
+            serde::de::Error::invalid_length(bad.len(), &"fixed equipment stats array")
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Equipment {
     pub name: Vec<u8>,
     aliases: Vec<Vec<u8>>,
@@ -520,6 +541,7 @@ pub struct Equipment {
     pub visual_tech_level_addition: i32,
     pub model_priority: i32,
     pub depth: i32,
+    #[serde(with = "stats_array_serde")]
     pub stats: [i64; STAT_COUNT],
     pub module_add_stats_multiplier: Vec<StatValue>,
     pub module_multiply_stats_multiplier: Vec<StatValue>,
@@ -532,7 +554,7 @@ pub struct Equipment {
     pub duplicate: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Multiplier {
     Add,
     Multiply,
@@ -617,7 +639,7 @@ enum Operation {
     Add,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Database {
     pub equipment: Vec<Equipment>,
     rework: Vec<rework::Sources>,
@@ -635,7 +657,7 @@ pub struct Database {
     slot_trace: Vec<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleConditions {
     pub limit: Option<Vec<Item>>,
     pub allowed: Vec<Item>,
@@ -687,8 +709,14 @@ impl Database {
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
         let mut database = Self::default();
-        for path in files(layers)? {
-            database.read_file(&path.read(layers)?, &path.text(), names);
+        let paths = files(layers)?;
+        let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes)>> =
+            content_reader_layers::parallel::map(&paths, |path| {
+                Ok((path.text().into_owned(), path.read(layers)?))
+            });
+        for item in loaded {
+            let (text, bytes) = item?;
+            database.read_file(&bytes, &text, names);
             if database.lost.is_some() {
                 return Ok(database);
             }

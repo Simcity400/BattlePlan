@@ -33,7 +33,7 @@ use viewer_playback::perf_log;
 mod playback_cost;
 mod playhead_host {
     pub use viewer_layer_core::playhead_host::*;
-    pub use viewer_playback::map_open::{MapSide, Opening, open_document};
+    pub use viewer_playback::map_open::{MapSide, Opening, open_document, open_document_with_view};
     pub mod views {
         pub use viewer_layer_core::playhead_host::views::*;
         #[cfg(test)]
@@ -1231,17 +1231,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let snow_mud = std::sync::Arc::new(document.snow_mud()?);
         let (map_building_field, building_summary) =
             document.map_building_field(&options.perspective)?;
+        let aircraft_assets = document.aircraft.try_load()?;
         let aircraft_plan = document.aircraft_plan(&options.perspective)?;
-        for line in aircraft_plan.report(&document.aircraft) {
+        for line in aircraft_plan.report(aircraft_assets) {
             println!("{line}");
         }
+        let train_assets = document.trains.try_load()?;
         let mut train_plan = document.train_plan(&options.perspective)?;
         println!(
             "Supply trains (recorded simulation; unrecorded presentation phase): {} routes, {} mesh objects at time 0, seed 0x54524149",
             train_plan.route_count(),
-            train_plan.field(&document.trains, 0.0).instances.len()
+            train_plan.field(train_assets, 0.0).instances.len()
         );
-        for line in train_plan.diagnostics(&document.trains) {
+        for line in train_plan.diagnostics(train_assets) {
             println!("{line}");
         }
         let show_allied = options
@@ -1472,26 +1474,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 intel_map: &intel_map,
                 frame_assets: &document.frame_assets,
                 nuclear_impacts: &nuclear_impacts,
-                sprawl: &document.sprawl,
-                map_buildings: &document.map_buildings,
+                sprawl: document.sprawl.try_load()?,
+                map_buildings: document.map_buildings.try_load()?,
                 map_building_field: &map_building_field,
                 building_cameras: &building_cameras,
-                rail_assets: &document.rail_assets,
+                rail_assets: document.rail_assets.try_load()?,
                 rail_mesh: &rail_mesh,
-                aircraft: &document.aircraft,
+                aircraft: aircraft_assets,
                 aircraft_plan: &aircraft_plan,
-                trains: &document.trains,
+                trains: train_assets,
                 train_plan: &train_plan,
-                bridges: &document.bridges,
+                bridges: document.bridges.try_load()?,
                 unit_models: &document.unit_models,
                 unit_model_field: &unit_model_field,
                 order_assets: &document.orders,
                 order_field: &order_field,
-                weather_assets: document.weather_effects.clone(),
+                weather_assets: Arc::clone(document.weather_effects.try_load()?),
                 weather_field: document.hour()?.weather_field()?,
-                tree_assets: &document.tree_assets,
-                tree_geometry: &document.tree_geometry,
-                tree_field: &document.tree_field,
+                tree_assets: &document.trees.try_load()?.assets,
+                tree_geometry: &document.trees.try_load()?.geometry,
+                tree_field: &document.trees.try_load()?.field,
                 visibility,
             },
             &document.icons,
@@ -1830,21 +1832,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(grading) = &report.grading {
             println!("Grading: {grading}");
         }
+        let trees = document.trees.try_load()?;
         println!(
             "Trees: {} instances in {} buckets over {} kinds, {} canopy vertices;              fade {:.4} at height {:.3}; {} instances drawn in {} draw calls;              generated in {:.0} ms",
-            document.tree_field.instances.len(),
-            document.tree_field.buckets.len(),
-            document.tree_assets.meshes.len(),
-            document.tree_geometry.vertices.len(),
+            trees.field.instances.len(),
+            trees.field.buckets.len(),
+            trees.assets.meshes.len(),
+            trees.geometry.vertices.len(),
             viewer_terrain::trees::tree_fade(&camera.defines, camera.height),
             camera.height,
             report.tree_instances,
             report.tree_draw_calls,
             document.tree_build.as_secs_f64() * 1000.0
         );
-        for (palette, tree) in &document.tree_assets.meshes {
-            let instances: u32 = document
-                .tree_field
+        for (palette, tree) in &trees.assets.meshes {
+            let instances: u32 = trees
+                .field
                 .buckets
                 .iter()
                 .filter(|bucket| bucket.palette == *palette)
@@ -1937,7 +1940,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 unit.scale
             );
         }
-        let summary = document.sprawl.plan_summary;
+        let summary = document.sprawl.try_load()?.plan_summary;
         println!(
             "City sprawl: {} urban pixels, {} samples, {} houses over {} entities and {} meshes;              drawn at height {:.3}: {}; {} drawn; generated in {:.0} ms",
             summary.urban_pixels,
@@ -2043,7 +2046,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "Railway bridges: {} placed on river adjacencies, {} meshes",
             rail_mesh.bridges.len(),
-            document.bridges.library.meshes.len()
+            document.bridges.try_load()?.library.meshes.len()
         );
         println!(
             "Snow and mud: {}; {}x{} grid rasterised in {:.0} ms",

@@ -82,6 +82,7 @@ fn list(mirror: &Mirror, column: List, slot: u32) -> &[u8] {
 
 pub struct Sounds {
     audio: Option<Arc<viewer_audio::Content>>,
+    deferred_audio: Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>>,
     columns: Option<Columns>,
     combats: Vec<Option<Combat>>,
     by_province: HashMap<u32, Vec<u32>>,
@@ -118,6 +119,7 @@ impl Sounds {
     pub fn new(audio: Option<Arc<viewer_audio::Content>>) -> Self {
         Self {
             audio,
+            deferred_audio: None,
             columns: None,
             combats: Vec::new(),
             by_province: HashMap::new(),
@@ -151,16 +153,34 @@ impl Sounds {
         }
     }
 
+    pub fn with_deferred_audio(
+        mut self,
+        deferred: Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>,
+    ) -> Self {
+        self.deferred_audio = Some(deferred);
+        self
+    }
+
+    fn audio_content(&self) -> Option<&Arc<viewer_audio::Content>> {
+        self.audio
+            .as_ref()
+            .or_else(|| self.deferred_audio.as_ref()?.get()?.as_ref())
+    }
+
     pub fn fresh(&self) -> Self {
-        Self { columns: self.columns, ..Self::new(self.audio.clone()) }
+        Self {
+            columns: self.columns,
+            deferred_audio: self.deferred_audio.clone(),
+            ..Self::new(self.audio.clone())
+        }
     }
 
     fn drawn(&self) -> bool {
-        self.audio.as_ref().is_some_and(|audio| audio.battle.is_some())
+        self.audio_content().is_some_and(|audio| audio.battle.is_some())
     }
 
     fn sub_units(&self) -> bool {
-        self.audio.as_ref().is_some_and(|audio| !audio.layers.sounds.is_empty())
+        self.audio_content().is_some_and(|audio| !audio.layers.sounds.is_empty())
     }
 
     pub fn product(&self) -> Option<Battles> {
@@ -702,7 +722,7 @@ impl Layer for Sounds {
     }
 
     fn scope(&mut self, sight: &Sight<'_>) -> Option<Scope> {
-        let hearing = self.audio.as_deref().and_then(battle::hearing);
+        let hearing = self.audio_content().map(|a| &**a).and_then(battle::hearing);
         Some(self.scoped.take(sight, hearing))
     }
 

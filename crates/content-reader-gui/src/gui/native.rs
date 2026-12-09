@@ -1,4 +1,329 @@
-use content_reader_script::localization_binding::BoundLocalization;
+use content_reader_script::localization_binding::{
+    BoundArgument, BoundLocalization, BoundNode, BoundValue, FormattedLocalization,
+};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+pub(crate) mod bytes_serde {
+    use serde::{
+        Deserialize, Deserializer, Serialize, Serializer,
+        de::{self, SeqAccess, Visitor},
+    };
+    use std::collections::BTreeMap;
+    use std::fmt;
+
+    struct BytesVisitor;
+    impl<'de> Visitor<'de> for BytesVisitor {
+        type Value = Vec<u8>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a byte buffer")
+        }
+        fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+            Ok(v.to_vec())
+        }
+        fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Vec<u8>, E> {
+            Ok(v)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(b) = seq.next_element()? {
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
+
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(v)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        d.deserialize_byte_buf(BytesVisitor)
+    }
+
+    struct RawBytes(Vec<u8>);
+    impl Serialize for RawBytes {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(&self.0)
+        }
+    }
+    impl<'de> Deserialize<'de> for RawBytes {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_byte_buf(BytesVisitor).map(RawBytes)
+        }
+    }
+
+    struct RawBytesRef<'a>(&'a [u8]);
+    impl Serialize for RawBytesRef<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+
+    pub mod opt {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(b) => s.serialize_some(&RawBytesRef(b)),
+                None => s.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+            Option::<RawBytes>::deserialize(d).map(|o| o.map(|r| r.0))
+        }
+    }
+
+    pub mod vec {
+        use super::*;
+        use serde::ser::SerializeSeq;
+        pub fn serialize<S: Serializer>(v: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
+            let mut seq = s.serialize_seq(Some(v.len()))?;
+            for item in v {
+                seq.serialize_element(&RawBytesRef(item))?;
+            }
+            seq.end()
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
+            Vec::<RawBytes>::deserialize(d).map(|v| v.into_iter().map(|r| r.0).collect())
+        }
+    }
+
+    pub mod map_usize {
+        use super::*;
+        use serde::ser::SerializeMap;
+        pub fn serialize<S: Serializer>(
+            m: &BTreeMap<Vec<u8>, usize>,
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
+            let mut map = s.serialize_map(Some(m.len()))?;
+            for (k, v) in m {
+                map.serialize_entry(&RawBytesRef(k), v)?;
+            }
+            map.end()
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<BTreeMap<Vec<u8>, usize>, D::Error> {
+            let raw = BTreeMap::<RawBytes, usize>::deserialize(d)?;
+            Ok(raw.into_iter().map(|(k, v)| (k.0, v)).collect())
+        }
+    }
+
+    impl PartialEq for RawBytes {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for RawBytes {}
+    impl PartialOrd for RawBytes {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for RawBytes {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.0.cmp(&other.0)
+        }
+    }
+
+    pub mod registered {
+        use super::*;
+        use serde::ser::SerializeSeq;
+        pub fn serialize<S: Serializer>(
+            v: &[(Vec<u8>, usize, usize)],
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
+            let mut seq = s.serialize_seq(Some(v.len()))?;
+            for (k, a, b) in v {
+                seq.serialize_element(&(RawBytesRef(k), *a, *b))?;
+            }
+            seq.end()
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<Vec<(Vec<u8>, usize, usize)>, D::Error> {
+            let raw = Vec::<(RawBytes, usize, usize)>::deserialize(d)?;
+            Ok(raw.into_iter().map(|(k, a, b)| (k.0, a, b)).collect())
+        }
+    }
+}
+
+mod serde_bound {
+    use super::{
+        BoundArgument, BoundLocalization, BoundNode, BoundValue, FormattedLocalization, bytes_serde,
+    };
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    enum ReprFormatted {
+        Key(#[serde(with = "bytes_serde")] Vec<u8>),
+        Formatter {
+            #[serde(with = "bytes_serde")]
+            formatter: Vec<u8>,
+            #[serde(with = "bytes_serde")]
+            token: Vec<u8>,
+        },
+        Token(#[serde(with = "bytes_serde")] Vec<u8>),
+    }
+
+    impl From<&FormattedLocalization> for ReprFormatted {
+        fn from(value: &FormattedLocalization) -> Self {
+            match value {
+                FormattedLocalization::Key(k) => Self::Key(k.clone()),
+                FormattedLocalization::Formatter { formatter, token } => Self::Formatter {
+                    formatter: formatter.clone(),
+                    token: token.clone(),
+                },
+                FormattedLocalization::Token(t) => Self::Token(t.clone()),
+            }
+        }
+    }
+
+    impl From<ReprFormatted> for FormattedLocalization {
+        fn from(value: ReprFormatted) -> Self {
+            match value {
+                ReprFormatted::Key(k) => Self::Key(k),
+                ReprFormatted::Formatter { formatter, token } => Self::Formatter { formatter, token },
+                ReprFormatted::Token(t) => Self::Token(t),
+            }
+        }
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum ReprValue {
+        Localization(ReprFormatted),
+        Node(usize),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ReprArgument {
+        #[serde(with = "bytes_serde")]
+        name: Vec<u8>,
+        value: ReprValue,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ReprNode {
+        key: ReprFormatted,
+        arguments: Vec<ReprArgument>,
+    }
+
+    pub fn serialize<S: Serializer>(value: &BoundLocalization, s: S) -> Result<S::Ok, S::Error> {
+        let nodes: Vec<ReprNode> = value
+            .nodes
+            .iter()
+            .map(|node| ReprNode {
+                key: ReprFormatted::from(&node.key),
+                arguments: node
+                    .arguments
+                    .iter()
+                    .map(|arg| ReprArgument {
+                        name: arg.name.clone(),
+                        value: match &arg.value {
+                            BoundValue::Localization(loc) => {
+                                ReprValue::Localization(ReprFormatted::from(loc))
+                            }
+                            BoundValue::Node(idx) => ReprValue::Node(*idx),
+                        },
+                    })
+                    .collect(),
+            })
+            .collect();
+        nodes.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BoundLocalization, D::Error> {
+        let nodes = Vec::<ReprNode>::deserialize(d)?;
+        Ok(BoundLocalization {
+            nodes: nodes
+                .into_iter()
+                .map(|node| BoundNode {
+                    key: FormattedLocalization::from(node.key),
+                    arguments: node
+                        .arguments
+                        .into_iter()
+                        .map(|arg| BoundArgument {
+                            name: arg.name,
+                            value: match arg.value {
+                                ReprValue::Localization(loc) => {
+                                    BoundValue::Localization(FormattedLocalization::from(loc))
+                                }
+                                ReprValue::Node(idx) => BoundValue::Node(idx),
+                            },
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+}
+
+mod serde_kind {
+    use super::Kind;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(kind: &Kind, s: S) -> Result<S::Ok, S::Error> {
+        let tag: u8 = match kind {
+            Kind::Container => 0,
+            Kind::Icon => 1,
+            Kind::Button => 2,
+            Kind::Checkbox => 3,
+            Kind::GuiButton => 4,
+            Kind::MultiSpriteButton => 5,
+            Kind::TextBox => 6,
+            Kind::Grid => 7,
+            Kind::List => 8,
+            Kind::PositionType => 9,
+            Kind::ListBox => 10,
+            Kind::SmoothListBox => 11,
+            Kind::TextSprite => 12,
+            Kind::EditBox => 13,
+            Kind::Scrollbar => 14,
+            Kind::ExtendedScrollbar => 15,
+            Kind::DropDown => 16,
+            Kind::Browser => 17,
+            Kind::CurveGraph => 18,
+            Kind::Window => 19,
+            Kind::Other("radioButtonGroupType") => 20,
+            Kind::Other("scrollbargroupType") => 21,
+            Kind::Other("layout") => 22,
+            Kind::Other("dropDownMenuType") => 23,
+            Kind::Other(_) => 255,
+        };
+        tag.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Kind, D::Error> {
+        let tag = u8::deserialize(d)?;
+        Ok(match tag {
+            0 => Kind::Container,
+            1 => Kind::Icon,
+            2 => Kind::Button,
+            3 => Kind::Checkbox,
+            4 => Kind::GuiButton,
+            5 => Kind::MultiSpriteButton,
+            6 => Kind::TextBox,
+            7 => Kind::Grid,
+            8 => Kind::List,
+            9 => Kind::PositionType,
+            10 => Kind::ListBox,
+            11 => Kind::SmoothListBox,
+            12 => Kind::TextSprite,
+            13 => Kind::EditBox,
+            14 => Kind::Scrollbar,
+            15 => Kind::ExtendedScrollbar,
+            16 => Kind::DropDown,
+            17 => Kind::Browser,
+            18 => Kind::CurveGraph,
+            19 => Kind::Window,
+            20 => Kind::Other("radioButtonGroupType"),
+            21 => Kind::Other("scrollbargroupType"),
+            22 => Kind::Other("layout"),
+            23 => Kind::Other("dropDownMenuType"),
+            _ => return Err(serde::de::Error::custom("unknown gui element kind")),
+        })
+    }
+}
 
 use std::{collections::BTreeMap, fmt, io};
 
@@ -115,7 +440,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Orientation {
     #[default]
     UpperLeft,
@@ -184,7 +509,7 @@ impl Orientation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TextFormat {
     #[default]
     Left,
@@ -192,7 +517,7 @@ pub enum TextFormat {
     Center,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VerticalAlignment {
     #[default]
     Top,
@@ -200,7 +525,7 @@ pub enum VerticalAlignment {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ListFormat {
     Center,
     Right,
@@ -210,7 +535,7 @@ pub enum ListFormat {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GridFormat {
     #[default]
     Up,
@@ -259,7 +584,7 @@ impl GridFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Animation {
     #[default]
     None,
@@ -269,7 +594,7 @@ pub enum Animation {
     Linear,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Coordinate {
     pub value: i32,
     pub percent: bool,
@@ -300,7 +625,7 @@ const STEP: [Coordinate; 2] = [Coordinate {
     auto: false,
 }; 2];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Position {
     pub x: Coordinate,
     pub y: Coordinate,
@@ -321,7 +646,7 @@ impl Default for Position {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Size {
     pub size: [Coordinate; 2],
     pub min: [Coordinate; 2],
@@ -342,7 +667,7 @@ impl Default for Size {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Margin {
     pub left: Coordinate,
     pub top: Coordinate,
@@ -350,7 +675,7 @@ pub struct Margin {
     pub bottom: Coordinate,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TooltipAnchor {
     pub set: bool,
     pub x: i32,
@@ -371,26 +696,34 @@ impl Default for TooltipAnchor {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Common {
     pub tooltip: u64,
+    #[serde(with = "bytes_serde")]
     pub tooltip_key: Vec<u8>,
     pub delayed_tooltip: u64,
+    #[serde(with = "bytes_serde")]
     pub delayed_tooltip_key: Vec<u8>,
     pub disabled_tooltip: u64,
+    #[serde(with = "bytes_serde")]
     pub disabled_tooltip_key: Vec<u8>,
     pub disabled_tooltip_delayed: u64,
+    #[serde(with = "bytes_serde")]
     pub disabled_tooltip_delayed_key: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub hint_tag: Vec<u8>,
     pub tooltip_anchor: TooltipAnchor,
+    #[serde(with = "serde_bound")]
     pub bound_tooltip: BoundLocalization,
     pub context_aware_tooltip: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextBlock {
     pub color: [f32; 4],
+    #[serde(with = "bytes_serde")]
     pub font: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub text: Vec<u8>,
     pub position: [i32; 2],
     pub size: [i32; 2],
@@ -410,7 +743,7 @@ impl Default for TextBlock {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Container {
     pub position: Position,
     pub show_position: Position,
@@ -432,7 +765,9 @@ pub struct Container {
     pub hide_animation_time: i32,
     pub moveable: bool,
     pub autohide_scrollbars: bool,
+    #[serde(with = "bytes_serde")]
     pub vertical_scrollbar: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub horizontal_scrollbar: Vec<u8>,
     pub click_to_front: bool,
     pub smooth_scrolling: bool,
@@ -446,7 +781,9 @@ pub struct Container {
     pub peek_check_top_left: Position,
     pub peek_check_size: Size,
     pub peek: bool,
+    #[serde(with = "bytes_serde")]
     pub show_sound: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub hide_sound: Vec<u8>,
 }
 
@@ -493,8 +830,9 @@ impl Default for Container {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Icon {
+    #[serde(with = "bytes_serde")]
     pub sprite: Vec<u8>,
     pub position: [f32; 2],
     pub scale: f32,
@@ -522,37 +860,54 @@ impl Default for Icon {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Button {
+    #[serde(with = "bytes_serde")]
     pub sprite: Vec<u8>,
     pub position: [i32; 2],
     pub scale: f32,
     pub rotation: f32,
     pub frame: i32,
+    #[serde(with = "bytes_serde")]
     pub orientation_text: Vec<u8>,
     pub orientation: Option<Orientation>,
     pub center_position: bool,
     pub always_transparent: bool,
     pub enabled: bool,
+    #[serde(with = "bytes_serde")]
     pub font: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub text: Vec<u8>,
     pub format: TextFormat,
     pub vertical_alignment: VerticalAlignment,
     pub multiline: bool,
     pub size: [i32; 2],
     pub border_size: [i32; 2],
+    #[serde(with = "bytes_serde")]
     pub parent: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub up_sprite: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub down_sprite: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub over_sprite: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub dissable_sprite: Vec<u8>,
+    #[serde(with = "bytes_serde::vec")]
     pub shortcuts: Vec<Vec<u8>>,
+    #[serde(with = "bytes_serde")]
     pub lua_click: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub callback_type: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub callback_argument: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub up_sound: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub down_sound: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub over_sound: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub click_sound: Vec<u8>,
     pub no_click_sound: bool,
 }
@@ -595,24 +950,28 @@ impl Default for Button {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextBox {
+    #[serde(with = "bytes_serde")]
     pub font: Vec<u8>,
     pub position: [i32; 2],
     pub format: TextFormat,
     pub max_width: u32,
     pub max_height: u32,
+    #[serde(with = "bytes_serde")]
     pub text: Vec<u8>,
     pub orientation: Orientation,
     pub vertical_alignment: VerticalAlignment,
     pub always_transparent: bool,
     pub border_size: [i32; 2],
+    #[serde(with = "bytes_serde")]
     pub scrollbar_type: Vec<u8>,
     pub fixed_size: bool,
     pub truncate: bool,
     pub multiline: bool,
     pub text_color_code: u8,
     pub ignore_special_chars: bool,
+    #[serde(with = "serde_bound")]
     pub bound_text: BoundLocalization,
     pub context_aware: bool,
 }
@@ -642,7 +1001,7 @@ impl Default for TextBox {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Grid {
     pub position: Position,
     pub size: Size,
@@ -671,8 +1030,9 @@ impl Default for Grid {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct List {
+    #[serde(with = "bytes_serde")]
     pub parent: Vec<u8>,
     pub position: [i32; 2],
     pub size: [i32; 2],
@@ -696,7 +1056,7 @@ impl Default for List {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PositionType {
     pub position: [i32; 2],
     pub scale: f32,
@@ -711,21 +1071,28 @@ impl Default for PositionType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ListBox {
     pub offset: [i32; 2],
     pub size: [i32; 2],
     pub position: [i32; 2],
     pub border_size: [i32; 2],
+    #[serde(with = "bytes_serde")]
     pub parent: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub scrollbar_type: Vec<u8>,
     pub priority: Option<f32>,
     pub horizontal: i32,
+    #[serde(with = "bytes_serde")]
     pub background: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub drop_down: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub heading: Vec<u8>,
     pub spacing: i32,
+    #[serde(with = "bytes_serde")]
     pub orientation: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub member_name: Vec<u8>,
     pub always_transparent: bool,
     pub clipping: bool,
@@ -756,10 +1123,13 @@ impl Default for ListBox {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EditBox {
+    #[serde(with = "bytes_serde")]
     pub font: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub texture: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub text: Vec<u8>,
     pub slots: [i32; 12],
 }
@@ -808,7 +1178,7 @@ impl Default for EditBox {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Scrollbar {
     pub position: [i32; 2],
     pub size: [i32; 2],
@@ -822,12 +1192,19 @@ pub struct Scrollbar {
     pub use_range_limit: bool,
     pub range_limit_min: i64,
     pub range_limit_max: i64,
+    #[serde(with = "bytes_serde")]
     pub slider: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub track: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub right_button: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub left_button: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub range_limit_min_icon: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub range_limit_max_icon: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub parent: Vec<u8>,
     pub listed: i32,
 }
@@ -889,7 +1266,7 @@ impl Default for Scrollbar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExtendedScrollbar {
     pub position: Position,
     pub size: Size,
@@ -940,7 +1317,7 @@ impl Default for ExtendedScrollbar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DropDown {
     pub position: Position,
     pub clipping: bool,
@@ -953,9 +1330,10 @@ pub struct DropDown {
     pub inner: Box<Element>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Browser {
     pub slots: [i32; 4],
+    #[serde(with = "bytes_serde")]
     pub sprite: Vec<u8>,
 }
 
@@ -969,13 +1347,13 @@ impl Browser {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowExtent {
     Pixels(i32),
     MaxResolution { less: i32 },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     pub position: [i32; 2],
     pub show_position: [i32; 2],
@@ -988,13 +1366,21 @@ pub struct Window {
     pub click_to_front: bool,
     pub full_screen: bool,
     pub priority: Option<f32>,
+    #[serde(with = "bytes_serde")]
     pub parent: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub background: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub vertical_scrollbar: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub horizontal_scrollbar: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub horizontal_border: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub vertical_border: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub up_sound: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub down_sound: Vec<u8>,
     pub unlisted: Vec<usize>,
 }
@@ -1026,10 +1412,13 @@ impl Default for Window {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextSprite {
+    #[serde(with = "bytes_serde")]
     pub font: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub texture: Vec<u8>,
+    #[serde(with = "bytes_serde")]
     pub text: Vec<u8>,
     pub position: [i32; 2],
     pub border_size: [i32; 2],
@@ -1041,7 +1430,7 @@ pub struct TextSprite {
     pub text_blocks: Vec<TextBlock>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Fields {
     Container(Box<Container>),
     Icon(Icon),
@@ -1098,11 +1487,13 @@ impl Fields {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Element {
+    #[serde(with = "serde_kind")]
     pub kind: Kind,
     pub spelling: String,
     pub path: String,
+    #[serde(with = "bytes_serde")]
     name: Vec<u8>,
     pub hide: bool,
     pub common: Common,
@@ -1450,10 +1841,11 @@ impl Drop for Element {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Gui {
     templates: Vec<Element>,
     default_sounds: DefaultSounds,
+    #[serde(with = "bytes_serde::map_usize")]
     registered: BTreeMap<Vec<u8>, usize>,
     refusals: Vec<Refusal>,
 }
@@ -1570,10 +1962,41 @@ pub fn read_shared_layers(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -
     )
 }
 
-fn read_layers_with(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -> io::Result<Guis> {
+pub fn read_layers_kept_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<Arc<Guis>> {
+    let key = viewport.map(i32::to_le_bytes).concat();
+    layers.compatible_product(
+        "kept inherited GUI layouts",
+        1,
+        &key,
+        |guis: &Guis| guis.fits_viewport(viewport),
+        |layers| read_layers_kept_with(layers, viewport),
+    )
+}
+
+fn read_layers_kept_with(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<Guis> {
+    let cache_dir = layers.cache_dir();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_windows_kept/v1");
+    hasher.update_fixed(&layers.context_digest());
+    hasher.update_u32(viewport[0] as u32);
+    hasher.update_u32(viewport[1] as u32);
+    let key = hasher.finish();
+    if let Some(cache_dir) = &cache_dir {
+        let path = content_reader_layers::disk_cache::entry_path(
+            cache_dir,
+            "gui-windows-kept-v1",
+            key,
+            "gui_windows",
+        );
+        if let Some(payload) = content_reader_layers::disk_cache::read_verified(&path, 1, key)
+            && let Some(guis) = Guis::from_kept_bytes(Arc::new(payload))
+        {
+            return Ok(guis);
+        }
+    }
     let definitions = layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)?;
     let mut files = definitions.as_ref().clone();
-    let mut tested = inherit::Viewport::new(viewport);
+    let mut tested = inherit::Viewport::new(Some(viewport));
     if let Some((path, gui)) = files.first_mut()
         && path == LOAD_SCREEN
     {
@@ -1585,10 +2008,75 @@ fn read_layers_with(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -> io::
     );
     let mut guis = Guis::new(files);
     guis.needs_viewport = tested.needed;
-    if viewport.is_some() || !tested.needed {
-        guis.viewport = Some(tested.comparisons);
+    guis.viewport = Some(tested.comparisons);
+    if let Some(cache_dir) = cache_dir {
+        let path = content_reader_layers::disk_cache::entry_path(
+            &cache_dir,
+            "gui-windows-kept-v1",
+            key,
+            "gui_windows",
+        );
+        let guis_clone = guis.clone();
+        let _ = std::thread::Builder::new()
+            .name("gui windows cache encode".into())
+            .spawn(move || {
+                if let Some(payload) = guis_clone.to_kept_bytes() {
+                    let frame = content_reader_layers::disk_cache::encode_frame(1, key, &payload);
+                    content_reader_layers::disk_cache::write_async(path, frame);
+                }
+            });
     }
     Ok(guis)
+}
+
+fn read_layers_with(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -> io::Result<Guis> {
+    let cache_dir = layers.cache_dir();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("gui_windows/v2");
+    hasher.update_fixed(&layers.context_digest());
+    if let Some([w, h]) = viewport {
+        hasher.update_u8(1);
+        hasher.update_u32(w as u32);
+        hasher.update_u32(h as u32);
+    } else {
+        hasher.update_u8(0);
+    }
+    let key = hasher.finish();
+    content_reader_layers::disk_cache::load_or_build(
+        cache_dir.as_deref(),
+        "gui-windows-v2",
+        "gui_windows",
+        2,
+        key,
+        || {
+            let definitions = layers.product("GUI definitions before inheritance", 1, &[], read_layer_definitions)?;
+            let mut files = definitions.as_ref().clone();
+            let mut tested = inherit::Viewport::new(viewport);
+            if let Some((path, gui)) = files.first_mut()
+                && path == LOAD_SCREEN
+            {
+                inherit::pass(&mut [gui], &mut tested);
+            }
+            inherit::pass(
+                &mut files.iter_mut().map(|(_, gui)| gui).collect::<Vec<_>>(),
+                &mut tested,
+            );
+            let mut guis = Guis::new(files);
+            guis.needs_viewport = tested.needed;
+            if viewport.is_some() || !tested.needed {
+                guis.viewport = Some(tested.comparisons);
+            }
+            Ok(guis)
+        },
+        |guis, out| {
+            let bytes = rmp_serde::to_vec(guis).unwrap_or_default();
+            out.bytes(&bytes);
+        },
+        |input| {
+            let bytes = input.bytes()?;
+            rmp_serde::from_slice(bytes).ok()
+        },
+    )
 }
 
 fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gui)>> {
@@ -1615,12 +2103,50 @@ fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gu
     Ok(files)
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+struct KeptGuis {
+    table: content_reader_layers::kept::Table,
+    decoded: Arc<[std::sync::OnceLock<Option<Box<Element>>>]>,
+    default_sounds: DefaultSounds,
+    text_boxes: BTreeSet<Vec<u8>>,
+    refusals: Vec<(String, Refusal)>,
+}
+
+impl std::fmt::Debug for KeptGuis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptGuis")
+            .field("templates", &self.table.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for KeptGuis {
+    fn eq(&self, other: &Self) -> bool {
+        self.default_sounds == other.default_sounds
+            && self.text_boxes == other.text_boxes
+            && self.refusals == other.refusals
+            && self.table.len() == other.table.len()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Guis {
     pub files: Vec<(String, Gui)>,
+    #[serde(with = "bytes_serde::registered")]
     registered: Vec<(Vec<u8>, usize, usize)>,
     viewport: Option<inherit::Comparisons>,
     needs_viewport: bool,
+    #[serde(skip)]
+    kept: Option<Arc<KeptGuis>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptGuisMeta {
+    viewport: Option<inherit::Comparisons>,
+    needs_viewport: bool,
+    default_sounds: DefaultSounds,
+    #[serde(with = "bytes_serde::vec")]
+    text_boxes: Vec<Vec<u8>>,
+    refusals: Vec<(String, Refusal)>,
 }
 
 impl Guis {
@@ -1629,6 +2155,9 @@ impl Guis {
     }
 
     pub fn default_sounds(&self) -> DefaultSounds {
+        if let Some(kept) = &self.kept {
+            return kept.default_sounds.clone();
+        }
         let mut sounds = DefaultSounds::default();
         for (_, gui) in &self.files {
             let set = &gui.default_sounds;
@@ -1661,11 +2190,28 @@ impl Guis {
                 .into_iter()
                 .map(|(name, (file, template))| (name, file, template))
                 .collect(),
+            kept: None,
         }
     }
 
     pub fn template(&self, name: impl AsRef<[u8]>) -> Option<&Element> {
         let name = name.as_ref();
+        if let Some(kept) = &self.kept {
+            let lowered;
+            let key = if name.iter().any(u8::is_ascii_uppercase) {
+                lowered = name.to_ascii_lowercase();
+                lowered.as_slice()
+            } else {
+                name
+            };
+            let index = kept.table.find(key)?;
+            return kept.decoded[index]
+                .get_or_init(|| {
+                    let slice = kept.table.value(index)?;
+                    rmp_serde::from_slice::<Element>(slice).ok().map(Box::new)
+                })
+                .as_deref();
+        }
         let lowercase = !name.iter().any(u8::is_ascii_uppercase);
         let index = self
             .registered
@@ -1684,10 +2230,20 @@ impl Guis {
     }
 
     pub fn text_box_named(&self, name: &[u8]) -> bool {
+        if let Some(kept) = &self.kept {
+            return kept.text_boxes.contains(name);
+        }
         self.files.iter().any(|(_, gui)| gui.text_box_named(name))
     }
 
     pub fn refusals(&self) -> Vec<(&str, &Refusal)> {
+        if let Some(kept) = &self.kept {
+            return kept
+                .refusals
+                .iter()
+                .map(|(path, refusal)| (path.as_str(), refusal))
+                .collect();
+        }
         self.files
             .iter()
             .flat_map(|(path, gui)| {
@@ -1696,6 +2252,70 @@ impl Guis {
                     .map(move |refusal| (path.as_str(), refusal))
             })
             .collect()
+    }
+
+    fn to_kept_bytes(&self) -> Option<Vec<u8>> {
+        let mut text_boxes = BTreeSet::new();
+        for (_, gui) in &self.files {
+            let mut stack: Vec<&Element> = gui.templates.iter().collect();
+            while let Some(element) = stack.pop() {
+                if element.kind == Kind::TextSprite {
+                    text_boxes.insert(element.name_bytes().to_vec());
+                }
+                stack.extend(element.nested());
+            }
+        }
+        let refusals = self
+            .files
+            .iter()
+            .flat_map(|(path, gui)| {
+                gui.refusals
+                    .iter()
+                    .map(move |refusal| (path.clone(), refusal.clone()))
+            })
+            .collect();
+        let meta = KeptGuisMeta {
+            viewport: self.viewport.clone(),
+            needs_viewport: self.needs_viewport,
+            default_sounds: self.default_sounds(),
+            text_boxes: text_boxes.into_iter().collect(),
+            refusals,
+        };
+        let meta_bytes = rmp_serde::to_vec(&meta).ok()?;
+        let mut out = Vec::with_capacity(meta_bytes.len() + self.registered.len() * 256);
+        content_reader_layers::kept::put_bytes(&mut out, &meta_bytes);
+        let mut encoded = Vec::with_capacity(self.registered.len());
+        for (key, file, template) in &self.registered {
+            let bytes = rmp_serde::to_vec(&self.files[*file].1.templates[*template]).ok()?;
+            encoded.push((key.as_slice(), bytes));
+        }
+        content_reader_layers::kept::Table::write(&mut out, encoded.into_iter());
+        Some(out)
+    }
+
+    fn from_kept_bytes(bytes: Arc<Vec<u8>>) -> Option<Self> {
+        let mut input = content_reader_layers::kept::Input::new(&bytes, 0);
+        let meta_bytes = input.bytes().ok()?;
+        let meta: KeptGuisMeta = rmp_serde::from_slice(meta_bytes).ok()?;
+        let (table, end) = content_reader_layers::kept::Table::read(&bytes, input.at()).ok()?;
+        if end != bytes.len() {
+            return None;
+        }
+        let decoded: Arc<[std::sync::OnceLock<Option<Box<Element>>>]> =
+            (0..table.len()).map(|_| std::sync::OnceLock::new()).collect();
+        Some(Self {
+            files: Vec::new(),
+            registered: Vec::new(),
+            viewport: meta.viewport,
+            needs_viewport: meta.needs_viewport,
+            kept: Some(Arc::new(KeptGuis {
+                table,
+                decoded,
+                default_sounds: meta.default_sounds,
+                text_boxes: meta.text_boxes.into_iter().collect(),
+                refusals: meta.refusals,
+            })),
+        })
     }
 }
 
@@ -1769,11 +2389,15 @@ fn finish(reader: reader::Reader, blocks: Vec<Vec<Element>>) -> Gui {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DefaultSounds {
+    #[serde(with = "bytes_serde::opt")]
     pub click: Option<Vec<u8>>,
+    #[serde(with = "bytes_serde::opt")]
     pub over: Option<Vec<u8>>,
+    #[serde(with = "bytes_serde::opt")]
     pub down: Option<Vec<u8>>,
+    #[serde(with = "bytes_serde::opt")]
     pub up: Option<Vec<u8>>,
 }
 

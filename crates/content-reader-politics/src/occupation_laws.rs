@@ -131,7 +131,7 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Vec<Law>> {
     Ok(laws)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Laws {
     pub definitions: BTreeMap<String, Law>,
     pub warnings: Vec<String>,
@@ -151,21 +151,24 @@ impl Laws {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Laws> {
-    let mut laws = Laws::default();
-    let names = layers.key_names()?;
-    for path in script_files::paths(layers, "common/occupation_laws/", Some(".txt"))? {
-        match parse(&path.read(layers)?, &names) {
-            Ok(items) => {
-                for law in items {
-                    laws.definitions.insert(law.token.clone(), law);
+    let cached = layers.retained_product("occupation-laws-v1", 1, &[], |layers| {
+        let mut laws = Laws::default();
+        let names = layers.key_names()?;
+        for path in script_files::paths(layers, "common/occupation_laws/", Some(".txt"))? {
+            match parse(&path.read(layers)?, &names) {
+                Ok(items) => {
+                    for law in items {
+                        laws.definitions.insert(law.token.clone(), law);
+                    }
                 }
+                Err(error) => laws
+                    .warnings
+                    .push(format!("Occupation laws unavailable in {path}: {error}")),
             }
-            Err(error) => laws
-                .warnings
-                .push(format!("Occupation laws unavailable in {path}: {error}")),
         }
-    }
-    Ok(laws)
+        Ok(laws)
+    })?;
+    Ok(cached.as_ref().clone())
 }
 
 #[cfg(test)]

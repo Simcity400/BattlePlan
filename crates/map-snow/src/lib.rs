@@ -216,17 +216,22 @@ pub struct SnowComposition {
 
 impl SnowCells {
     pub fn write_identity(&self, out: &mut impl std::io::Write) -> io::Result<()> {
+        let mut buf = Vec::with_capacity(
+            12 + self.offsets.len() * 8 + self.entries.len() * 6 + self.perm.len(),
+        );
         for value in [self.largest, self.width, self.height] {
-            out.write_all(&value.to_le_bytes())?;
+            buf.extend_from_slice(&value.to_le_bytes());
         }
-        for value in &self.offsets {
-            out.write_all(&(*value as u64).to_le_bytes())?;
+        for &value in &self.offsets {
+            buf.extend_from_slice(&(value as u64).to_le_bytes());
         }
         for &(province, snow, mud) in &self.entries {
-            out.write_all(&province.to_le_bytes())?;
-            out.write_all(&[snow, mud])?;
+            buf.extend_from_slice(&province.to_le_bytes());
+            buf.push(snow);
+            buf.push(mud);
         }
-        out.write_all(&self.perm)
+        buf.extend_from_slice(&self.perm);
+        out.write_all(&buf)
     }
     pub fn dimensions(&self) -> [u32; 2] {
         [self.width, self.height]
@@ -307,6 +312,118 @@ impl SnowCells {
 
     pub fn largest(&self) -> u32 {
         self.largest
+    }
+
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let cap = 24
+            + self.offsets.len() * 4
+            + self.entries.len() * 6
+            + self.perm.len();
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&self.largest.to_le_bytes());
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&(self.offsets.len() as u32).to_le_bytes());
+        for &o in &self.offsets {
+            out.extend_from_slice(&(o as u32).to_le_bytes());
+        }
+        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        for &(province, snow, mud) in &self.entries {
+            out.extend_from_slice(&province.to_le_bytes());
+            out.push(snow);
+            out.push(mud);
+        }
+        out.extend_from_slice(&(self.perm.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.perm);
+        out
+    }
+
+    pub fn decode_bytes(mut bytes: &[u8]) -> Option<Self> {
+        let read_u32 = |cur: &mut &[u8]| -> Option<u32> {
+            let v = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
+            *cur = &cur[4..];
+            Some(v)
+        };
+        let largest = read_u32(&mut bytes)?;
+        let width = read_u32(&mut bytes)?;
+        let height = read_u32(&mut bytes)?;
+        let offsets_len = read_u32(&mut bytes)? as usize;
+        if bytes.len() < offsets_len.checked_mul(4)? {
+            return None;
+        }
+        let mut offsets = Vec::with_capacity(offsets_len);
+        for _ in 0..offsets_len {
+            offsets.push(read_u32(&mut bytes)? as usize);
+        }
+        let entries_len = read_u32(&mut bytes)? as usize;
+        if bytes.len() < entries_len.checked_mul(6)? {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(entries_len);
+        for _ in 0..entries_len {
+            let province = read_u32(&mut bytes)?;
+            let snow = *bytes.first()?;
+            let mud = *bytes.get(1)?;
+            bytes = &bytes[2..];
+            entries.push((province, snow, mud));
+        }
+        let perm_len = read_u32(&mut bytes)? as usize;
+        if bytes.len() != perm_len {
+            return None;
+        }
+        let perm = bytes.to_vec();
+        if offsets.len() != perm_len.checked_add(1)? {
+            return None;
+        }
+        let max_prov = entries
+            .iter()
+            .map(|&(p, _, _)| p)
+            .max()
+            .unwrap_or(0)
+            .max(largest);
+        let mut counts = vec![0u32; max_prov as usize + 1];
+        for cell in 0..perm_len {
+            let start = offsets[cell];
+            let end = offsets[cell + 1];
+            if start > end || end > entries.len() {
+                return None;
+            }
+            for &(province, _, _) in &entries[start..end] {
+                counts[province as usize] += 1;
+            }
+        }
+        let mut by_prov: Vec<Vec<usize>> = counts
+            .into_iter()
+            .map(|c| {
+                if c > 0 {
+                    Vec::with_capacity(c as usize)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        for cell in 0..perm_len {
+            for &(province, _, _) in &entries[offsets[cell]..offsets[cell + 1]] {
+                by_prov[province as usize].push(cell);
+            }
+        }
+        let province_cells: std::collections::BTreeMap<u32, Vec<usize>> = by_prov
+            .into_iter()
+            .enumerate()
+            .filter(|(_, cells)| !cells.is_empty())
+            .map(|(p, cells)| (p as u32, cells))
+            .collect();
+        Some(Self(map_display_data::retained::Retained::new(
+            SnowComposition {
+                province_cells,
+                largest,
+                width,
+                height,
+                offsets,
+                entries,
+                perm,
+            },
+        )))
     }
 
     pub fn cells(&self) -> usize {

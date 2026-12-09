@@ -230,16 +230,24 @@ impl Target for OnGpu<'_, '_> {
         self.flush();
         if runs.is_empty() {
             *self.buffer = None;
+            if !self.gpu.content.rail_assets.is_ready() {
+                return Ok(());
+            }
         }
+        let rail_assets = self.gpu.content.rail_assets.try_load()?;
         let strips = self.strips.of(self.gpu, runs)?;
         let geometry = PreparedRailGeometry::held(self.buffer.clone(), strips);
-        drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, &self.gpu.content.rail_assets, Arc::new(geometry))?);
+        drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, rail_assets, Arc::new(geometry))?);
         Ok(())
     }
 
     fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<()> {
-        let field = self.gpu.content.bridges.field_of(bridges.values());
-        self.gpu.scene.set_bridges(&self.gpu.content.bridges, field)
+        if bridges.is_empty() && !self.gpu.content.bridges.is_ready() {
+            return Ok(());
+        }
+        let bridge_assets = self.gpu.content.bridges.try_load()?;
+        let field = bridge_assets.field_of(bridges.values());
+        self.gpu.scene.set_bridges(bridge_assets, field)
     }
 }
 

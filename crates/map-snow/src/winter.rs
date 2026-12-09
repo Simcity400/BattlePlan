@@ -190,35 +190,58 @@ pub fn band(value: f32, low: f32, high: f32) -> f32 {
 }
 
 pub fn province_extents(map: &MapData) -> Vec<Option<ProvinceExtent>> {
-    let len = map
-        .definitions
-        .keys()
-        .copied()
-        .chain(map.province_ids.iter().copied())
-        .max()
-        .map_or(0, |id| id as usize + 1);
-    let mut extents: Vec<Option<ProvinceExtent>> = vec![None; len];
+    let mut max_id = map.definitions.keys().copied().max();
+    let def_len = max_id.map_or(0, |id| id as usize + 1);
+    let mut extents: Vec<Option<ProvinceExtent>> = vec![None; def_len];
     for (&id, definition) in &map.definitions {
         extents[id as usize] = Some(ProvinceExtent {
             land: definition.kind == ProvinceKind::Land,
             ..ProvinceExtent::default()
         });
     }
-    let mut bounds = vec![[i32::MAX, i32::MAX, -1, -1]; len];
+    let mut bounds = vec![[i32::MAX, i32::MAX, -1, -1]; def_len];
     let width = map.width as usize;
     let height = map.height as i32;
-    for (index, &id) in map.province_ids.iter().enumerate() {
-        let column = (index % width.max(1)) as i32;
-        let row = height - 1 - (index / width.max(1)) as i32;
-        let Some(Some(extent)) = extents.get_mut(id as usize) else {
-            continue;
-        };
-        extent.area = extent.area.wrapping_add(1);
-        let b = &mut bounds[id as usize];
-        b[0] = b[0].min(column);
-        b[1] = b[1].min(row);
-        b[2] = b[2].max(column);
-        b[3] = b[3].max(row);
+    if width > 0 {
+        for (y, line) in map.province_ids.chunks_exact(width).enumerate() {
+            let row = height - 1 - y as i32;
+            let mut x = 0usize;
+            while x < width {
+                let id = line[x];
+                let start = x;
+                x += 1;
+                while x < width && line[x] == id {
+                    x += 1;
+                }
+                if max_id.is_none_or(|cur| id > cur) {
+                    max_id = Some(id);
+                }
+                let Some(Some(extent)) = extents.get_mut(id as usize) else {
+                    continue;
+                };
+                let run = (x - start) as i32;
+                extent.area = extent.area.wrapping_add(run);
+                let b = &mut bounds[id as usize];
+                let c0 = start as i32;
+                let c1 = (x - 1) as i32;
+                if c0 < b[0] {
+                    b[0] = c0;
+                }
+                if row < b[1] {
+                    b[1] = row;
+                }
+                if c1 > b[2] {
+                    b[2] = c1;
+                }
+                if row > b[3] {
+                    b[3] = row;
+                }
+            }
+        }
+    } else if let Some(m) = map.province_ids.iter().copied().max()
+        && max_id.is_none_or(|cur| m > cur)
+    {
+        max_id = Some(m);
     }
     for (extent, b) in extents.iter_mut().zip(&bounds) {
         if let Some(extent) = extent
@@ -230,6 +253,10 @@ pub fn province_extents(map: &MapData) -> Vec<Option<ProvinceExtent>> {
                 ((b[3] + 2) & !1) - extent.min[1],
             ];
         }
+    }
+    let final_len = max_id.map_or(0, |id| id as usize + 1);
+    if final_len > extents.len() {
+        extents.resize(final_len, None);
     }
     extents
 }

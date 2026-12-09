@@ -1,7 +1,6 @@
 
 use job_priority::SpawnCarried as _;
 use std::{
-    collections::HashMap,
     io,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -11,6 +10,7 @@ use std::collections::BTreeMap;
 
 const CELL_PIXELS: usize = FOW_BLOCK as usize * FOW_BLOCK as usize;
 
+#[derive(Clone, Copy)]
 struct CellProvince {
     land_index: u32,
     pixels: u8,
@@ -43,6 +43,16 @@ impl IntelCellsCache {
             cells: OnceLock::new(),
             building: Mutex::new(()),
         }
+    }
+
+    pub fn ready(map: Arc<MapData>, cells: IntelCells) -> Arc<Self> {
+        let slot = OnceLock::new();
+        let _ = slot.set(Ok(cells));
+        Arc::new(Self {
+            map,
+            cells: slot,
+            building: Mutex::new(()),
+        })
     }
 
     pub fn prewarm(map: Arc<MapData>) -> Arc<Self> {
@@ -89,6 +99,116 @@ impl IntelCellsCache {
 }
 
 impl IntelCells {
+    pub fn duplicate(&self) -> Self {
+        Self(map_display_data::retained::Retained::new(
+            IntelComposition {
+                offsets: self.offsets.clone(),
+                entries: self.entries.clone(),
+                land_provinces: self.land_provinces.clone(),
+                province_cells: self.province_cells.clone(),
+            },
+        ))
+    }
+
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let cap = 16
+            + self.offsets.len() * 4
+            + self.entries.len() * 5
+            + self.land_provinces.len() * 4;
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&(self.offsets.len() as u32).to_le_bytes());
+        for &o in &self.offsets {
+            out.extend_from_slice(&(o as u32).to_le_bytes());
+        }
+        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        for e in &self.entries {
+            out.extend_from_slice(&e.land_index.to_le_bytes());
+            out.push(e.pixels);
+        }
+        out.extend_from_slice(&(self.land_provinces.len() as u32).to_le_bytes());
+        for &p in &self.land_provinces {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn decode_bytes(mut bytes: &[u8]) -> Option<Self> {
+        let read_u32 = |cur: &mut &[u8]| -> Option<u32> {
+            let v = u32::from_le_bytes(cur.get(..4)?.try_into().ok()?);
+            *cur = &cur[4..];
+            Some(v)
+        };
+        let offsets_len = read_u32(&mut bytes)? as usize;
+        if offsets_len == 0 || bytes.len() < offsets_len.checked_mul(4)? {
+            return None;
+        }
+        let mut offsets = Vec::with_capacity(offsets_len);
+        for _ in 0..offsets_len {
+            offsets.push(read_u32(&mut bytes)? as usize);
+        }
+        let entries_len = read_u32(&mut bytes)? as usize;
+        if bytes.len() < entries_len.checked_mul(5)? {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(entries_len);
+        for _ in 0..entries_len {
+            let land_index = read_u32(&mut bytes)?;
+            let pixels = *bytes.first()?;
+            bytes = &bytes[1..];
+            entries.push(CellProvince { land_index, pixels });
+        }
+        let land_len = read_u32(&mut bytes)? as usize;
+        if bytes.len() != land_len.checked_mul(4)? {
+            return None;
+        }
+        let mut land_provinces = Vec::with_capacity(land_len);
+        for _ in 0..land_len {
+            land_provinces.push(read_u32(&mut bytes)?);
+        }
+        let cell_count = offsets_len - 1;
+        let mut counts = vec![0u32; land_provinces.len()];
+        for cell in 0..cell_count {
+            let start = offsets[cell];
+            let end = offsets[cell + 1];
+            if start > end || end > entries.len() {
+                return None;
+            }
+            for entry in &entries[start..end] {
+                let slot = counts.get_mut(entry.land_index as usize)?;
+                *slot += 1;
+            }
+        }
+        let mut by_land: Vec<Vec<usize>> = counts
+            .into_iter()
+            .map(|c| {
+                if c > 0 {
+                    Vec::with_capacity(c as usize)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        for cell in 0..cell_count {
+            for entry in &entries[offsets[cell]..offsets[cell + 1]] {
+                by_land[entry.land_index as usize].push(cell);
+            }
+        }
+        let province_cells: BTreeMap<u32, Vec<usize>> = land_provinces
+            .iter()
+            .copied()
+            .zip(by_land)
+            .filter(|(_, cells)| !cells.is_empty())
+            .collect();
+        Some(Self(map_display_data::retained::Retained::new(
+            IntelComposition {
+                offsets,
+                entries,
+                land_provinces,
+                province_cells,
+            },
+        )))
+    }
+
     pub fn new(map: &MapData) -> io::Result<Self> {
         let [width, height] = intel_image_size(map)?;
         let grid_width = (map.width / FOW_BLOCK) as usize;
@@ -107,19 +227,25 @@ impl IntelCells {
             .values()
             .filter(|definition| definition.kind == ProvinceKind::Land)
             .count();
+        let largest = map
+            .definitions
+            .last_key_value()
+            .map_or(0, |(&id, _)| id)
+            .max(map.province_ids.iter().copied().max().unwrap_or(0)) as usize;
         let mut land_provinces = Vec::new();
         land_provinces
             .try_reserve_exact(land_count)
             .map_err(|_| engine_allocation::oom())?;
-        let mut land_indices = HashMap::new();
+        let mut land_indices = Vec::new();
         land_indices
-            .try_reserve(land_count)
+            .try_reserve_exact(largest + 1)
             .map_err(|_| engine_allocation::oom())?;
+        land_indices.resize(largest + 1, u32::MAX);
         for (&province, definition) in &map.definitions {
             if definition.kind == ProvinceKind::Land {
                 let index = u32::try_from(land_provinces.len())
                     .map_err(|_| invalid("the intel land-province index exceeds u32"))?;
-                land_indices.insert(province, index);
+                land_indices[province as usize] = index;
                 land_provinces.push(province);
             }
         }
@@ -128,36 +254,56 @@ impl IntelCells {
         for cell_z in 0..grid_height {
             for cell_x in 0..grid_width {
                 let mut used = 0;
+                let mut first = u32::MAX;
+                let mut uniform = true;
                 for step_z in 0..FOW_BLOCK as usize {
                     let row = height - 1 - (cell_z * FOW_BLOCK as usize + step_z);
                     let start = row * width + cell_x * FOW_BLOCK as usize;
-                    for province in &map.province_ids[start..start + FOW_BLOCK as usize] {
-                        if let Some(&index) = land_indices.get(province) {
+                    for &province in &map.province_ids[start..start + FOW_BLOCK as usize] {
+                        let index = land_indices[province as usize];
+                        if index != u32::MAX {
+                            if used == 0 {
+                                first = index;
+                            } else if index != first {
+                                uniform = false;
+                            }
                             cell[used] = index;
                             used += 1;
                         }
                     }
                 }
-                cell[..used].sort_unstable();
-                entries
-                    .try_reserve(used)
-                    .map_err(|_| engine_allocation::oom())?;
-                for run in cell[..used].chunk_by(|left, right| left == right) {
-                    entries.push(CellProvince {
-                        land_index: run[0],
-                        pixels: run.len() as u8,
-                    });
+                if used > 0 {
+                    if uniform {
+                        entries.push(CellProvince {
+                            land_index: first,
+                            pixels: used as u8,
+                        });
+                    } else {
+                        cell[..used].sort_unstable();
+                        entries
+                            .try_reserve(used)
+                            .map_err(|_| engine_allocation::oom())?;
+                        for run in cell[..used].chunk_by(|left, right| left == right) {
+                            entries.push(CellProvince {
+                                land_index: run[0],
+                                pixels: run.len() as u8,
+                            });
+                        }
+                    }
                 }
                 offsets.push(entries.len());
             }
         }
-        let mut province_cells: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut by_land: Vec<Vec<usize>> = vec![Vec::new(); land_provinces.len()];
         for cell in 0..offsets.len() - 1 {
             for entry in &entries[offsets[cell]..offsets[cell + 1]] {
-                province_cells
-                    .entry(land_provinces[entry.land_index as usize])
-                    .or_default()
-                    .push(cell);
+                by_land[entry.land_index as usize].push(cell);
+            }
+        }
+        let mut province_cells: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (land_index, cells) in by_land.into_iter().enumerate() {
+            if !cells.is_empty() {
+                province_cells.insert(land_provinces[land_index], cells);
             }
         }
         Ok(Self(map_display_data::retained::Retained::new(

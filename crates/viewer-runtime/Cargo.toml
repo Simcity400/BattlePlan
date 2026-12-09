@@ -13,6 +13,7 @@ doctest = false
 test-support = ["content-reader-layers/test-support", "engine-native-parts/test-support", "replay-data/test-support", "replay-frame/test-support"]
 
 [dependencies]
+blake3.workspace = true
 engine-native-parts.workspace = true
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true

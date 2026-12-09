@@ -155,6 +155,39 @@ impl Mirror {
         self.columns.iter().map(|column| column.index)
     }
 
+    pub(crate) fn covers_columns(&self, kinds: &[Kind], columns: &[usize], keyed: bool) -> bool {
+        (!keyed || self.keys.is_some())
+            && columns
+                .iter()
+                .copied()
+                .filter(|&col| col < kinds.len())
+                .all(|col| self.position.get(col).is_some_and(|&pos| pos != ABSENT))
+    }
+
+    pub(crate) fn shrink_to(&mut self, kinds: &[Kind], columns: &[usize], watched: &[usize], keyed: bool) {
+        let mut keep = vec![false; self.position.len()];
+        for &col in columns.iter().filter(|&&col| col < kinds.len()) {
+            keep[col] = true;
+        }
+        self.columns.retain(|col| keep.get(col.index).copied().unwrap_or(false));
+        self.position.fill(ABSENT);
+        for (pos, col) in self.columns.iter().enumerate() {
+            self.position[col.index] = pos as u16;
+        }
+        self.text = self.columns.iter().any(|col| kinds[col.index] == Kind::Bytes);
+        if !self.text {
+            self.texts.clear();
+            self.texts_bytes = 0;
+        }
+        self.watched = watched.iter().copied().filter(|&col| self.position.get(col) == Some(&ABSENT)).collect();
+        if !keyed {
+            self.keys = None;
+            if let Some(index) = self.index.get_mut() {
+                index.clear();
+            }
+        }
+    }
+
     fn empty_rows(&mut self) {
         self.rows_from = None;
         self.live.0.iter_mut().for_each(|word| *word = 0);
@@ -544,6 +577,39 @@ impl Mirror {
     pub(crate) fn fill(&mut self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], hour: Hour, names: &mut Names) {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.fill_standing(&alive.standing, sampled, names);
+        self.fill_cells(kinds, alive, columns, hour, |put_fn| put_fn(names));
+    }
+
+    pub(crate) fn fill_shared(
+        &mut self,
+        kinds: &[Kind],
+        alive: &AliveAt<'_>,
+        columns: &[ColumnAt<'_>],
+        hour: Hour,
+        names: &std::sync::Mutex<&mut Names>,
+    ) {
+        let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
+        if matches!(alive.standing, Standing::Complete) {
+            self.status = (Status::Complete, sampled);
+            self.reason = None;
+        } else {
+            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.fill_standing(&alive.standing, sampled, &mut guard);
+        }
+        self.fill_cells(kinds, alive, columns, hour, |put_fn| {
+            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            put_fn(&mut guard);
+        });
+    }
+
+    fn fill_cells(
+        &mut self,
+        kinds: &[Kind],
+        alive: &AliveAt<'_>,
+        columns: &[ColumnAt<'_>],
+        hour: Hour,
+        mut with_names: impl FnMut(&mut dyn FnMut(&mut Names)),
+    ) {
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
         let slots = alive.keys.ordinals();
         let words = slots.div_ceil(64);
@@ -573,9 +639,34 @@ impl Mirror {
             for bits in [&mut column.missing, &mut column.unrecorded].into_iter().flatten() {
                 bits.0.iter_mut().for_each(|word| *word = 0);
             }
-            let mut put = Put { column, text, names: &mut *names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
-            for slot in live.ones() {
-                put.cell(slot as usize, &answer.values.at(slot));
+            if text {
+                with_names(&mut |names| {
+                    let mut put = Put { column, text: true, names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
+                    for slot in live.ones() {
+                        put.cell(slot as usize, &answer.values.at(slot));
+                    }
+                });
+            } else {
+                let Column { cells, missing, unrecorded, lists, .. } = column;
+                for slot in live.ones() {
+                    let at = slot as usize;
+                    match &answer.values.at(slot) {
+                        Read::Value(scalar) => match (&mut *cells, scalar) {
+                            (Cells::Lists(held), Scalar::Bytes(bytes)) => {
+                                let cell = &mut held[at];
+                                *lists -= cell.capacity();
+                                cell.clear();
+                                cell.extend_from_slice(bytes);
+                                *lists += cell.capacity();
+                            }
+                            (Cells::Lists(held), _) => held[at].clear(),
+                            (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
+                            (cells, scalar) => cells.put(at, bits(scalar)),
+                        },
+                        Read::Missing(_) => mark(missing, at, true),
+                        Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
+                    }
+                }
             }
         }
     }

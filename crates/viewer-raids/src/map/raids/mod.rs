@@ -258,9 +258,136 @@ impl RaidAssets {
         defines: &content_reader_defines::defines::Defines,
         map: &MapData,
     ) -> io::Result<Self> {
+        Self::load_content_with_products_and_regions(products, layers, defines, map, None)
+    }
+
+    pub fn load_content_with_products_and_regions(
+        products: Option<&map_content::loader::Loader>,
+        layers: &ResolvedLayers,
+        defines: &content_reader_defines::defines::Defines,
+        map: &MapData,
+        known_regions: Option<&BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
+    ) -> io::Result<Self> {
         let product = map_content::loader::TriggerLoader::new(layers, products);
         let mut warnings = Vec::new();
-        let catalog = content_reader_raids::raids::read(layers)?;
+        let (
+            catalog,
+            buildings,
+            tag_aliases,
+            equipment,
+            equipment_groups,
+            leader_roles,
+            states_res,
+            graph_res,
+            dlcs,
+            continents,
+            country_tags,
+            script_constants,
+            state_provinces,
+            impassable,
+            paths,
+            moves,
+            neighbor_states,
+            sites,
+            tooltip,
+        ) = std::thread::scope(|scope| -> io::Result<_> {
+            let p = &product;
+            let h_leader_roles = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("raids.leader_roles");
+                p.leader_roles()
+            });
+            let h_states = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("raids.states");
+                p.states(defines, map)
+            });
+            let h_graph = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("raids.graph");
+                p.graph()
+            });
+            let h_equip = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let _s = viewer_runtime::load_record::stage("raids.equip");
+                let equipment = content_reader_key_names::equipment::Database::shared(layers)?;
+                let equipment_groups = content_reader_key_names::equipment::Groups::load(layers)?;
+                Ok((equipment, equipment_groups))
+            });
+            let h_catalog = content_reader_layers::parallel::spawn(scope, move || {
+                let _s = viewer_runtime::load_record::stage("raids.catalog");
+                content_reader_raids::raids::read(layers)
+            });
+            let h_misc = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                let dlcs = p.dlcs()?;
+                let continents = p.continents();
+                let country_tags = p.country_tags();
+                let script_constants = p.constants();
+                Ok((dlcs, continents, country_tags, script_constants))
+            });
+            let buildings = p.buildings()?;
+            let tag_aliases = p.tag_aliases()?;
+            let states_res = content_reader_layers::parallel::join(h_states)?;
+            let states = states_res.0.definitions();
+            let (state_provinces, impassable) = map_content::loader::state_content(states);
+            let (geometry, paths, moves, neighbor_states, sites, tooltip) =
+                std::thread::scope(|inner| -> io::Result<_> {
+                    let buildings_ref = &buildings;
+                    let h_sites = content_reader_layers::parallel::spawn(inner, move || {
+                        let _s = viewer_runtime::load_record::stage("raids.sites");
+                        sites(layers, map, states, buildings_ref)
+                    });
+                    let h_tooltip = content_reader_layers::parallel::spawn(inner, move || {
+                        let _s = viewer_runtime::load_record::stage("raids.tooltip");
+                        tooltips::content::Content::read(defines, states, layers)
+                    });
+                    let graph_res = content_reader_layers::parallel::join(h_graph)?;
+                    let (graph, geometry) = graph_res;
+                    let (paths, moves, neighbor_states) = {
+                        let _s = viewer_runtime::load_record::stage("raids.paths");
+                        let paths = graph.map(paths::PathSearch::new);
+                        let moves = paths
+                            .as_ref()
+                            .map(|paths| {
+                                content_reader_unit_path::unit_path::MoveGraph::new(
+                                    paths.graph(),
+                                    &geometry,
+                                )
+                            })
+                            .map_err(Clone::clone);
+                        let neighbor_states = product.neighbor_states(
+                            paths.as_ref().map(|paths| paths.graph()),
+                            &state_provinces,
+                        );
+                        (paths, moves, neighbor_states)
+                    };
+                    let sites = content_reader_layers::parallel::join(h_sites)?;
+                    let tooltip = content_reader_layers::parallel::join(h_tooltip);
+                    Ok((geometry, paths, moves, neighbor_states, sites, tooltip))
+                })?;
+            let catalog = content_reader_layers::parallel::join(h_catalog)?;
+            let (equipment, equipment_groups) = content_reader_layers::parallel::join(h_equip)?;
+            let leader_roles = content_reader_layers::parallel::join(h_leader_roles);
+            let (dlcs, continents, country_tags, script_constants) =
+                content_reader_layers::parallel::join(h_misc)?;
+            Ok((
+                catalog,
+                buildings,
+                tag_aliases,
+                equipment,
+                equipment_groups,
+                leader_roles,
+                states_res,
+                geometry,
+                dlcs,
+                continents,
+                country_tags,
+                script_constants,
+                state_provinces,
+                impassable,
+                paths,
+                moves,
+                neighbor_states,
+                sites,
+                tooltip,
+            ))
+        })?;
         if !catalog.refused.is_empty() {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "Raid types declared more than once cannot be used; targets they may be offered against are withheld: {}.",
@@ -278,16 +405,12 @@ impl RaidAssets {
                 format!("Raid content read as the game reads it: {misread}"),
             )
         }));
-        let buildings = product.buildings()?;
-        let tag_aliases = product.tag_aliases()?;
         warnings.extend(tag_aliases.unknown.iter().map(|reason| {
             (
                 content_reader_parser::DiagnosticKind::Unsettled,
                 format!("Raids: tag aliases: {reason}."),
             )
         }));
-        let equipment = content_reader_key_names::equipment::Database::shared(layers)?;
-        let equipment_groups = content_reader_key_names::equipment::Groups::load(layers)?;
         let equipment_lost = match (&equipment.lost, &equipment_groups.lost) {
             (Some(lost), _) => Some(format!(
                 "the equipment database cannot be followed past {lost}"
@@ -331,25 +454,18 @@ impl RaidAssets {
             wanted.insert(base);
         }
         let glyphs = wanted;
-        let leader_roles = product.leader_roles();
         if let Err(error) = &leader_roles {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "Character templates cannot be read ({error}); unit leaders whose visibility has a condition are undecided."
             )));
         }
-        let (states, _) = product.states(defines, map)?;
-        let states = states.definitions();
-        let (graph, geometry) = product.graph()?;
-        if let Err(error) = &graph {
+        let _ = states_res;
+        let geometry = graph_res;
+        if let Err(error) = &paths {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "The province graph cannot be built ({error}); naval and building raid sources cannot be ranged."
             )));
         }
-        let paths = graph.map(paths::PathSearch::new);
-        let moves = paths
-            .as_ref()
-            .map(|paths| content_reader_unit_path::unit_path::MoveGraph::new(paths.graph(), &geometry))
-            .map_err(Clone::clone);
         if let Ok(moves) = &moves {
             for rule in moves.rules() {
                 if let Some(reason) = &rule.unsupported {
@@ -360,20 +476,23 @@ impl RaidAssets {
                 }
             }
         }
-        let (state_provinces, impassable) = map_content::loader::state_content(states);
-        let neighbor_states =
-            product.neighbor_states(paths.as_ref().map(|paths| paths.graph()), &state_provinces);
         if let Err(error) = &neighbor_states {
             warnings.push((content_reader_parser::DiagnosticKind::Refused, format!(
                 "State neighbours cannot be derived ({error}); any_neighbor_state and all_neighbor_state are unknown."
             )));
         }
         let mut regions = BTreeMap::new();
-        let database = content_reader_regions::regions::read(layers)?.regions;
-        let region_provinces: BTreeMap<_, _> = database
-            .into_iter()
-            .map(|(id, region)| (id, region.provinces))
-            .collect();
+        let region_provinces: BTreeMap<_, _> = match known_regions {
+            Some(database) => database
+                .iter()
+                .map(|(&id, region)| (id, region.provinces.clone()))
+                .collect(),
+            None => content_reader_regions::regions::read(layers)?
+                .regions
+                .into_iter()
+                .map(|(id, region)| (id, region.provinces))
+                .collect(),
+        };
         let day_night = replay_data::day_night::Defines::read(
             |group, name| defines.int32(group, name),
             |group, name| defines.fixed5(group, name),
@@ -398,7 +517,6 @@ impl RaidAssets {
         }
         let priority =
             map_icon_priority(defines.number("NMapIcons", "TOP_MAP_ICON")?).map_err(invalid)?;
-        let dlcs = product.dlcs()?;
         let resource_bonuses = product.resource_bonuses(defines)?;
         let recorded_indexes = Default::default();
         let table_indexes = Default::default();
@@ -414,7 +532,6 @@ impl RaidAssets {
             .int32("NNavy", "COMBAT_MIN_DURATION")
             .map_err(|error| error.to_string());
         let avoid_enemy = defines.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")?;
-        let sites = sites(layers, map, states, &buildings)?;
         let refused_sites = buildings.types.iter().find_map(|(name, kind)| {
                 kind.raid_refused.as_ref().map(|reason| {
                     format!(
@@ -422,16 +539,13 @@ impl RaidAssets {
                     )
                 })
             });
-        let continents = product.continents();
         let tag_aliases = Arc::new(tag_aliases);
-        let tooltip = tooltips::content::Content::read(defines, states, layers);
         let surrender_limits = dashboard_text::triggers::SurrenderLimits::read(defines);
         let invasion_prepare_days = product.invasion_prepare_days(defines);
-        let script_constants = product.constants();
         let defines = RaidDefines::read(defines)?;
         let trigger_content = map_content::loader::assemble_trigger_content(
             tag_aliases,
-            product.country_tags(),
+            country_tags,
             leader_roles,
             buildings,
             state_provinces,
@@ -646,35 +760,49 @@ fn sites(
     states: &BTreeMap<u32, content_reader_states::states::StateDefinition>,
     buildings: &Buildings,
 ) -> io::Result<BTreeMap<(u32, Site), Vec<u32>>> {
+    let state_land_provinces: HashMap<u32, std::collections::HashSet<u32>> = states
+        .iter()
+        .map(|(&id, state)| {
+            let land = state
+                .provinces
+                .iter()
+                .copied()
+                .filter(|province| {
+                    map.definitions
+                        .get(province)
+                        .is_some_and(|definition| definition.kind == ProvinceKind::Land)
+                })
+                .collect();
+            (id, land)
+        })
+        .collect();
+    let mut kind_sites: HashMap<String, [bool; 4]> = HashMap::new();
     let mut out: BTreeMap<(u32, Site), Vec<u32>> = BTreeMap::new();
     for slot in content_reader_map::positions::read_buildings(layers)? {
         let Some(province) = province_at(map, slot.x, slot.z) else {
             continue;
         };
-        let admitted = map
-            .definitions
-            .get(&province)
-            .is_some_and(|definition| definition.kind == ProvinceKind::Land)
-            && states
-                .get(&slot.state)
-                .is_some_and(|state| state.provinces.contains(&province));
+        let admitted = state_land_provinces
+            .get(&slot.state)
+            .is_some_and(|provinces| provinces.contains(&province));
         if !admitted {
             continue;
         }
-        let candidates: Vec<&BuildingType> = buildings.slot_candidates(&slot.kind).collect();
+        let flags = *kind_sites.entry(slot.kind).or_insert_with_key(|kind| {
+            let mut flags = [false; 4];
+            for candidate in buildings.slot_candidates(kind) {
+                flags[0] |= candidate.rocket_launch_capacity > 0;
+                flags[1] |= candidate.gun_emplacement;
+                flags[2] |= candidate.air_base;
+                flags[3] |= candidate.radar;
+            }
+            flags
+        });
         for (site, has) in [
-            (
-                Site::Rocket,
-                candidates
-                    .iter()
-                    .any(|kind| kind.rocket_launch_capacity > 0),
-            ),
-            (
-                Site::Gun,
-                candidates.iter().any(|kind| kind.gun_emplacement),
-            ),
-            (Site::AirBase, candidates.iter().any(|kind| kind.air_base)),
-            (Site::Radar, candidates.iter().any(|kind| kind.radar)),
+            (Site::Rocket, flags[0]),
+            (Site::Gun, flags[1]),
+            (Site::AirBase, flags[2]),
+            (Site::Radar, flags[3]),
         ] {
             if has {
                 out.entry((slot.state, site)).or_default().push(province);

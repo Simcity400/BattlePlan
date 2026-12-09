@@ -202,65 +202,97 @@ impl OrderPass {
         assets: &OrderAssets,
         effect: &Arc<shader_pipeline::library::Effect>,
     ) -> io::Result<()> {
-        let mut programs = BTreeMap::new();
+        let mut active: Vec<(&(String, usize), &viewer_gpu::ribbon_content::ArrowType, &viewer_gpu::ribbon_content::ArrowPage)> =
+            Vec::new();
+        let mut needed_programs: std::collections::BTreeSet<(String, Mode)> =
+            std::collections::BTreeSet::new();
+        let mut page_keys: Vec<Vec<(String, Mode)>> = Vec::new();
         for (key, page) in &assets.pages {
             let name = &key.0;
             let Some(arrow) = assets.types.get(name) else {
                 continue;
             };
-            let mask = page.mask.upload(
-                device,
-                queue,
-                &format!("TexMask ({name})"),
-                ColorSpace::Linear,
-            )?;
-            let pattern = page.pattern.upload(
-                device,
-                queue,
-                &format!("TexPattern ({name})"),
-                ColorSpace::Srgb,
-            )?;
-            let mut compiled = BTreeMap::new();
+            let mut keys = Vec::new();
             for mode in [Mode::Shadow, Mode::Main, Mode::Seethrough, Mode::Late] {
                 if !mode.admits(arrow.draw_last) || (mode == Mode::Shadow && !arrow.draw_shadows) {
                     continue;
                 }
-                let name = if mode == Mode::Seethrough {
+                let tech = if mode == Mode::Seethrough {
                     format!("{}Seethrough", arrow.shader_technique)
                 } else {
                     arrow.shader_technique.clone()
                 };
-                if mode == Mode::Seethrough && effect.select(&name).map_err(invalid)?.is_none() {
+                if mode == Mode::Seethrough && effect.select(&tech).map_err(invalid)?.is_none() {
                     continue;
                 }
-                let key = (name.clone(), mode);
-                let program = if let Some(program) = programs.get(&key) {
-                    Arc::clone(program)
-                } else {
+                needed_programs.insert((tech.clone(), mode));
+                keys.push((tech, mode));
+            }
+            active.push((key, arrow, page));
+            page_keys.push(keys);
+        }
+        let program_list: Vec<(String, Mode)> = needed_programs.into_iter().collect();
+        let (built_programs, uploaded_pages) = std::thread::scope(|scope| {
+            let h_textures = content_reader_layers::parallel::spawn(scope, || {
+                content_reader_layers::parallel::map(&active, |&(key, _, page)| -> io::Result<_> {
+                    let name = &key.0;
+                    let mask = page.mask.upload(
+                        device,
+                        queue,
+                        &format!("TexMask ({name})"),
+                        ColorSpace::Linear,
+                    )?;
+                    let pattern = page.pattern.upload(
+                        device,
+                        queue,
+                        &format!("TexPattern ({name})"),
+                        ColorSpace::Srgb,
+                    )?;
+                    Ok((mask.view, pattern.view))
+                })
+            });
+            let built_programs = content_reader_layers::parallel::map(
+                &program_list,
+                |(tech, mode)| -> io::Result<_> {
                     let program = Arc::new(crate::arrow_shader::Arrow::new(
                         device,
                         effect,
-                        &name,
-                        if mode == Mode::Shadow { 1 } else { samples },
-                        if mode == Mode::Shadow {
+                        tech,
+                        if *mode == Mode::Shadow { 1 } else { samples },
+                        if *mode == Mode::Shadow {
                             viewer_scene_base::shadow::DEPTH_MAP_FORMAT
                         } else {
                             SCENE_FORMAT
                         },
                         DEPTH_FORMAT,
-                        mode,
+                        *mode,
                     )?);
-                    programs.insert(key, program.clone());
-                    program
-                };
-                compiled.insert(mode, program);
+                    Ok(((tech.clone(), *mode), program))
+                },
+            );
+            let uploaded_pages = content_reader_layers::parallel::join(h_textures);
+            (built_programs, uploaded_pages)
+        });
+        let mut programs = BTreeMap::new();
+        for res in built_programs {
+            let (k, program) = res?;
+            programs.insert(k, program);
+        }
+        for (((key, arrow, page), keys), views) in
+            active.into_iter().zip(page_keys).zip(uploaded_pages)
+        {
+            let (mask_view, pattern_view) = views?;
+            let mut compiled = BTreeMap::new();
+            for k in keys {
+                let mode = k.1;
+                compiled.insert(mode, Arc::clone(&programs[&k]));
             }
             self.types.insert(
                 key.clone(),
                 TypeResources {
                     compiled,
-                    mask: mask.view,
-                    pattern: pattern.view,
+                    mask: mask_view,
+                    pattern: pattern_view,
                     arrow: arrow.clone(),
                     variants: page.variants,
                 },

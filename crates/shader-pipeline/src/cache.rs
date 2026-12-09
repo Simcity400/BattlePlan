@@ -9,6 +9,8 @@ use std::{
 };
 
 const ABI: &str = "pdxshader-14/dxc-1.9.0.5402-0d3ee6b55/hlsl2016/dx-layout/naga-30.0.1";
+const BIN_MAGIC: [u8; 8] = *b"BPSHD\x00\x03\x00";
+const BIN_HEADER: usize = 8 + 32;
 
 pub trait Compile: Send + Sync {
     fn compile(
@@ -73,7 +75,6 @@ pub struct Diagnostics {
 struct Entry {
     abi: String,
     key: String,
-    checksum: String,
     program: Compiled,
 }
 
@@ -93,14 +94,36 @@ pub struct Cache {
     diagnostics: Mutex<Diagnostics>,
     entries: Mutex<BTreeMap<String, Cached>>,
     warning: Option<String>,
+    shared_memory: bool,
 }
 
 static PERSISTED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+static PIPELINE_CACHE_ROOT: std::sync::OnceLock<Result<PathBuf, String>> =
+    std::sync::OnceLock::new();
+static SHARED_MEMORY: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<Compiled>>>> =
+    std::sync::OnceLock::new();
+
+fn shared_memory() -> &'static Mutex<std::collections::HashMap<String, Arc<Compiled>>> {
+    SHARED_MEMORY.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
 
 pub fn persist_in(folders: &platform::Folders) {
     PERSISTED.get_or_init(|| {
-        folders.cache().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
+        folders
+            .cache()
+            .map(|root| root.join("shader-cache").join("v3"))
+            .map_err(|error| error.to_string())
     });
+    PIPELINE_CACHE_ROOT.get_or_init(|| {
+        folders
+            .cache()
+            .map(|root| root.join("pipeline-cache").join("v1"))
+            .map_err(|error| error.to_string())
+    });
+}
+
+pub(crate) fn pipeline_cache_root() -> Option<PathBuf> {
+    PIPELINE_CACHE_ROOT.get()?.as_ref().ok().cloned()
 }
 
 static UNCHOSEN: std::sync::Once = std::sync::Once::new();
@@ -114,6 +137,7 @@ impl Default for Cache {
             return Self::new(None, Arc::new(Runtime::default()));
         };
         let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));
+        cache.shared_memory = root.is_ok();
         if let Err(unset) = root {
             let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
@@ -131,6 +155,7 @@ impl Cache {
             diagnostics: Mutex::new(Diagnostics::default()),
             entries: Mutex::new(BTreeMap::new()),
             warning: None,
+            shared_memory: false,
         }
     }
     pub fn diagnostics(&self) -> Diagnostics {
@@ -208,23 +233,41 @@ impl Cache {
         technique: &Technique,
         defines: &[String],
     ) -> Result<Arc<Compiled>, String> {
+        if self.shared_memory
+            && let Some(hit) = shared_memory()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned()
+        {
+            self.diagnostics.lock().unwrap().disk_hits += 1;
+            DISK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(hit);
+        }
         let path = self
             .root
             .as_ref()
-            .map(|root| root.join(format!("{key}.json")));
+            .map(|root| root.join(format!("{key}.bin")));
         if let Some(path) = &path
             && let Ok(bytes) = std::fs::read(path)
         {
-            if let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) {
-                let bytes = serde_json::to_vec(&entry.program).map_err(|e| e.to_string())?;
-                if entry.abi == ABI
-                    && entry.key == key
-                    && entry.checksum == format!("{:x}", Sha256::digest(bytes))
-                {
-                    self.diagnostics.lock().unwrap().disk_hits += 1;
-                    DISK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Ok(Arc::new(entry.program));
+            if bytes.len() >= BIN_HEADER
+                && bytes[0..8] == BIN_MAGIC
+                && blake3::hash(&bytes[BIN_HEADER..]).as_bytes() == &bytes[8..BIN_HEADER]
+                && let Ok(entry) = rmp_serde::from_slice::<Entry>(&bytes[BIN_HEADER..])
+                && entry.abi == ABI
+                && entry.key == key
+            {
+                let arc = Arc::new(entry.program);
+                if self.shared_memory {
+                    shared_memory()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, Arc::clone(&arc));
                 }
+                self.diagnostics.lock().unwrap().disk_hits += 1;
+                DISK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Ok(arc);
             }
             self.warn(format!(
                 "invalid shader cache {}: recompiling",
@@ -239,37 +282,46 @@ impl Cache {
             stats.generated_bytes +=
                 (compiled.vertex.wgsl.len() + compiled.pixel.wgsl.len()) as u64;
         }
+        let arc = Arc::new(compiled);
+        if self.shared_memory {
+            shared_memory()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone(), Arc::clone(&arc));
+        }
         if let Some(path) = path {
             let write = || -> Result<(), String> {
                 let root = path.parent().unwrap();
                 std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-                let checksum = format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&compiled).map_err(|e| e.to_string())?)
-                );
                 let entry = Entry {
                     abi: ABI.into(),
                     key,
-                    checksum,
-                    program: compiled.clone(),
+                    program: (*arc).clone(),
                 };
+                let payload = rmp_serde::to_vec(&entry).map_err(|e| e.to_string())?;
+                let checksum = blake3::hash(&payload);
+                let mut frame = Vec::with_capacity(BIN_HEADER + payload.len());
+                frame.extend_from_slice(&BIN_MAGIC);
+                frame.extend_from_slice(checksum.as_bytes());
+                frame.extend_from_slice(&payload);
                 let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-                std::fs::write(
-                    &temp,
-                    serde_json::to_vec(&entry).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?;
+                std::fs::write(&temp, &frame).map_err(|e| e.to_string())?;
                 let result = std::fs::rename(&temp, &path);
                 if result.is_err() {
-                    let _ = std::fs::remove_file(&temp);
+                    let _ = std::fs::remove_file(&path);
+                    let retry = std::fs::rename(&temp, &path);
+                    if retry.is_err() {
+                        let _ = std::fs::remove_file(&temp);
+                    }
+                    return retry.map_err(|e| e.to_string());
                 }
-                result.map_err(|e| e.to_string())
+                Ok(())
             };
             if let Err(error) = write() {
                 self.warn(format!("shader cache {}: {error}", path.display()));
             }
         }
-        Ok(Arc::new(compiled))
+        Ok(arc)
     }
 }
 
@@ -395,11 +447,11 @@ pub(crate) mod tests {
             "includes and defines invalidate independently"
         );
         let key = Cache::key(&source, &source.techniques[0], &[]).unwrap();
-        let path = scratch.0.join(format!("{key}.json"));
-        let mut entry: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        entry["abi"] = "obsolete compiler ABI".into();
-        std::fs::write(path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        let path = scratch.0.join(format!("{key}.bin"));
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xff;
+        std::fs::write(path, raw).unwrap();
         let third = Cache::new(Some(scratch.0.clone()), compiler.clone());
         third.get(&source, &source.techniques[0], &[]).unwrap();
         assert_eq!(compiler.0.load(Ordering::SeqCst), 4);

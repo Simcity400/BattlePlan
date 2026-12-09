@@ -23,7 +23,9 @@ platform.workspace = true
 wgpu = "30.0.0"
 naga = { version = "=30.0.1", features = ["spv-in", "wgsl-in", "wgsl-out"] }
 bytemuck.workspace = true
+blake3.workspace = true
 pollster.workspace = true
+rmp-serde.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }

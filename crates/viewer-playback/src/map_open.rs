@@ -1,4 +1,4 @@
-use viewer_gpu::{camera::MapSize, textures::IntelCells};
+use viewer_gpu::camera::MapSize;
 use viewer_layer_core::{engagements, vision};
 use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_counters, land_markers, naval_markers, relations};
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
@@ -53,30 +53,47 @@ pub fn for_document_at(document: &crate::document::Document, at: Option<At>, pol
     ForMap::of(document, at).made(policy)
 }
 
+pub fn for_document_with_view(
+    document: &crate::document::Document,
+    at: Option<At>,
+    view: View,
+    policy: OrdersPolicy,
+) -> io::Result<MapSide> {
+    ForMap::of_view(document, at, view).made(policy)
+}
+
 pub struct ForMap {
     content: Arc<crate::document::Content>,
     source: Arc<crate::on_reader::OnReader>,
     branch: replay_data::BranchId,
     hour: Hour,
     at: Option<At>,
+    view: View,
     weather: Box<dyn Layer>,
 }
 
 impl ForMap {
     pub fn of(document: &crate::document::Document, at: Option<At>) -> Self {
+        Self::of_view(document, at, View::default())
+    }
+
+    pub fn of_view(document: &crate::document::Document, at: Option<At>, view: View) -> Self {
         Self {
             content: Arc::clone(&document.content),
             source: Arc::clone(document.playback.recording()),
             branch: at.map_or_else(|| document.playback.branch(), |at| at.branch),
             hour: at.map_or_else(|| document.playback.hour(), |at| at.hour),
             at,
+            view,
             weather: crate::layer_sources::weather(document),
         }
     }
 
     fn made(self, policy: OrdersPolicy) -> io::Result<MapSide> {
-        let Self { content: document, source, branch: recording, hour, at, weather } = self;
-        on_reader(&document, &source, weather, recording, hour, at, policy)
+        let Self { content: document, source, branch: recording, hour, at, view, weather } = self;
+        engine_executable::executable_tables::scope(document.tables, || {
+            on_reader(&document, &source, weather, recording, hour, at, view, policy)
+        })
     }
 }
 
@@ -86,14 +103,27 @@ pub fn reading_of(on: &crate::on_reader::OnReader, branch: replay_data::BranchId
     Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode)))
 }
 
-fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, policy: OrdersPolicy) -> io::Result<MapSide> {
-    let tables: HourTables = reading_of(on, branch)?.tables();
-    let engaged = EngagedForm::of(tables.reader());
+fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy) -> io::Result<MapSide> {
+    let _stage = viewer_runtime::load_record::stage("playhead.open");
+    let tables: HourTables = {
+        let _stage = viewer_runtime::load_record::stage("playhead.tables");
+        reading_of(on, branch)?.tables()
+    };
+    let engaged = {
+        let _stage = viewer_runtime::load_record::stage("playhead.engaged");
+        EngagedForm::of(tables.reader())
+    };
     let history = engaged.as_ref().map(|form| Arc::clone(form.history()));
-    let layers = layers(document, weather, RowsFrom::from(tables.reading()), branch, history, policy)?;
+    let layers = {
+        let _stage = viewer_runtime::load_record::stage("playhead.layers");
+        layers(document, weather, RowsFrom::from(tables.reading()), branch, history, policy)?
+    };
     let (first, last) = on.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} holds no recorded hour")))?;
     let clock = Arc::new(ReaderClock::new(first, last, at.map_or(hour, |at| at.hour)));
-    let mut side = MapSide::on_reader(Arc::clone(&clock), tables, branch, engaged, layers, View::default(), policy)?;
+    let mut side = {
+        let _stage = viewer_runtime::load_record::stage("playhead.side_new");
+        MapSide::on_reader(Arc::clone(&clock), tables, branch, engaged, layers, view, policy)?
+    };
     side.enable_ahead();
     side.set_sight(Arc::clone(document));
     side.set_overlay(Box::new(Overlay::new(Arc::clone(document))));
@@ -123,9 +153,7 @@ fn layers(
         let document = Arc::clone(document);
         let content = Arc::new(political::Content::new(Arc::clone(&document.map), Arc::clone(&document.border_meshes)));
         let place_in = Arc::clone(&document);
-        let map = &document.map;
-        let largest = map.definitions.last_key_value().map_or(0, |(&id, _)| id).max(map.province_ids.iter().copied().max().unwrap_or(0));
-        let intel = IntelCells::new(map).map(|cells| Arc::new(intel::Content::new(cells, largest))).map_err(|error| error.to_string());
+        let intel = document.intel_content.clone();
         let snow = document
             .products
             .snow_content()
@@ -139,11 +167,20 @@ fn layers(
             Box::new(political::Political::new(content)),
             Box::new(mode_fills::new(Arc::clone(&document) as Arc<dyn mode_fills::Paint>, false)?.in_window(rows.clone(), views::Recording { branch: recording })?),
             Box::new(vision::Vision::new(Arc::new(vision::Content::new(document.products.fog.as_ref().clone())))),
+            Box::new(crate::layer_sources::scripts(&document).for_first_picture(policy)),
             Box::new(intel::Intel::new(intel)),
             Box::new(radar::Radar::new()),
             weather,
             Box::new(snow::Snow::new(snow)),
-            Box::new(sounds::SoundsFed::new(sounds::Sounds::new(document.audio.as_ref().map(|source| Arc::clone(&source.content))))),
+            Box::new(sounds::SoundsFed::new({
+                let mut s = sounds::Sounds::new(
+                    document.audio().map(|source| Arc::clone(&source.content)),
+                );
+                if let Some(deferred) = document.deferred_audio_content() {
+                    s = s.with_deferred_audio(deferred);
+                }
+                s
+            })),
             Box::new(strikes::Strikes::new(Arc::new(move |province| place_in.products.impact_place(province)))),
             Box::new(map_text::MapText::new(Arc::clone(&document) as Arc<dyn map_text::Source>, recording).with_rows(rows.clone())),
             Box::new(convoys::Convoys::new(Arc::clone(&document) as Arc<dyn convoys::Routes>).in_window()),
@@ -175,7 +212,6 @@ fn layers(
             Box::new(trains::Trains::new(Arc::clone(&document) as Arc<dyn trains::Yard>, None).reading_vision()),
             Box::new(names::Names::new(Arc::clone(&document) as Arc<dyn names::Atlas>).in_window(rows, views::Recording { branch: recording })?),
             Box::new(labels::Labels::new(Arc::clone(&document.names.localisation), None).reading_vision()),
-            Box::new(crate::layer_sources::scripts(&document).for_first_picture(policy)),
         ];
         keep_registered(&mut layers);
         Ok(layers)
@@ -183,7 +219,11 @@ fn layers(
 }
 
 pub fn open_document(document: &crate::document::Document, at: Option<At>, policy: OrdersPolicy, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
-    let made = ForMap::of(document, at);
+    open_document_with_view(document, at, View::default(), policy, wake)
+}
+
+pub fn open_document_with_view(document: &crate::document::Document, at: Option<At>, view: View, policy: OrdersPolicy, wake: impl FnOnce() + Send + 'static) -> io::Result<Opening> {
+    let made = ForMap::of_view(document, at, view);
     Opening::spawn(move || {
         let result = made.made(policy);
         wake();

@@ -63,12 +63,22 @@ impl GuiSource {
         decode: Decode,
         texture: &dds::Texture,
     ) -> Self {
+        Self::deferred_stack_meta(layers, recorded, path, decode, GuiMeta::of(texture))
+    }
+
+    pub fn deferred_stack_meta(
+        layers: Arc<ResolvedLayers>,
+        recorded: Option<Arc<ResolvedLayers>>,
+        path: Vec<u8>,
+        decode: Decode,
+        meta: GuiMeta,
+    ) -> Self {
         Self(Arc::new(GuiSourceInner::Stack {
             layers,
             recorded,
             path,
             decode,
-            meta: GuiMeta::of(texture),
+            meta,
         }))
     }
 
@@ -695,6 +705,33 @@ impl DeferredGui {
 
     pub fn page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    pub fn preload_indices(&self, indices: &[usize]) {
+        let mut group_ids: Vec<usize> = Vec::new();
+        for &index in indices {
+            if let Some(Some(GuiPage::Packed { group, .. })) = self.pages.get(index)
+                && self.groups[*group].loaded.get().is_none()
+            {
+                group_ids.push(*group);
+            }
+        }
+        if group_ids.is_empty() {
+            return;
+        }
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        if group_ids.len() == 1 {
+            if let Some(&first_index) = self.groups[group_ids[0]].indices.first() {
+                let _ = self.get(first_index);
+            }
+            return;
+        }
+        content_reader_layers::parallel::map(&group_ids, |&group_idx| {
+            if let Some(&first_index) = self.groups[group_idx].indices.first() {
+                let _ = self.get(first_index);
+            }
+        });
     }
 
     pub fn get(&self, index: usize) -> Option<&GuiTexture> {

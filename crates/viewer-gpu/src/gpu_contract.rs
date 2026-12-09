@@ -526,11 +526,17 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
             eprintln!("Warning: {requirement}");
         }
     });
+    let info = adapter.get_info();
+    shader_pipeline::gpu::set_pipeline_cache_identity(format!(
+        "{:?}:{:04x}:{:04x}:{}:{}",
+        info.backend, info.vendor, info.device, info.driver, info.driver_info
+    ));
     let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
         | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
         | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
         | wgpu::Features::DUAL_SOURCE_BLENDING
-        | wgpu::Features::FLOAT32_FILTERABLE;
+        | wgpu::Features::FLOAT32_FILTERABLE
+        | wgpu::Features::PIPELINE_CACHE;
     if crate::gpu_passes::requested() || crate::gpu_passes::recorded() {
         wanted |= crate::gpu_passes::features();
     }

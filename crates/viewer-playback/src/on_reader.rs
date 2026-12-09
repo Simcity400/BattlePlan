@@ -10,6 +10,7 @@ pub struct OnReader {
     choices: recording::Choices,
     lines: Vec<(BranchId, recording::Line)>,
     main: BranchId,
+    facts: std::sync::OnceLock<Result<Arc<Pack>, String>>,
 }
 
 struct ReaderFacts(Arc<Recorded>);
@@ -59,7 +60,7 @@ impl OnReader {
         if !lines.iter().any(|(id, _)| *id == main) {
             return Err(format!("branch {main} is not one of this recording's histories"));
         }
-        Ok(Self { recorded, choices, lines, main })
+        Ok(Self { recorded, choices, lines, main, facts: std::sync::OnceLock::new() })
     }
 
     pub fn recorded(&self) -> &Arc<Recorded> {
@@ -109,12 +110,17 @@ impl OnReader {
     }
 
     pub fn facts(&self) -> Result<Arc<Pack>, String> {
-        let length = self.recorded.facts().ok_or(NO_FACTS)?.len() as u64;
-        let pack = Pack::open(Arc::new(ReaderFacts(Arc::clone(&self.recorded))), 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
-        if let Some(why) = pack.binding_differs(&self.recorded.identity) {
-            return Err(why);
-        }
-        Ok(Arc::new(pack))
+        self.facts
+            .get_or_init(|| {
+                let length = self.recorded.facts().ok_or(NO_FACTS)?.len() as u64;
+                let pack = Pack::open(Arc::new(ReaderFacts(Arc::clone(&self.recorded))), 0, length)
+                    .map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+                if let Some(why) = pack.binding_differs(&self.recorded.identity) {
+                    return Err(why);
+                }
+                Ok(Arc::new(pack))
+            })
+            .clone()
     }
 
     pub fn content(&self, options: &ResolveOptions) -> io::Result<ResolvedContent> {

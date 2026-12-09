@@ -10,12 +10,29 @@ pub struct StackAnchors {
 
 impl StackAnchors {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let mut positions = BTreeMap::new();
-        let mut scales = BTreeMap::new();
-        for stack in content_reader_map::positions::read_unit_stacks(layers)? {
-            positions.insert((stack.province, stack.kind), [stack.x, stack.y, stack.z]);
-            scales.insert((stack.province, stack.kind), stack.scale);
+        let mut raw = content_reader_map::positions::read_unit_stacks(layers)?;
+        raw.sort_by_key(|stack| (stack.province, stack.kind));
+        let mut write = 0usize;
+        for read in 0..raw.len() {
+            if write > 0
+                && raw[write - 1].province == raw[read].province
+                && raw[write - 1].kind == raw[read].kind
+            {
+                raw[write - 1] = raw[read];
+            } else {
+                raw[write] = raw[read];
+                write += 1;
+            }
         }
+        raw.truncate(write);
+        let positions: BTreeMap<(u32, u32), [f32; 3]> = raw
+            .iter()
+            .map(|stack| ((stack.province, stack.kind), [stack.x, stack.y, stack.z]))
+            .collect();
+        let scales: BTreeMap<(u32, u32), f32> = raw
+            .iter()
+            .map(|stack| ((stack.province, stack.kind), stack.scale))
+            .collect();
         Ok(Self { positions, scales })
     }
 }

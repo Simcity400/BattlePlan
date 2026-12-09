@@ -576,6 +576,68 @@ pub trait EffectDescriber: std::any::Any + Send + Sync {
 
 pub type EffectDescriberFactory = fn() -> Box<dyn EffectDescriber>;
 
+type ScriptedInit = Box<dyn FnOnce() -> Result<ScriptedContent, String> + Send>;
+
+pub struct LazyScripted {
+    value: std::sync::OnceLock<Result<ScriptedContent, String>>,
+    init: std::sync::Mutex<Option<ScriptedInit>>,
+}
+
+impl LazyScripted {
+    pub fn ready(value: Result<ScriptedContent, String>) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(value);
+        Self {
+            value: cell,
+            init: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn deferred(init: impl FnOnce() -> Result<ScriptedContent, String> + Send + 'static) -> Self {
+        Self {
+            value: std::sync::OnceLock::new(),
+            init: std::sync::Mutex::new(Some(Box::new(init))),
+        }
+    }
+
+    pub fn get(&self) -> &Result<ScriptedContent, String> {
+        if let Some(value) = self.value.get() {
+            return value;
+        }
+        let mut guard = self
+            .init
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(value) = self.value.get() {
+            return value;
+        }
+        if let Some(init) = guard.take() {
+            let _ = self.value.set(init());
+        }
+        self.value
+            .get()
+            .expect("LazyScripted initialized before access")
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.value.get().is_some()
+    }
+}
+
+impl From<Result<ScriptedContent, String>> for LazyScripted {
+    fn from(value: Result<ScriptedContent, String>) -> Self {
+        Self::ready(value)
+    }
+}
+
+impl std::ops::Deref for LazyScripted {
+    type Target = Result<ScriptedContent, String>;
+
+    fn deref(&self) -> &Self::Target {
+        self.get()
+    }
+}
+
 pub struct ScriptedContent {
     pub names: content_reader_scripted_localisation::scripted_localisation::Names,
     pub recursion: i32,

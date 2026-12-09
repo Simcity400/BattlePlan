@@ -176,6 +176,40 @@ impl ProvinceGraph {
     pub fn edge_count(&self) -> usize {
         self.edges
     }
+
+    pub fn encode(&self, out: &mut viewer_runtime::disk_cache::BinWriter) {
+        out.u32_slice(&self.ids);
+        out.usize(self.rows.len());
+        for &row in &self.rows {
+            out.u32(row as u32);
+        }
+        out.usize(self.flat.len());
+        for &entry in &self.flat {
+            out.u32(entry as u32);
+        }
+        out.usize(self.edges);
+    }
+
+    pub fn decode(input: &mut viewer_runtime::disk_cache::BinReader<'_>) -> Option<Self> {
+        let ids = input.vec_u32()?;
+        let row_len = input.usize()?;
+        let mut rows = Vec::with_capacity(row_len);
+        for _ in 0..row_len {
+            rows.push(input.u32()? as usize);
+        }
+        let flat_len = input.usize()?;
+        let mut flat = Vec::with_capacity(flat_len);
+        for _ in 0..flat_len {
+            flat.push(input.u32()? as usize);
+        }
+        let edges = input.usize()?;
+        Some(Self {
+            ids,
+            rows,
+            flat,
+            edges,
+        })
+    }
 }
 
 pub struct NameContent {
@@ -194,6 +228,27 @@ impl NameContent {
         Self::load_with_localisation(layers, map, || {
             localisation::read(layers, language).map(Arc::new)
         })
+    }
+
+    pub fn from_parts(
+        graph: ProvinceGraph,
+        bounds: HashMap<u32, ProvinceBounds>,
+        map: &MapData,
+        localisation: Arc<Localisation>,
+    ) -> Self {
+        let bridged = map
+            .definitions
+            .values()
+            .filter(|definition| definition.kind != ProvinceKind::Land)
+            .map(|definition| definition.id)
+            .collect();
+        Self {
+            id: viewer_scene_base::next_projection_id(),
+            graph,
+            bounds,
+            bridged,
+            localisation,
+        }
     }
 
     pub fn load_with_localisation(

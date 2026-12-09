@@ -13,6 +13,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+blake3.workspace = true
 content-reader-image.workspace = true
 content-reader-parser.workspace = true
 engine-allocation.workspace = true

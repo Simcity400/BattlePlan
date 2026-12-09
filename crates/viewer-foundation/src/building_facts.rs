@@ -3,7 +3,7 @@ use content_reader_key_names::buildings::{BuildingType, Buildings, Slot, SpawnPo
 use content_reader_map::{map::{MapData, ProvinceKind}, positions::BuildingPosition};
 use content_reader_mesh::mesh::Roster;
 use content_reader_states::states::StateDefinition;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const AIR_BASE: usize = 0;
 pub const ROCKET_SITE: usize = 1;
@@ -109,6 +109,8 @@ impl SiteSlots {
         admitted: impl Fn(&SpawnPoint, &BuildingPosition, Option<u32>) -> bool,
     ) -> Self {
         let mut slots = Vec::new();
+        let mut kind_cache: HashMap<(&str, &str, bool), ([Option<bool>; ICON_KINDS], Option<bool>)> =
+            HashMap::new();
         for position in positions {
             if is_floating_harbor_slot(&position.kind) {
                 continue;
@@ -121,6 +123,15 @@ impl SiteSlots {
             let (Some(province), true) = (province, admitted(spawn, position, province)) else {
                 continue;
             };
+            let ambiguous = matches!(slot, Slot::Ambiguous(_));
+            let (holds, own_air) = *kind_cache
+                .entry((position.kind.as_str(), spawn.name.as_str(), ambiguous))
+                .or_insert_with(|| {
+                    (
+                        bucket_holds(types, &spawn.name, ambiguous),
+                        own_air_base(types, &position.kind),
+                    )
+                });
             slots.push(SiteSlot {
                 index: slots.len(),
                 state: position.state,
@@ -128,13 +139,15 @@ impl SiteSlots {
                 position: [position.x, position.y, position.z],
                 name: position.kind.clone(),
                 bucket: spawn.name.clone(),
-                holds: bucket_holds(types, &spawn.name, matches!(slot, Slot::Ambiguous(_))),
-                own_air_base: own_air_base(types, &position.kind),
+                holds,
+                own_air_base: own_air,
             });
         }
         let mut by_province: BTreeMap<u32, Vec<&SiteSlot>> = BTreeMap::new();
+        let mut by_state: BTreeMap<u32, Vec<&SiteSlot>> = BTreeMap::new();
         for slot in &slots {
             by_province.entry(slot.province).or_default().push(slot);
+            by_state.entry(slot.state).or_default().push(slot);
         }
         let sites = [
             BucketSet::default(),
@@ -156,7 +169,8 @@ impl SiteSlots {
             let mut possible = BTreeSet::new();
             let mut uncertain = Vec::new();
             let mut first = Err(UNDECIDED);
-            for slot in slots.iter().filter(|slot| slot.state == state) {
+            let state_slots = &by_state[&state];
+            for &slot in state_slots {
                 match slot.holds[kind] {
                     Some(false) => (),
                     None => {
@@ -191,7 +205,8 @@ impl SiteSlots {
             let mut walked = BTreeSet::new();
             let mut maybe = Vec::new();
             let mut answer = None;
-            for slot in slots.iter().filter(|slot| slot.state == state) {
+            let state_slots = &by_state[&state];
+            for &slot in state_slots {
                 let listed = slot.holds[kind];
                 if listed == Some(false) || !walked.insert((slot.province, listed.is_some())) {
                     continue;
@@ -509,6 +524,73 @@ pub enum SlotAdmission {
     Admitted,
     Unregistered,
     Outside,
+}
+
+pub struct SlotAdmitter<'a> {
+    state_land_provinces: HashMap<u32, HashSet<u32>>,
+    registered: HashMap<String, (i32, i32, bool)>,
+    roster: &'a Roster,
+}
+
+impl<'a> SlotAdmitter<'a> {
+    pub fn new(
+        map: &MapData,
+        states: &BTreeMap<u32, StateDefinition>,
+        roster: &'a Roster,
+        types: &Buildings,
+    ) -> Self {
+        let state_land_provinces = states
+            .iter()
+            .map(|(&id, state)| {
+                let land: HashSet<u32> = state
+                    .provinces
+                    .iter()
+                    .copied()
+                    .filter(|province| {
+                        map.definitions
+                            .get(province)
+                            .is_some_and(|definition| definition.kind == ProvinceKind::Land)
+                    })
+                    .collect();
+                (id, land)
+            })
+            .collect();
+        let mut registered = HashMap::with_capacity(types.spawn_points.len());
+        for spawn in types.spawn_points.values() {
+            registered.insert(
+                spawn.name.clone(),
+                (spawn.max, spawn.meshes, bucket_registered(spawn, roster)),
+            );
+        }
+        Self {
+            state_land_provinces,
+            registered,
+            roster,
+        }
+    }
+
+    pub fn admit(
+        &self,
+        spawn: &SpawnPoint,
+        position: &BuildingPosition,
+        province: Option<u32>,
+    ) -> SlotAdmission {
+        let is_registered = match self.registered.get(spawn.name.as_str()) {
+            Some(&(max, meshes, reg)) if max == spawn.max && meshes == spawn.meshes => reg,
+            _ => bucket_registered(spawn, self.roster),
+        };
+        if !is_registered {
+            SlotAdmission::Unregistered
+        } else if !province.is_some_and(|province| {
+            self.state_land_provinces
+                .get(&position.state)
+                .is_some_and(|provinces| provinces.contains(&province))
+        }) {
+            SlotAdmission::Outside
+        } else {
+            SlotAdmission::Admitted
+        }
+    }
 }
 
 pub fn admit_slot(

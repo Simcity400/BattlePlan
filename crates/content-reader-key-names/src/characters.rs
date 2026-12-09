@@ -1023,30 +1023,67 @@ fn merge<K: Ord + Clone, R: PartialEq>(
 }
 
 pub fn tokens(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
-    let mut tokens = BTreeSet::new();
-    for path in paths(layers)? {
-        let read = native::read(
-            &path.read(layers)?,
-            native::Mode::SkipMark,
-            native::Top::File(false),
-            None,
-            &mut |table, field| match table {
-                true => Shape::SkipIfOpen,
-                false if field.keyword_is("characters") => Shape::Object(true),
-                false => Shape::Skip,
-            },
-        );
-        for table in read
-            .items
-            .iter()
-            .filter(|item| item.keyword_is("characters"))
-        {
-            tokens.extend(table.value.items().unwrap_or_default().iter().map(|item| {
-                parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-            }));
-        }
-    }
-    Ok(tokens)
+    let cache_dir = layers.cache_dir();
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("character_tokens/v1");
+    hasher.update_fixed(&layers.context_digest());
+    let key = hasher.finish();
+    content_reader_layers::disk_cache::load_or_build(
+        cache_dir.as_deref(),
+        "characters-v1",
+        "tokens",
+        1,
+        key,
+        || {
+            let file_paths = paths(layers)?;
+            let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+                content_reader_layers::parallel::map(&file_paths, |path| {
+                    let bytes = path.read(layers)?;
+                    let read = native::read(
+                        &bytes,
+                        native::Mode::SkipMark,
+                        native::Top::File(false),
+                        None,
+                        &mut |table, field| match table {
+                            true => Shape::SkipIfOpen,
+                            false if field.keyword_is("characters") => Shape::Object(true),
+                            false => Shape::Skip,
+                        },
+                    );
+                    let mut out = Vec::new();
+                    for table in read
+                        .items
+                        .iter()
+                        .filter(|item| item.keyword_is("characters"))
+                    {
+                        out.extend(table.value.items().unwrap_or_default().iter().map(|item| {
+                            parser::c_string(item.key.as_deref().unwrap_or_default())
+                                .to_ascii_lowercase()
+                        }));
+                    }
+                    Ok(out)
+                });
+            let mut tokens = BTreeSet::new();
+            for chunk in per_file {
+                tokens.extend(chunk?);
+            }
+            Ok(tokens)
+        },
+        |tokens: &BTreeSet<Vec<u8>>, out| {
+            out.usize(tokens.len());
+            for tok in tokens {
+                out.bytes(tok);
+            }
+        },
+        |input| {
+            let len = input.usize()?;
+            let mut tokens = BTreeSet::new();
+            for _ in 0..len {
+                tokens.insert(input.bytes()?.to_vec());
+            }
+            Some(tokens)
+        },
+    )
 }
 
 pub fn paths(layers: &ResolvedLayers) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
@@ -1506,8 +1543,89 @@ fn uses_constant(items: &[Item]) -> bool {
 }
 
 pub fn leader_templates(layers: &ResolvedLayers) -> Result<Vec<LeaderTemplate>, String> {
-    visibility_templates(layers, &UNIT_LEADER_ROLES)
+    let result = layers
+        .retained_product("leader visibility templates", 1, &[], |layers| {
+            let cache_dir = layers.cache_dir();
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("leader_templates/v1");
+            hasher.update_fixed(&layers.context_digest());
+            let key = hasher.finish();
+            content_reader_layers::disk_cache::load_or_build(
+                cache_dir.as_deref(),
+                "characters-v1",
+                "leader_templates",
+                1,
+                key,
+                || {
+                    visibility_templates(layers, &UNIT_LEADER_ROLES)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+                },
+                |templates, out| encode_leader_templates(templates, out),
+                decode_leader_templates,
+            )
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(result.as_ref().clone())
 }
+
+fn encode_leader_templates(
+    templates: &[LeaderTemplate],
+    out: &mut content_reader_layers::disk_cache::BinWriter,
+) {
+    out.usize(templates.len());
+    for t in templates {
+        out.bytes(t.path.as_bytes());
+        out.str(&t.tag);
+        match t.line {
+            Some(line) => {
+                out.bool(true);
+                out.u32(line);
+            }
+            None => out.bool(false),
+        }
+        match &t.role {
+            Ok(None) => out.u8(0),
+            Ok(Some(triggers)) => {
+                out.u8(1);
+                out.items(triggers);
+            }
+            Err(reason) => {
+                out.u8(2);
+                out.str(reason);
+            }
+        }
+    }
+}
+
+fn decode_leader_templates(
+    input: &mut content_reader_layers::disk_cache::BinReader<'_>,
+) -> Option<Vec<LeaderTemplate>> {
+    let len = input.usize()?;
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        let path = ScriptPath::new(input.vec_u8()?);
+        let tag = input.string()?;
+        let line = if input.bool()? {
+            Some(input.u32()?)
+        } else {
+            None
+        };
+        let role = match input.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(input.items()?)),
+            2 => Err(input.string()?),
+            _ => return None,
+        };
+        out.push(LeaderTemplate {
+            path,
+            tag,
+            line,
+            role,
+        });
+    }
+    Some(out)
+}
+
 fn visibility_templates(
     layers: &ResolvedLayers,
     roles: &[&str],
@@ -1515,15 +1633,17 @@ fn visibility_templates(
     let paths = layers
         .directory_files("common/characters", ".txt")
         .map_err(|error| format!("common/characters cannot be listed: {error}"))?;
+    let parsed: Vec<Result<Vec<LeaderTemplate>, String>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = path
+                .read_uncovered(layers)
+                .map_err(|error| format!("{path} cannot be read: {error}"))?;
+            parse_visibility_templates(path, &bytes, roles)
+                .map_err(|error| format!("{path} cannot be parsed: {error}"))
+        });
     let mut templates = Vec::new();
-    for path in paths {
-        let bytes = path
-            .read_uncovered(layers)
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        templates.extend(
-            parse_visibility_templates(&path, &bytes, roles)
-                .map_err(|error| format!("{path} cannot be parsed: {error}"))?,
-        );
+    for file_templates in parsed {
+        templates.extend(file_templates?);
     }
     Ok(templates)
 }

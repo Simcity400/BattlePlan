@@ -934,7 +934,12 @@ impl Layer for Trains {
                 if drawn { self.plan.clone() } else { TrainPlan::default() }
             }
         };
-        self.trash.extend(gpu.scene.set_trains(Arc::clone(&gpu.content.trains), plan, continuity)?);
+        if !drawn && !gpu.content.trains.is_ready() {
+            self.drawn_stale = None;
+            return Ok(());
+        }
+        let trains = gpu.content.trains.try_load()?;
+        self.trash.extend(gpu.scene.set_trains(Arc::clone(trains), plan, continuity)?);
         self.drawn_stale = None;
         Ok(())
     }

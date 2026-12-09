@@ -457,20 +457,34 @@ pub struct CombatInputs {
 }
 impl CombatInputs {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let traits = content_reader_key_names::unit_leader::Traits::registered(layers)?;
-        let sub_units =
-            content_reader_key_names::unit_leader::sub_units(layers).map_err(|error| error.to_string());
-        let country_traits = content_reader_military::leader_traits::read(layers)
-            .map(|(traits, _)| Arc::new(traits))
-            .map_err(|error| error.to_string());
-        let database = content_reader_military::combat_tactics::read(layers)?;
-        let scripted = content_reader_key_names::scripted_triggers::read(layers)?;
-        Ok(Self {
-            traits,
-            sub_units,
-            country_traits,
-            database,
-            scripted,
+        std::thread::scope(|scope| {
+            let h_traits = content_reader_layers::parallel::spawn(scope, move || {
+                content_reader_key_names::unit_leader::Traits::registered(layers)
+            });
+            let h_sub_units = content_reader_layers::parallel::spawn(scope, move || {
+                content_reader_key_names::unit_leader::sub_units(layers)
+                    .map_err(|error| error.to_string())
+            });
+            let h_country = content_reader_layers::parallel::spawn(scope, move || {
+                content_reader_military::leader_traits::read(layers)
+                    .map(|(traits, _)| Arc::new(traits))
+                    .map_err(|error| error.to_string())
+            });
+            let h_tactics = content_reader_layers::parallel::spawn(scope, move || {
+                content_reader_military::combat_tactics::read(layers)
+            });
+            let scripted = content_reader_key_names::scripted_triggers::read(layers)?;
+            let traits = content_reader_layers::parallel::join(h_traits)?;
+            let sub_units = content_reader_layers::parallel::join(h_sub_units);
+            let country_traits = content_reader_layers::parallel::join(h_country);
+            let database = content_reader_layers::parallel::join(h_tactics)?;
+            Ok(Self {
+                traits,
+                sub_units,
+                country_traits,
+                database,
+                scripted,
+            })
         })
     }
 
@@ -556,7 +570,19 @@ fn audio_source(
     warnings: &mut Vec<String>,
     reads: Option<&ContentReads>,
 ) -> Option<Arc<viewer_audio::Source>> {
-    let catalog = match content_reader_sound::sound::Catalog::read(layers) {
+    let (catalog_res, combat_res, music_res) = std::thread::scope(|scope| {
+        let h_combat = content_reader_layers::parallel::spawn(scope, || {
+            content_reader_sound::combat_sounds::Layers::read(layers)
+        });
+        let h_music = content_reader_layers::parallel::spawn(scope, || {
+            content_reader_sound::music::Music::read(layers)
+        });
+        let catalog = content_reader_sound::sound::Catalog::read(layers);
+        let combat = content_reader_layers::parallel::join(h_combat);
+        let music = content_reader_layers::parallel::join(h_music);
+        (catalog, combat, music)
+    });
+    let catalog = match catalog_res {
         Ok(catalog) => catalog,
         Err(error) => {
             warnings.push(format!(
@@ -578,7 +604,7 @@ fn audio_source(
     let battle = content_reader_sound::combat_sounds::BattleDefines::load(defines)
         .map_err(|error| warnings.push(format!("Map battles are silent: {error}.")))
         .ok();
-    let combat_sounds = match content_reader_sound::combat_sounds::Layers::read(layers) {
+    let combat_sounds = match combat_res {
         Ok(combat_sounds) => {
             if !combat_sounds.notes.is_empty() {
                 warnings.push(format!(
@@ -600,7 +626,7 @@ fn audio_source(
             ))
         })
         .ok();
-    let music = match content_reader_sound::music::Music::read(layers) {
+    let music = match music_res {
         Ok(music) => {
             if !music.notes.is_empty() {
                 warnings.push(format!(

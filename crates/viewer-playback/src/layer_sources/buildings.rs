@@ -4,7 +4,15 @@ use viewer_buildings::map_buildings::{CityTerrain, MapBuildingAssets};
 
 impl Catalogue for Content {
     fn assets(&self) -> &MapBuildingAssets {
-        &self.map_buildings
+        self.map_buildings.try_load().expect("map buildings loaded before Buildings::assets")
+    }
+
+    fn try_assets(&self) -> std::io::Result<&MapBuildingAssets> {
+        self.map_buildings.try_load()
+    }
+
+    fn shrink_distance(&self) -> f32 {
+        self.building_shrink_distance
     }
 
     fn city(&self) -> CityTerrain<'_> {

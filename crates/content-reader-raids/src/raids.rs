@@ -874,6 +874,11 @@ pub fn parse(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
+    let cached = layers.retained_product("raids-catalog-v1", 1, &[], read_uncached)?;
+    Ok(cached.as_ref().clone())
+}
+
+fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let database = crate::equipment::Database::shared(layers)?;
     let types: std::collections::BTreeSet<Vec<u8>> = database
         .equipment
@@ -888,21 +893,26 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let mut misreads = Vec::new();
     let names = layers.key_names()?;
     let mut documents = |folder: &str| -> io::Result<Vec<parser::Document>> {
-        content_reader_layers::script_files::trigger_files(layers, folder)?
-            .iter()
-            .map(|path| {
+        let paths = content_reader_layers::script_files::trigger_files(layers, folder)?;
+        let parsed: Vec<io::Result<(parser::Document, Vec<crate::Diagnostic>)>> =
+            content_reader_layers::parallel::map(&paths, |path| {
                 let mut notes = Vec::new();
                 let document =
                     reader::document(&path.read(layers)?, &equipment, &names, &mut notes)
                         .map_err(|error| invalid(format!("{path}: {error}")))?;
-                misreads.extend(
-                    notes
-                        .into_iter()
-                        .map(|(kind, note)| (kind, format!("{path}: {note}"))),
-                );
-                Ok(document)
-            })
-            .collect()
+                let notes = notes
+                    .into_iter()
+                    .map(|(kind, note)| (kind, format!("{path}: {note}")))
+                    .collect();
+                Ok((document, notes))
+            });
+        let mut out = Vec::with_capacity(parsed.len());
+        for item in parsed {
+            let (document, notes) = item?;
+            misreads.extend(notes);
+            out.push(document);
+        }
+        Ok(out)
     };
     let categories = documents(CATEGORIES_DIR)?;
     let types = documents(RAIDS_DIR)?;

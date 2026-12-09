@@ -220,12 +220,12 @@ pub fn epoch_ms() -> f64 {
 }
 
 fn open() -> Option<Log> {
-    account();
     let prefix = PREFIX
         .get()
         .cloned()
         .or_else(|| std::env::var_os("BATTLEPLAN_PERF_MAP_LOG").or_else(|| std::env::var_os("HOI4_PERF_MAP_LOG")))
         .filter(|path| !path.is_empty())?;
+    account();
     let pid = std::process::id();
     let map = MAPS.fetch_add(1, Ordering::Relaxed);
     let mut path = prefix;

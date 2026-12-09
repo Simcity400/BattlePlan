@@ -666,6 +666,7 @@ struct PlannedBuffer {
     device: wgpu::Device,
     list: std::sync::Weak<Vec<u32>>,
     buffer: std::sync::Weak<wgpu::Buffer>,
+    base: u32,
 }
 
 impl PlannedBuffer {
@@ -677,36 +678,28 @@ impl PlannedBuffer {
 static PLANNED: std::sync::LazyLock<std::sync::Mutex<PlannedBuffers>> =
     std::sync::LazyLock::new(Default::default);
 
-fn index_buffer(device: &wgpu::Device, indices: &[u32]) -> io::Result<wgpu::Buffer> {
-    let indices = indices
-        .iter()
-        .copied()
-        .map(u16::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid("border chunk index exceeds 16 bits"))?;
-    buffer(
-        device,
-        "border indices",
-        wgpu::BufferUsages::INDEX,
-        bytemuck::cast_slice(&indices),
-    )
-}
-
-fn planned_buffer(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> io::Result<Arc<wgpu::Buffer>> {
+fn lookup_planned(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> Option<(Arc<wgpu::Buffer>, u32)> {
     let key = Arc::as_ptr(indices) as usize;
-    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(held) = planned.lists.get(&key).and_then(|entries| {
+    let planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
+    planned.lists.get(&key).and_then(|entries| {
         entries.iter().find_map(|entry| {
             (entry.device == *device && std::ptr::eq(entry.list.as_ptr(), Arc::as_ptr(indices)))
-                .then(|| entry.buffer.upgrade())
+                .then(|| entry.buffer.upgrade().map(|buf| (buf, entry.base)))
                 .flatten()
         })
-    }) {
-        return Ok(held);
+    })
+}
+
+fn register_planned(
+    device: &wgpu::Device,
+    items: &[(&Arc<Vec<u32>>, Arc<wgpu::Buffer>, u32)],
+) {
+    if items.is_empty() {
+        return;
     }
-    let made = Arc::new(index_buffer(device, indices)?);
+    let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
     let planned = &mut *planned;
-    planned.since_sweep += 1;
+    planned.since_sweep += items.len();
     if planned.since_sweep >= planned.lists.len() {
         planned.since_sweep = 0;
         planned.lists.retain(|_, entries| {
@@ -714,20 +707,33 @@ fn planned_buffer(device: &wgpu::Device, indices: &Arc<Vec<u32>>) -> io::Result<
             !entries.is_empty()
         });
     }
-    let entries = planned.lists.entry(key).or_default();
-    entries.retain(PlannedBuffer::live);
-    entries.push(PlannedBuffer {
-        device: device.clone(),
-        list: Arc::downgrade(indices),
-        buffer: Arc::downgrade(&made),
-    });
-    Ok(made)
+    for (indices, buf, base) in items {
+        let key = Arc::as_ptr(*indices) as usize;
+        let entries = planned.lists.entry(key).or_default();
+        entries.retain(PlannedBuffer::live);
+        entries.push(PlannedBuffer {
+            device: device.clone(),
+            list: Arc::downgrade(*indices),
+            buffer: Arc::downgrade(buf),
+            base: *base,
+        });
+    }
+}
+
+fn index_buffer_u16(device: &wgpu::Device, indices: &[u16]) -> io::Result<wgpu::Buffer> {
+    buffer(
+        device,
+        "border indices",
+        wgpu::BufferUsages::INDEX,
+        bytemuck::cast_slice(indices),
+    )
 }
 
 struct Run {
     source: usize,
     chunk: usize,
     indices: Arc<wgpu::Buffer>,
+    base: u32,
     fine: u32,
     coarse: u32,
     planned: Option<Arc<Vec<u32>>>,
@@ -875,6 +881,8 @@ impl BorderPass {
     }
 
     pub fn set_plan(&mut self, device: &wgpu::Device, plan: &ClassPlan) -> io::Result<()> {
+        let mut per_bucket: Vec<Vec<Option<Run>>> = Vec::with_capacity(plan.runs.len());
+        let mut misses: Vec<(usize, usize, &PlannedRun)> = Vec::new();
         for (bucket, runs) in plan.runs.iter().enumerate() {
             let chunks = |source: usize| self.vertices.get(source).map_or(0, Vec::len);
             let mut held = self
@@ -882,32 +890,87 @@ impl BorderPass {
                 .get_mut(bucket)
                 .map(std::mem::take)
                 .unwrap_or_default();
-            let built = runs
-                .iter()
-                .filter(|run| run.chunk < chunks(run.source))
-                .map(|run| {
-                    let kept = held.iter().position(|old| {
-                        (old.source, old.chunk) == (run.source, run.chunk)
-                            && old
-                                .planned
-                                .as_ref()
-                                .is_some_and(|planned| Arc::ptr_eq(planned, &run.indices))
-                    });
-                    if let Some(kept) = kept {
-                        return Ok(held.swap_remove(kept));
-                    }
-                    Ok(Run {
+            let mut entries: Vec<Option<Run>> = Vec::with_capacity(runs.len());
+            for run in runs.iter().filter(|run| run.chunk < chunks(run.source)) {
+                let kept = held.iter().position(|old| {
+                    (old.source, old.chunk) == (run.source, run.chunk)
+                        && old
+                            .planned
+                            .as_ref()
+                            .is_some_and(|planned| Arc::ptr_eq(planned, &run.indices))
+                });
+                if let Some(kept) = kept {
+                    entries.push(Some(held.swap_remove(kept)));
+                } else if let Some((buf, base)) = lookup_planned(device, &run.indices) {
+                    entries.push(Some(Run {
                         source: run.source,
                         chunk: run.chunk,
                         fine: run.fine,
                         coarse: run.indices.len() as u32 - run.fine,
-                        indices: planned_buffer(device, &run.indices)?,
+                        indices: buf,
+                        base,
                         planned: Some(Arc::clone(&run.indices)),
-                    })
-                })
-                .collect::<io::Result<Vec<_>>>()?;
+                    }));
+                } else {
+                    let pos = entries.len();
+                    entries.push(None);
+                    misses.push((bucket, pos, run));
+                }
+            }
+            per_bucket.push(entries);
+        }
+        if !misses.is_empty() {
+            let max_indices = (device.limits().max_buffer_size / 2)
+                .min(u64::from(u32::MAX)) as usize;
+            let mut registered: Vec<(&Arc<Vec<u32>>, Arc<wgpu::Buffer>, u32)> =
+                Vec::with_capacity(misses.len());
+            let mut cursor = 0usize;
+            while cursor < misses.len() {
+                let start_cursor = cursor;
+                let mut total = 0usize;
+                while cursor < misses.len() {
+                    let len = misses[cursor].2.indices.len();
+                    if cursor > start_cursor && total.saturating_add(len) > max_indices {
+                        break;
+                    }
+                    total = total.saturating_add(len);
+                    cursor += 1;
+                }
+                let mut packed = Vec::with_capacity(total + 1);
+                let mut bases = Vec::with_capacity(cursor - start_cursor);
+                for &(_, _, run) in &misses[start_cursor..cursor] {
+                    let base = u32::try_from(packed.len())
+                        .map_err(|_| invalid("border index buffer exceeds 32-bit index range"))?;
+                    bases.push(base);
+                    for &idx in run.indices.iter() {
+                        packed.push(
+                            u16::try_from(idx)
+                                .map_err(|_| invalid("border chunk index exceeds 16 bits"))?,
+                        );
+                    }
+                }
+                if packed.len() % 2 != 0 {
+                    packed.push(0);
+                }
+                let buf = Arc::new(index_buffer_u16(device, &packed)?);
+                for (&(bucket, pos, run), base) in misses[start_cursor..cursor].iter().zip(bases) {
+                    registered.push((&run.indices, Arc::clone(&buf), base));
+                    per_bucket[bucket][pos] = Some(Run {
+                        source: run.source,
+                        chunk: run.chunk,
+                        fine: run.fine,
+                        coarse: run.indices.len() as u32 - run.fine,
+                        indices: Arc::clone(&buf),
+                        base,
+                        planned: Some(Arc::clone(&run.indices)),
+                    });
+                }
+            }
+            register_planned(device, &registered);
+        }
+        for (bucket, entries) in per_bucket.into_iter().enumerate() {
             if let Some(slot) = self.runs.get_mut(bucket) {
-                *slot = built;
+                *slot = entries.into_iter().flatten().collect();
             }
         }
         Ok(())
@@ -920,19 +983,41 @@ impl BorderPass {
         draws: impl Iterator<Item = BorderDraw>,
     ) -> io::Result<Vec<Run>> {
         let chunks = self.vertices.get(source.bucket()).map_or(0, Vec::len);
-        per_chunk(chunks, draws)
+        let grouped = per_chunk(chunks, draws);
+        if grouped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total: usize = grouped.iter().map(|(_, (_, idx))| idx.len()).sum();
+        let mut packed = Vec::with_capacity(total + 1);
+        let mut meta = Vec::with_capacity(grouped.len());
+        for (chunk, (fine, indices)) in grouped {
+            let base = u32::try_from(packed.len())
+                .map_err(|_| invalid("border index buffer exceeds 32-bit index range"))?;
+            let coarse = indices.len() as u32 - fine;
+            for idx in indices {
+                packed.push(
+                    u16::try_from(idx)
+                        .map_err(|_| invalid("border chunk index exceeds 16 bits"))?,
+                );
+            }
+            meta.push((chunk, base, fine, coarse));
+        }
+        if packed.len() % 2 != 0 {
+            packed.push(0);
+        }
+        let buf = Arc::new(index_buffer_u16(device, &packed)?);
+        Ok(meta
             .into_iter()
-            .map(|(chunk, (fine, indices))| {
-                Ok(Run {
-                    source: source.bucket(),
-                    chunk,
-                    fine,
-                    coarse: indices.len() as u32 - fine,
-                    indices: Arc::new(index_buffer(device, &indices)?),
-                    planned: None,
-                })
+            .map(|(chunk, base, fine, coarse)| Run {
+                source: source.bucket(),
+                chunk,
+                fine,
+                coarse,
+                indices: Arc::clone(&buf),
+                base,
+                planned: None,
             })
-            .collect()
+            .collect())
     }
 
     pub fn draw(
@@ -965,7 +1050,8 @@ impl BorderPass {
                         .filter(|_| alpha > 0.)
                         .filter_map(|run| {
                             let level = if frame.coarse { &self.coarse_vertices } else { &self.vertices };
-                            let range = viewer_scene_base::line_lod::drawn(run.fine, run.coarse, frame.coarse);
+                            let local = viewer_scene_base::line_lod::drawn(run.fine, run.coarse, frame.coarse);
+                            let range = (run.base + local.start)..(run.base + local.end);
                             level
                                 .get(run.source)
                                 .and_then(|chunks| chunks.get(run.chunk))

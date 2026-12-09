@@ -10,7 +10,7 @@ use content_reader_parser::{crt, parser};
 
 use super::{Material, SubMesh, Transform, invalid, parse};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeshSetting {
     pub name: String,
     pub index: i32,
@@ -45,7 +45,7 @@ impl MeshSetting {
 
 pub const DEFAULT_CULL_DISTANCE_SQUARED: f32 = 430.0 * 430.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshDefinition {
     pub name: String,
     pub file: String,
@@ -409,7 +409,7 @@ fn number(items: &[parser::Item], key: &[u8], fallback: f32) -> f32 {
         .unwrap_or(fallback)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationDefinition {
     pub name: String,
     pub file: String,
@@ -1196,19 +1196,177 @@ impl Roster {
         &self.descriptors.meshes
     }
 
+    pub fn read_subset_cached(
+        layers: &ResolvedLayers,
+        tag: &str,
+        names: &[String],
+    ) -> io::Result<std::sync::Arc<Self>> {
+        use crate::mesh::MeshProducts as _;
+        use sha2::Digest as _;
+        let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut h = sha2::Sha256::new();
+        h.update(b"roster_subset/v1\0");
+        h.update(layers.art_stack_key());
+        h.update(tag.as_bytes());
+        h.update(b"\0");
+        for name in &sorted {
+            h.update((name.len() as u64).to_le_bytes());
+            h.update(name.as_bytes());
+        }
+        let key: [u8; 32] = h.finalize().into();
+        let Some(cache_dir) = layers.cache_dir() else {
+            return layers.descriptor_roster();
+        };
+        let path = roster_cache_path(&cache_dir, key);
+        if let Some((roster, refusals)) = read_cached_roster(&path, key) {
+            for refusal in refusals {
+                layers.note_overlay_refusal(refusal);
+            }
+            return Ok(std::sync::Arc::new(roster));
+        }
+        let full = layers.descriptor_roster()?;
+        let subset = full.subset(&sorted);
+        if let Ok(frame) = encode_cached_roster(&subset, &[], key) {
+            let _ = std::thread::Builder::new()
+                .name("roster subset cache writer".into())
+                .spawn(move || {
+                    let _ = write_roster_atomic(&path, &frame);
+                });
+        }
+        Ok(std::sync::Arc::new(subset))
+    }
+
+    pub fn subset(&self, names: &[&str]) -> Self {
+        let job = self.descriptor_job();
+        let view = job.view();
+        let mut queue: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+        let mut visited_entities = BTreeSet::<String>::new();
+        let mut entities = BTreeMap::<String, EntityDefinition>::new();
+        let mut wanted_meshes = BTreeSet::<String>::new();
+        let mut wanted_anims = BTreeSet::<String>::new();
+        let mut wanted_lights = BTreeSet::<String>::new();
+        let note_mesh = |mesh_name: &str,
+                             wanted_meshes: &mut BTreeSet<String>,
+                             wanted_anims: &mut BTreeSet<String>| {
+            if wanted_meshes.insert(mesh_name.to_owned())
+                && let Some(mesh) = self.descriptors.meshes.get(mesh_name)
+            {
+                for (anim_key, _) in &mesh.animations {
+                    wanted_anims.insert(anim_key.clone());
+                }
+            }
+        };
+        while let Some(name) = queue.pop() {
+            if self.descriptors.meshes.contains_key(&name) {
+                note_mesh(&name, &mut wanted_meshes, &mut wanted_anims);
+            }
+            if !visited_entities.insert(name.clone()) {
+                continue;
+            }
+            let Some(entity) = view.entity(&name) else {
+                continue;
+            };
+            if let Some(cloned) = &entity.clone {
+                queue.push(cloned.clone());
+            }
+            if let Some(mesh) = &entity.mesh {
+                note_mesh(mesh, &mut wanted_meshes, &mut wanted_anims);
+            }
+            if let Some(mesh) = &entity.unbound_mesh {
+                note_mesh(mesh, &mut wanted_meshes, &mut wanted_anims);
+            }
+            for att in &entity.attachments {
+                queue.push(att.entity.clone());
+            }
+            for state in &entity.states {
+                if !state.animation.is_empty() {
+                    wanted_anims.insert(state.animation.clone());
+                }
+                for ev in &state.events {
+                    if let Some(light) = &ev.light {
+                        wanted_lights.insert(light.clone());
+                    }
+                }
+            }
+            entities.insert(name, entity.clone());
+        }
+        let meshes = wanted_meshes
+            .into_iter()
+            .filter_map(|k| self.descriptors.meshes.get(&k).map(|v| (k, v.clone())))
+            .collect();
+        let animations = wanted_anims
+            .into_iter()
+            .filter_map(|k| self.descriptors.animations.get(&k).map(|v| (k, v.clone())))
+            .collect();
+        let lights = wanted_lights
+            .into_iter()
+            .filter_map(|k| self.lights.get(&k).map(|v| (k, v.clone())))
+            .collect();
+        let clones = entities
+            .keys()
+            .filter_map(|k| self.clones.get(k).map(|v| (k.clone(), v.clone())))
+            .collect();
+        let mut descriptors = RosterDescriptors {
+            meshes,
+            animations,
+            ..RosterDescriptors::default()
+        };
+        descriptors.freeze(entities);
+        Self {
+            descriptors,
+            lights,
+            logged: Vec::new(),
+            unreadable: self.unreadable.clone(),
+            unreadable_names: self.unreadable_names.clone(),
+            clones,
+        }
+    }
+
+    pub fn read_cached(layers: &ResolvedLayers) -> io::Result<Self> {
+        let Some(cache_dir) = layers.cache_dir() else {
+            return Self::read(layers);
+        };
+        let key = layers.art_stack_key();
+        let path = roster_cache_path(&cache_dir, key);
+        if let Some((roster, refusals)) = read_cached_roster(&path, key) {
+            for refusal in refusals {
+                layers.note_overlay_refusal(refusal);
+            }
+            return Ok(roster);
+        }
+        let (result, refusals) =
+            content_reader_layers::content::observe_overlay_refusals(|| Self::read(layers));
+        let roster = result?;
+        let refusals: Vec<String> = refusals.into_iter().collect();
+        if let Ok(frame) = encode_cached_roster(&roster, &refusals, key) {
+            let _ = std::thread::Builder::new()
+                .name("roster cache writer".into())
+                .spawn(move || {
+                    let _ = write_roster_atomic(&path, &frame);
+                });
+        }
+        Ok(roster)
+    }
+
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut roster = Self::default();
         let interface = layers.descriptor_paths("interface", &[".gfx"])?;
         let gfx = layers.descriptor_paths("gfx", &[".gfx", ".asset"])?;
-        let mut objects = BTreeMap::new();
-        for path in crate::particles::object_file_order(&interface, &gfx) {
-            if let Some(parsed) = roster.parse(
+        let object_paths = crate::particles::object_file_order(&interface, &gfx);
+        let parsed_objects = content_reader_layers::parallel::map(&object_paths, |path| {
+            parse_descriptor_file(
                 layers,
-                &path,
+                path,
                 &OBJECTS,
                 read_object_items,
                 recover_object_names,
-            )? {
+            )
+        });
+        let mut objects = BTreeMap::new();
+        for (path, outcome) in object_paths.iter().zip(parsed_objects) {
+            if let Some(parsed) = roster.absorb_parse(outcome?) {
                 let registered = add_objects(&parsed.items, &mut objects);
                 if let Some(overlay_names) = parsed.overlay_fallback_names {
                     roster.record_overlay_refusals(overlay_names, &registered, &[], &path.text());
@@ -1219,17 +1377,20 @@ impl Roster {
             .into_iter()
             .filter_map(|(name, mesh)| Some((name, mesh?)))
             .collect();
-        let mut animations = BTreeMap::<String, Vec<AnimationDefinition>>::new();
-        let mut entities = Entities::default();
-        for file in content_reader_defines::defines::load_order("gfx/", ".asset", &gfx) {
-            let Some(parsed) = roster.parse(
+        let asset_paths = content_reader_defines::defines::load_order("gfx/", ".asset", &gfx);
+        let parsed_assets = content_reader_layers::parallel::map(&asset_paths, |file| {
+            parse_descriptor_file(
                 layers,
-                &file,
+                file,
                 &["entity", "animation", "light"],
                 read_entity_items,
                 recover_asset_names,
-            )?
-            else {
+            )
+        });
+        let mut animations = BTreeMap::<String, Vec<AnimationDefinition>>::new();
+        let mut entities = Entities::default();
+        for (file, outcome) in asset_paths.iter().zip(parsed_assets) {
+            let Some(parsed) = roster.absorb_parse(outcome?) else {
                 continue;
             };
             let path = file.text();
@@ -1284,7 +1445,7 @@ impl Roster {
                     {
                         file_clones.push((name, parent));
                     }
-                    if let Some(name) = entities.declare(&item.value, &file, &mut roster)? {
+                    if let Some(name) = entities.declare(&item.value, file, &mut roster)? {
                         registered.insert(name);
                     }
                 }
@@ -1301,6 +1462,15 @@ impl Roster {
             entities.0.into_iter().map(|(name, (definition, _))| (name, definition)).collect(),
         );
         Ok(roster)
+    }
+
+    fn absorb_parse(&mut self, outcome: FileParseOutcome) -> Option<ParsedFile> {
+        self.logged.extend(outcome.logged);
+        for (name, path) in outcome.unreadable_names {
+            self.unreadable_names.entry(name).or_insert(path);
+        }
+        self.unreadable.extend(outcome.unreadable);
+        outcome.parsed
     }
 
     fn record_overlay_refusals(
@@ -1324,90 +1494,6 @@ impl Roster {
                 .entry(name)
                 .or_insert_with(|| path.to_owned());
         }
-    }
-
-    fn parse(
-        &mut self,
-        layers: &ResolvedLayers,
-        file: &ScriptPath,
-        words: &[&str],
-        native: fn(&[u8], &str) -> io::Result<(Vec<parser::Item>, Vec<String>)>,
-        recover: fn(&[u8]) -> BTreeSet<String>,
-    ) -> io::Result<Option<ParsedFile>> {
-        let text = file.text();
-        let path: &str = &text;
-        let bytes = match file.read_uncovered(layers) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.unreadable.push(format!("{path} ({error})"));
-                return Ok(None);
-            }
-        };
-        if !words.iter().any(|word| {
-            bytes
-                .windows(word.len())
-                .any(|window| window.eq_ignore_ascii_case(word.as_bytes()))
-        }) {
-            return Ok(None);
-        }
-        let parse_tree = |bytes: &[u8]| {
-            parser::parse(bytes).or_else(|_| parser::parse(&balanced_blocks(bytes)))
-        };
-        let validate = |bytes: &[u8], document: &parser::Document| -> io::Result<_> {
-            settled_state_carriers(document, path)?;
-            native(bytes, path)
-        };
-        let (error, parsed) = match parse_tree(&bytes) {
-            Ok(document) => match validate(&bytes, &document) {
-                Ok((items, misreads)) => {
-                    self.logged.extend(misreads);
-                    return Ok(Some(ParsedFile {
-                        document,
-                        items,
-                        overlay_fallback_names: None,
-                    }));
-                }
-                Err(error) => (error, Some(document)),
-            },
-            Err(error) => (error, None),
-        };
-        if layers.supplied_by_visual_mod(file)
-            && let Some(recorded) = layers.without_overlays()
-            && let Ok(recorded_bytes) = file.read_uncovered(&recorded)
-            && let Ok(document) = parse_tree(&recorded_bytes)
-            && let Ok((items, misreads)) = validate(&recorded_bytes, &document)
-        {
-            layers.note_overlay_refusal(format!("descriptor {path} ({error})"));
-            let overlay_names = match &parsed {
-                Some(_) => recover(&bytes),
-                None => {
-                    let mut overlay_names = lexical_names(&bytes);
-                    overlay_names.extend(recover(&bytes));
-                    overlay_names
-                }
-            };
-            self.logged.extend(misreads);
-            return Ok(Some(ParsedFile {
-                document,
-                items,
-                overlay_fallback_names: Some(overlay_names),
-            }));
-        }
-        let names = match &parsed {
-            Some(_) => recover(&bytes),
-            None => {
-                let mut names = lexical_names(&bytes);
-                names.extend(recover(&bytes));
-                names
-            }
-        };
-        for name in names {
-            self.unreadable_names
-                .entry(name)
-                .or_insert_with(|| path.to_owned());
-        }
-        self.unreadable.push(format!("{path} ({error})"));
-        Ok(None)
     }
 
     pub fn unreadable(&self, name: &str) -> Option<String> {
@@ -2035,6 +2121,338 @@ fn state_chance_weight(items: &[parser::Item]) -> i32 {
 
 fn unquote(text: &str) -> String {
     text.trim().trim_matches('"').to_string()
+}
+
+struct FileParseOutcome {
+    parsed: Option<ParsedFile>,
+    logged: Vec<String>,
+    unreadable_names: Vec<(String, String)>,
+    unreadable: Vec<String>,
+}
+
+fn parse_descriptor_file(
+    layers: &ResolvedLayers,
+    file: &ScriptPath,
+    words: &[&str],
+    native: fn(&[u8], &str) -> io::Result<(Vec<parser::Item>, Vec<String>)>,
+    recover: fn(&[u8]) -> BTreeSet<String>,
+) -> io::Result<FileParseOutcome> {
+    let mut outcome = FileParseOutcome {
+        parsed: None,
+        logged: Vec::new(),
+        unreadable_names: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    let text = file.text();
+    let path: &str = &text;
+    let bytes = match file.read_uncovered(layers) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            outcome.unreadable.push(format!("{path} ({error})"));
+            return Ok(outcome);
+        }
+    };
+    if !words.iter().any(|word| {
+        bytes
+            .windows(word.len())
+            .any(|window| window.eq_ignore_ascii_case(word.as_bytes()))
+    }) {
+        return Ok(outcome);
+    }
+    let parse_tree = |bytes: &[u8]| {
+        parser::parse(bytes).or_else(|_| parser::parse(&balanced_blocks(bytes)))
+    };
+    let validate = |bytes: &[u8], document: &parser::Document| -> io::Result<_> {
+        settled_state_carriers(document, path)?;
+        native(bytes, path)
+    };
+    let (error, parsed) = match parse_tree(&bytes) {
+        Ok(document) => match validate(&bytes, &document) {
+            Ok((items, misreads)) => {
+                outcome.logged.extend(misreads);
+                outcome.parsed = Some(ParsedFile {
+                    document,
+                    items,
+                    overlay_fallback_names: None,
+                });
+                return Ok(outcome);
+            }
+            Err(error) => (error, Some(document)),
+        },
+        Err(error) => (error, None),
+    };
+    if layers.supplied_by_visual_mod(file)
+        && let Some(recorded) = layers.without_overlays()
+        && let Ok(recorded_bytes) = file.read_uncovered(&recorded)
+        && let Ok(document) = parse_tree(&recorded_bytes)
+        && let Ok((items, misreads)) = validate(&recorded_bytes, &document)
+    {
+        layers.note_overlay_refusal(format!("descriptor {path} ({error})"));
+        let overlay_names = match &parsed {
+            Some(_) => recover(&bytes),
+            None => {
+                let mut overlay_names = lexical_names(&bytes);
+                overlay_names.extend(recover(&bytes));
+                overlay_names
+            }
+        };
+        outcome.logged.extend(misreads);
+        outcome.parsed = Some(ParsedFile {
+            document,
+            items,
+            overlay_fallback_names: Some(overlay_names),
+        });
+        return Ok(outcome);
+    }
+    let names = match &parsed {
+        Some(_) => recover(&bytes),
+        None => {
+            let mut names = lexical_names(&bytes);
+            names.extend(recover(&bytes));
+            names
+        }
+    };
+    for name in names {
+        outcome.unreadable_names.push((name, path.to_owned()));
+    }
+    outcome.unreadable.push(format!("{path} ({error})"));
+    Ok(outcome)
+}
+
+const ROSTER_CACHE_MAGIC: [u8; 8] = *b"BPROST\x00\x01";
+const ROSTER_CACHE_VERSION: u32 = 1;
+const ROSTER_CACHE_HEADER: usize = 8 + 4 + 32 + 32;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum CachedValue {
+    Scalar(Vec<u8>),
+    Block(Vec<CachedItem>),
+    Tagged { tag: Vec<u8>, items: Vec<CachedItem> },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedItem {
+    key: Option<Vec<u8>>,
+    key_quoted: bool,
+    operator: u8,
+    value: CachedValue,
+    kind: u8,
+}
+
+impl CachedItem {
+    fn from_item(item: &parser::Item) -> Self {
+        Self {
+            key: item.key.clone(),
+            key_quoted: item.key_quoted,
+            operator: match item.operator {
+                parser::Operator::Equals => 0,
+                parser::Operator::Less => 1,
+                parser::Operator::Greater => 2,
+            },
+            value: match &item.value {
+                parser::Value::Scalar(bytes) => CachedValue::Scalar(bytes.clone()),
+                parser::Value::Block(items) => {
+                    CachedValue::Block(items.iter().map(Self::from_item).collect())
+                }
+                parser::Value::Tagged { tag, items } => CachedValue::Tagged {
+                    tag: tag.clone(),
+                    items: items.iter().map(Self::from_item).collect(),
+                },
+            },
+            kind: match item.kind {
+                parser::Kind::Bare => 0,
+                parser::Kind::Quoted => 1,
+                parser::Kind::Equals => 2,
+                parser::Kind::Less => 3,
+                parser::Kind::Greater => 4,
+                parser::Kind::Open => 5,
+                parser::Kind::Close => 6,
+                parser::Kind::Other => 7,
+                parser::Kind::End => 8,
+                parser::Kind::Comment => 9,
+                parser::Kind::Code => 10,
+            },
+        }
+    }
+
+    fn into_item(self) -> Option<parser::Item> {
+        let operator = match self.operator {
+            0 => parser::Operator::Equals,
+            1 => parser::Operator::Less,
+            2 => parser::Operator::Greater,
+            _ => return None,
+        };
+        let kind = match self.kind {
+            0 => parser::Kind::Bare,
+            1 => parser::Kind::Quoted,
+            2 => parser::Kind::Equals,
+            3 => parser::Kind::Less,
+            4 => parser::Kind::Greater,
+            5 => parser::Kind::Open,
+            6 => parser::Kind::Close,
+            7 => parser::Kind::Other,
+            8 => parser::Kind::End,
+            9 => parser::Kind::Comment,
+            10 => parser::Kind::Code,
+            _ => return None,
+        };
+        let value = match self.value {
+            CachedValue::Scalar(bytes) => parser::Value::Scalar(bytes),
+            CachedValue::Block(items) => parser::Value::Block(
+                items
+                    .into_iter()
+                    .map(Self::into_item)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            CachedValue::Tagged { tag, items } => parser::Value::Tagged {
+                tag,
+                items: items
+                    .into_iter()
+                    .map(Self::into_item)
+                    .collect::<Option<Vec<_>>>()?,
+            },
+        };
+        Some(parser::Item {
+            key: self.key,
+            key_quoted: self.key_quoted,
+            operator,
+            value,
+            kind,
+        })
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedRoster {
+    meshes: BTreeMap<String, MeshDefinition>,
+    animations: BTreeMap<String, AnimationDefinition>,
+    entities_raw: Option<Vec<u8>>,
+    attachments: BTreeMap<String, Vec<String>>,
+    lights: BTreeMap<String, Vec<CachedItem>>,
+    logged: Vec<String>,
+    unreadable: Vec<String>,
+    unreadable_names: BTreeMap<String, String>,
+    clones: BTreeMap<String, String>,
+    overlay_refusals: Vec<String>,
+}
+
+fn roster_cache_path(cache_dir: &std::path::Path, key: [u8; 32]) -> std::path::PathBuf {
+    let mut hex = String::with_capacity(32);
+    for byte in &key[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    cache_dir
+        .join("map-derived")
+        .join("roster-v1")
+        .join(format!("{hex}.bin"))
+}
+
+fn encode_cached_roster(
+    roster: &Roster,
+    overlay_refusals: &[String],
+    key: [u8; 32],
+) -> io::Result<Vec<u8>> {
+    use sha2::Digest as _;
+    let cached = CachedRoster {
+        meshes: roster.descriptors.meshes.clone(),
+        animations: roster.descriptors.animations.clone(),
+        entities_raw: roster.descriptors.entities.raw_bytes().map(ToOwned::to_owned),
+        attachments: roster
+            .descriptors
+            .attachments
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_vec()))
+            .collect(),
+        lights: roster
+            .lights
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().map(CachedItem::from_item).collect()))
+            .collect(),
+        logged: roster.logged.clone(),
+        unreadable: roster.unreadable.clone(),
+        unreadable_names: roster.unreadable_names.clone(),
+        clones: roster.clones.clone(),
+        overlay_refusals: overlay_refusals.to_vec(),
+    };
+    let payload = rmp_serde::to_vec(&cached).map_err(io::Error::other)?;
+    let digest: [u8; 32] = sha2::Sha256::digest(&payload).into();
+    let mut frame = Vec::with_capacity(ROSTER_CACHE_HEADER + payload.len());
+    frame.extend_from_slice(&ROSTER_CACHE_MAGIC);
+    frame.extend_from_slice(&ROSTER_CACHE_VERSION.to_le_bytes());
+    frame.extend_from_slice(&key);
+    frame.extend_from_slice(&digest);
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+fn read_cached_roster(path: &std::path::Path, key: [u8; 32]) -> Option<(Roster, Vec<String>)> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < ROSTER_CACHE_HEADER || bytes[0..8] != ROSTER_CACHE_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    if version != ROSTER_CACHE_VERSION || bytes[12..44] != key {
+        return None;
+    }
+    let payload = &bytes[ROSTER_CACHE_HEADER..];
+    let digest: [u8; 32] = sha2::Sha256::digest(payload).into();
+    if digest != bytes[44..76] {
+        return None;
+    }
+    let cached: CachedRoster = rmp_serde::from_slice(payload).ok()?;
+    let entities = frozen_entities::Entities::from_raw_bytes(cached.entities_raw).ok()?;
+    let mut lights = BTreeMap::new();
+    for (name, items) in cached.lights {
+        let decoded = items
+            .into_iter()
+            .map(CachedItem::into_item)
+            .collect::<Option<Vec<_>>>()?;
+        lights.insert(name, decoded);
+    }
+    let roster = Roster {
+        descriptors: RosterDescriptors {
+            meshes: cached.meshes,
+            animations: cached.animations,
+            entities,
+            attachments: cached
+                .attachments
+                .into_iter()
+                .map(|(k, v)| (k, v.into_boxed_slice()))
+                .collect(),
+        },
+        lights,
+        logged: cached.logged,
+        unreadable: cached.unreadable,
+        unreadable_names: cached.unreadable_names,
+        clones: cached.clones,
+    };
+    Some((roster, cached.overlay_refusals))
+}
+
+fn write_roster_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent)?;
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".roster.{}.{n}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = std::fs::remove_file(path);
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(err)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

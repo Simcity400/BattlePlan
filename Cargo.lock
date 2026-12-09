@@ -4580,6 +4580,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "replay-identity",
+ "rmp-serde",
  "serde",
  "sha2",
  "smallvec",
@@ -4613,6 +4614,7 @@ dependencies = [
  "game-base",
  "replay-identity",
  "replay-spool",
+ "rmp-serde",
  "serde",
  "smallvec",
  "synthetic-game",
@@ -4624,6 +4626,7 @@ dependencies = [
 name = "content-reader-layers"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "content-reader-image",
  "content-reader-layers",
  "content-reader-parser",
@@ -4876,6 +4879,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "replay-spool",
+ "serde",
  "synthetic-game",
  "test-unify",
 ]
@@ -13410,6 +13414,7 @@ dependencies = [
 name = "shader-pipeline"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
@@ -13430,6 +13435,7 @@ dependencies = [
  "platform",
  "pollster 1.0.1",
  "replay-identity",
+ "rmp-serde",
  "serde",
  "serde_json",
  "sha2",
@@ -15737,6 +15743,7 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "viewer-world",
+ "weather-period",
  "wgpu",
  "widget-models",
  "winapi-util",
@@ -15859,6 +15866,7 @@ name = "viewer-runtime"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "blake3",
  "content-reader-defines",
  "content-reader-gui",
  "content-reader-key-names",

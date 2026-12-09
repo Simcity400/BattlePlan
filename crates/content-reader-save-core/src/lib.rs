@@ -109,18 +109,84 @@ pub struct RailwayAdjacency {
 
 impl RailwayAdjacency {
     pub fn read(layers: &content_reader_layers::ResolvedLayers) -> io::Result<Self> {
-        let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let definitions = layers.read(&files.file("definitions")?)?;
-        let bitmap = layers.read(&files.file("provinces")?)?;
-        let authored = content_reader_map::movement::adjacency::read_authored(layers, &files)?;
-        Self::parse(&definitions, &bitmap, authored.as_deref())
+        Self::read_cached(layers, || {
+            let files = content_reader_key_names::terrain::read_default_map(layers)?;
+            let definitions = layers.read(&files.file("definitions")?)?;
+            let bitmap = layers.read(&files.file("provinces")?)?;
+            let authored = content_reader_map::movement::adjacency::read_authored(layers, &files)?;
+            Self::parse(&definitions, &bitmap, authored.as_deref())
+        })
+    }
+
+    pub fn read_with_map(
+        layers: &content_reader_layers::ResolvedLayers,
+        map: &content_reader_map::map::MapData,
+    ) -> io::Result<Self> {
+        Self::read_cached(layers, || {
+            let files = content_reader_key_names::terrain::read_default_map(layers)?;
+            let authored = content_reader_map::movement::adjacency::read_authored(layers, &files)?;
+            Self::derive_slice(
+                map.width as usize,
+                map.height as usize,
+                &map.province_ids,
+                map.definitions.len(),
+                authored.as_deref().unwrap_or_default(),
+            )
+        })
+    }
+
+    fn read_cached(
+        layers: &content_reader_layers::ResolvedLayers,
+        build: impl FnOnce() -> io::Result<Self>,
+    ) -> io::Result<Self> {
+        layers
+            .recorded_product("railway adjacency", 1, &[], |layers| {
+                let cache_dir = layers.cache_dir();
+                let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                hasher.update_str("railway_adjacency/v1");
+                hasher.update_fixed(&layers.context_digest());
+                let key = hasher.finish();
+                content_reader_layers::disk_cache::load_or_build(
+                    cache_dir.as_deref(),
+                    "railway-adj-v1",
+                    "railway_adjacency",
+                    1,
+                    key,
+                    build,
+                    |adj, out| {
+                        out.usize(adj.neighbors.len());
+                        for list in &adj.neighbors {
+                            out.usize(list.len());
+                            for &n in list {
+                                out.u32(n);
+                            }
+                        }
+                    },
+                    |input| {
+                        let len = input.usize()?;
+                        let mut neighbors = Vec::with_capacity(len);
+                        for _ in 0..len {
+                            let n_len = input.usize()?;
+                            let mut list = Vec::with_capacity(n_len);
+                            for _ in 0..n_len {
+                                list.push(input.u32()?);
+                            }
+                            neighbors.push(list);
+                        }
+                        Some(Self { neighbors })
+                    },
+                )
+            })
+            .map(|value| value.as_ref().clone())
     }
 
     pub fn parse(definitions: &[u8], bitmap: &[u8], authored: Option<&[u8]>) -> io::Result<Self> {
         let mut definitions = content_reader_map::map::read_definitions(definitions)?;
         let image = content_reader_map::map::decode_provinces_bmp(bitmap, &mut definitions)?;
-        Self::derive(
-            &image,
+        Self::derive_slice(
+            image.width as usize,
+            image.height as usize,
+            &image.province_ids,
             definitions.provinces.len(),
             authored.unwrap_or_default(),
         )
@@ -132,21 +198,21 @@ impl RailwayAdjacency {
             .flatten()
     }
 
-    fn derive(
-        image: &content_reader_map::map::ProvinceImage,
+    fn derive_slice(
+        width: usize,
+        height: usize,
+        province_ids: &[u32],
         count: usize,
         authored: &[u8],
     ) -> io::Result<Self> {
         use content_reader_map::movement::adjacency;
-        let width = image.width as usize;
-        let ids: Vec<u32> = image
-            .province_ids
+        let ids: Vec<u32> = province_ids
             .chunks(width.max(1))
             .rev()
             .flatten()
             .copied()
             .collect();
-        let mut neighbors = adjacency::raster(width, image.height as usize, &ids, count)?;
+        let mut neighbors = adjacency::raster(width, height, &ids, count)?;
         adjacency::append_authored(&mut neighbors, &mut Default::default(), authored)?;
         Ok(Self { neighbors })
     }

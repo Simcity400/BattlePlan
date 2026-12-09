@@ -619,6 +619,7 @@ struct LoadedReplay {
     revision: Option<String>,
     source: Option<Arc<playback_cost::harness_map::Source>>,
     config: Config,
+    prebuilt_side: Option<(viewer_playback::side::SideThread, replay_data::BranchId)>,
 }
 
 type MatchGame = ((u64, usize), (Raster, Option<String>));
@@ -843,6 +844,8 @@ pub struct Viewer {
     playhead_opening: Option<crate::playhead_host::Opening>,
     presented: MapPresented,
     last_view: Option<View>,
+    opening_view: Option<View>,
+    known_pane_size: Option<(egui::Vec2, f32)>,
     uploaded: Uploaded,
     dropper: Option<Arc<Dropper>>,
     worker_pool: Option<Arc<crate::worker_pool::WorkerPool>>,
@@ -937,8 +940,20 @@ pub struct Viewer {
     )>,
     failure: Arc<Mutex<Option<String>>>,
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    preopen_live: Option<Arc<Mutex<PreopenLive>>>,
     profile_frame: u32,
     laps: Option<Laps>,
+}
+
+#[derive(Clone)]
+struct PreopenLive {
+    layer_view: viewer_layer_core::layers::View,
+    counter_view: CounterView,
+    host_graphics: bool,
+    pane: Option<(egui::Vec2, f32)>,
+    ui_scale: Setting,
+    camera: Option<viewer_gpu::camera::Placement>,
+    zoom_target: Option<f32>,
 }
 
 pub(crate) fn load_scene(
@@ -950,11 +965,11 @@ pub(crate) fn load_scene(
 ) -> std::io::Result<Scene> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
     let scene = engine_executable::executable_tables::scope(document.tables, || {
-        let mut scene = first_scene(device, queue, document, graphics, workers)?;
+        let mut scene = first_scene(device, queue, document, graphics, workers, true)?;
         let maker = scene.maker();
         for part in Part::AFTER_FIRST_PICTURE {
             let _stage = viewer_runtime::load_record::stage(part.name());
-            scene.install(maker.prepare(device, queue, late_input(document, part))?);
+            scene.install(maker.prepare(device, queue, late_input(document, part)?)?);
         }
         Ok(scene)
     });
@@ -977,22 +992,26 @@ pub(crate) fn load_scene_in_order(
 ) -> std::io::Result<()> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
     let maker = std::cell::OnceCell::new();
+    const STARTUP_PARTS: [Part; 0] = [];
     let built = engine_executable::executable_tables::scope(document.tables, || {
         viewer_world::scene::parts::build_in_order(
             || {
-                let mut scene = first_scene(device, queue, document, graphics, workers)?;
-                scene.expect_parts(&Part::AFTER_FIRST_PICTURE);
+                let mut scene = first_scene(device, queue, document, graphics, workers, false)?;
+                scene.expect_parts(&STARTUP_PARTS);
                 let _ = maker.set(scene.maker());
                 Ok(scene)
             },
             show_first,
-            &Part::AFTER_FIRST_PICTURE,
+            &STARTUP_PARTS,
             |part| {
                 let _entered = parts_stop.enter();
                 content_reader_layers::stop::check()?;
                 let _stage = viewer_runtime::load_record::stage(part.name());
                 let maker = maker.get().expect("the first scene made the maker");
-                Ok((part, maker.prepare(device, queue, late_input(document, part)).map_err(|error| error.to_string())))
+                let prepared = late_input(document, part)
+                    .and_then(|input| maker.prepare(device, queue, input))
+                    .map_err(|error| error.to_string());
+                Ok((part, prepared))
             },
             show,
         )
@@ -1003,13 +1022,19 @@ pub(crate) fn load_scene_in_order(
     built
 }
 
-fn late_input(document: &crate::document::Content, part: Part) -> viewer_world::scene::parts::Late<'_> {
+fn late_input(
+    document: &crate::document::Content,
+    part: Part,
+) -> std::io::Result<viewer_world::scene::parts::Late<'_>> {
     use viewer_world::scene::parts::Late;
-    match part {
+    Ok(match part {
         Part::Rivers => Late::Rivers { assets: &document.river_assets, mesh: &document.river_mesh },
         Part::Orders => Late::Orders(&document.orders),
-        Part::Trees => Late::Trees { assets: &document.tree_assets, geometry: document.tree_geometry.clone(), field: &document.tree_field },
-    }
+        Part::Trees => {
+            let trees = document.trees.try_load()?;
+            Late::Trees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field }
+        }
+    })
 }
 
 fn first_scene(
@@ -1018,8 +1043,46 @@ fn first_scene(
     document: &crate::document::Content,
     graphics: dashboard_core::protocol::MapGraphics,
     workers: &viewer_runtime::parallel::Workers,
+    warm_zoom_gated: bool,
 ) -> std::io::Result<Scene> {
     use viewer_runtime::load_record::stage;
+    if !warm_zoom_gated
+        && let Some(prebuilt) = document.take_prebuilt_scene(device, graphics)?
+    {
+        let warm_started = Instant::now();
+        let icons = &document.icons;
+        let effects: Vec<_> = icons
+            .counters
+            .gui
+            .effects()
+            .into_iter()
+            .chain(icons.combat.gui.effects())
+            .collect();
+        let prebuilt_extras = document.take_prebuilt_extras(device, graphics)?;
+        let scene = Scene::finish_prebuilt(
+            device,
+            queue,
+            prebuilt,
+            prebuilt_extras,
+            &document.scene_textures,
+            &document.assets,
+            &document.border_assets,
+            &document.border_meshes,
+            &document.straits,
+            &document.river_assets,
+            &document.river_mesh,
+            &document.orders,
+            &document.icons.lazy,
+            graphics,
+            effects,
+            &document.icons.animated_text,
+            &document.icons.counters.gui,
+            &document.frame_assets,
+            &document.icons.fonts.map.page_textures(),
+        )?;
+        crate::perf_log::since("pipeline_warmup", warm_started);
+        return Ok(scene);
+    }
     let textures = {
         let _stage = stage("scene.textures");
         document
@@ -1051,50 +1114,54 @@ fn first_scene(
             gui: &document.icons.counters.gui,
         },
     )?;
-    apply(
-        "scene.borders",
-        SceneInput::SetBorders {
-            assets: &document.border_assets,
-            meshes: &document.border_meshes,
-            straits: &document.straits,
-        },
-    )?;
-    apply("scene.sprawl", SceneInput::SetSprawl(&document.sprawl))?;
     apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
-    apply("scene.trains", SceneInput::WarmTrains(&document.trains))?;
-    apply("scene.aircraft", SceneInput::WarmAircraft(&document.aircraft))?;
-    apply("scene.unit_models", SceneInput::WarmUnitModels(&document.unit_models))?;
-    apply("scene.map_buildings", SceneInput::WarmMapBuildings(&document.map_buildings))?;
-    apply("scene.bridges", SceneInput::WarmBridges(&document.bridges))?;
-    apply("scene.railways", SceneInput::WarmRailways(&document.rail_assets))?;
-    apply("scene.weather", SceneInput::WarmWeather(document.weather_effects.clone()))?;
-    apply(
-        "scene.political",
-        SceneInput::WarmPolitical {
-            map: &document.map,
-            strategic_regions: &document.strategic_regions,
-            field: &document.map_defines.gradient_field,
-            cache: &document.political_gpu,
-        },
-    )?;
-    let warm_started = Instant::now();
-    apply("scene.pipelines", SceneInput::WarmPipelines)?;
-    crate::perf_log::since("pipeline_warmup", warm_started);
+    if warm_zoom_gated {
+        apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
+        apply("scene.trains", SceneInput::WarmTrains(document.trains.try_load()?))?;
+        apply("scene.aircraft", SceneInput::WarmAircraft(document.aircraft.try_load()?))?;
+        apply("scene.unit_models", SceneInput::WarmUnitModels(&document.unit_models))?;
+        apply(
+            "scene.map_buildings",
+            SceneInput::WarmMapBuildings(document.map_buildings.try_load()?),
+        )?;
+        apply("scene.bridges", SceneInput::WarmBridges(document.bridges.try_load()?))?;
+        apply("scene.railways", SceneInput::WarmRailways(document.rail_assets.try_load()?))?;
+        apply(
+            "scene.weather",
+            SceneInput::WarmWeather(Arc::clone(document.weather_effects.try_load()?)),
+        )?;
+    }
+    content_reader_layers::stop::check()?;
+    {
+        let _stage = stage("scene.startup_passes");
+        scene.prepare_startup_passes(
+            device,
+            queue,
+            &document.border_assets,
+            &document.border_meshes,
+            &document.straits,
+            &document.map,
+            &document.strategic_regions,
+            &document.map_defines.gradient_field,
+            &document.political_gpu,
+            (!warm_zoom_gated).then_some((&document.river_assets, &document.river_mesh)),
+            (!warm_zoom_gated).then_some(&document.orders),
+        )?;
+    }
     let warm_started = Instant::now();
     let icons = &document.icons;
     {
-        let _stage = stage("scene.gui");
-        scene.warm_gui(
-            device,
-            icons
-                .counters
-                .gui
-                .effects()
-                .into_iter()
-                .chain(icons.combat.gui.effects()),
-        );
+        let _stage = stage("scene.warm_all");
+        let effects: Vec<_> = icons
+            .counters
+            .gui
+            .effects()
+            .into_iter()
+            .chain(icons.combat.gui.effects())
+            .collect();
+        scene.warm_startup(device, effects);
     }
-    crate::perf_log::since("gui_warmup", warm_started);
+    crate::perf_log::since("pipeline_warmup", warm_started);
     Ok(scene)
 }
 
@@ -1450,6 +1517,8 @@ impl Viewer {
             playhead_for: None,
             presented: MapPresented::default(),
             last_view: None,
+            opening_view: None,
+            known_pane_size: None,
             uploaded: Uploaded::default(),
             dropper: None,
             worker_pool: None,
@@ -1542,6 +1611,7 @@ impl Viewer {
             video_preload: None,
             failure,
             gpu,
+            preopen_live: None,
             profile_frame: 0,
             laps: None,
         }
@@ -1736,6 +1806,7 @@ impl Viewer {
                 .nato_counters
                 .unwrap_or_else(|| self.options.counter_settings(&document.game_options).nato);
         }
+        self.sync_preopen_live();
     }
 
     pub(crate) fn configure_video_source(
@@ -2009,7 +2080,16 @@ impl Viewer {
 
     pub(crate) fn poll_fly_aircraft(&mut self, ctx: &egui::Context) -> Option<dashboard_core::protocol::FlyAircraftStatus> {
         let repaint = ctx.clone();
-        let assets = self.document.as_ref().map(|document| &document.content.aircraft);
+        let assets = self
+            .fly_aircraft
+            .choice()
+            .is_some()
+            .then(|| {
+                self.document
+                    .as_ref()
+                    .and_then(|document| document.content.aircraft.try_load().ok())
+            })
+            .flatten();
         self.fly_aircraft.poll(assets, move || repaint.request_repaint())
     }
 
@@ -2032,6 +2112,24 @@ impl Viewer {
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
         self.host_perspective(options);
         self.apply_host_options(options);
+        self.sync_preopen_live();
+    }
+
+    fn sync_preopen_live(&self) {
+        let Some(live) = &self.preopen_live else {
+            return;
+        };
+        if let Ok(mut guard) = live.lock() {
+            guard.layer_view = self.layer_view();
+            guard.counter_view = self.counter_view.clone();
+            guard.host_graphics = self.host_graphics;
+            if self.known_pane_size.is_some() {
+                guard.pane = self.known_pane_size;
+            }
+            guard.ui_scale = self.ui_scale;
+            guard.camera = self.camera;
+            guard.zoom_target = self.zoom.target().map(|target| target.height);
+        }
     }
 
     pub(crate) fn restyle(
@@ -3033,16 +3131,66 @@ impl Viewer {
         let fallbacks = Arc::clone(&self.visual_fallbacks);
         let wake = ctx.clone();
         let early_wake = ctx.clone();
-        let (early_tx, early_rx) = (!self.saves_a_frame())
-            .then(|| mpsc::sync_channel::<viewer_playback::document::EarlyMap>(1))
-            .unzip();
+        let (early_tx, early_rx): (
+            Option<mpsc::SyncSender<viewer_playback::document::EarlyMap>>,
+            Option<mpsc::Receiver<viewer_playback::document::EarlyMap>>,
+        ) = (None, None);
+        let _ = early_wake;
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
+        let prebuild_gpu = self.gpu.as_ref().map(|(device, queue)| {
+            viewer_playback::document::ScenePrebuild {
+                device: device.clone(),
+                queue: queue.clone(),
+                graphics: self.graphics,
+                workers: self
+                    .shared_pool
+                    .as_ref()
+                    .map_or_else(Default::default, |pool| pool.workers()),
+            }
+        });
+        let preopen_wake = ctx.clone();
+        let preopen_orders_policy = self.orders_policy();
+        let preopen_layer_view = self.layer_view();
+        let preopen_host_graphics = self.host_graphics;
+        let preopen_embedded_settings = self
+            .harness_map()
+            .zip(self.source.as_ref())
+            .map(|(map, source)| map.campaign_settings(&source.reader));
+        let preopen_counter_view = self.counter_view.clone();
+        let preopen_playing = self.playing;
+        let preopen_speed = self.speed;
+        let preopen_pane = self.known_pane_size.or_else(|| {
+            let rect = ctx.content_rect().size();
+            if rect.x > 0.0 && rect.y > 0.0 {
+                Some((rect, ctx.pixels_per_point()))
+            } else {
+                Some((
+                    egui::vec2(self.options.size[0] as f32, self.options.size[1] as f32),
+                    1.0,
+                ))
+            }
+        });
+        let preopen_pinned = self.capture.as_ref().and_then(|capture| capture.pinned);
+        let preopen_capture_paced = self.capture.as_ref().map(|capture| capture.paced);
+        let preopen_ui_scale = self.ui_scale;
+        let preopen_camera = self.camera;
+        let preopen_zoom_target = self.zoom.target().map(|target| target.height);
+        let preopen_hosted = self.hosted.is_some();
+        let preopen_live = Arc::new(Mutex::new(PreopenLive {
+            layer_view: preopen_layer_view.clone(),
+            counter_view: preopen_counter_view.clone(),
+            host_graphics: preopen_host_graphics,
+            pane: preopen_pane,
+            ui_scale: preopen_ui_scale,
+            camera: preopen_camera,
+            zoom_target: preopen_zoom_target,
+        }));
+        self.preopen_live = Some(Arc::clone(&preopen_live));
         let spawned = content_load::start(
             &content_load::LANE,
             move || viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint()),
             move || {
-                viewer_runtime::worker_priority::background_priority();
                 let _stage = viewer_runtime::load_record::stage("load");
                 let _generation = startup_content.as_ref().map_or_else(
                     content_reader_layers::content::Generation::enter,
@@ -3121,7 +3269,7 @@ impl Viewer {
                                     &initial,
                                 )
                             }
-                            None => Document::load_reading(
+                            None => Document::load_reading_interactive_with_gpu(
                                 &path,
                                 &source.reader,
                                 &resolve,
@@ -3130,6 +3278,7 @@ impl Viewer {
                                 preferences.visual_mods.as_deref(),
                                 preferences.graphics.texture_quality,
                                 recording.as_deref().zip(decisions.as_ref()),
+                                prebuild_gpu,
                             ),
                         },
                         None => match &video_preload {
@@ -3154,7 +3303,7 @@ impl Viewer {
                                             viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
                                         },
                                     ),
-                                    None => Document::load_reading(
+                                    None => Document::load_reading_interactive_with_gpu(
                                         &path,
                                         on,
                                         &resolve,
@@ -3163,10 +3312,11 @@ impl Viewer {
                                         mods,
                                         preferences.graphics.texture_quality,
                                         None,
+                                        prebuild_gpu,
                                     ),
                                 }
                             }
-                            None => Document::load(
+                            None => Document::load_interactive_with_gpu(
                                 &path,
                                 &resolve,
                                 options.allow_unverified,
@@ -3174,15 +3324,144 @@ impl Viewer {
                                 (!options.visual_mods.is_empty())
                                     .then_some(options.visual_mods.as_slice()),
                                 preferences.graphics.texture_quality,
+                                prebuild_gpu,
                             ),
                         },
                     }
                     .map_err(|error| error.to_string())?;
+                    let prebuilt_side = if content_reader_layers::stop::requested() {
+                        None
+                    } else {
+                        let branch = document.playback.branch();
+                        let hour = document.playback.hour();
+                        let at = crate::playhead_host::At {
+                            branch,
+                            hour,
+                            fraction: f64::from(document.hour_fraction),
+                            playing: preopen_playing,
+                            speed: preopen_speed,
+                        };
+                        let live = preopen_live
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|e| e.into_inner().clone());
+                        let preopen_layer_view = live.layer_view;
+                        let preopen_counter_view = live.counter_view;
+                        let preopen_host_graphics = live.host_graphics;
+                        let preopen_pane = live.pane.or(preopen_pane);
+                        let preopen_ui_scale = live.ui_scale;
+                        let preopen_camera = live.camera;
+                        let preopen_zoom_target = live.zoom_target;
+                        let opening_view = match preopen_pinned {
+                            Some((sz, _)) => {
+                                let raster = Raster::direct(options.ui_scale.unwrap_or(1.0));
+                                let map_size = MapSize::of(&document.map);
+                                let camera = preopen_camera.map_or_else(
+                                    || Camera::fit(map_size, document.map_defines, sz),
+                                    |placement| placement.on(map_size, document.map_defines),
+                                );
+                                Some(View {
+                                    camera,
+                                    viewport: sz,
+                                    ui_scale: raster.ui_scale,
+                                })
+                            }
+                            None => preopen_pane.and_then(|(size, ppp)| {
+                                if size.x <= 0.0 || size.y <= 0.0 {
+                                    return None;
+                                }
+                                let raster = match preopen_ui_scale {
+                                    Setting::Manual(scale) => Raster::direct(scale),
+                                    Setting::MatchGame => Raster::direct(1.0),
+                                };
+                                let pixels = raster.target([
+                                    (size.x * ppp).round() as u32,
+                                    (size.y * ppp).round() as u32,
+                                ]);
+                                let map_size = MapSize::of(&document.map);
+                                let camera = preopen_camera.map_or_else(
+                                    || Camera::fit(map_size, document.map_defines, pixels),
+                                    |placement| placement.on(map_size, document.map_defines),
+                                );
+                                Some(View {
+                                    camera,
+                                    viewport: pixels,
+                                    ui_scale: raster.ui_scale,
+                                })
+                            }),
+                        };
+                        let mut initial_view = preopen_layer_view;
+                        if !preopen_host_graphics {
+                            initial_view.graphics.day_night =
+                                options.day_night.unwrap_or(document.game_options.day_night);
+                            initial_view.graphics.show_allied_plans = options
+                                .allied_plans
+                                .unwrap_or(document.game_options.allied_plans);
+                            initial_view.graphics.full_resolution = document.game_full_resolution;
+                            initial_view.audio = document.game_audio;
+                        }
+                        if let Some(settings) = &preopen_embedded_settings {
+                            initial_view.graphics = settings.graphics;
+                            initial_view.audio = settings.audio;
+                        }
+                        if let Some(view) = &opening_view {
+                            initial_view.camera_height = view.camera.height;
+                            initial_view.camera = Some(view.camera.placement());
+                            initial_view.viewport = view.viewport;
+                        }
+                        if preopen_orders_policy.may_lag() {
+                            initial_view.overlay.raids =
+                                initial_view.graphics.counter(initial_view.graphics.raid_icons);
+                            initial_view.overlay.raids_hovered = true;
+                        }
+                        let wake_side: Arc<dyn Fn() + Send + Sync> = {
+                            let wake_ctx = preopen_wake.clone();
+                            Arc::new(viewer_runtime::worker_priority::waking(move || {
+                                wake_ctx.request_repaint()
+                            }))
+                        };
+                        viewer_playback::map_open::for_document_with_view(
+                            &document,
+                            Some(at),
+                            initial_view.clone(),
+                            preopen_orders_policy,
+                        )
+                        .and_then(|side| viewer_playback::side::SideThread::new(side, wake_side))
+                        .ok()
+                        .map(|side| {
+                            if !side.has_campaign_scripts() {
+                                initial_view.overlay.raids = false;
+                                initial_view.overlay.raids_hovered = false;
+                            }
+                            let overlay_ask = opening_view.as_ref().map(|last| {
+                                let mut overlay_view = preopen_counter_view;
+                                overlay_view.set_mode(&initial_view.map_mode);
+                                viewer_playback::overlay::Ask {
+                                    camera: last.camera,
+                                    target: preopen_zoom_target,
+                                    pixels: last.viewport,
+                                    ui_scale: last.ui_scale,
+                                    view: overlay_view,
+                                    rosters: document.playback.air_rosters(),
+                                }
+                            });
+                            let head = if preopen_hosted {
+                                crate::playhead_host::Head::Sample(hour, preopen_playing)
+                            } else if preopen_capture_paced == Some(false) || options.window_dump {
+                                crate::playhead_host::Head::Stepped(hour)
+                            } else {
+                                crate::playhead_host::Head::Still(hour)
+                            };
+                            side.ask(initial_view, head, overlay_ask, None);
+                            (side, branch)
+                        })
+                    };
                     Ok(LoadedReplay {
                         document,
                         revision,
                         source,
                         config,
+                        prebuilt_side,
                     })
                 });
                 std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
@@ -3234,6 +3513,7 @@ impl Viewer {
         self.playhead = None;
         self.seek_owed = false;
         self.last_view = None;
+        self.opening_view = None;
         self.profile_frame = 0;
         self.scene_target.bound = None;
         self.error = None;
@@ -3362,6 +3642,7 @@ impl Viewer {
                 revision,
                 source,
                 config,
+                prebuilt_side,
             }))) => {
                 let _stage = viewer_runtime::load_record::stage("install");
                 self.revision = revision;
@@ -3416,9 +3697,36 @@ impl Viewer {
                 self.installed();
                 self.uploaded = Uploaded::default();
                 self.loading = None;
+                self.preopen_live = None;
                 if let (Some(map), Some(source)) = (self.harness_map(), &self.source) {
                     let settings = map.campaign_settings(&source.reader);
                     self.set_embedded_graphics(&settings);
+                }
+                if let Some((side, branch)) = prebuilt_side {
+                    if self.playhead.is_some_and(|clock| clock.branch == branch)
+                        && let Some(doc) = self.document.take()
+                    {
+                        if self.last_view.is_none() && self.opening_view.is_none() {
+                            self.opening_view = self.compute_opening_view(&doc, ctx);
+                        }
+                        self.follow_content(Arc::as_ptr(&doc.content));
+                        self.follow_branch();
+                        self.playhead_opened = true;
+                        self.playhead_for = Some(branch);
+                        if let Some(hosted) = &mut self.hosted {
+                            hosted.opening = hosted.followed.map(|sample| sample.generation);
+                        }
+                        if self.rendered.is_some() {
+                            self.head_rows.open_clicks(side.views());
+                        }
+                        self.presented.reopened = true;
+                        self.playhead_refused = None;
+                        self.side_opened(side);
+                        self.ask_live(&doc);
+                        self.document = Some(doc);
+                    } else {
+                        self.drop_later(side);
+                    }
                 }
             }
             Some(Ok(Err(error))) => {
@@ -3436,6 +3744,140 @@ impl Viewer {
             }
             _ => {}
         }
+        if self.document.is_some() && self.scene.is_none() {
+            self.ensure_playhead_open(ctx);
+        }
+    }
+
+    fn compute_opening_view(&mut self, document: &Document, ctx: &egui::Context) -> Option<View> {
+        let pinned = self.capture.as_ref().and_then(|capture| capture.pinned);
+        let raster = match pinned {
+            Some(_) => Raster::direct(self.options.ui_scale.unwrap_or(1.0)),
+            None => {
+                Self::watch_monitors(&mut self.monitor_seen, ctx);
+                let setting = self.ui_scale;
+                let (matched, _) = Self::match_game(&mut self.match_game, document);
+                match setting {
+                    Setting::Manual(scale) => Raster::direct(scale),
+                    Setting::MatchGame => *matched,
+                }
+            }
+        };
+        let pixels = match pinned {
+            Some((size, _)) => size,
+            None => {
+                let (size, ppp) = self.known_pane_size.unwrap_or_else(|| {
+                    let rect = ctx.content_rect().size();
+                    if rect.x > 0.0 && rect.y > 0.0 {
+                        (rect, ctx.pixels_per_point())
+                    } else {
+                        (
+                            egui::vec2(self.options.size[0] as f32, self.options.size[1] as f32),
+                            1.0,
+                        )
+                    }
+                });
+                if size.x <= 0.0 || size.y <= 0.0 {
+                    return None;
+                }
+                raster.target([
+                    (size.x * ppp).round() as u32,
+                    (size.y * ppp).round() as u32,
+                ])
+            }
+        };
+        let map_size = MapSize::of(&document.map);
+        let defines = document.map_defines;
+        let camera = self.camera.map_or_else(
+            || Camera::fit(map_size, defines, pixels),
+            |placement| placement.on(map_size, defines),
+        );
+        Some(View {
+            camera,
+            viewport: pixels,
+            ui_scale: raster.ui_scale,
+        })
+    }
+
+    fn ensure_playhead_open(&mut self, ctx: &egui::Context) {
+        let Some(document) = self.document.take() else {
+            return;
+        };
+        if self.last_view.is_none() && self.opening_view.is_none() {
+            self.opening_view = self.compute_opening_view(&document, ctx);
+        }
+        self.follow_content(Arc::as_ptr(&document.content));
+        self.follow_branch();
+        if !self.playhead_opened
+            && let Some(clock) = self.playhead
+        {
+            self.playhead_opened = true;
+            self.playhead_for = Some(clock.branch);
+            let at = crate::playhead_host::At {
+                branch: clock.branch,
+                hour: clock.hour,
+                fraction: clock.fraction,
+                playing: self.playing,
+                speed: self.speed,
+            };
+            if let Some(hosted) = &mut self.hosted {
+                hosted.opening = hosted.followed.map(|sample| sample.generation);
+            }
+            let wake_ctx = ctx.clone();
+            let initial_view = self.layer_view();
+            let opened = crate::playhead_host::open_document_with_view(
+                &document,
+                Some(at),
+                initial_view,
+                self.orders_policy(),
+                move || wake_ctx.request_repaint(),
+            );
+            match opened {
+                Ok(opening) => self.playhead_opening = Some(opening),
+                Err(error) => self.playhead_refused = Some(refusal(&error)),
+            }
+        }
+        if let Some(made) = self
+            .playhead_opening
+            .as_ref()
+            .and_then(crate::playhead_host::Opening::poll)
+        {
+            self.playhead_opening = None;
+            let wake: Arc<dyn Fn() + Send + Sync> = {
+                let wake_ctx = ctx.clone();
+                Arc::new(viewer_runtime::worker_priority::waking(move || {
+                    wake_ctx.request_repaint()
+                }))
+            };
+            match made.and_then(|side| viewer_playback::side::SideThread::new(side, wake)) {
+                Ok(side)
+                    if self
+                        .playhead
+                        .is_some_and(|clock| side.branch().is_some_and(|branch| branch != clock.branch)) =>
+                {
+                    self.drop_later(side);
+                    self.playhead_opened = false;
+                }
+                Ok(side) => {
+                    if self.rendered.is_some() {
+                        self.head_rows.open_clicks(side.views());
+                    }
+                    self.presented.reopened = true;
+                    self.playhead_refused = None;
+                    self.side_opened(side);
+                    self.ask_live(&document);
+                }
+                Err(_)
+                    if self
+                        .playhead
+                        .is_some_and(|clock| Some(clock.branch) != self.playhead_for) =>
+                {
+                    self.playhead_opened = false
+                }
+                Err(error) => self.playhead_refused = Some(refusal(&error)),
+            }
+        }
+        self.document = Some(document);
     }
 
     fn watch_monitors(
@@ -4275,13 +4717,14 @@ impl Viewer {
             overlay.raids = self.graphics.counter(self.graphics.raid_icons);
             overlay.raids_hovered = true;
         }
+        let view = self.last_view.as_ref().or(self.opening_view.as_ref());
         viewer_layer_core::layers::View {
             map_mode: self.map_mode.clone(),
             perspective: self.perspective.clone(),
-            camera_height: self.last_view.as_ref().map_or(0.0, |view| view.camera.height),
-            camera: self.last_view.as_ref().map(|view| view.camera.placement()),
+            camera_height: view.map_or(0.0, |view| view.camera.height),
+            camera: view.map(|view| view.camera.placement()),
             target: self.zoom.target(),
-            viewport: self.last_view.as_ref().map_or([0, 0], |view| view.viewport),
+            viewport: view.map_or([0, 0], |view| view.viewport),
             fog: self.perspective.fog,
             graphics: self.graphics,
             sound: self.audio_focus,
@@ -4313,7 +4756,11 @@ impl Viewer {
             view.set_mode(&shown_mode);
             view
         };
-        let overlay_ask = self.last_view.as_ref().filter(|_| drawing).map(|last| viewer_playback::overlay::Ask {
+        let overlay_view_source = match self.last_view.as_ref() {
+            Some(last) => drawing.then_some(last),
+            None => self.opening_view.as_ref(),
+        };
+        let overlay_ask = overlay_view_source.map(|last| viewer_playback::overlay::Ask {
             camera: last.camera,
             target: self.zoom.target().map(|target| target.height),
             pixels: last.viewport,
@@ -4363,9 +4810,10 @@ impl Viewer {
         view_id: Option<&str>,
     ) -> Result<(), String> {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
+        let initial_load = !self.shown_whole && !self.dashboard_map;
         let whole = self.options.window_dump || self.capture.as_ref().is_some_and(|capture| !capture.paced);
-        let _art = whole.then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
-        let _budget = viewer_runtime::frame_budget::begin(!whole);
+        let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
+        let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
         self.begin_map_frame();
         let mut laps = self
@@ -4408,6 +4856,13 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
         }
+        if self.last_view.is_none() && self.opening_view.is_none() {
+            let pane = ui.available_size();
+            if pane.x > 0.0 && pane.y > 0.0 {
+                self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
+            }
+            self.opening_view = self.compute_opening_view(document, ui.ctx());
+        }
         self.follow_content(Arc::as_ptr(&document.content));
         self.follow_branch();
         if !self.playhead_opened
@@ -4420,7 +4875,8 @@ impl Viewer {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
             }
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.orders_policy(), move || ctx.request_repaint());
+            let initial_view = self.layer_view();
+            let opened = crate::playhead_host::open_document_with_view(document, Some(at), initial_view, self.orders_policy(), move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
@@ -4438,7 +4894,9 @@ impl Viewer {
                     self.playhead_opened = false;
                 }
                 Ok(side) => {
-                    self.head_rows.open_clicks(side.views());
+                    if self.rendered.is_some() {
+                        self.head_rows.open_clicks(side.views());
+                    }
                     self.presented.reopened = true;
                     self.playhead_refused = None;
                     self.side_opened(side);
@@ -4499,6 +4957,7 @@ impl Viewer {
                             .map(|why| format!("A saved frame draws the models and plan of its own hour {hour}: {why}"));
                     }
                     if let Some(scene) = self.scene.as_mut() {
+                        let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
                         let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
                         window.upload(&mut gpu);
                     }
@@ -4514,6 +4973,22 @@ impl Viewer {
                     if let Some(made) = window.take_combat() {
                         self.combat.offer(made.into_inner());
                     }
+                }
+                if installed.is_none()
+                    && !withdrawn
+                    && self.rendered.is_none()
+                    && !self.playing
+                    && self.overlay_frame.is_none()
+                    && side.products().overlay_coming()
+                    && !side.composing()
+                    && side.products().applied.is_some()
+                    && let Some(made) = side.wait_overlay(Duration::from_millis(45))
+                {
+                    let made = made.into_inner();
+                    if !Arc::ptr_eq(&presentation, &made.on) {
+                        presentation.take_memory(&made.on);
+                    }
+                    installed = Some(made);
                 }
                 if side.products().missed.is_some() {
                     ui.ctx().request_repaint();
@@ -4579,6 +5054,9 @@ impl Viewer {
         self.interface_points =
             ui_scale_points(1.0, raster.screen_scale(), ui.ctx().pixels_per_point());
         let size = ui.available_size();
+        if size.x > 0.0 && size.y > 0.0 {
+            self.known_pane_size = Some((size, ui.ctx().pixels_per_point()));
+        }
         if size.x <= 0.0 || size.y <= 0.0 {
             self.rendered = None;
             if self.capture.is_some() {
@@ -4839,10 +5317,12 @@ impl Viewer {
             Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
                 controls.clone()
             }
-            _ => match self.draw_picker(document, extent, false, animation_time, false, None) {
-                Some(Ok(drawn)) => drawn.controls,
-                _ => Vec::new(),
-            },
+            _ => {
+                match self.draw_picker(document, extent, false, animation_time, false, None) {
+                    Some(Ok(drawn)) => drawn.controls,
+                    _ => Vec::new(),
+                }
+            }
         };
         let picker_placed_at = |at: [f32; 2]| {
             picker_controls
@@ -5826,6 +6306,7 @@ impl Viewer {
                     painted_now = true;
                     self.overlay_written += 1;
                     prepared.set_pressed(self.counter_view.pressed, self.counter_view.plate_hovered);
+                    let _f1_draw = initial_load.then(|| viewer_runtime::load_record::stage("frame1.overlay_draw"));
                     let mut rounds = viewer_native_gui::icon_windows::DumpFrames::default();
                     let mut installed = false;
                     let mut settles = 0;
@@ -5860,19 +6341,22 @@ impl Viewer {
                         }
                         let prev_report = Arc::clone(&self.counter_report);
                         let prepared = self.prepared_overlay.as_mut().expect("held above");
-                        prepared
-                            .draw_into(
-                                &held,
-                                overlay_camera,
-                                pixels,
-                                ui_scale,
-                                &self.overlay_layers,
-                                animation_time,
-                                self.overlay.get_or_insert_with(Batch::default),
-                                &mut self.counter_report,
-                                &mut self.overlay_hits,
-                            )
-                            .map_err(|error| error.to_string())?;
+                        {
+                            let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.draw"));
+                            prepared
+                                .draw_into(
+                                    &held,
+                                    overlay_camera,
+                                    pixels,
+                                    ui_scale,
+                                    &self.overlay_layers,
+                                    animation_time,
+                                    self.overlay.get_or_insert_with(Batch::default),
+                                    &mut self.counter_report,
+                                    &mut self.overlay_hits,
+                                )
+                                .map_err(|error| error.to_string())?;
+                        }
                         if !Arc::ptr_eq(&self.label_report, prepared.label_report_arc()) {
                             self.label_report = Arc::clone(prepared.label_report_arc());
                         }
@@ -5890,12 +6374,15 @@ impl Viewer {
                         if !pending.is_empty() {
                             viewer_runtime::redraws::note("made.icons_pending", pending.iter().map(|retry| retry.requests as u64).sum());
                         }
-                        if self.capture.as_ref().is_some_and(|capture| !capture.paced) {
-                            document.icons.lazy.settle();
-                        } else {
-                            document.icons.lazy.settle_on_frame();
-                            if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
-                                break;
+                        {
+                            let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.settle"));
+                            if self.capture.as_ref().is_some_and(|capture| !capture.paced) {
+                                document.icons.lazy.settle();
+                            } else {
+                                document.icons.lazy.settle_on_frame();
+                                if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
+                                    break;
+                                }
                             }
                         }
                         if !prepared.is_stale(&held) && !document.icons.lazy.has_pending() {
@@ -5906,10 +6393,13 @@ impl Viewer {
                             break;
                         }
                         settles += 1;
-                        let laid = match self.playhead_map.as_mut() {
-                            Some(_) if settles > SETTLES => Err(format!("the art of hour {} was still arriving after {SETTLES} layouts", rows.hour)),
-                            Some(side) => side.lay_overlay_again(),
-                            None => Err("the map's side is not open".to_owned()),
+                        let laid = {
+                            let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.relay"));
+                            match self.playhead_map.as_mut() {
+                                Some(_) if settles > SETTLES => Err(format!("the art of hour {} was still arriving after {SETTLES} layouts", rows.hour)),
+                                Some(side) => side.lay_overlay_again(),
+                                None => Err("the map's side is not open".to_owned()),
+                            }
                         };
                         let made = match laid {
                             Ok(made) => made,
@@ -6444,7 +6934,12 @@ impl Viewer {
             let tooltip_point = point.filter(|_| !over_combat && !over_picker && !over_confirmation);
             let map_hit = self.map_tooltip(document, tooltip_point, extent, ui.ctx());
             self.combat_rows.end_frame();
-            self.head_rows.end_frame(head_rows::head(live_of(&self.playhead_map)));
+            self.head_rows.end_frame(
+                self.rendered
+                    .is_some()
+                    .then(|| head_rows::head(live_of(&self.playhead_map)))
+                    .flatten(),
+            );
             let tooltip_counter = tooltip_point.and_then(|point| match self.map_hit(point)? {
                 MapHit::Unit(index) => self.counter_report.unit_hits[index].units().next(),
                 _ => None,
@@ -6712,18 +7207,56 @@ impl Viewer {
                 SceneInput::SetGraphics(graphics),
             )
             .map_err(|error| error.to_string())?;
-        let library = document.unit_models.library();
-        let aircraft = document.aircraft.library();
+        if !scene.has_trees() && camera.height <= defines.tree_fade[1] {
+            if let Ok(trees) = document.trees.try_load() {
+                scene
+                    .apply(
+                        &state.device,
+                        &state.queue,
+                        SceneInput::SetTrees {
+                            assets: &trees.assets,
+                            geometry: trees.geometry.clone(),
+                            field: &trees.field,
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        if !scene.has_sprawl()
+            && camera.height - viewer_gpu::camera::WATER_HEIGHT < defines.sprawl_cutoff
+        {
+            if let Ok(sprawl) = document.sprawl.try_load() {
+                scene
+                    .apply(&state.device, &state.queue, SceneInput::SetSprawl(sprawl))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         let flying = self.flying.take();
-        let player = match self.camera_mode {
-            CameraMode::Walk if free_mode => self.walk.player(&library),
-            CameraMode::Fly => Self::fly_model(flying, &aircraft),
-            _ => None,
-        };
-        scene
-            .apply(&state.device, &state.queue, SceneInput::SetPlayer(player))
-            .map_err(|error| error.to_string())?;
-        drop((library, aircraft));
+        match self.camera_mode {
+            CameraMode::Walk if free_mode => {
+                let library = document.unit_models.library();
+                let player = self.walk.player(&library);
+                scene
+                    .apply(&state.device, &state.queue, SceneInput::SetPlayer(player))
+                    .map_err(|error| error.to_string())?;
+            }
+            CameraMode::Fly => {
+                let aircraft = document
+                    .aircraft
+                    .try_load()
+                    .map_err(|error| error.to_string())?;
+                let library = aircraft.library();
+                let player = Self::fly_model(flying, &library);
+                scene
+                    .apply(&state.device, &state.queue, SceneInput::SetPlayer(player))
+                    .map_err(|error| error.to_string())?;
+            }
+            _ => {
+                scene
+                    .apply(&state.device, &state.queue, SceneInput::SetPlayer(None))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         scene
             .apply(
                 &state.device,
@@ -6767,7 +7300,9 @@ impl Viewer {
         if timed && let Some(frame) = crate::perf_log::frame_id() {
             scene.time_frame(frame);
         }
-        let rendered = scene
+        let rendered = {
+            let _f1_render = initial_load.then(|| viewer_runtime::load_record::stage("frame1.render"));
+            scene
             .render(
                 &state.device,
                 &state.queue,
@@ -6796,7 +7331,8 @@ impl Viewer {
                     },
                     no_trees: false,
                 },
-            );
+            )
+        };
         overlay.quads.truncate(laid_out);
         if timed {
             crate::perf_log::gpu_times(scene.gpu_frame_times(&state.device));
@@ -7000,7 +7536,7 @@ impl Viewer {
                     }),
                 );
             }
-            if let Some(source) = &document.audio
+            if let Some(source) = document.audio()
                 && let Some(why) = viewer_audio::battle::silence(&source.content)
             {
                 warnings.push(format!("Map battle ambience: {why}."));
@@ -7181,7 +7717,11 @@ impl Viewer {
         };
         let art_busy = document.icons.lazy.busy();
         if self.finish_first_picture(&mut document.playback, art_busy, overlay_fresh) {
+            if let Some(scene) = &mut self.scene {
+                scene.enable_deferred_sprite_builds();
+            }
             document.content.finish_loading();
+            shader_pipeline::gpu::flush_pipeline_cache();
         }
         if !self.shown_whole {
             let cover = rect.intersect(ui.clip_rect());
@@ -7506,7 +8046,7 @@ fn build_audio_frame(
         interface,
         interface_key,
     } = inputs;
-    let source = document.audio.as_ref()?;
+    let source = document.audio()?;
     let mut emitters = scene
         .sound_events
         .iter()
@@ -7579,7 +8119,7 @@ fn present_audio(
     wake: bool,
     inputs: AudioInputs<'_>,
 ) {
-    let Some(source) = &document.audio else {
+    let Some(source) = document.audio() else {
         if let Some(owner) = audio {
             owner.release();
         }
@@ -7799,6 +8339,11 @@ impl Viewer {
             let render_state = frame.wgpu_render_state();
             central_panel
                 .show(ui, |ui| {
+                    let pane = ui.available_size();
+                    if pane.x > 0.0 && pane.y > 0.0 {
+                        self.known_pane_size = Some((pane, ui.ctx().pixels_per_point()));
+                        self.sync_preopen_live();
+                    }
                     if (self.loading.is_some() || self.building_scene())
                         && let Some(state) = render_state
                         && self.early.paint(

@@ -516,7 +516,10 @@ pub fn over(mask: u64, columns: usize) -> u64 {
 }
 
 
-const MAKE_THREADS: usize = 4;
+fn make_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get().clamp(4, 12))
+}
 
 const MAKE_THREAD: &str = "map views: making";
 
@@ -816,6 +819,7 @@ struct Shared {
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     on_publish: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     whole_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
+    side_progress: Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     chosen: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -893,6 +897,9 @@ impl Shared {
         if let Some(wake) = self.whole_progress.get() {
             wake();
         }
+        if let Some(wake) = self.side_progress.get() {
+            wake();
+        }
         let wake = lock(&self.wake).clone();
         if let Some(wake) = wake {
             wake();
@@ -901,6 +908,9 @@ impl Shared {
 
     fn notify_progress(&self) {
         if let Some(wake) = self.whole_progress.get() {
+            wake();
+        }
+        if let Some(wake) = self.side_progress.get() {
             wake();
         }
         let wake = lock(&self.on_publish).clone();
@@ -982,6 +992,7 @@ impl Store {
             wake: Mutex::default(),
             on_publish: Arc::default(),
             whole_progress: Arc::default(),
+            side_progress: Arc::default(),
             #[cfg(test)]
             chosen: Mutex::default(),
             #[cfg(test)]
@@ -1294,7 +1305,7 @@ impl Store {
         if !self.threads.is_empty() {
             return;
         }
-        for _ in 0..MAKE_THREADS {
+        for _ in 0..make_threads() {
             let shared = Arc::clone(&self.shared);
             if let Ok(thread) = std::thread::Builder::new().name(MAKE_THREAD.to_owned()).spawn(move || make_views(&shared)) {
                 self.threads.push(thread);
@@ -1441,15 +1452,23 @@ impl Views {
         *lock(&self.shared.on_publish) = Some(wake);
     }
 
+    pub fn set_side_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.shared.side_progress.set(wake);
+    }
+
     pub fn notify_progress(&self) {
         self.shared.notify_progress();
     }
 
     pub fn progress_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
         let progress = Arc::clone(&self.shared.whole_progress);
+        let side = Arc::clone(&self.shared.side_progress);
         let on_publish = Arc::clone(&self.shared.on_publish);
         Arc::new(move || {
             if let Some(wake) = progress.get() {
+                wake();
+            }
+            if let Some(wake) = side.get() {
                 wake();
             }
             let wake = lock(&on_publish).clone();
@@ -1744,8 +1763,8 @@ impl ReaderStepped {
                 anew(&mut self.kept, |_| true);
                 Some(hour)
             }
-            Ok(super::at_hour::Moved::Step { reset, .. }) => {
-                anew(&mut self.kept, |table| reset.contains(&table));
+            Ok(super::at_hour::Moved::Step { reset, widened, .. }) => {
+                anew(&mut self.kept, |table| reset.contains(&table) || widened.contains(&table));
                 Some(hour)
             }
             Ok(super::at_hour::Moved::Same) => Some(hour),

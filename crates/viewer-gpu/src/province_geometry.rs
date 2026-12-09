@@ -1,5 +1,5 @@
 use content_reader_map::map::MapData;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProvinceGeometry {
@@ -18,48 +18,53 @@ impl ProvinceGeometry {
         let mut sums = vec![(0u64, 0u64, 0u64); largest + 1];
         let mut edge_pixels = Vec::new();
         for row in 0..height {
+            let row_start = row * width;
+            let row_slice = &map.province_ids[row_start..row_start + width];
+            let z = (height - 1 - row) as u32;
+            let below_slice = (row + 1 < height).then(|| &map.province_ids[row_start + width..row_start + 2 * width]);
             for column in 0..width {
-                let id = map.province_ids[row * width + column];
+                let id = row_slice[column];
                 let entry = &mut sums[id as usize];
                 entry.0 += column as u64;
-                entry.1 += (height - 1 - row) as u64;
+                entry.1 += u64::from(z);
                 entry.2 += 1;
-                let right = map.province_ids[row * width + (column + 1) % width];
+                let right_col = if column + 1 < width { column + 1 } else { 0 };
+                let right = row_slice[right_col];
                 if right != id {
-                    edge_pixels.push((id, right, (height - 1 - row) as u32, column as u32));
-                    edge_pixels.push((
-                        right,
-                        id,
-                        (height - 1 - row) as u32,
-                        ((column + 1) % width) as u32,
-                    ));
+                    edge_pixels.push((id, right, z, column as u32));
+                    edge_pixels.push((right, id, z, right_col as u32));
                 }
-                if row + 1 < height {
-                    let below = map.province_ids[(row + 1) * width + column];
+                if let Some(below_row) = below_slice {
+                    let below = below_row[column];
                     if below != id {
-                        edge_pixels.push((id, below, (height - 1 - row) as u32, column as u32));
-                        edge_pixels.push((below, id, (height - 2 - row) as u32, column as u32));
+                        edge_pixels.push((id, below, z, column as u32));
+                        edge_pixels.push((below, id, z - 1, column as u32));
                     }
                 }
             }
         }
         edge_pixels.sort_unstable();
         edge_pixels.dedup();
-        let mut borders = BTreeMap::new();
-        let mut edges = edge_pixels.as_slice();
-        while let Some(&(a, b, _, _)) = edges.first() {
-            let count = edges.partition_point(|p| (p.0, p.1) == (a, b));
-            let points: Vec<_> = edges[..count]
+        let mut ranges: Vec<((u32, u32), usize, usize)> = Vec::new();
+        let mut offset = 0;
+        while offset < edge_pixels.len() {
+            let (a, b, _, _) = edge_pixels[offset];
+            let count = edge_pixels[offset..].partition_point(|p| (p.0, p.1) == (a, b));
+            ranges.push(((a, b), offset, offset + count));
+            offset += count;
+        }
+        let sorted_borders = viewer_runtime::parallel::map(&ranges, |&(key, start, end)| {
+            let points: Vec<[f32; 2]> = edge_pixels[start..end]
                 .iter()
                 .map(|p| [p.3 as f32, p.2 as f32])
                 .collect();
             let sorted = sort_edge_pixels(&points)
                 .into_iter()
                 .map(|p| [p[0] as i32, p[1] as i32])
-                .collect();
-            borders.insert((a, b), sorted);
-            edges = &edges[count..];
-        }
+                .collect::<Vec<_>>();
+            (key, sorted)
+        });
+        let borders: BTreeMap<(u32, u32), Vec<[i32; 2]>> = sorted_borders.into_iter().collect();
         let pixels = sums.iter().map(|entry| entry.2 as u32).collect();
         let centroids: Vec<Option<[i32; 2]>> = sums
             .into_iter()
@@ -86,6 +91,77 @@ impl ProvinceGeometry {
         self.pixels.get(province as usize).copied()
     }
 
+    pub fn encode(&self, out: &mut viewer_runtime::disk_cache::BinWriter) {
+        out.u32(self.width);
+        out.usize(self.centroids.len());
+        for entry in &self.centroids {
+            match entry {
+                Some([x, z]) => {
+                    out.bool(true);
+                    out.i32(*x);
+                    out.i32(*z);
+                }
+                None => out.bool(false),
+            }
+        }
+        out.u32_slice(&self.pixels);
+        out.usize(self.borders.len());
+        for (&(a, b), pts) in &self.borders {
+            out.u32(a);
+            out.u32(b);
+            out.usize(pts.len());
+            for &[x, z] in pts {
+                out.i32(x);
+                out.i32(z);
+            }
+        }
+        out.usize(self.centers.centers.len());
+        for (&province, &[x, z]) in &self.centers.centers {
+            out.u32(province);
+            out.i64(x);
+            out.i64(z);
+        }
+    }
+
+    pub fn decode(input: &mut viewer_runtime::disk_cache::BinReader<'_>) -> Option<Self> {
+        let width = input.u32()?;
+        let centroid_count = input.usize()?;
+        let mut centroids = Vec::with_capacity(centroid_count);
+        for _ in 0..centroid_count {
+            if input.bool()? {
+                centroids.push(Some([input.i32()?, input.i32()?]));
+            } else {
+                centroids.push(None);
+            }
+        }
+        let pixels = input.vec_u32()?;
+        let border_count = input.usize()?;
+        let mut borders = BTreeMap::new();
+        for _ in 0..border_count {
+            let a = input.u32()?;
+            let b = input.u32()?;
+            let pt_count = input.usize()?;
+            let mut pts = Vec::with_capacity(pt_count);
+            for _ in 0..pt_count {
+                pts.push([input.i32()?, input.i32()?]);
+            }
+            borders.insert((a, b), pts);
+        }
+        let center_count = input.usize()?;
+        let mut centers = BTreeMap::new();
+        for _ in 0..center_count {
+            let province = input.u32()?;
+            centers.insert(province, [input.i64()?, input.i64()?]);
+        }
+        Some(Self {
+            width,
+            centroids,
+            pixels,
+            borders,
+            centers: Centers { centers },
+        })
+    }
+
     pub fn centroid(&self, province: u32) -> Option<[f32; 2]> {
         self.pixel_centroid(province)
             .map(|[x, z]| [x as f32, z as f32])
@@ -108,19 +184,23 @@ pub fn sort_edge_pixels(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     if points.len() < 2 {
         return points.to_vec();
     }
-    let pixels: BTreeSet<_> = points.iter().map(|p| (p[0] as i32, p[1] as i32)).collect();
+    let mut unique: Vec<(i32, i32)> = points.iter().map(|p| (p[1] as i32, p[0] as i32)).collect();
+    unique.sort_unstable();
+    unique.dedup();
     let seed = points
         .iter()
         .enumerate()
         .min_by_key(|(_, p)| {
-            let mut count = 0;
-            for dx in -4i32..=4 {
-                for dz in -4i32..=4 {
-                    if dx.abs() + dz.abs() < 5
-                        && pixels.contains(&(p[0] as i32 + dx, p[1] as i32 + dz))
-                    {
-                        count += 1;
-                    }
+            let px = p[0] as i32;
+            let pz = p[1] as i32;
+            let start = unique.partition_point(|&(uz, _)| uz < pz - 4);
+            let mut count = 0usize;
+            for &(uz, ux) in &unique[start..] {
+                if uz > pz + 4 {
+                    break;
+                }
+                if (ux - px).abs() + (uz - pz).abs() < 5 {
+                    count += 1;
                 }
             }
             count

@@ -9,10 +9,10 @@ impl Geography for Content {
     }
 
     fn run(&self, network: &RailNetwork, province: u32) -> io::Result<Option<RailRun>> {
-        self.rail_geometry.run(network, province)
+        self.rail_geometry.try_load()?.run(network, province)
     }
 
     fn bridge(&self, network: &RailNetwork, key: (u32, u32)) -> Option<Bridge> {
-        self.rail_geometry.bridge(network, key)
+        self.rail_geometry.try_load().ok()?.bridge(network, key)
     }
 }

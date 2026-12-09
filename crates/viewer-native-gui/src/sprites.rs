@@ -788,6 +788,12 @@ impl IconTextures {
         &self.screen
     }
 
+    pub fn preload_indices(&self, indices: &[usize]) {
+        if let Some(pages) = &self.deferred {
+            pages.preload_indices(indices);
+        }
+    }
+
     pub fn page_count(&self) -> usize {
         self.deferred.as_ref().map_or(self.bound.len(), |pages| pages.page_count())
     }
@@ -997,6 +1003,7 @@ impl SpritePipelines {
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
+        let pipeline_cache = shader_pipeline::gpu::shared_pipeline_cache(device);
         let snapped = |label, targets: &[Option<wgpu::ColorTargetState>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1027,7 +1034,7 @@ impl SpritePipelines {
                     targets,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: pipeline_cache.as_deref(),
             })
         };
         let fade_legacy = snapped("sprite fade page", &page_targets);
@@ -1060,7 +1067,7 @@ impl SpritePipelines {
                 targets: &legacy_targets,
             }),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache.as_deref(),
         });
         Self {
             layout,
@@ -1183,41 +1190,83 @@ impl SpritePass {
         effects: impl IntoIterator<Item = Arc<shader_pipeline::library::Effect>>,
     ) {
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
         for effect in effects {
-            effect.warm();
-            for index in 0..effect.source.techniques.len() {
-                let selection = shader_pipeline::library::Selection {
-                    effect: Arc::clone(&effect),
-                    index,
-                };
+            if seen.insert(Arc::as_ptr(&effect) as usize) {
+                unique.push(effect);
+            }
+        }
+        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
+        let Self {
+            native,
+            fade_stream,
+            bake_stream,
+            ..
+        } = self;
+        std::thread::scope(|scope| {
+            for effect in &unique {
+                content_reader_layers::parallel::spawn(scope, move || {
+                    effect.warm();
+                });
+            }
+        });
+        let selections: Vec<shader_pipeline::library::Selection> = unique
+            .iter()
+            .flat_map(|effect| {
+                (0..effect.source.techniques.len()).map(move |index| {
+                    shader_pipeline::library::Selection {
+                        effect: Arc::clone(effect),
+                        index,
+                    }
+                })
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            let selections_ref = &selections;
+            let h_fade = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for (topology, default_blend) in [TriangleStrip, TriangleList]
+                        .into_iter()
+                        .flat_map(|topology| [(topology, false), (topology, true)])
+                    {
+                        fade_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Accumulate),
+                            (format, 1, topology),
+                        );
+                    }
+                }
+            });
+            let h_bake = content_reader_layers::parallel::spawn(scope, move || {
+                for selection in selections_ref {
+                    for default_blend in [false, true] {
+                        bake_stream.warm(
+                            device,
+                            selection,
+                            (default_blend, Alpha::Authored),
+                            (BAKE_FORMAT, 1, TriangleList),
+                        );
+                    }
+                }
+            });
+            for selection in selections_ref {
                 for (topology, default_blend) in [TriangleStrip, TriangleList]
                     .into_iter()
                     .flat_map(|topology| [(topology, false), (topology, true)])
                 {
-                    self.native.warm(
+                    native.warm(
                         device,
-                        &selection,
+                        selection,
                         (default_blend, alpha),
                         (format, 1, topology),
                     );
-                    self.fade_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, Alpha::Accumulate),
-                        (format, 1, topology),
-                    );
-                }
-                for default_blend in [false, true] {
-                    self.bake_stream.warm(
-                        device,
-                        &selection,
-                        (default_blend, Alpha::Authored),
-                        (BAKE_FORMAT, 1, TriangleList),
-                    );
                 }
             }
-        }
+            content_reader_layers::parallel::join(h_fade);
+            content_reader_layers::parallel::join(h_bake);
+        });
     }
 
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -1571,6 +1620,39 @@ impl SpritePass {
             self.fade.fit(device, &[]);
             self.packets.finish();
             return;
+        }
+        {
+            let mut static_ids = Vec::new();
+            for quad in &batch.quads {
+                if quad.texture < DYNAMIC_BASE && quad.texture != NO_TEXTURE {
+                    static_ids.push(quad.texture);
+                }
+                if let Some(exact) = quad.exact.as_ref() {
+                    if let Some(id) = exact.second.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
+                        static_ids.push(id);
+                    }
+                    if let Some(id) = exact.masking.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
+                        static_ids.push(id);
+                    }
+                    if let Some(draw) = exact.native.as_ref() {
+                        for &(_, id) in &draw.textures {
+                            if let Some(id) = id.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
+                                static_ids.push(id);
+                            }
+                        }
+                        if let Some(bake) = draw.bake.as_ref() {
+                            for sub in &bake.draws {
+                                for &(_, id) in &sub.textures {
+                                    if let Some(id) = id.filter(|&id| id < DYNAMIC_BASE && id != NO_TEXTURE) {
+                                        static_ids.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.textures.preload_indices(&static_ids);
         }
         let mut prepared = std::mem::take(&mut self.prepared_packets);
         match &keeps {

@@ -171,6 +171,10 @@ impl SideThread {
             signal: Condvar::new(),
             wake,
         });
+        views.set_side_wake({
+            let shared = Arc::clone(&shared);
+            Arc::new(move || shared.signal.notify_all())
+        });
         let thread = std::thread::Builder::new().name(THREAD.into()).spawn({
             let shared = Arc::clone(&shared);
             move || {
@@ -333,6 +337,34 @@ impl SideThread {
 
     pub fn take_refusal(&mut self) -> Option<String> {
         self.refused.take()
+    }
+
+    pub fn wait_overlay(&mut self, max: Duration) -> Option<Landed<overlay::Made>> {
+        if let Some(made) = self.products.overlay.take() {
+            return Some(made);
+        }
+        let deadline = Instant::now() + max;
+        let mut turn = lock(&self.shared.held);
+        loop {
+            if let Some(made) = turn.side.take_overlay() {
+                if self.shared.orders_policy.may_lag() {
+                    self.products.drawn_raid_source = Some(made.raid_source());
+                }
+                return Some(made);
+            }
+            if turn.side.failure().is_some()
+                || turn.side.vision_refused().is_some()
+                || turn.side.overlay().is_some_and(Overlaying::refused)
+            {
+                return None;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return None;
+            };
+            let (next, _) = self.shared.signal.wait_timeout(turn, left.min(Duration::from_millis(1)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            turn = next;
+        }
     }
 
     pub fn lay_overlay_again(&mut self) -> Result<Landed<overlay::Made>, String> {
@@ -726,7 +758,11 @@ fn advance(shared: &Shared) {
                 }
                 shared.signal.notify_all();
             }
-            _ if !turn.framed && (turn.answered.is_some_and(|(s, _)| s >= ask.serial) || shared.want_frame.load(Ordering::Acquire) <= ask.serial) => {
+            _ if !turn.framed
+                && !(turn.side.on_screen().is_none_or(|on| on.drawn.is_none())
+                    || turn.side.answers_waiting()
+                    || !shared.first_picture_shown.load(Ordering::Acquire))
+                && (turn.answered.is_some_and(|(s, _)| s >= ask.serial) || shared.want_frame.load(Ordering::Acquire) <= ask.serial) => {
                 let since = Instant::now();
                 let due = pace.late(since).is_some();
                 turn = wait(shared, turn);
@@ -748,6 +784,14 @@ fn advance(shared: &Shared) {
                     && !turn.side.clock().playing() && turn.side.waits_only_for_seek()
                 {
                     turn = wait(shared, turn);
+                    continue;
+                }
+                if turn.side.composing()
+                    && !viewpoint
+                    && turn.answered == Some((ask.serial, head))
+                    && !turn.side.compose_ready()
+                {
+                    turn = waiting(shared, turn, Duration::from_millis(2));
                     continue;
                 }
                 let urgent = viewpoint || turn.side.hurrying() || turn.answered != Some((ask.serial, head)) || turn.side.answers_waiting();
@@ -781,9 +825,11 @@ fn advance(shared: &Shared) {
                 } else {
                     Made::Still
                 };
+                let _first_stage = turn.answered.is_none().then(|| viewer_runtime::load_record::stage("side.first_turn"));
                 if let Err(error) = toward(shared, &mut turn.side, &ask, head, made) {
                     turn.side.fail(format!("The map's playhead stopped: {error}"));
                 }
+                drop(_first_stage);
                 turn.answered = Some((ask.serial, head));
                 drop(turn);
                 *lock(&shared.done) = Some(ask.serial);

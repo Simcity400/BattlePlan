@@ -546,6 +546,151 @@ pub(super) struct Index {
 }
 
 impl Index {
+    pub(super) fn encode_bytes(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.mounted.crypto));
+        out.extend_from_slice(&(self.mounted.entries.len() as u32).to_le_bytes());
+        for entry in &self.mounted.entries {
+            out.extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
+            out.extend_from_slice(&entry.name);
+            let flags_byte = u8::from(entry.directory) | (u8::from(entry.symlink) << 1);
+            out.push(flags_byte);
+            out.extend_from_slice(&entry.size.to_le_bytes());
+            out.extend_from_slice(&entry.time.to_le_bytes());
+            out.extend_from_slice(&entry.local.to_le_bytes());
+            out.extend_from_slice(&entry.version_needed.to_le_bytes());
+            out.extend_from_slice(&entry.flags.to_le_bytes());
+            out.extend_from_slice(&entry.method.to_le_bytes());
+            out.extend_from_slice(&entry.crc.to_le_bytes());
+            out.extend_from_slice(&entry.compressed.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.mounted.nodes.len() as u32).to_le_bytes());
+        for (name, idx) in &self.mounted.nodes {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name);
+            match idx {
+                Some(v) => {
+                    out.push(1);
+                    out.extend_from_slice(&(*v as u32).to_le_bytes());
+                }
+                None => out.push(0),
+            }
+        }
+        out.extend_from_slice(&(self.openings.len() as u32).to_le_bytes());
+        for (name, opening) in &self.openings {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name);
+            out.extend_from_slice(&opening.data.to_le_bytes());
+            match &opening.header {
+                Some(header) => {
+                    out.push(1);
+                    out.extend_from_slice(header);
+                }
+                None => out.push(0),
+            }
+            out.push(opening.check);
+        }
+    }
+
+    pub(super) fn decode_bytes(cur: &mut &[u8]) -> Option<Self> {
+        let read_u8 = |c: &mut &[u8]| -> Option<u8> {
+            let v = *c.first()?;
+            *c = &c[1..];
+            Some(v)
+        };
+        let read_u16 = |c: &mut &[u8]| -> Option<u16> {
+            let v = u16::from_le_bytes(c.get(..2)?.try_into().ok()?);
+            *c = &c[2..];
+            Some(v)
+        };
+        let read_u32 = |c: &mut &[u8]| -> Option<u32> {
+            let v = u32::from_le_bytes(c.get(..4)?.try_into().ok()?);
+            *c = &c[4..];
+            Some(v)
+        };
+        let read_u64 = |c: &mut &[u8]| -> Option<u64> {
+            let v = u64::from_le_bytes(c.get(..8)?.try_into().ok()?);
+            *c = &c[8..];
+            Some(v)
+        };
+        let read_bytes = |c: &mut &[u8]| -> Option<Vec<u8>> {
+            let len = read_u32(c)? as usize;
+            let slice = c.get(..len)?.to_vec();
+            *c = &c[len..];
+            Some(slice)
+        };
+        let crypto = read_u8(cur)? != 0;
+        let entry_count = read_u32(cur)? as usize;
+        let mut entries = Vec::with_capacity(entry_count);
+        for _ in 0..entry_count {
+            let name = read_bytes(cur)?;
+            let flags_byte = read_u8(cur)?;
+            let directory = (flags_byte & 1) != 0;
+            let symlink = (flags_byte & 2) != 0;
+            let size = read_u64(cur)?;
+            let time = read_u32(cur)?;
+            let local = read_u64(cur)?;
+            let version_needed = read_u16(cur)?;
+            let flags = read_u16(cur)?;
+            let method = read_u16(cur)?;
+            let crc = read_u32(cur)?;
+            let compressed = read_u64(cur)?;
+            entries.push(Entry {
+                name,
+                directory,
+                symlink,
+                size,
+                time,
+                local,
+                version_needed,
+                flags,
+                method,
+                crc,
+                compressed,
+            });
+        }
+        let node_count = read_u32(cur)? as usize;
+        let mut nodes_vec = Vec::with_capacity(node_count);
+        for _ in 0..node_count {
+            let name = read_bytes(cur)?;
+            let present = read_u8(cur)?;
+            let idx = if present != 0 {
+                let v = read_u32(cur)? as usize;
+                if v >= entries.len() {
+                    return None;
+                }
+                Some(v)
+            } else {
+                None
+            };
+            nodes_vec.push((name, idx));
+        }
+        let nodes: BTreeMap<LayerPath, Option<usize>> = nodes_vec.into_iter().collect();
+        let opening_count = read_u32(cur)? as usize;
+        let mut openings_vec = Vec::with_capacity(opening_count);
+        for _ in 0..opening_count {
+            let name = read_bytes(cur)?;
+            let data = read_u64(cur)?;
+            let header = if read_u8(cur)? != 0 {
+                let slice: [u8; 12] = cur.get(..12)?.try_into().ok()?;
+                *cur = &cur[12..];
+                Some(slice)
+            } else {
+                None
+            };
+            let check = read_u8(cur)?;
+            openings_vec.push((name, Opening { data, header, check }));
+        }
+        let openings: BTreeMap<LayerPath, Opening> = openings_vec.into_iter().collect();
+        Some(Self {
+            mounted: Mounted {
+                entries,
+                nodes,
+                crypto,
+            },
+            openings,
+        })
+    }
+
     pub(super) fn opens(&self, request: &[u8]) -> bool {
         self.mounted
             .lookup(request)

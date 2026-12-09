@@ -794,6 +794,8 @@ impl OrderAssets {
         let below = layers.without_overlays();
         let mut pages = BTreeMap::new();
         let raid_types = content_reader_raids::raids::RaidArrowKind::ALL.map(|kind| kind.arrow_type());
+        let mut wanted: Vec<(&'static str, usize, &ArrowType)> = Vec::new();
+        let mut unique_paths: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for name in DRAWN_ARROW_TYPES
             .iter()
             .chain(raid_types.iter())
@@ -811,23 +813,108 @@ impl OrderAssets {
                 continue;
             };
             for choice in 0..arrow.masks.len().min(arrow.patterns.len()) {
-                let item = layers.artwork_item(
-                    &format!("arrowType {name} texture choice {choice}"),
-                    below.is_some(),
-                    |from_recording| match &below {
-                        Some(below) if from_recording => page(below, decode, arrow, choice),
-                        _ => page(layers, decode, arrow, choice),
-                    },
-                );
-                match item {
-                    Ok(page) => {
-                        pages.insert(((*name).to_owned(), choice), page);
+                unique_paths.insert(arrow.masks[choice].as_str());
+                unique_paths.insert(arrow.patterns[choice].as_str());
+                wanted.push((*name, choice, arrow));
+            }
+        }
+        let unique_list: Vec<&str> = unique_paths.into_iter().collect();
+        let (shown_loaded, air_transfer, air_range, radar) = std::thread::scope(|scope| {
+            let below_ref = below.as_ref();
+            let h_air_transfer = content_reader_layers::parallel::spawn(scope, move || {
+                layers
+                    .artwork_item(
+                        "air transfer progress symbol",
+                        below_ref.is_some(),
+                        |from_recording| {
+                            let stack = if from_recording {
+                                below_ref.unwrap_or(layers)
+                            } else {
+                                layers
+                            };
+                            SymbolPage::air_transfer(stack, decode, defines_source, graphics)
+                        },
+                    )
+                    .map_err(|error| error.to_string())
+            });
+            let h_air_range = content_reader_layers::parallel::spawn(scope, move || {
+                layers
+                    .artwork_item("air range symbol", below_ref.is_some(), |from_recording| {
+                        let stack = if from_recording {
+                            below_ref.unwrap_or(layers)
+                        } else {
+                            layers
+                        };
+                        SymbolPage::air_range(stack, decode, defines_source, graphics)
+                    })
+                    .map_err(|e| e.to_string())
+            });
+            let h_radar = content_reader_layers::parallel::spawn(scope, move || {
+                layers
+                    .artwork_item("radar symbol", below_ref.is_some(), |from_recording| {
+                        let stack = if from_recording {
+                            below_ref.unwrap_or(layers)
+                        } else {
+                            layers
+                        };
+                        SymbolPage::radar(stack, decode, defines_source, graphics)
+                    })
+                    .map_err(|e| e.to_string())
+            });
+            let loaded: Vec<(&str, Result<super::textures::DeferredTexture, String>)> =
+                content_reader_layers::parallel::map(&unique_list, |&path| {
+                    let res = super::textures::DeferredTexture::load_uncovered(
+                        layers,
+                        path.to_owned(),
+                        decode,
+                        true,
+                        None,
+                    )
+                    .map_err(|e| e.to_string());
+                    (path, res)
+                });
+            (
+                loaded,
+                content_reader_layers::parallel::join(h_air_transfer),
+                content_reader_layers::parallel::join(h_air_range),
+                content_reader_layers::parallel::join(h_radar),
+            )
+        });
+        let shown_map: BTreeMap<&str, Result<super::textures::DeferredTexture, String>> =
+            shown_loaded.into_iter().collect();
+        for (name, choice, arrow) in wanted {
+            let mask_path = arrow.masks[choice].as_str();
+            let pattern_path = arrow.patterns[choice].as_str();
+            let item = layers.artwork_item(
+                &format!("arrowType {name} texture choice {choice}"),
+                below.is_some(),
+                |from_recording| match &below {
+                    Some(below) if from_recording => page(below, decode, arrow, choice),
+                    _ => {
+                        let mask = match &shown_map[mask_path] {
+                            Ok(tex) => tex.clone(),
+                            Err(msg) => return Err(io::Error::new(io::ErrorKind::InvalidData, msg.clone())),
+                        };
+                        let pattern = match &shown_map[pattern_path] {
+                            Ok(tex) => tex.clone(),
+                            Err(msg) => return Err(io::Error::new(io::ErrorKind::InvalidData, msg.clone())),
+                        };
+                        Ok(ArrowPage {
+                            mask,
+                            pattern,
+                            variants: arrow.texture_variant_count,
+                        })
                     }
-                    Err(error) => warnings.push((
-                        content_reader_parser::DiagnosticKind::Refused,
-                        format!("arrowType {name} texture choice {choice}: {error}"),
-                    )),
+                },
+            );
+            match item {
+                Ok(page) => {
+                    pages.insert((name.to_owned(), choice), page);
                 }
+                Err(error) => warnings.push((
+                    content_reader_parser::DiagnosticKind::Refused,
+                    format!("arrowType {name} texture choice {choice}: {error}"),
+                )),
             }
         }
         warnings.push((content_reader_parser::DiagnosticKind::Warning,
@@ -843,40 +930,9 @@ impl OrderAssets {
             )
             .map_err(|error| error.to_string());
         Ok(Self {
-            air_transfer: layers
-                .artwork_item(
-                    "air transfer progress symbol",
-                    below.is_some(),
-                    |from_recording| {
-                        let stack = if from_recording {
-                            below.as_ref().unwrap_or(layers)
-                        } else {
-                            layers
-                        };
-                        SymbolPage::air_transfer(stack, decode, defines_source, graphics)
-                    },
-                )
-                .map_err(|error| error.to_string()),
-            air_range: layers
-                .artwork_item("air range symbol", below.is_some(), |from_recording| {
-                    let stack = if from_recording {
-                        below.as_ref().unwrap_or(layers)
-                    } else {
-                        layers
-                    };
-                    SymbolPage::air_range(stack, decode, defines_source, graphics)
-                })
-                .map_err(|e| e.to_string()),
-            radar: layers
-                .artwork_item("radar symbol", below.is_some(), |from_recording| {
-                    let stack = if from_recording {
-                        below.as_ref().unwrap_or(layers)
-                    } else {
-                        layers
-                    };
-                    SymbolPage::radar(stack, decode, defines_source, graphics)
-                })
-                .map_err(|e| e.to_string()),
+            air_transfer,
+            air_range,
+            radar,
             types,
             pages,
             defines,

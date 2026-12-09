@@ -18,7 +18,7 @@ use crate::layers::{Layer, Moving, Published, Read, Settling, Upstream, View};
 pub enum Moved {
     Whole { behind: BTreeSet<usize> },
     Same,
-    Step { step: Arc<Step>, reset: BTreeSet<usize>, visited: Visited, behind: BTreeSet<usize>, moved: Option<MovedHours> },
+    Step { step: Arc<Step>, reset: BTreeSet<usize>, widened: BTreeSet<usize>, visited: Visited, behind: BTreeSet<usize>, moved: Option<MovedHours> },
 }
 
 const MAX_WALK_HOURS: Hour = 48;
@@ -53,6 +53,7 @@ struct Declared {
     steps: bool,
     log: bool,
     at: Option<At>,
+    widened_from: Option<At>,
     log_state: Option<(recording::RunId, u64, Standing)>,
 }
 
@@ -396,8 +397,14 @@ impl HourTables {
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
         let kept: BTreeSet<usize> = reads.keys().copied().collect();
         let stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
-        let stood: BTreeMap<usize, (At, Option<(recording::RunId, u64, Standing)>)> =
-            self.declared.iter().filter_map(|declared| Some((declared.table.index(), (declared.at?, declared.log_state.clone())))).collect();
+        let stood: BTreeMap<usize, (Option<At>, Option<At>, Option<(recording::RunId, u64, Standing)>)> = self
+            .declared
+            .iter()
+            .filter_map(|declared| {
+                let any = declared.at.or(declared.widened_from)?;
+                Some((declared.table.index(), (declared.at, Some(any), declared.log_state.clone())))
+            })
+            .collect();
         let mirrors = Arc::make_mut(&mut self.mirrors);
         for gone in self.declared.iter().map(|declared| declared.table.index()).filter(|table| !kept.contains(table)) {
             drop(mirrors.remove(gone));
@@ -407,20 +414,36 @@ impl HourTables {
         for (&index, read) in reads {
             let Some(&table) = TableId::ALL.get(index) else { continue };
             let kinds = self.kinds.get(index).map_or(&[][..], Vec::as_slice);
-            let fits = mirrors.get(table).is_some_and(|mirror| mirror.held_columns().eq(read.columns.iter().copied().filter(|&column| column < kinds.len())) && mirror.keyed() == read.keyed);
-            if !fits {
-                drop(mirrors.insert(Box::new(Mirror::at_hour(table, kinds, &read.columns, &read.watched, read.keyed, self.capture))));
+            let exact_fit = mirrors.get(table).is_some_and(|mirror| {
+                mirror.held_columns().eq(read.columns.iter().copied().filter(|&column| column < kinds.len()))
+                    && mirror.keyed() == read.keyed
+            });
+            let covered_fit = !exact_fit
+                && stood.get(&index).is_some_and(|(at, _, _)| at.is_some())
+                && mirrors.get(table).is_some_and(|mirror| mirror.covers_columns(kinds, &read.columns, read.keyed));
+            if covered_fit
+                && let Some(mirror) = mirrors.get_mut(table)
+            {
+                mirror.shrink_to(kinds, &read.columns, &read.watched, read.keyed);
             }
+            let fits = exact_fit || covered_fit;
+            let widened_from = if fits {
+                stood.get(&index).and_then(|(at, any, _)| if at.is_none() { *any } else { None })
+            } else {
+                let prev_at = stood.get(&index).and_then(|(_, any, _)| *any);
+                drop(mirrors.insert(Box::new(Mirror::at_hour(table, kinds, &read.columns, &read.watched, read.keyed, self.capture))));
+                prev_at
+            };
             let log = LOGS.contains(&table);
             if !log {
                 self.interest.push(Interest { column: column_of(table, Field::Alive), keys: Keys::All });
                 self.interest.extend(read.columns.iter().map(|&column| Interest { column: column_of(table, value(column)), keys: Keys::All }));
             }
             let (at, log_state) = match stood.get(&index).filter(|_| fits) {
-                Some((at, log_state)) => (Some(*at), log_state.clone()),
+                Some((at, _, log_state)) => (*at, log_state.clone()),
                 None => (None, None),
             };
-            self.declared.push(Declared { table, read: read.clone(), steps: !log && fits && stepping.contains(&index), log, at, log_state });
+            self.declared.push(Declared { table, read: read.clone(), steps: !log && fits && stepping.contains(&index), log, at, widened_from, log_state });
         }
     }
 
@@ -546,7 +569,9 @@ impl HourTables {
                     .collect()
             })
             .collect();
+        let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
         let mut answers = batch.run(deadline);
+        drop(_first_read);
         let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());
         let mut pending_logs: Vec<(usize, u64)> = Vec::new();
         for (index, (asked, columns)) in kept.into_iter().zip(columns_asked).enumerate() {
@@ -695,10 +720,12 @@ impl HourTables {
             complete.then_some(built)
         };
         let all_fresh = froms.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
-        let whole = gap || (all_fresh && (shown.is_none() || only.is_none()));
+        let any_at_same_hour = declared.iter().any(|table| table.at == Some(at));
+        let whole = gap || (all_fresh && !any_at_same_hour && (shown.is_none() || only.is_none()));
         if whole {
             derived_moved = None;
         }
+        let _first_fill = (whole && *seek == 0).then(|| viewer_runtime::load_record::stage("side.first_fill"));
         let filling = Arc::make_mut(mirrors);
         if whole {
             *seek += 1;
@@ -711,9 +738,11 @@ impl HourTables {
             standing_in.clear();
         }
         let mut reset = BTreeSet::new();
+        let mut widened = BTreeSet::new();
         let (mut tables, mut hours) = (Vec::new(), Vec::new());
         let mut seen = Visited::default();
         let mut first = hour;
+        let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)> = Vec::new();
         for (index, (((((table, answer), from), any_from), &taken), walk)) in declared.iter_mut().zip(answered).zip(&froms).zip(&from_any).zip(&taken).zip(walks).enumerate() {
             let Some(Answer { table: answer, columns }) = answer.filter(|_| taken) else { continue };
             table.at = Some(at);
@@ -745,8 +774,13 @@ impl HourTables {
                     continue;
                 }
                 Answered::Log(log) => {
+                    let widened_same = table.widened_from.take() == Some(at) && !gap;
                     if !whole {
-                        reset.insert(table.table.index());
+                        if widened_same {
+                            widened.insert(table.table.index());
+                        } else {
+                            reset.insert(table.table.index());
+                        }
                     }
                     table.log_state = None;
                     let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
@@ -852,8 +886,13 @@ impl HourTables {
                 }
                 continue;
             }
+            let widened_same = table.widened_from.take() == Some(at) && !gap;
             if !whole {
-                reset.insert(table.table.index());
+                if widened_same {
+                    widened.insert(table.table.index());
+                } else {
+                    reset.insert(table.table.index());
+                }
             }
             let why = |refusal: String| format!("{:?} cannot be read: {refusal}", table.table);
             table.steps = false;
@@ -869,7 +908,67 @@ impl HourTables {
                 }
                 Ok(alive) => {
                     table.steps = true;
+                    if whole && alive.keys.ordinals() > 0 {
+                        if let Some(owned) = filling.remove(table.table.index()) {
+                            parallel_fills.push((table.table, owned, alive, held_columns));
+                        }
+                    } else {
+                        mirror.fill(table_kinds, &alive, &held_columns, hour, names);
+                    }
+                }
+            }
+        }
+        if !parallel_fills.is_empty() {
+            if parallel_fills.len() <= 2 {
+                for (_, mut mirror, alive, held_columns) in parallel_fills {
+                    let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
                     mirror.fill(table_kinds, &alive, &held_columns, hour, names);
+                    filling.insert(mirror);
+                }
+            } else {
+                let workers = std::thread::available_parallelism()
+                    .map_or(4, |n| n.get().clamp(2, 8))
+                    .min(parallel_fills.len());
+                let slots: Vec<std::sync::Mutex<Option<(Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)>>> =
+                    parallel_fills
+                        .into_iter()
+                        .map(|(_, mirror, alive, cols)| std::sync::Mutex::new(Some((mirror, alive, cols))))
+                        .collect();
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let shared_names = std::sync::Mutex::new(&mut *names);
+                let kinds_ref: &[Vec<Kind>] = kinds;
+                let filled: Vec<Vec<Box<Mirror>>> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let slots = &slots;
+                        let next = &next;
+                        let shared_names = &shared_names;
+                        handles.push(scope.spawn(move || {
+                            let mut done = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(slot) = slots.get(i) else { break };
+                                let Some((mut mirror, alive, held_columns)) =
+                                    slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                                else {
+                                    continue;
+                                };
+                                let table_kinds = kinds_ref.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                                mirror.fill_shared(table_kinds, &alive, &held_columns, hour, shared_names);
+                                done.push(mirror);
+                            }
+                            done
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_default())
+                        .collect()
+                });
+                for chunk in filled {
+                    for mirror in chunk {
+                        filling.insert(mirror);
+                    }
                 }
             }
         }
@@ -891,7 +990,7 @@ impl HourTables {
             viewer_runtime::view_record::add("map changes", "rows_visited", seen.rows + seen.cells);
             viewer_runtime::view_record::add("map changes", "rows_held", seen.held);
             viewer_runtime::view_record::add("map changes", "tables_rebuilt", reset.len() as u64);
-            Moved::Step { step, reset, visited: seen, behind, moved: derived_moved }
+            Moved::Step { step, reset, widened, visited: seen, behind, moved: derived_moved }
         };
         if !standing_in.is_empty() {
             viewer_runtime::view_record::add("map tables", "tables_standing_in", standing_in.len() as u64);
@@ -1090,8 +1189,13 @@ impl Composer {
                 None
             }
             Moved::Same => Some(None),
-            Moved::Step { step, reset, .. } => {
-                views.read_anew_of(&reset);
+            Moved::Step { step, reset, widened, .. } => {
+                if widened.is_empty() {
+                    views.read_anew_of(&reset);
+                } else {
+                    let combined: BTreeSet<usize> = reset.union(&widened).copied().collect();
+                    views.read_anew_of(&combined);
+                }
                 Some(Some((step, reset)))
             }
         };

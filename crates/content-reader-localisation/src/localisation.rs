@@ -1318,6 +1318,70 @@ fn read_with(
 
 const MEMO_MAGIC: &[u8; 8] = b"HOI4LP\x00\x01";
 
+const PACKED_LOC_MAGIC: &[u8; 8] = b"BPLOC001";
+const PACKED_LOC_HEADER_LEN: usize = 8 + 32 + 32;
+
+fn packed_cache_key(
+    context: &[u8; 32],
+    build: (u64, u128),
+    language: &str,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PACKED_LOC_MAGIC);
+    hasher.update(context);
+    hasher.update(&build.0.to_le_bytes());
+    hasher.update(&build.1.to_le_bytes());
+    hasher.update(&(language.len() as u64).to_le_bytes());
+    hasher.update(language.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn packed_cache_path(cache_dir: &std::path::Path, key: &[u8; 32]) -> std::path::PathBuf {
+    let hex: String = key[..16].iter().map(|b| format!("{b:02x}")).collect();
+    cache_dir
+        .join("map-derived")
+        .join("localisation-packed-v1")
+        .join(format!("{hex}.bin"))
+}
+
+fn load_packed_localisation(
+    cache_dir: &std::path::Path,
+    key: &[u8; 32],
+) -> Option<Localisation> {
+    let path = packed_cache_path(cache_dir, key);
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() < PACKED_LOC_HEADER_LEN || &bytes[..8] != PACKED_LOC_MAGIC {
+        return None;
+    }
+    if &bytes[8..40] != key {
+        return None;
+    }
+    let payload = &bytes[PACKED_LOC_HEADER_LEN..];
+    let expected = &bytes[40..72];
+    if blake3::hash(payload).as_bytes() != expected {
+        return None;
+    }
+    let arc = std::sync::Arc::new(bytes);
+    let (loc, end) = Localisation::from_kept(&arc, PACKED_LOC_HEADER_LEN).ok()?;
+    (end == arc.len()).then_some(loc)
+}
+
+fn save_packed_localisation(
+    cache_dir: &std::path::Path,
+    key: &[u8; 32],
+    loc: &Localisation,
+) {
+    let path = packed_cache_path(cache_dir, key);
+    let mut out = Vec::with_capacity(PACKED_LOC_HEADER_LEN + loc.len() * 48);
+    out.extend_from_slice(PACKED_LOC_MAGIC);
+    out.extend_from_slice(key);
+    out.extend_from_slice(&[0u8; 32]);
+    loc.keep(&mut out);
+    let checksum = *blake3::hash(&out[PACKED_LOC_HEADER_LEN..]).as_bytes();
+    out[40..72].copy_from_slice(&checksum);
+    content_reader_layers::disk_cache::write_async(path, out);
+}
+
 pub fn read_cached(
     layers: &ResolvedLayers,
     language: &str,
@@ -1328,6 +1392,16 @@ pub fn read_cached(
         return read(layers, language);
     };
     let build = *build;
+    let context = layers.context_digest();
+    let use_packed = !cache_dir.as_os_str().is_empty()
+        && context != [0u8; 32]
+        && !layers.shows_visual_mods();
+    let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
+    if let Some(key) = &packed_key
+        && let Some(hit) = load_packed_localisation(cache_dir, key)
+    {
+        return Ok(hit);
+    }
     let path = cache_dir.join(format!("localisation-{language}-{program}.bin"));
     let memo = std::fs::read(&path)
         .ok()
@@ -1356,6 +1430,11 @@ pub fn read_cached(
             })
             .collect();
         let _ = write_memo(&path, build, language, &kept);
+    }
+    if let Some(key) = &packed_key {
+        let packed = localisation.packed()?;
+        save_packed_localisation(cache_dir, key, &packed);
+        return Ok(packed);
     }
     Ok(localisation)
 }

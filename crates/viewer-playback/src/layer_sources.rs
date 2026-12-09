@@ -56,10 +56,14 @@ pub fn counters(document: &crate::document::Document) -> counters::Counters {
 }
 
 pub(crate) fn scripts(content: &crate::document::Content) -> scripts::Scripts {
-    scripts::Scripts::new(scripts::Held::new(
+    let mut held = scripts::Held::new(
         Arc::clone(&content.icons.raids),
         Arc::clone(&content.products.triggers),
         content.products.audio.clone(),
         content.tables,
-    ))
+    );
+    if let Some(deferred) = content.deferred_audio_content() {
+        held = held.with_deferred_audio(deferred);
+    }
+    scripts::Scripts::new(held)
 }

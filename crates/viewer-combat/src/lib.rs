@@ -36,6 +36,7 @@ use viewer_native_gui::tooltip_state::TooltipDefines;
 use viewer_native_gui::tooltip_state::{Explicit, TooltipPosition};
 mod air_menu;
 mod assets;
+pub use assets::load_direct_portraits;
 pub(crate) mod availability;
 mod battle_name;
 pub use battle_name::NavalBattleNames;

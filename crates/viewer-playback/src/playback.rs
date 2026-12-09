@@ -95,6 +95,17 @@ impl Playback {
         self.hour = hour;
         Ok(())
     }
+
+    pub fn seek_flags_only(&mut self, branch: BranchId, hour: Hour) -> io::Result<Current> {
+        if !self.recording.holds(branch) {
+            return Err(unknown_branch(branch));
+        }
+        let flags = self.map.read_flag_tables(branch, hour)?;
+        self.current = Current::Published;
+        self.branch = branch;
+        self.hour = hour;
+        Ok(flags)
+    }
 }
 
 fn unknown_branch(branch: BranchId) -> io::Error {

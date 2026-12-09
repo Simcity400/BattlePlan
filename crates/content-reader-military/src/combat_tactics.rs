@@ -45,10 +45,13 @@ fn phase_id(phases: &[Vec<u8>], value: &Value) -> i32 {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
-    Ok(parse(
-        &layers.read("common/combat_tactics.txt")?,
-        &*layers.key_names()?,
-    ))
+    let cached = layers.retained_product("combat-tactics-v1", 1, &[], |layers| {
+        Ok(parse(
+            &layers.read("common/combat_tactics.txt")?,
+            &*layers.key_names()?,
+        ))
+    })?;
+    Ok(cached.as_ref().clone())
 }
 
 pub fn parse(bytes: &[u8], names: &KeyNames) -> Database {

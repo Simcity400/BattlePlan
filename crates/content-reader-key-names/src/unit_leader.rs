@@ -639,7 +639,7 @@ impl Traits {
     }
 
     pub fn registered(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers.recorded_product("registered unit leader traits", 1, &[], |layers| {
+        layers.retained_product("registered unit leader traits", 1, &[], |layers| {
             let mut traits = Self::default();
             for (path, bytes) in files(layers)? {
                 traits.register(&bytes, &path);
