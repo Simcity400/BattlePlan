@@ -4,7 +4,7 @@ use super::{
     Wanted, WindowCacheKey, container_holder, layout_window, strip_markup,
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
-use super::compose::{disable_by_name, find_direct, hide_by_name, set_text_by_name, spell};
+use super::compose::{disable_by_name, find_direct, hide_by_name, hide_every, set_text_by_name, spell};
 use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
 use content_reader_gui::gui::native::{self, Element, Fields, Kind};
 use content_reader_image::native::Decode;
@@ -940,6 +940,33 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 }
 
 pub const SUBJECT: &str = "design:";
+
+const EDITING_CONTROLS: [&str; 24] = [
+    "reset_button",
+    "duplicate_button",
+    "auto_button",
+    "auto_upgrade_button",
+    "save_button",
+    "save_to_file_button",
+    "historical_design_button",
+    "upgrade_assigned_industrial_org",
+    "toggle_comparison_button",
+    "toggle_model_selector_button",
+    "select3d_button",
+    "select_model_button",
+    "import_preset_button",
+    "export_to_clipboard_button",
+    "export_preset_folder_button",
+    "designer_note_button",
+    "bin_button",
+    "show_all_button",
+    "best_match_button",
+    "open_roster",
+    "btn_inc",
+    "btn_dec",
+    "increase_level",
+    "decrease_level",
+];
 
 pub struct Designer;
 
@@ -2149,6 +2176,7 @@ fn configure_main_window(
         equipment_icon,
         mio_sprite,
     } = ctx;
+    hide_every(instance, root, &EDITING_CONTROLS);
     let display_name = resolve_display_name(data, localisation);
     let version_suffix = if data.version_suffix.is_empty() {
         String::new()
@@ -2533,8 +2561,6 @@ fn configure_main_window(
                                 }
                             }
                         }
-                        disable_by_name(instance, root, &format!("{container_name}/btn_dec"));
-                        disable_by_name(instance, root, &format!("{container_name}/btn_inc"));
                     } else {
                         hide_by_name(instance, root, &container_name);
                     }
@@ -2564,8 +2590,6 @@ fn configure_main_window(
                                     )] },
                             );
                         }
-                        disable_by_name(instance, root, &format!("{container_name}/btn_dec"));
-                        disable_by_name(instance, root, &format!("{container_name}/btn_inc"));
                     } else {
                         hide_by_name(instance, root, &container_name);
                     }
@@ -2573,21 +2597,6 @@ fn configure_main_window(
             }
         }
 
-        for disabled in [
-            "reset_button",
-            "duplicate_button",
-            "auto_button",
-            "auto_upgrade_button",
-            "save_button",
-            "save_to_file_button",
-            "historical_design_button",
-            "upgrade_assigned_industrial_org",
-            "toggle_comparison_button",
-            "toggle_model_selector_button",
-            "select3d_button",
-        ] {
-            disable_by_name(instance, root, disabled);
-        }
         if !has_mio {
             disable_by_name(instance, root, "design_team_button");
         }
@@ -2649,13 +2658,6 @@ fn configure_main_window(
             root,
             "save_button",
             loc_or(localisation, "SAVE"),
-        );
-        disable_by_name(instance, root, "save_button");
-        disable_by_name(instance, root, "change_design_team/open_roster");
-        disable_by_name(
-            instance,
-            root,
-            "change_design_team/upgrade_assigned_industrial_org",
         );
     }
 }
@@ -3240,6 +3242,7 @@ fn configure_upgrade_view(
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     apply_equipment_icon(instance, sub_root, "archetype", equipment_icon, resources);
+    hide_every(instance, sub_root, &EDITING_CONTROLS);
     match &data.upgrades {
         RecordedUpgrades::Available {
             entries,
@@ -3291,16 +3294,6 @@ fn configure_upgrade_view(
                             }
                         }
                     }
-                    disable_by_name(
-                        instance,
-                        sub_root,
-                        &format!("{child_name}/decrease_level"),
-                    );
-                    disable_by_name(
-                        instance,
-                        sub_root,
-                        &format!("{child_name}/increase_level"),
-                    );
                 } else {
                     let _ = instance.hide(sub_root, child);
                 }
@@ -3339,16 +3332,6 @@ fn configure_upgrade_view(
                                 )] },
                         );
                     }
-                    disable_by_name(
-                        instance,
-                        sub_root,
-                        &format!("{child_name}/decrease_level"),
-                    );
-                    disable_by_name(
-                        instance,
-                        sub_root,
-                        &format!("{child_name}/increase_level"),
-                    );
                 } else {
                     let _ = instance.hide(sub_root, child);
                 }

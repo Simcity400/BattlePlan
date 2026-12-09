@@ -767,7 +767,7 @@ fn hidden(layout: &Layout, name: &str) -> bool {
 }
 
 #[test]
-fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
+fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason_and_no_editing_control_is_drawn() {
     content_reader_script::test_game::enter();
     let db = test_database();
     let tank = db.named("light_tank_chassis_1").unwrap();
@@ -780,6 +780,13 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
                     name = "auto_upgraded_checkbox_button"
                     position = { x = 40 y = 50 }
                     spriteType = "GFX_even"
+                }
+                buttonType = { name = "save_button" position = { x = 100 y = 50 } spriteType = "GFX_even" }
+                containerWindowType = {
+                    name = "engine_upgrade"
+                    size = { width = 60 height = 20 }
+                    buttonType = { name = "btn_inc" spriteType = "GFX_even" }
+                    buttonType = { name = "btn_dec" position = { x = 20 y = 0 } spriteType = "GFX_even" }
                 }
             }
             containerWindowType = {
@@ -824,6 +831,9 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
     assert_eq!(unknown.auto_upgraded, None);
     let layout = lay_out(&unknown);
     assert!(hidden(&layout, "auto_upgraded_checkbox_button"));
+    for control in ["save_button", "btn_inc", "btn_dec"] {
+        assert!(hidden(&layout, control), "{control} edits a design, which a replay never does, so it is not drawn");
+    }
     let mut plan = ComposedPlan::default();
     compose_unknown_auto_upgrade(&layout, root, stat_root, &resources, &loc, &unknown, &mut plan).unwrap();
     assert_eq!(plan.sub_windows.len(), 1);
