@@ -233,10 +233,9 @@ mod tests {
 
     #[test]
     fn map_records_only_tables_its_format_records() {
-        let format = crate::FORMAT_VERSION;
         for table in TableId::ALL {
             if records(CaptureMode::Map, table) {
-                assert!(table.last_change().present(format), "{table:?}");
+                assert!(!table.retired(), "{table:?}");
             }
         }
     }

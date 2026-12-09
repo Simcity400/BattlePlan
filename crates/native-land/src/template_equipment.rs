@@ -26,7 +26,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWE
 
 pub static TEMPLATE_EQUIPMENT: Descriptor = Descriptor {
     name: "land.template-equipment",
-    version: 2,
+    version: 1,
     title: "Division equipment by template",
     shape: Shape::Table,
     key: "s<slot>/<template id>: one row for every template of which the recorder counted divisions for a country a slot holds; counted for the owner, expeditionary divisions for the country that sent them",

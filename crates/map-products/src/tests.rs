@@ -2921,7 +2921,6 @@ impl CertifiedFrames {
                 let mut input = replay_data::codec::Decoder::new(&bytes);
                 encoded.tables[index] = replay_frame::frame::decode_update(
                     table,
-                    table.last_change(),
                     replay_data::format::FormatVersion::CURRENT,
                     false,
                     &mut input,

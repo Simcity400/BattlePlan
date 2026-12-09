@@ -20,7 +20,7 @@ const UNHELD: &str = "Some fuel consumers belong to a country that holds no tag 
 
 pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     name: "economy.fuel-consumers",
-    version: 2,
+    version: 1,
     title: "Fuel requested and received by branch",
     shape: Shape::Table,
     key: "branch#<index> for a branch's name row (the fuel panel's three and any further consumer index recorded), or <slot>/<index> for one country slot's consumer of that branch",

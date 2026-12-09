@@ -1935,7 +1935,7 @@ pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<W
     let not_recorded = || crate::missing::NOT_RECORDED.to_owned();
     let mut rows = vec![
         row(GAME, with.game_version.clone(), None),
-        row(FORMAT, with.format.map_or_else(not_recorded, |format| format.to_string()), Some(format!("Recordings from Format {} onward open in every later version", with.cutover))),
+        row(FORMAT, with.format.map_or_else(not_recorded, |format| format.to_string()), Some("Every recording opens in every later version".to_owned())),
         row(RECORDER, with.recorder.clone().unwrap_or_else(not_recorded), Some(RECORDER_HOVER.to_owned())),
     ];
     if !with.mods.is_empty() {
@@ -2431,11 +2431,11 @@ mod tests {
         assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
         assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
-        let with = crate::io::RecordedWith { game_version: "v1".into(), format: Some(42), cutover: 19, recorder: Some("1.4.2".into()), mods: vec!["Overhaul".into()], dlc: Vec::new(), histories: 3 };
+        let with = crate::io::RecordedWith { game_version: "v1".into(), format: Some(42), recorder: Some("1.4.2".into()), mods: vec!["Overhaul".into()], dlc: Vec::new(), histories: 3 };
         let shown = |with: &crate::io::RecordedWith| recorded_with_rows(with, 5).into_iter().map(|row| (row.label, row.value)).collect::<Vec<_>>();
         let row = |label: &'static str, value: &str| (label, value.to_owned());
         assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(HISTORIES, "3")]);
-        assert_eq!(recorded_with_rows(&with, 5)[1].hover.as_deref(), Some("Recordings from Format 19 onward open in every later version"), "the format's meaning is on hover, never inline");
+        assert_eq!(recorded_with_rows(&with, 5)[1].hover.as_deref(), Some("Every recording opens in every later version"), "the format's meaning is on hover, never inline");
         let unread = crate::io::RecordedWith { format: None, recorder: None, ..with.clone() };
         assert_eq!(shown(&unread)[1..3], [row(FORMAT, crate::missing::NOT_RECORDED), row(RECORDER, crate::missing::NOT_RECORDED)], "a header or identity without the fact says Not Recorded, never a guess");
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };

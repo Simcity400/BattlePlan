@@ -1,4 +1,4 @@
-use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}, format::FormatVersion, rows::compatibility::RecordKind};
+use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}};
 use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,17 +66,6 @@ impl ControlRecord {
             tagged_session + fields + usize::from(reason.is_some()) * size_of::<u32>(),
             reason.map_or(0, String::len),
         )
-    }
-
-    pub const fn kind(&self) -> RecordKind {
-        match self {
-            Self::PlayerCommands { .. } => RecordKind::PlayerCommands,
-            Self::Detach { .. } => RecordKind::Detach,
-            Self::ClockWitness { .. } => RecordKind::ClockWitness,
-            Self::GapSummary { .. } => RecordKind::GapSummary,
-            Self::Partial { .. } => RecordKind::Partial,
-            Self::EventLoss { .. } => RecordKind::EventLoss,
-        }
     }
 
     pub const fn session(&self) -> u64 {
@@ -170,32 +159,16 @@ impl ControlRecord {
     }
 
     pub fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        Self::decode_version(input, FormatVersion::CURRENT)
+        Self::decode_tag(input.u8()?, input)
     }
 
-    pub fn decode_version(
-        input: &mut Decoder<'_>,
-        format: FormatVersion,
-    ) -> io::Result<Self> {
-        Self::decode_tag(input.u8()?, input, format)
-    }
-
-    pub fn decode_tag(tag: u8, input: &mut Decoder<'_>, format: FormatVersion) -> io::Result<Self> {
+    pub fn decode_tag(tag: u8, input: &mut Decoder<'_>) -> io::Result<Self> {
         if tag == 9 {
-            format.require(RecordKind::PlayerCommands)?;
             return Ok(Self::PlayerCommands {
                 session: input.u64()?,
                 packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input)?)?,
             });
         }
-        format.require(match tag {
-            4 => RecordKind::Detach,
-            5 => RecordKind::ClockWitness,
-            6 => RecordKind::GapSummary,
-            7 => RecordKind::Partial,
-            8 => RecordKind::EventLoss,
-            _ => return Err(invalid("unknown control record tag")),
-        })?;
         Ok(match tag {
             8 => {
                 let (session, branch) = (input.u64()?, input.u64()?);

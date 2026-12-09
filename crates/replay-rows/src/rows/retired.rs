@@ -1,5 +1,4 @@
 use super::*;
-use crate::rows::compatibility::RETIRED_INPUTS_FORMAT;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -19,10 +18,7 @@ impl Value for Retired {
     fn encode_reserved(&self, _output: &mut Vec<u8>) -> io::Result<()> {
         Ok(())
     }
-    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format < RETIRED_INPUTS_FORMAT {
-            input.take(input.remaining())?;
-        }
+    fn decode(_input: &mut Decoder<'_>) -> io::Result<Self> {
         Ok(Self)
     }
 }
@@ -54,36 +50,21 @@ impl<T> std::fmt::Debug for RetiredNested<T> {
     }
 }
 
-fn historical_writer() -> bool {
-    historical_stamp().is_some()
-}
-
 impl<T: Value + Default> Value for RetiredNested<T> {
     fn heap_bytes(&self) -> usize {
         0
     }
     const MINIMUM_ENCODED_BYTES: usize = 0;
     fn encoded_bytes(&self) -> io::Result<usize> {
-        if historical_writer() {
-            T::default().encoded_bytes()
-        } else {
-            Ok(0)
-        }
+        Ok(0)
     }
     fn try_clone(&self) -> io::Result<Self> {
         Ok(*self)
     }
-    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        if historical_writer() {
-            T::default().encode_reserved(output)
-        } else {
-            Ok(())
-        }
+    fn encode_reserved(&self, _output: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
     }
-    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format < RETIRED_INPUTS_FORMAT {
-            T::decode(input)?;
-        }
+    fn decode(_input: &mut Decoder<'_>) -> io::Result<Self> {
         Ok(Self::default())
     }
 }
@@ -98,50 +79,22 @@ impl<T> Default for RetiredKept<T> {
     }
 }
 
-impl<T> RetiredKept<T> {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn older_value(value: T) -> Self {
-        Self(Some(value))
-    }
-    pub fn older(&self) -> Option<&T> {
-        self.0.as_ref()
-    }
-}
-
 impl<T: Value + Default> Value for RetiredKept<T> {
     fn heap_bytes(&self) -> usize {
         Value::heap_bytes(&self.0)
     }
     const MINIMUM_ENCODED_BYTES: usize = 0;
     fn encoded_bytes(&self) -> io::Result<usize> {
-        if historical_writer() {
-            match &self.0 {
-                Some(value) => value.encoded_bytes(),
-                None => T::default().encoded_bytes(),
-            }
-        } else {
-            Ok(0)
-        }
+        Ok(0)
     }
     fn try_clone(&self) -> io::Result<Self> {
         self.0.as_ref().map(Value::try_clone).transpose().map(Self)
     }
-    fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        if historical_writer() {
-            match &self.0 {
-                Some(value) => value.encode_reserved(output),
-                None => T::default().encode_reserved(output),
-            }
-        } else {
-            Ok(())
-        }
+    fn encode_reserved(&self, _output: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
     }
-    fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
-        if input.format < RETIRED_INPUTS_FORMAT {
-            T::decode(input).map(|value| Self(Some(value)))
-        } else {
-            Ok(Self(None))
-        }
+    fn decode(_input: &mut Decoder<'_>) -> io::Result<Self> {
+        Ok(Self(None))
     }
 }
 

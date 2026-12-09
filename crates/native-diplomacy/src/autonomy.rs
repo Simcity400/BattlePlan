@@ -25,7 +25,7 @@ pub const NO_HOLDER: &str = "No held country slot matches this country id at thi
 
 pub static AUTONOMY_LEVELS: Descriptor = Descriptor {
     name: "diplomacy.autonomy-levels",
-    version: 2,
+    version: 1,
     title: "Autonomy levels",
     shape: Shape::Table,
     key: "The active subject relation's overlord and subject ids (overlord>subject); one row for every active subject relation at the hour",

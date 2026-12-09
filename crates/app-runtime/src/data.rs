@@ -756,7 +756,7 @@ pub fn joins(texts: &[String]) -> Result<BTreeMap<u64, u64>, Failure> {
 }
 
 pub fn open_failure(path: &std::path::Path, error: &str) -> Failure {
-    let code = if error.contains("no longer supported") || error.contains("older") {
+    let code = if error.contains(recording_format::refused::DEVELOPMENT_BUILD) {
         "recording.olderFormat"
     } else if error.contains("newer") {
         "recording.newerFormat"

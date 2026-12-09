@@ -22,7 +22,7 @@ pub struct Stop {
 }
 
 impl Capture {
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 1;
 
     pub fn write(&self) -> io::Result<Vec<u8>> {
         self.write_with(&self.controls)

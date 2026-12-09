@@ -43,7 +43,7 @@ pub const COLUMNS: [ColumnSpec; 16] = [
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "naval.repairs",
-    version: 2,
+    version: 1,
     title: "Dockyards and repairs",
     shape: Shape::Table,
     key: "TAG#slot for a country with a port under repair, TAG#slot/p<province> for each of its ports with a repair order or queue, and TAG#slot/p<province>/q<ordinal> for each ship queued there",

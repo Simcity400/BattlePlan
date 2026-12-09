@@ -22,9 +22,6 @@ pub fn table_field<'a>(
     column: usize,
     format: u16,
 ) -> io::Result<Field<'a>> {
-    if id.column_withheld_at(column, format) {
-        return Ok(Field::NotRecorded);
-    }
     field(table, slot, column, format).map(|read| check_table_field(id, column, read))
 }
 

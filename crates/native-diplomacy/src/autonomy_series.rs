@@ -16,7 +16,7 @@ pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "P
 
 pub static AUTONOMY: Descriptor = Descriptor {
     name: "diplomacy.autonomy",
-    version: 2,
+    version: 1,
     title: "Autonomy over time",
     shape: Shape::Series,
     key: "The subject's holder slot (the slot of world.countries' TAG#slot rows), resolved from the subject id Subjects holds through who holds each tag at the hour; a country has a value only while it is the subject of a relation that is not cancelled and not past its recorded end",

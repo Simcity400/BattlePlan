@@ -12,7 +12,7 @@ use crate::transpose::{NotContinued, Transposer};
 
 pub const RESUME: &str = "recorder.resume";
 
-const RESUME_FORMAT: u32 = 2;
+const RESUME_FORMAT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cadence {

@@ -28,7 +28,7 @@ pub const COLUMNS: [ColumnSpec; 10] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY,
 
 pub static DECORATED: Descriptor = Descriptor {
     name: "land.decorated-divisions",
-    version: 3,
+    version: 1,
     title: "Decorated divisions",
     shape: Shape::Table,
     key: "The division's recorded id (and <id>/m/<ordinal> for each distinct medal held); one division row for every division shown on the map whose recorded history holds at least one medal and whose country a slot holds",

@@ -188,7 +188,6 @@ fn superiority_dataset_v3_records_scores_share_series_refusals_and_gaps() {
     assert_eq!(s.at(5, row_id(4, 7)), ReadHeld::Value(8_333));
 
     let scored = |slot: u32, region: u32, measure: Measure| sided::key(slot, region, measure).unwrap();
-    assert_eq!(SUPERIORITY.version, 3, "the series holds both scores beside the share");
     assert_eq!(scored(4, 7, Measure::Main), row_id(4, 7), "the share keeps its key");
     assert_eq!(s.at(0, scored(4, 7, Measure::Friendly)), ReadHeld::Value(300_000), "each side's score is held in hundred-thousandths");
     assert_eq!(s.at(0, scored(4, 7, Measure::Enemy)), ReadHeld::Value(100_000));

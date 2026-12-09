@@ -20,7 +20,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static FACTION_GOALS: Descriptor = Descriptor {
     name: "wars.faction-goals",
-    version: 3,
+    version: 1,
     title: "Faction goals",
     shape: Shape::Table,
     key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists, and faction#id/manifest for the goal the faction holds as its manifest (not applicable where it holds none); one set of rows for every faction the recording holds goals or a goal status for at the hour",

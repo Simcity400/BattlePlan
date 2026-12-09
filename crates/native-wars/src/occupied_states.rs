@@ -33,7 +33,7 @@ pub const OCCUPIED_KEY: ColumnSpec = ColumnSpec::new("occupied-key", CellKind::T
 
 pub static OCCUPIED_STATES: Descriptor = Descriptor {
     name: "wars.occupied-states",
-    version: 3,
+    version: 1,
     title: "Occupied states",
     shape: Shape::Table,
     key: "The state's recorded id (state#id); one row for every state whose resistance is active against an occupied country at the hour",

@@ -191,15 +191,15 @@ pub fn nice(max: f64) -> f64 {
 }
 
 pub fn short_day(hour: i32) -> String {
-    match game_model::calendar::game_date(hour) {
-        Some(date) => format!("{} {}", date.day, &game_model::calendar::MONTH_NAMES[usize::from(date.month - 1)][..3]),
+    match widget_data::date::clock(hour) {
+        Some(date) => format!("{} {}", date.day, widget_data::date::short_month(date.month)),
         None => DASH.to_owned(),
     }
 }
 
 pub fn short_hour(hour: i32) -> String {
-    match game_model::calendar::game_date(hour) {
-        Some(date) => format!("{} · {:02}:00", short_day(hour), date.hour as i32 % super::battle::DAY),
+    match widget_data::date::clock(hour) {
+        Some(date) => format!("{} · {}", short_day(hour), widget_data::date::format_time(date.hour)),
         None => DASH.to_owned(),
     }
 }

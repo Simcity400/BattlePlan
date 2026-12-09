@@ -18,7 +18,6 @@ pub use replay_rows_derived::*;
 #[doc(hidden)]
 pub mod test_rows {
     pub use replay_rows::rows::test_rows::*;
-    pub use replay_rows_land::test_rows::*;
 }
 use crate::codec::{Decoder, invalid_static as invalid, put_varint};
 use crate::display::Step;
@@ -1035,41 +1034,10 @@ recorded {
 ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
 }
 }
-const VARIANT_STATS_PRE_WITNESS_SCHEMA: [Kind; 13] = [
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::I64,
-    Kind::U64,
-    Kind::I32,
-    Kind::Opaque,
-];
 
 impl TableId {
-    pub fn schema_at(&self, format: u16) -> &'static [Kind] {
-        if *self == Self::VariantStats
-            && format < compatibility::VARIANT_STAT_WITNESS_FORMAT
-        {
-            &VARIANT_STATS_PRE_WITNESS_SCHEMA
-        } else {
-            self.schema()
-        }
-    }
-
-    pub const fn column_withheld_at(self, column: usize, format: u16) -> bool {
-        matches!(self, Self::TrainInventory)
-            && column == 4
-            && format < compatibility::VARIANT_STAT_WITNESS_FORMAT
-    }
-
     pub fn skip_snapshot(&self, fields: usize, input: &mut Decoder<'_>) -> io::Result<()> {
-        let schema = &self.schema_at(input.format)[..fields];
+        let schema = &self.schema()[..fields];
         let minimum = 1 + schema
             .iter()
             .map(|kind| kind.minimum_row_bytes())
@@ -1093,7 +1061,7 @@ impl TableId {
     }
 
     pub fn skip_delta(&self, fields: usize, input: &mut Decoder<'_>) -> io::Result<()> {
-        let schema = &self.schema_at(input.format)[..fields];
+        let schema = &self.schema()[..fields];
         let width = fields.div_ceil(8);
         let count = input.count(1 + width)?;
         let mut previous = 0;
@@ -1136,13 +1104,13 @@ impl TableId {
 
     pub fn field_span<'a>(self, field: usize, input: &mut Decoder<'a>) -> io::Result<&'a [u8]> {
         let before = input.rest();
-        self.schema_at(input.format)[field].decode(input)?;
+        self.schema()[field].decode(input)?;
         Ok(&before[..before.len() - input.remaining()])
     }
 
     pub fn change_span<'a>(self, field: usize, input: &mut Decoder<'a>) -> io::Result<&'a [u8]> {
         let before = input.rest();
-        self.schema_at(input.format)[field].decode_change(input)?;
+        self.schema()[field].decode_change(input)?;
         Ok(&before[..before.len() - input.remaining()])
     }
 
@@ -1154,7 +1122,7 @@ impl TableId {
     ) -> io::Result<()> {
         let mut input = Decoder::new(bytes);
         input.format = format;
-        let fields = self.last_change().fields(self, format);
+        let fields = self.field_count();
         let (status, token) = span(&mut input, |input| input.u8())?;
         visit(Token::Status, token);
         match status {
@@ -1166,13 +1134,13 @@ impl TableId {
                     }
                     visit(Token::Missing, token);
                 }
-                let minimum = self.minimum_row_bytes_at(format);
+                let minimum = self.minimum_row_bytes();
                 self.walk_rows(fields, WalkRows::Snapshot, minimum, &mut input, visit)?;
             }
             1 => {
                 let (_, token) = span(&mut input, |input| input.i32())?;
                 visit(Token::Baseline, token);
-                let minimum = self.minimum_delta_bytes_at(format);
+                let minimum = self.minimum_delta_bytes();
                 self.walk_rows(fields, WalkRows::Changed, minimum, &mut input, visit)?;
                 self.walk_rows(fields, WalkRows::Deleted, 1, &mut input, visit)?;
             }
@@ -1256,24 +1224,16 @@ impl TableId {
         full_mask(self.field_count())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn minimum_row_bytes(self) -> usize {
-        self.minimum_row_bytes_at(crate::FORMAT_VERSION)
-    }
-    pub fn minimum_row_bytes_at(self, format: u16) -> usize {
-        1 + self.schema()[..self.last_change().fields(self, format)]
+        1 + self.schema()[..self.field_count()]
             .iter()
             .map(|kind| kind.minimum_row_bytes())
             .sum::<usize>()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn minimum_delta_bytes(self) -> usize {
-        self.minimum_delta_bytes_at(crate::FORMAT_VERSION)
-    }
-    pub fn minimum_delta_bytes_at(self, format: u16) -> usize {
-        1 + self.last_change().fields(self, format).div_ceil(8)
-            + self.schema()[..self.last_change().fields(self, format)]
+        1 + self.field_count().div_ceil(8)
+            + self.schema()[..self.field_count()]
                 .iter()
                 .map(|kind| kind.minimum_change_bytes())
                 .min()
@@ -1543,7 +1503,7 @@ fn decode_delta_with<'a>(
 ) -> io::Result<(u128, u64, usize, &'a [u8])> {
     let key = table.decode_key(previous_key, decoder)?;
     let mut mask_bytes = [0; 8];
-    let fields = table.last_change().fields(table, decoder.format);
+    let fields = table.field_count();
     let width = fields.div_ceil(8);
     mask_bytes[..width].copy_from_slice(decoder.take(width)?);
     let mask = u64::from_le_bytes(mask_bytes);
@@ -3153,9 +3113,6 @@ mod tests {
             round_trip(TableId::AirWings, next.clone());
             previous = next;
         }
-        let history = TableId::AirWings.last_change();
-        assert_eq!(history.fields(TableId::AirWings, 98), 15);
-        assert_eq!(history.fields(TableId::AirWings, 99), 16);
     }
 
     #[test]
@@ -3285,15 +3242,6 @@ mod tests {
         };
         assert!(!zero.has_values());
         assert_ne!(zero, refused);
-        let table = TableId::AirNavalPatrolHistories;
-        let gap = table
-            .last_change()
-            .table_gap(table, compatibility::WIDGET_CAPTURE_FORMAT)
-            .unwrap();
-        assert!(gap.contains(&format!(
-            "layout or meaning changed at format {}",
-            compatibility::AIR_HISTORY_SLOTS_FORMAT
-        )));
     }
 
     #[test]
@@ -3619,18 +3567,6 @@ mod tests {
     }
 
 }
-
-#[cfg(test)]
-#[path = "rows/format99/tests.rs"]
-pub(crate) mod format99_tests;
-
-#[cfg(test)]
-#[path = "rows/political_runtime/tests.rs"]
-mod political_runtime_tests;
-
-#[cfg(test)]
-#[path = "rows/intel_inputs/tests.rs"]
-pub(crate) mod intel_inputs_tests;
 
 #[test]
 fn raid_memo_table_metadata_uses_the_dispatcher_key() {

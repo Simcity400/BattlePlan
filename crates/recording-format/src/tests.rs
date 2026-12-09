@@ -8,7 +8,6 @@ use crate::cell::{Birth, Cell, ColumnKind, OPTIONAL_NONE, OwnedCell};
 use crate::close::{Class, CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{Candidate, Capture, EpochEntry, Evidence, Refresh, RunDir, RunStart, Shape, StartReason, TableSpec};
-use crate::facts::{Fact, FactTable};
 use crate::file::RecordingFile;
 use crate::forms::{self, Carry, FormDecl, FormKind, Seed, total_number, total_status};
 use crate::header::{FORMAT, HEADER_BYTES, MAGIC};
@@ -62,26 +61,26 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
 }
 
 #[test]
-fn an_old_recording_is_refused_by_name() {
-    for format in [12, 15, FORMAT - 1] {
-        let mut older = MAGIC.to_vec();
-        older.extend_from_slice(&format.to_le_bytes());
-        older.extend_from_slice(&[0; 64]);
-        let refused = RecordingFile::open(Arc::new(older)).err().expect("an older format is refused");
-        assert_eq!(refused, Refused::OlderFormat { format: Some(format) });
-        assert_eq!(refused.to_string(), format!("BattlePlan recording format {format} is no longer supported."));
-        assert_eq!(refused.name(), "older recording format");
+fn a_development_build_recording_is_refused_by_name() {
+    for format in [12_u32, 18, 19] {
+        let mut development = b"H4COLUMN".to_vec();
+        development.extend_from_slice(&format.to_le_bytes());
+        development.extend_from_slice(&[0; 64]);
+        let refused = RecordingFile::open(Arc::new(development)).err().expect("a development build's recording is refused");
+        assert_eq!(refused, Refused::DevelopmentBuild);
+        assert_eq!(refused.to_string(), "This recording was made by a development build of BattlePlan and can't be opened");
+        assert_eq!(refused.name(), "development build recording");
     }
 
     let mut layout = b"H4RP".to_vec();
     layout.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(RecordingFile::open(Arc::new(layout)).err(), Some(Refused::OlderFormat { format: None }));
+    assert_eq!(RecordingFile::open(Arc::new(layout)).err(), Some(Refused::DevelopmentBuild));
 
     let mut newer = MAGIC.to_vec();
     newer.extend_from_slice(&(FORMAT + 1).to_le_bytes());
     assert_eq!(RecordingFile::open(Arc::new(newer)).err(), Some(Refused::NewerFormat { format: FORMAT + 1 }));
 
-    assert_eq!(RecordingFile::open(Arc::new(b"PK\x03\x04 not a recording".to_vec())).err(), Some(Refused::NotARecording));
+    assert_eq!(RecordingFile::open(Arc::new(b"PK not a recording".to_vec())).err(), Some(Refused::NotARecording));
 }
 
 #[test]
@@ -318,7 +317,6 @@ fn expected(first: Hour, steps: &[Vec<Step>], standings: Vec<Standing>, slot: u3
 
 fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bool], refreshes: &[Vec<Option<i64>>]) -> (Vec<u8>, Vec<(Hour, Vec<u8>)>) {
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(codec).with_rules(rules(rule));
-    writer.fact_table("countries", &fact_table()).expect("the facts are written");
     writer.fact("map layout", 9, b"opaque").expect("the facts are written");
     let run = writer.begin_run(RUN, RunStart { candidates: candidates(), loaded: Some(history.first - 3), ..start(history.first) }).expect("the run begins");
     let state = run.declare(
@@ -380,7 +378,6 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     prop_assert_eq!(dir.start.loaded, Some(history.first - 3), "a run keeps the hour it was loaded at");
     prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
     prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
-    prop_assert_eq!(file.fact_table("countries").expect("the facts read"), Some(fact_table()));
     prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
     let bytes = column_of(&dir, table, Field::Value(1));
     let read = column_of(&dir, table, Field::Read);
@@ -423,16 +420,6 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
         prop_assert!(sampled <= hour && hour - sampled < 24 && (sampled - history.slot as Hour).rem_euclid(24) == 0);
     }
     Ok(())
-}
-
-fn fact_table() -> FactTable {
-    FactTable {
-        columns: vec!["tag".to_owned(), "slot".to_owned(), "flag".to_owned()],
-        rows: vec![
-            (key_of(3), vec![Fact::Text("Q01".to_owned()), Fact::Number(3), Fact::Bytes(vec![1, 2])]),
-            (key_of(1), vec![Fact::Text("Q02".to_owned()), Fact::None, Fact::Number(-1)]),
-        ],
-    }
 }
 
 proptest! {
@@ -929,7 +916,7 @@ proptest! {
 }
 
 #[test]
-fn format_19_round_trips_form_cache_metadata_and_refuses_older_format_18() {
+fn the_current_format_round_trips_form_cache_metadata() {
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let fact_id = writer.form(FormDecl::fact("recorder.reads".into(), FormKind::Log, Carry::None, Seed::Run, false));
     let derived_id = writer.form(FormDecl::derived("world.countries".into(), FormKind::Points, Carry::Local, Seed::Run, false, 7));
@@ -948,21 +935,13 @@ fn format_19_round_trips_form_cache_metadata_and_refuses_older_format_18() {
     writer.finish_run(RUN).expect("run finishes");
     let bytes = writer.into_sink();
 
-    let file = RecordingFile::open(Arc::new(bytes.clone())).expect("format 19 opens");
+    let file = RecordingFile::open(Arc::new(bytes)).expect("the current format opens");
     assert_eq!(file.format(), crate::FORMAT);
     assert_eq!(file.root().forms.len(), 2);
     assert!(!file.root().forms[0].derived);
     assert_eq!(file.root().forms[0].version, 0);
     assert!(file.root().forms[1].derived);
     assert_eq!(file.root().forms[1].version, 7);
-
-    let mut v18_header = bytes;
-    v18_header[8..12].copy_from_slice(&18u32.to_le_bytes());
-    let err = match RecordingFile::open(Arc::new(v18_header)) {
-        Ok(_) => panic!("format 18 must be refused"),
-        Err(err) => err,
-    };
-    assert_eq!(err, Refused::OlderFormat { format: Some(18) });
 }
 
 #[test]

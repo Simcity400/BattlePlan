@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 12] = tree::categorised(REPAIRED);
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "production.repairs",
-    version: 2,
+    version: 1,
     title: "Dockyard repairs",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the equipment type (TAG#slot/type) and the design under it (TAG#slot/type/design), with \"Unattributed\" for repair the recording did not split by design",
