@@ -1213,8 +1213,8 @@ mod tests {
     }
 
     #[test]
-    fn the_three_game_windows_are_registered_and_read_only_through_the_recordings_reader() {
-        for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
+    fn the_game_windows_are_registered_the_reader_windows_read_through_the_reader_and_the_event_window_reads_its_row() {
+        for endpoint in [DESIGNER, ORGANISATION, AGENCY, EVENT] {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
@@ -1223,6 +1223,21 @@ mod tests {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
         }
+        let unread = (kind(EVENT).unwrap().read)(&reading, &AtomicBool::new(false));
+        assert!(matches!(&unread, Err(GameWindowError::Refused(why)) if why == NO_EVENT), "an event window refuses a subject that names no recorded event");
+        let row = native_politics::feed_view::EventShown {
+            news: false,
+            offered: true,
+            title: Ok("Front of Steel".to_owned()),
+            description: Err("The window's description was not recorded".to_owned()),
+            picture: Ok("GFX_report_event_generic_factory".to_owned()),
+            options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+            seen: Vec::new(),
+        };
+        let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };
+        let facts = (kind(EVENT).unwrap().read)(&Reading { asked: &asked_row, frames: None }, &AtomicBool::new(false)).expect("an event window draws its row's own content without the reader");
+        let shown = facts.get::<games::event_window::Shown>().expect("the event window's facts");
+        assert_eq!((shown.offered, &shown.title, &shown.description, &shown.picture, &shown.options), (row.offered, &row.title, &row.description, &row.picture, &row.options), "the row's content, missing parts and chosen option arrive unchanged");
         assert!(Held::new("design:7".to_owned(), 10).frames().is_none(), "a window holds the reader's frames only once the shell hands them over");
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
