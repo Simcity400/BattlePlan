@@ -20,18 +20,11 @@ pub(super) enum Choice {
     Start([f32; 2]),
 }
 
-pub(super) fn choose(
-    escape: bool,
-    east: bool,
-    clicked: Option<[f32; 3]>,
-    south: bool,
-    centre: Option<[f32; 3]>,
-    width: f32,
-) -> Choice {
-    if escape || east {
+pub(super) fn choose(escape: bool, clicked: Option<[f32; 3]>, width: f32) -> Choice {
+    if escape {
         return Choice::Cancel;
     }
-    match clicked.or(centre.filter(|_| south)) {
+    match clicked {
         Some([x, _, z]) => Choice::Start([x.rem_euclid(width.max(1.0)), z]),
         None => Choice::Wait,
     }
@@ -187,7 +180,13 @@ impl Pick {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viewer_gpu::camera::{Free, Lens, MapDefines, MapSize, Pose};
+    use viewer_gpu::camera::{FOV_Y, Free, Lens, MapDefines, MapSize, NEAR, Pose};
+
+    const FAR_LENS: Lens = Lens {
+        fov_y: FOV_Y,
+        near: NEAR,
+        far: 20_000.0,
+    };
 
     const WIDTH: u32 = 128;
     const VIEWPORT: [u32; 2] = [640, 480];
@@ -295,7 +294,7 @@ mod tests {
             [40.3, 30.0, 3.7],
             20.0,
             -14.0,
-            crate::controls::orbit::LENS,
+            FAR_LENS,
         );
         for screen in [
             [320.0, 240.0],
@@ -324,7 +323,7 @@ mod tests {
             [64.3, 3000.0, -1700.0],
             0.0,
             -60.0,
-            crate::controls::orbit::LENS,
+            FAR_LENS,
         );
         assert_eq!(
             assert_nearest(&orbit, [320.0, 240.0], &field(64, &raised))[1],
@@ -340,7 +339,7 @@ mod tests {
             [64.0, 50.0, -90.31048],
             0.0,
             -12.0,
-            crate::controls::orbit::LENS,
+            FAR_LENS,
         );
         let point = assert_nearest(&camera, [320.0, 240.0], &field(128, &ridge));
         assert!(point[2] > 24.0 && point[2] < 26.0, "{point:?}");
@@ -387,45 +386,18 @@ mod tests {
     #[test]
     fn a_click_on_the_ground_starts_there_on_the_first_map_copy() {
         assert_eq!(
-            choose(false, false, Some([5700.0, 12.0, 900.0]), false, None, 5632.0),
+            choose(false, Some([5700.0, 12.0, 900.0]), 5632.0),
             Choice::Start([68.0, 900.0])
         );
         assert_eq!(
-            choose(false, false, Some([-32.0, 12.0, 900.0]), false, None, 5632.0),
+            choose(false, Some([-32.0, 12.0, 900.0]), 5632.0),
             Choice::Start([5600.0, 900.0])
         );
     }
 
     #[test]
-    fn the_south_button_starts_over_the_middle_of_the_view_and_a_click_comes_first() {
-        let centre = Some([3000.0, 10.0, 1500.0]);
-        assert_eq!(
-            choose(false, false, None, true, centre, 5632.0),
-            Choice::Start([3000.0, 1500.0])
-        );
-        assert_eq!(
-            choose(false, false, None, false, centre, 5632.0),
-            Choice::Wait
-        );
-        assert_eq!(
-            choose(false, false, Some([10.0, 10.0, 20.0]), true, centre, 5632.0),
-            Choice::Start([10.0, 20.0])
-        );
-    }
-
-    #[test]
-    fn escape_or_east_goes_back_to_the_map_and_missing_ground_waits() {
-        assert_eq!(
-            choose(true, false, Some([10.0, 10.0, 20.0]), true, None, 5632.0),
-            Choice::Cancel
-        );
-        assert_eq!(
-            choose(false, true, Some([10.0, 10.0, 20.0]), true, None, 5632.0),
-            Choice::Cancel
-        );
-        assert_eq!(
-            choose(false, false, None, true, None, 5632.0),
-            Choice::Wait
-        );
+    fn escape_goes_back_to_the_map_and_missing_ground_waits() {
+        assert_eq!(choose(true, Some([10.0, 10.0, 20.0]), 5632.0), Choice::Cancel);
+        assert_eq!(choose(false, None, 5632.0), Choice::Wait);
     }
 }

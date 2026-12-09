@@ -109,8 +109,6 @@ x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
 app-update.workspace = true
-widget-breakdown.workspace = true
-widget-meter.workspace = true
 app-harness.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
@@ -130,7 +128,6 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
@@ -157,7 +154,6 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-naval-combat-defines = { workspace = true, features = ["test-support"] }
-content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }

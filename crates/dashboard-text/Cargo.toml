@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["replay-frame/test-support", "dashboard-core/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-country-names/test-support", "content-reader-division-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-events/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-regions/test-support", "content-reader-scripted-localisation/test-support", "content-reader-settings/test-support", "content-reader-states/test-support", "content-reader-wargoals/test-support"]
+test-support = ["replay-frame/test-support", "dashboard-core/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-division-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-events/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-regions/test-support", "content-reader-scripted-localisation/test-support", "content-reader-settings/test-support", "content-reader-states/test-support", "content-reader-wargoals/test-support"]
 
 [dependencies]
 engine-native-parts.workspace = true
@@ -66,7 +66,7 @@ content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-division-names = { workspace = true, features = ["test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -102,8 +102,8 @@ unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 
@@ -122,6 +122,6 @@ unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-windows-link = { workspace = true }

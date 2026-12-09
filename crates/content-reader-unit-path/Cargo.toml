@@ -14,7 +14,6 @@ content-reader-map.workspace = true
 content-reader-parser.workspace = true
 
 [features]
-test-support = []
 
 [lints]
 workspace = true
@@ -25,7 +24,6 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-unit-path = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
@@ -36,7 +34,6 @@ unify-smallvec = { workspace = true }
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-unit-path = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }

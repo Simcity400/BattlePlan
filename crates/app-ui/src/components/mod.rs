@@ -2,7 +2,6 @@ pub mod calendar;
 pub mod picker;
 
 use std::f32::consts::FRAC_PI_2;
-use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
@@ -337,26 +336,6 @@ pub fn panel_plate(kit: &Kit) -> egui::Frame {
         .shadow(shadow_of(&glass.shadow[0]))
 }
 
-pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
-    let c = &kit.c;
-    let glass = kit.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Overlay);
-    let shadow = match level {
-        SurfaceLevel::Overlay | SurfaceLevel::Window => shadow_of(glass.shadow.last().unwrap_or(&glass.shadow[0])),
-        SurfaceLevel::Tooltip => shadow_of(&glass.shadow[0]),
-    };
-    let (radius, pad_x, pad_y) = match level {
-        SurfaceLevel::Overlay => (kit.radius(c.overlay_radius), kit.menu.popover_pad, kit.menu.popover_pad),
-        SurfaceLevel::Window => (kit.radius(c.overlay_radius), 0.0, 0.0),
-        SurfaceLevel::Tooltip => (kit.radius(c.chip_radius), c.text_tooltip_pad_x, c.text_tooltip_pad_y),
-    };
-    egui::Frame::new()
-        .fill(kit.ink(c.overlay_plate))
-        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_edge)))
-        .corner_radius(radius)
-        .shadow(shadow)
-        .inner_margin(Kit::margin(pad_x, pad_y))
-}
-
 impl Kit {
     pub fn new(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
         Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular, menu: metrics::menu(&styles.chrome, Density::Regular) }
@@ -399,25 +378,12 @@ impl Kit {
         Margin::symmetric(at(x), at(y))
     }
 
-    pub fn insets(left: f32, right: f32, top: f32, bottom: f32) -> Margin {
-        let at = |v: f32| v.round().clamp(0.0, f32::from(i8::MAX)) as i8;
-        Margin { left: at(left), right: at(right), top: at(top), bottom: at(bottom) }
-    }
-
     pub fn corner(radius: f32) -> CornerRadius {
         CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
     }
 
-    pub fn overlay(&self) -> egui::Frame {
-        overlay_plate(self, SurfaceLevel::Overlay)
-    }
-
     pub fn floating(&self) -> Kit {
         Kit { c: self.c.floating(), ..self.clone() }
-    }
-
-    pub fn ground(&self) -> egui::Frame {
-        egui::Frame::new().fill(self.ink(self.c.overlay_ground)).corner_radius(self.radius(self.c.overlay_radius))
     }
 
     pub fn compact(&self) -> Kit {
@@ -464,56 +430,6 @@ impl Kit {
     pub fn track(&self) -> egui::Frame {
         egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(Self::margin(self.c.tab_track_pad, self.c.tab_track_pad))
     }
-}
-
-pub fn overlay<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let ground = kit.ground().corner_radius(frame.corner_radius);
-    ground.show(ui, |ui| frame.show(ui, add).inner).inner
-}
-
-pub fn floating<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&mut Ui, &Kit) -> R) -> R {
-    let on = kit.floating();
-    *ui.visuals_mut() = crate::style::visuals(&on.tokens, &on.c);
-    let shown = on.ground().corner_radius(frame.corner_radius).show(ui, |ui| frame.show(ui, |ui| add(ui, &on)).inner);
-    rim(ui.painter(), &on, shown.response.rect, frame.corner_radius);
-    shown.inner
-}
-
-pub fn menu_button<R>(ui: &mut Ui, kit: &Kit, title: RichText, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::InnerResponse<Option<R>> {
-    let on = kit.floating();
-    ui.menu_button(title, |ui| {
-        *ui.visuals_mut() = crate::style::visuals(&on.tokens, &on.c);
-        let inner = add(ui, &on);
-        if let Some(rect) = ui.ctx().memory(|memory| memory.area_rect(ui.layer_id().id)) {
-            rim(&ui.ctx().layer_painter(ui.layer_id()), &on, rect, ui.visuals().menu_corner_radius);
-        }
-        inner
-    })
-}
-
-fn rim(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
-    let c = &kit.c;
-    let ink = kit.ink(c.overlay_highlight);
-    if ink.a() == 0 {
-        return;
-    }
-    let half = f32::midpoint(c.control_stroke, 0.0);
-    let edge = rect.shrink(half);
-    let round = (f32::from(radius.nw) - half).clamp(0.0, f32::midpoint(edge.width().min(edge.height()), 0.0));
-    if round <= 0.0 {
-        painter.hline(edge.x_range(), edge.top(), Stroke::new(c.control_stroke, ink));
-        return;
-    }
-    let steps = round.ceil() as usize;
-    let at = |centre: f32, side: f32, step: usize| {
-        let turn = FRAC_PI_2 * step as f32 / steps as f32;
-        egui::pos2(centre + side * round * turn.cos(), edge.top() + round - round * turn.sin())
-    };
-    let left = (0..=steps).map(|step| at(edge.left() + round, -1.0, step));
-    let right = (0..=steps).rev().map(|step| at(edge.right() - round, 1.0, step));
-    let floor = edge.top() + round;
-    let fade = egui::epaint::ColorMode::UV(Arc::new(move |_, point: egui::Pos2| ink.gamma_multiply(((floor - point.y) / round).clamp(0.0, 1.0))));
-    painter.add(egui::epaint::PathShape::line(left.chain(right).collect(), egui::epaint::PathStroke { width: c.control_stroke, color: fade, kind: StrokeKind::Middle }));
 }
 
 pub use chrome_controls::focus::{keyboard_led, note_input};
@@ -935,63 +851,11 @@ pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id
     response
 }
 
-pub fn heading(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
-    ui.label(kit.text(text, kit.c.heading_font, kit.c.overlay_ink))
-}
-
-pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option<&str>) -> bool {
-    let c = &kit.c;
-    let (band, ink) = match tone {
-        Severity::Warning => (kit.faded(c.notice_band, c.notice_opacity), c.notice_ink),
-        Severity::Error => (kit.faded(c.error_band, c.notice_opacity), c.error_ink),
-    };
-    let mut pressed = false;
-    let frame = egui::Frame::new().fill(band).corner_radius(kit.radius(c.control_radius)).inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y));
-    overlay(ui, kit, frame, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = c.notice_gap;
-            icons::draw(ui, kit.menu.icon, Icon::Alert, kit.ink(ink));
-            ui.vertical(|ui| {
-                ui.add(egui::Label::new(kit.text(text, TypeRole::Body, ink)).wrap());
-                if let Some(action) = action {
-                    ui.add_space(kit.menu.compact_pad);
-                    pressed = button(ui, kit, Kind::Secondary, Size::Small, action).clicked();
-                }
-            });
-        });
-    });
-    pressed
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct EmptyState<'a> {
     pub icon: Icon,
     pub title: &'a str,
-    pub detail: &'a str,
     pub action: Option<(Option<Icon>, &'a str)>,
-    pub error: bool,
-    pub dashed: bool,
-}
-
-fn dashed_rect_border(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash: f32, gap: f32) {
-    let step = (dash + gap).max(1.0);
-    let draw_span = |a: egui::Pos2, b: egui::Pos2| {
-        let total = a.distance(b);
-        if total <= 0.0 {
-            return;
-        }
-        let dir = (b - a) / total;
-        let mut at = 0.0;
-        while at < total {
-            let end = (at + dash).min(total);
-            painter.line_segment([a + dir * at, a + dir * end], stroke);
-            at += step;
-        }
-    };
-    draw_span(rect.left_top(), rect.right_top());
-    draw_span(rect.right_top(), rect.right_bottom());
-    draw_span(rect.right_bottom(), rect.left_bottom());
-    draw_span(rect.left_bottom(), rect.left_top());
 }
 
 pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) -> bool {
@@ -1033,29 +897,17 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
         ui.add_space(top_pad + offset_y);
         ui.horizontal_top(|ui| {
             ui.add_space(left_pad);
-            let mut plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
-            if state.dashed {
-                plate = plate.stroke(Stroke::NONE);
-            }
+            let plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
             let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
             let card = plate.show(ui, |ui| {
                 ui.set_width(inner_w);
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let (tile_rect, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
-                    let tile_fill = if state.error { kit.faded(c.error_band, c.notice_opacity) } else { kit.ink(c.button_hover_band) };
-                    let icon_ink = if state.error { kit.ink(c.negative_ink) } else { kit.ink(c.quiet_ink) };
-                    ui.painter().rect(tile_rect, kit.radius(c.control_radius), tile_fill, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(c.empty_icon_size)), state.icon, icon_ink);
+                    ui.painter().rect(tile_rect, kit.radius(c.control_radius), kit.ink(c.button_hover_band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(c.empty_icon_size)), state.icon, kit.ink(c.quiet_ink));
                     ui.add_space(c.settings_row_pad_y);
                     ui.add(egui::Label::new(kit.text(state.title, c.empty_title_font, c.overlay_ink)).wrap());
-                    if !state.detail.is_empty() {
-                        ui.add_space(c.popover_gap);
-                        ui.scope(|ui| {
-                            ui.set_max_width(c.empty_detail_max_width.min(inner_w));
-                            ui.add(egui::Label::new(kit.text(state.detail, TypeRole::Body, c.quiet_ink)).wrap());
-                        });
-                    }
                     if let Some((action_icon, action_label)) = state.action {
                         ui.add_space(c.settings_row_pad_x);
                         let response = match action_icon {
@@ -1067,9 +919,6 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
                 });
             });
             measured = card.response.rect.height();
-            if state.dashed {
-                dashed_rect_border(ui.painter(), card.response.rect, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), c.dash_length, c.dash_gap);
-            }
         });
         ui.add_space(c.empty_page_pad_y);
     });
@@ -1257,10 +1106,8 @@ pub fn bare_empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: &EmptyState
         let inner = ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (disc, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
-            let fill = if state.error { kit.faded(c.error_band, c.notice_opacity) } else { kit.ink(c.button_hover_band) };
-            let ink = if state.error { kit.ink(c.negative_ink) } else { kit.ink(c.quiet_ink) };
-            ui.painter().circle_filled(disc.center(), f32::midpoint(disc.width(), 0.0), fill);
-            icons::paint(ui.painter(), egui::Rect::from_center_size(disc.center(), Vec2::splat(c.empty_icon_size)), state.icon, ink);
+            ui.painter().circle_filled(disc.center(), f32::midpoint(disc.width(), 0.0), kit.ink(c.button_hover_band));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(disc.center(), Vec2::splat(c.empty_icon_size)), state.icon, kit.ink(c.quiet_ink));
             ui.add_space(c.settings_row_pad_y);
             ui.add(egui::Label::new(kit.text(state.title, c.empty_title_font, c.overlay_ink)).wrap());
             let button = |ui: &mut Ui, kind: Kind, (icon, label): (Option<Icon>, &str)| match icon {
@@ -1691,7 +1538,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(raw, |ui| {
-                heading(ui, &kit, "SettingsHeading");
+                ui.label(kit.text("SettingsHeading", kit.c.heading_font, kit.c.overlay_ink));
                 button(ui, &kit, Kind::Secondary, Size::Regular, "ActionButton");
                 ui.label(kit.text("1936-01-11 11:00", kit.c.date_font, kit.c.button_ink));
                 ui.label(kit.text("1936-08-08 08:00", kit.c.date_font, kit.c.button_ink));
@@ -1763,7 +1610,7 @@ mod tests {
             for _ in 0..3 {
                 let mut ran = ctx.run_ui(raw.clone(), |ui| {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                        empty_state(ui, &kit, egui::Id::new("centred"), EmptyState { icon: Icon::Map, title: "Somewhere Else", detail: "", action: Some((None, "Bring It Back")), error: false, dashed: false });
+                        empty_state(ui, &kit, egui::Id::new("centred"), EmptyState { icon: Icon::Map, title: "Somewhere Else", action: Some((None, "Bring It Back")) });
                     });
                 });
                 ran.textures_delta.clear();

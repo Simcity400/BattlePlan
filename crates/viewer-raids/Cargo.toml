@@ -60,13 +60,13 @@ viewer-runtime = { workspace = true, features = ["test-support"] }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
 engine-research.workspace = true
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-raids = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
-content-reader-unit-path = { workspace = true, features = ["test-support"] }
+content-reader-unit-path = { workspace = true }
 
 [lints]
 workspace = true
@@ -91,8 +91,8 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 viewer-raids = { path = ".", features = ["test-support"] }
 
@@ -113,6 +113,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

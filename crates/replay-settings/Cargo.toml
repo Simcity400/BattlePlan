@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = []
 
 [dependencies]
 blake3.workspace = true

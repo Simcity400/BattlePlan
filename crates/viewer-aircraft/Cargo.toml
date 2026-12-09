@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = []
 
 [dependencies]
 content-reader-defines.workspace = true
@@ -74,10 +73,9 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-winapi-util = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
-viewer-aircraft = { workspace = true, features = ["test-support"] }
 viewer-buildings = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
@@ -93,9 +91,9 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
-viewer-aircraft = { workspace = true, features = ["test-support"] }
 viewer-buildings = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }

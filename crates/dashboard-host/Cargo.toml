@@ -21,11 +21,9 @@ widget-models.workspace = true
 
 [dev-dependencies]
 widget-bars.workspace = true
-widget-breakdown.workspace = true
 widget-card.workspace = true
 widget-flow.workspace = true
 widget-heat.workspace = true
-widget-meter.workspace = true
 widget-table.workspace = true
 widget-time-chart.workspace = true
 widget-timeline.workspace = true
@@ -74,8 +72,8 @@ unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }
@@ -98,7 +96,7 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-windows-link = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }

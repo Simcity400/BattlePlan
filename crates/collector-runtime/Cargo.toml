@@ -20,7 +20,7 @@ air_base_changes = ["collector-air/air_base_changes", "collector-capture/air_bas
 air_record_changes = ["collector-air-records/air_record_changes", "collector-capture/air_record_changes", "collector-spool/air_record_changes"]
 appearance_changes = ["country_input_changes", "collector-observers/appearance_changes", "collector-capture/appearance_changes", "collector-spool/appearance_changes"]
 appointment_changes = ["advisor_pool_changes", "roster_changes", "collector-advisors/appointment_changes", "collector-capture/appointment_changes", "collector-spool/appointment_changes"]
-area_changes = ["collector-observers/area_changes", "collector-capture/area_changes", "collector-spool/area_changes"]
+area_changes = ["collector-capture/area_changes", "collector-spool/area_changes"]
 army_stat_changes = ["collector-division-parts/army_stat_changes", "collector-capture/army_stat_changes", "collector-spool/army_stat_changes"]
 attack_witness = ["collector-division-parts/attack_witness", "collector-capture/attack_witness", "collector-spool/attack_witness"]
 breakdown_witness = ["collector-governance/breakdown_witness", "collector-capture/breakdown_witness", "collector-spool/breakdown_witness"]
@@ -53,7 +53,7 @@ political_status_changes = ["collector-observers/political_status_changes", "col
 politics_capture = ["collector-politics/politics_capture", "collector-capture/politics_capture", "collector-spool/politics_capture"]
 portrait_changes = ["collector-characters/portrait_changes", "collector-capture/portrait_changes", "collector-spool/portrait_changes"]
 projects_changes = ["country_input_changes", "collector-observers/projects_changes", "collector-capture/projects_changes", "collector-spool/projects_changes"]
-province_changes = ["collector-observers/province_changes", "collector-capture/province_changes", "collector-spool/province_changes"]
+province_changes = ["collector-capture/province_changes", "collector-spool/province_changes"]
 province_combat_changes = ["collector-observers/province_combat_changes", "collector-capture/province_combat_changes", "collector-spool/province_combat_changes"]
 province_unit_changes = ["collector-divisions/province_unit_changes", "collector-capture/province_unit_changes", "collector-spool/province_unit_changes"]
 raid_changes = ["collector-observers/raid_changes", "collector-capture/raid_changes", "collector-spool/raid_changes"]
@@ -272,7 +272,7 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-collector-advisors = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "appointment_changes", "character_changes", "character_record_changes", "default", "roster_changes", "test-support"] }
+collector-advisors = { workspace = true, features = ["advisor_pool_changes", "appointment_changes", "character_changes", "character_record_changes", "default", "test-support"] }
 collector-air = { workspace = true, features = ["air_base_changes", "default", "test-support", "wing_changes"] }
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 collector-air-records = { workspace = true, features = ["air_record_changes", "default", "test-support"] }
@@ -286,9 +286,9 @@ collector-division-templates = { workspace = true, features = ["default", "templ
 collector-divisions = { workspace = true, features = ["default", "province_unit_changes", "test-support"] }
 collector-equipment-destruction = { workspace = true, features = ["default", "test-support"] }
 collector-factions = { workspace = true, features = ["default", "faction_changes", "test-support"] }
-collector-governance = { workspace = true, features = ["advisor_changes", "character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
+collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
 collector-hook-failures = { workspace = true, features = ["default", "test-support"] }
-collector-intel = { workspace = true, features = ["default", "flag_changes", "opinion_changes", "test-support", "variable_changes"] }
+collector-intel = { workspace = true, features = ["default", "flag_changes", "test-support", "variable_changes"] }
 collector-land-events = { workspace = true, features = ["default", "test-support"] }
 collector-map-capture = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "air_base_changes", "appearance_changes", "area_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "executor_join_help", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_changes", "province_combat_changes", "province_unit_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-missions = { workspace = true, features = ["default", "mission_changes", "navy_ledger_changes", "test-support"] }
@@ -296,18 +296,17 @@ collector-model-inputs = { workspace = true, features = ["default", "local_subun
 collector-naval-history = { workspace = true, features = ["default", "test-support"] }
 collector-naval-missions = { workspace = true, features = ["default", "test-support"] }
 collector-naval-results = { workspace = true, features = ["default", "test-support"] }
-collector-observers = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "area_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
+collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-operation-outcomes = { workspace = true, features = ["default", "test-support"] }
 collector-plans = { workspace = true, features = ["default", "test-support"] }
 collector-player-commands = { workspace = true, features = ["default", "test-support"] }
 collector-politics = { workspace = true, features = ["default", "politics_capture", "test-support"] }
-collector-projects = { workspace = true, features = ["default", "naval_tree_changes", "raid_intel_changes", "test-support"] }
+collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-ship-models = { workspace = true, features = ["default", "ship_model_changes", "test-support"] }
 collector-spool = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "air_base_carry_changes", "air_base_changes", "air_record_changes", "appearance_changes", "appointment_changes", "area_changes", "army_stat_changes", "building_changes", "census_changes", "character_changes", "character_record_changes", "counter_changes", "country_input_changes", "default", "executor_join_help", "faction_changes", "flag_changes", "focus_changes", "history_changes", "local_subunit_changes", "mission_changes", "naval_tree_changes", "navy_ledger_changes", "opinion_changes", "order_membership_changes", "party_changes", "party_leader_changes", "political_status_changes", "politics_capture", "portrait_changes", "projects_changes", "province_changes", "province_combat_changes", "province_unit_changes", "raid_changes", "raid_intel_changes", "rail_changes", "relation_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "template_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "variable_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-states = { workspace = true, features = ["default", "test-support"] }
-collector-visibility = { workspace = true, features = ["country_input_changes", "default", "test-support", "visibility_changes"] }
+collector-visibility = { workspace = true, features = ["default", "test-support", "visibility_changes"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
@@ -336,7 +335,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-collector-advisors = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "appointment_changes", "character_changes", "character_record_changes", "default", "roster_changes", "test-support"] }
+collector-advisors = { workspace = true, features = ["advisor_pool_changes", "appointment_changes", "character_changes", "character_record_changes", "default", "test-support"] }
 collector-air = { workspace = true, features = ["air_base_changes", "default", "test-support", "wing_changes"] }
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 collector-air-records = { workspace = true, features = ["air_record_changes", "default", "test-support"] }
@@ -350,9 +349,9 @@ collector-division-templates = { workspace = true, features = ["default", "templ
 collector-divisions = { workspace = true, features = ["default", "province_unit_changes", "test-support"] }
 collector-equipment-destruction = { workspace = true, features = ["default", "test-support"] }
 collector-factions = { workspace = true, features = ["default", "faction_changes", "test-support"] }
-collector-governance = { workspace = true, features = ["advisor_changes", "character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
+collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
 collector-hook-failures = { workspace = true, features = ["default", "test-support"] }
-collector-intel = { workspace = true, features = ["default", "flag_changes", "opinion_changes", "test-support", "variable_changes"] }
+collector-intel = { workspace = true, features = ["default", "flag_changes", "test-support", "variable_changes"] }
 collector-land-events = { workspace = true, features = ["default", "test-support"] }
 collector-map-capture = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "air_base_changes", "appearance_changes", "area_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "executor_join_help", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_changes", "province_combat_changes", "province_unit_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-missions = { workspace = true, features = ["default", "mission_changes", "navy_ledger_changes", "test-support"] }
@@ -360,18 +359,17 @@ collector-model-inputs = { workspace = true, features = ["default", "local_subun
 collector-naval-history = { workspace = true, features = ["default", "test-support"] }
 collector-naval-missions = { workspace = true, features = ["default", "test-support"] }
 collector-naval-results = { workspace = true, features = ["default", "test-support"] }
-collector-observers = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "area_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
+collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-operation-outcomes = { workspace = true, features = ["default", "test-support"] }
 collector-plans = { workspace = true, features = ["default", "test-support"] }
 collector-player-commands = { workspace = true, features = ["default", "test-support"] }
 collector-politics = { workspace = true, features = ["default", "politics_capture", "test-support"] }
-collector-projects = { workspace = true, features = ["default", "naval_tree_changes", "raid_intel_changes", "test-support"] }
+collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-ship-models = { workspace = true, features = ["default", "ship_model_changes", "test-support"] }
 collector-spool = { workspace = true, features = ["advisor_changes", "advisor_pool_changes", "air_base_carry_changes", "air_base_changes", "air_record_changes", "appearance_changes", "appointment_changes", "area_changes", "army_stat_changes", "building_changes", "census_changes", "character_changes", "character_record_changes", "counter_changes", "country_input_changes", "default", "executor_join_help", "faction_changes", "flag_changes", "focus_changes", "history_changes", "local_subunit_changes", "mission_changes", "naval_tree_changes", "navy_ledger_changes", "opinion_changes", "order_membership_changes", "party_changes", "party_leader_changes", "political_status_changes", "politics_capture", "portrait_changes", "projects_changes", "province_changes", "province_combat_changes", "province_unit_changes", "raid_changes", "raid_intel_changes", "rail_changes", "relation_changes", "retreat_ban_changes", "roster_changes", "ship_model_changes", "technology_changes", "template_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "variable_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-states = { workspace = true, features = ["default", "test-support"] }
-collector-visibility = { workspace = true, features = ["country_input_changes", "default", "test-support", "visibility_changes"] }
+collector-visibility = { workspace = true, features = ["default", "test-support", "visibility_changes"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }

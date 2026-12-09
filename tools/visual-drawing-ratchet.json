@@ -361,10 +361,10 @@
     "egui::Ui": 1
   },
   "crates/viewer/src/app/hud.rs": {
-    ".circle_filled(": 3,
+    ".circle_filled(": 2,
     ".painter(": 1,
     "FamilyStyles::at": 1,
-    "egui::Painter": 5,
+    "egui::Painter": 4,
     "egui::Ui": 1,
     "styles.chrome": 1,
     "tokens.colour": 1,

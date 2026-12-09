@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = []
 
 [dependencies]
 content-reader-defines.workspace = true
@@ -62,12 +61,12 @@ viewer-unit-reads = { workspace = true, features = ["test-support"] }
 engine-heap.workspace = true
 synthetic-game.workspace = true
 content-reader-abilities = { workspace = true, features = ["test-support"] }
-content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-country-names = { workspace = true }
 content-reader-division-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 content-reader-states = { workspace = true, features = ["test-support"] }
-content-reader-unit-path = { workspace = true, features = ["test-support"] }
+content-reader-unit-path = { workspace = true }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 
 [lints]
@@ -89,11 +88,10 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
-viewer-counter-products = { path = ".", features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-focus = { workspace = true, features = ["test-support"] }
@@ -108,7 +106,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
-viewer-counter-products = { path = ".", features = ["test-support"] }

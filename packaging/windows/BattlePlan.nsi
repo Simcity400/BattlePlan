@@ -72,7 +72,6 @@ VIAddVersionKey "ProductVersion" "${BP_VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) BattlePlan contributors"
 
 Var BpPassiveMode
-Var BpUpdateMode
 Var BpRelaunchReplay
 Var BpRelaunchRecorder
 Var BpStartCheckbox
@@ -90,10 +89,6 @@ Var BpMissingVcDlls
 
 !ifmacrondef BP_HOOK_INIT
   !macro BP_HOOK_INIT
-  !macroend
-!endif
-!ifmacrondef BP_HOOK_GUIINIT
-  !macro BP_HOOK_GUIINIT
   !macroend
 !endif
 !ifmacrondef BP_HOOK_ABORT
@@ -132,7 +127,6 @@ Var BpMissingVcDlls
 !define MUI_ICON "${BP_ICON}"
 !define MUI_UNICON "${BP_ICON}"
 !define MUI_ABORTWARNING
-!define MUI_CUSTOMFUNCTION_GUIINIT BpGuiInit
 !define MUI_CUSTOMFUNCTION_ABORT BpAbort
 !define MUI_WELCOMEPAGE_TEXT "This installs ${BP_APP_NAME} and ${BP_RECORDER_NAME} for your Windows account. No administrator rights are needed.$\r$\n$\r$\n${BP_RECORDER_NAME} records your campaigns while the game runs.$\r$\n$\r$\n$_CLICK"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE BpWelcomePre
@@ -147,7 +141,6 @@ Var BpMissingVcDlls
 
 !macro BP_PARSE_FLAGS
   StrCpy $BpPassiveMode 0
-  StrCpy $BpUpdateMode 0
   StrCpy $BpRelaunchReplay 0
   StrCpy $BpRelaunchRecorder 0
   StrCpy $BpStartRecorder ""
@@ -156,10 +149,6 @@ Var BpMissingVcDlls
   ${GetOptions} $0 "/P" $1
   ${IfNot} ${Errors}
     StrCpy $BpPassiveMode 1
-  ${EndIf}
-  ${GetOptions} $0 "/UPDATE" $1
-  ${IfNot} ${Errors}
-    StrCpy $BpUpdateMode 1
   ${EndIf}
   ${GetOptions} $0 "/R" $1
   ${IfNot} ${Errors}
@@ -263,10 +252,6 @@ Function .onInit
   !insertmacro BP_PARSE_FLAGS
   !insertmacro BP_HOOK_INIT
   Call BpCheckVcRuntime
-FunctionEnd
-
-Function BpGuiInit
-  !insertmacro BP_HOOK_GUIINIT
 FunctionEnd
 
 Function BpAbort

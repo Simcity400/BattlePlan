@@ -63,7 +63,7 @@ shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-winapi-util = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 viewer-runtime = { workspace = true, features = ["test-support"] }
@@ -84,6 +84,7 @@ shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 viewer-runtime = { workspace = true, features = ["test-support"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }

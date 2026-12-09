@@ -553,7 +553,6 @@ class ReleasePackWindowsTests(unittest.TestCase):
         coord_text = coord_path.read_text(encoding="utf-8")
         for hook in (
             "BP_HOOK_INIT",
-            "BP_HOOK_GUIINIT",
             "BP_HOOK_ABORT",
             "BP_HOOK_PREINSTALL",
             "BP_HOOK_POSTINSTALL",

@@ -7,7 +7,7 @@ use app_harness::family_page::{Flags, JAN_1936};
 use scene_marks::{Fades, Rect, Scene, ShapedText, TextMeasure};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens, TypeStyle};
 use scene_text::TextSystem;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownState, Form, Who};
+use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownState, Form, Who};
 use widget_core::model::{Codec, Model, Paint, Valid};
 use widget_core::{Body, Ctx, Family, Fixed, Format, Out, Panel, Value};
 

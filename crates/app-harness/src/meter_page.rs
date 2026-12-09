@@ -6,7 +6,7 @@ use widget_core::body::Subject;
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Percent, Text, TextValue, TimeChip, Value};
 use widget_core::model::{Refusal, Valid};
-use widget_meter::{Figure, MeterBuilder, MeterModel, Meters, Who};
+use widget_card::meter::{Figure, MeterBuilder, MeterModel, Meters, Who};
 
 use crate::Look;
 use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, look, wave};

@@ -229,7 +229,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-military",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-settings",
@@ -354,7 +353,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-military",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-sound",
@@ -437,7 +435,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-weather",
@@ -489,7 +486,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-weather",
@@ -566,13 +562,11 @@ dependencies = [
  "uuid",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
@@ -603,7 +597,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-weather",
@@ -710,7 +703,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-military",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-sound",
@@ -787,13 +779,11 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
@@ -830,7 +820,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-weather",
@@ -1536,7 +1525,6 @@ dependencies = [
  "collector-states",
  "collector-visibility",
  "collector-workers",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -3855,7 +3843,6 @@ dependencies = [
  "collector-war-overview",
  "collector-weather",
  "collector-workers",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -4102,7 +4089,6 @@ dependencies = [
  "collector-test-support",
  "collector-visibility",
  "collector-workers",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -4484,7 +4470,6 @@ dependencies = [
 name = "content-reader-country-names"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-localisation",
  "engine-allocation",
  "engine-executable",
@@ -4779,7 +4764,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-key-names",
  "content-reader-map",
- "content-reader-naval-path",
  "either",
  "engine-allocation",
  "engine-executable",
@@ -5023,7 +5007,6 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-parser",
- "content-reader-unit-path",
  "either",
  "engine-allocation",
  "engine-executable",
@@ -5324,13 +5307,12 @@ dependencies = [
  "smallvec",
  "syn 2.0.119",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -5355,16 +5337,12 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "replay-settings",
- "replay-spool",
  "serde",
  "serde_json",
  "smallvec",
  "synthetic-game",
  "test-unify",
- "ts-rs",
  "uuid",
- "winapi-util",
- "windows-link",
 ]
 
 [[package]]
@@ -5415,12 +5393,11 @@ dependencies = [
  "smallvec",
  "stacker",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -5460,6 +5437,7 @@ dependencies = [
  "shader-pipeline",
  "smallvec",
  "test-unify",
+ "thiserror 2.0.20",
  "timeline",
  "unheld",
  "uuid",
@@ -5467,10 +5445,8 @@ dependencies = [
  "wgpu",
  "widget-core",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -5515,27 +5491,24 @@ dependencies = [
  "shader-pipeline",
  "smallvec",
  "test-unify",
+ "thiserror 2.0.20",
  "timeline",
  "unheld",
  "uuid",
  "views",
  "wgpu",
  "widget-bars",
- "widget-breakdown",
  "widget-card",
  "widget-core",
  "widget-flow",
  "widget-frame",
  "widget-heat",
- "widget-meter",
  "widget-models",
  "widget-table",
  "widget-time-chart",
  "widget-timeline",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -5580,6 +5553,7 @@ dependencies = [
  "shader-pipeline",
  "smallvec",
  "test-unify",
+ "thiserror 2.0.20",
  "timeline",
  "unheld",
  "uuid",
@@ -5588,10 +5562,8 @@ dependencies = [
  "widget-core",
  "widget-data",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -5653,12 +5625,11 @@ dependencies = [
  "shader-pipeline",
  "smallvec",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
  "windows-sys 0.61.2",
 ]
 
@@ -5702,7 +5673,6 @@ dependencies = [
 name = "dataset-fixtures"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -7756,7 +7726,6 @@ dependencies = [
  "content-reader-script",
  "content-reader-sound",
  "content-reader-states",
- "content-reader-unit-path",
  "content-witness",
  "dashboard-text",
  "engine-heap",
@@ -7769,13 +7738,13 @@ dependencies = [
  "replay-identity",
  "sha2",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-audio",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -7834,6 +7803,7 @@ dependencies = [
  "replay-identity",
  "sha2",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-audio",
  "viewer-borders",
@@ -7849,10 +7819,8 @@ dependencies = [
  "viewer-rail",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -8035,7 +8003,6 @@ dependencies = [
 name = "native-air"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -8075,7 +8042,6 @@ dependencies = [
 name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8112,7 +8078,6 @@ dependencies = [
 name = "native-economy"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8148,7 +8113,6 @@ dependencies = [
 name = "native-intelligence"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8184,7 +8148,6 @@ dependencies = [
 name = "native-land"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8221,7 +8184,6 @@ dependencies = [
 name = "native-naval"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8257,7 +8219,6 @@ dependencies = [
 name = "native-players"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8293,7 +8254,6 @@ dependencies = [
 name = "native-politics"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8330,7 +8290,6 @@ dependencies = [
 name = "native-production"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8369,7 +8328,6 @@ dependencies = [
 name = "native-research"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8406,7 +8364,6 @@ dependencies = [
 name = "native-wars"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -8444,7 +8401,6 @@ dependencies = [
 name = "native-world"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
@@ -9446,7 +9402,6 @@ dependencies = [
 name = "recorder"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -9512,7 +9467,6 @@ dependencies = [
  "test-unify",
  "uuid",
  "widget-models",
- "winapi-util",
  "windows-sys 0.61.2",
  "zstd",
 ]
@@ -9586,7 +9540,6 @@ dependencies = [
  "wgpu",
  "widget-core",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -9598,7 +9551,6 @@ dependencies = [
 name = "recorder-derive"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
@@ -9627,7 +9579,6 @@ dependencies = [
 name = "recorder-derive-air"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
@@ -9651,7 +9602,6 @@ dependencies = [
 name = "recorder-derive-economy"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
@@ -9805,7 +9755,6 @@ dependencies = [
 name = "recorder-derived"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -9848,7 +9797,6 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -9905,7 +9853,6 @@ dependencies = [
 name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -9968,7 +9915,6 @@ dependencies = [
 name = "recorder-oracle"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -10061,7 +10007,6 @@ dependencies = [
 name = "recorder-oracle-air"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10100,7 +10045,6 @@ dependencies = [
 name = "recorder-oracle-air-ledger"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10140,7 +10084,6 @@ dependencies = [
 name = "recorder-oracle-air-missions"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10179,7 +10122,6 @@ dependencies = [
 name = "recorder-oracle-characters"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10223,7 +10165,6 @@ dependencies = [
 name = "recorder-oracle-combat-details"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10262,7 +10203,6 @@ dependencies = [
 name = "recorder-oracle-combat-log"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10303,7 +10243,6 @@ dependencies = [
 name = "recorder-oracle-construction"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10347,7 +10286,6 @@ dependencies = [
 name = "recorder-oracle-core"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -10390,7 +10328,6 @@ dependencies = [
 name = "recorder-oracle-counters"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10429,7 +10366,6 @@ dependencies = [
 name = "recorder-oracle-country-rosters"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10468,7 +10404,6 @@ dependencies = [
 name = "recorder-oracle-economy"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10510,7 +10445,6 @@ dependencies = [
 name = "recorder-oracle-equipment-destruction"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10549,7 +10483,6 @@ dependencies = [
 name = "recorder-oracle-event-feed"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10587,7 +10520,6 @@ dependencies = [
 name = "recorder-oracle-faction-theatres"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10625,7 +10557,6 @@ dependencies = [
 name = "recorder-oracle-factories"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10676,7 +10607,6 @@ dependencies = [
  "collector-raw",
  "collector-ship-models",
  "collector-workers",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10716,7 +10646,6 @@ dependencies = [
 name = "recorder-oracle-fuel-demand"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10755,7 +10684,6 @@ dependencies = [
 name = "recorder-oracle-game-score"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10793,7 +10721,6 @@ dependencies = [
 name = "recorder-oracle-governance"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10837,7 +10764,6 @@ dependencies = [
 name = "recorder-oracle-intel"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10879,7 +10805,6 @@ dependencies = [
 name = "recorder-oracle-land"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10919,7 +10844,6 @@ dependencies = [
 name = "recorder-oracle-map-inputs"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -10958,7 +10882,6 @@ dependencies = [
 name = "recorder-oracle-military"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11003,7 +10926,6 @@ dependencies = [
 name = "recorder-oracle-modifier-breakdowns"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11042,7 +10964,6 @@ dependencies = [
 name = "recorder-oracle-modifiers"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11081,7 +11002,6 @@ dependencies = [
 name = "recorder-oracle-naval-history"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11123,7 +11043,6 @@ dependencies = [
 name = "recorder-oracle-naval-missions"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11162,7 +11081,6 @@ dependencies = [
 name = "recorder-oracle-naval-result-sources"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11199,7 +11117,6 @@ dependencies = [
 name = "recorder-oracle-pass-inputs"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11241,7 +11158,6 @@ dependencies = [
 name = "recorder-oracle-peace"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11281,7 +11197,6 @@ dependencies = [
 name = "recorder-oracle-plans"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11320,7 +11235,6 @@ dependencies = [
 name = "recorder-oracle-politics"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11362,7 +11276,6 @@ dependencies = [
 name = "recorder-oracle-power-ledger"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11400,7 +11313,6 @@ dependencies = [
 name = "recorder-oracle-production"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11446,7 +11358,6 @@ dependencies = [
 name = "recorder-oracle-projects"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11488,7 +11399,6 @@ dependencies = [
 name = "recorder-oracle-railway-guns"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11527,7 +11437,6 @@ dependencies = [
 name = "recorder-oracle-relations"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11566,7 +11475,6 @@ dependencies = [
 name = "recorder-oracle-rocket-output"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11603,7 +11511,6 @@ dependencies = [
 name = "recorder-oracle-saved-event-targets"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11642,7 +11549,6 @@ dependencies = [
 name = "recorder-oracle-selected-routes"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11680,7 +11586,6 @@ dependencies = [
 name = "recorder-oracle-session"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11718,7 +11623,6 @@ dependencies = [
 name = "recorder-oracle-stability"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11756,7 +11660,6 @@ dependencies = [
 name = "recorder-oracle-supply-trains"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11795,7 +11698,6 @@ dependencies = [
 name = "recorder-oracle-support"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11837,7 +11739,6 @@ dependencies = [
 name = "recorder-oracle-unit-combat-references"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11874,7 +11775,6 @@ dependencies = [
 name = "recorder-oracle-visibility"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11912,7 +11812,6 @@ dependencies = [
 name = "recorder-oracle-wars"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11950,7 +11849,6 @@ dependencies = [
 name = "recorder-oracle-weather"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -12065,7 +11963,6 @@ dependencies = [
 name = "recorder-test-support"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -12213,13 +12110,12 @@ dependencies = [
  "shader-pipeline",
  "smallvec",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "wgpu",
  "widget-data",
- "winapi-util",
  "windows",
  "windows-core",
- "windows-link",
 ]
 
 [[package]]
@@ -12296,7 +12192,6 @@ name = "replay"
 version = "0.1.0"
 dependencies = [
  "branch-links",
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -12452,7 +12347,6 @@ dependencies = [
 name = "replay-files"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -12521,7 +12415,6 @@ dependencies = [
 name = "replay-journal"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
@@ -13963,28 +13856,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ts-rs"
-version = "11.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4994acea2522cd2b3b85c1d9529a55991e3ad5e25cdcd3de9d505972c4379424"
-dependencies = [
- "thiserror 2.0.20",
- "ts-rs-macros",
-]
-
-[[package]]
-name = "ts-rs-macros"
-version = "11.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee6ff59666c9cbaec3533964505d39154dc4e0a56151fdea30a09ed0301f62e2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "termcolor",
-]
-
-[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14199,7 +14070,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-military",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-raids",
@@ -14293,7 +14163,6 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -14334,8 +14203,8 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
- "viewer-aircraft",
  "viewer-buildings",
  "viewer-foundation",
  "viewer-gpu",
@@ -14346,7 +14215,6 @@ dependencies = [
  "viewer-unit-models",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14401,15 +14269,14 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
- "viewer-borders",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-map-modes",
  "viewer-scene-base",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14432,7 +14299,6 @@ dependencies = [
  "content-reader-politics",
  "content-reader-script",
  "content-reader-states",
- "content-reader-unit-path",
  "dashboard-text",
  "engine-heap",
  "engine-native-land",
@@ -14445,6 +14311,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-buildings",
  "viewer-foundation",
@@ -14453,7 +14320,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-scene-base",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14511,6 +14377,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-combat",
  "viewer-counter-products",
@@ -14522,7 +14389,6 @@ dependencies = [
  "viewer-unit-reads",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -14561,6 +14427,7 @@ dependencies = [
  "serde_json",
  "synthetic-game",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-counter-kit",
  "viewer-engagements",
@@ -14570,7 +14437,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14622,15 +14488,14 @@ dependencies = [
  "replay-identity",
  "synthetic-game",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
- "viewer-counter-products",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14652,7 +14517,6 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-regions",
  "content-reader-script",
@@ -14675,6 +14539,7 @@ dependencies = [
  "serde",
  "synthetic-game",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters",
@@ -14687,7 +14552,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -14703,7 +14567,6 @@ dependencies = [
  "content-reader-layers",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-script",
  "dashboard-text",
@@ -14718,6 +14581,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters-land",
@@ -14728,7 +14592,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14770,6 +14633,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters-naval",
@@ -14780,7 +14644,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14796,7 +14659,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-politics",
- "content-reader-unit-path",
  "engagement-fold",
  "engine-heap",
  "engine-native-land",
@@ -14808,13 +14670,13 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-engagements",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14857,11 +14719,11 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-runtime",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14884,7 +14746,6 @@ dependencies = [
  "content-reader-politics",
  "content-reader-raids",
  "content-reader-settings",
- "content-reader-unit-path",
  "dashboard-core",
  "engine-allocation",
  "engine-heap",
@@ -14901,12 +14762,12 @@ dependencies = [
  "serde",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -14922,7 +14783,6 @@ dependencies = [
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-state-categories",
@@ -14958,6 +14818,7 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-aircraft",
  "viewer-borders",
@@ -14975,7 +14836,6 @@ dependencies = [
  "viewer-rail",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
@@ -14983,7 +14843,6 @@ dependencies = [
  "viewer-world",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -14998,7 +14857,6 @@ dependencies = [
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-script",
  "content-reader-sound",
@@ -15026,6 +14884,7 @@ dependencies = [
  "serde_json",
  "synthetic-game",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters",
@@ -15040,12 +14899,10 @@ dependencies = [
  "viewer-map-modes",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-history",
  "viewer-unit-reads",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -15060,7 +14917,6 @@ dependencies = [
  "content-reader-gui",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-sound",
@@ -15088,6 +14944,7 @@ dependencies = [
  "replay-recording",
  "serde_json",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-aircraft",
  "viewer-counter-products",
@@ -15101,13 +14958,11 @@ dependencies = [
  "viewer-raids",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -15125,7 +14980,6 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-politics",
  "content-reader-sound",
  "content-reader-state-categories",
@@ -15154,6 +15008,7 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-aircraft",
  "viewer-audio",
@@ -15167,13 +15022,11 @@ dependencies = [
  "viewer-rail",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-history",
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -15191,7 +15044,6 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
@@ -15222,6 +15074,7 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-audio",
  "viewer-borders",
@@ -15235,12 +15088,10 @@ dependencies = [
  "viewer-raids",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "viewer-unit-history",
  "viewer-world",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -15271,6 +15122,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15281,7 +15133,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15320,6 +15171,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15328,7 +15180,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15369,6 +15220,7 @@ dependencies = [
  "serde",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15380,7 +15232,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15400,7 +15251,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
- "content-reader-unit-path",
  "dashboard-text",
  "engine-heap",
  "engine-native-land",
@@ -15416,6 +15266,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15423,7 +15274,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-scene-base",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15460,6 +15310,7 @@ dependencies = [
  "shader-pipeline",
  "synthetic-game",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15467,7 +15318,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15492,7 +15342,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-naval-combat-defines",
- "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-regions",
@@ -15579,7 +15428,6 @@ dependencies = [
  "weather-period",
  "wgpu",
  "widget-models",
- "winapi-util",
  "windows",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -15635,6 +15483,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15643,7 +15492,6 @@ dependencies = [
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -15665,7 +15513,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
- "content-reader-unit-path",
  "dashboard-text",
  "engine-allocation",
  "engine-heap",
@@ -15679,6 +15526,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15688,7 +15536,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-terrain",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15730,10 +15577,10 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-runtime",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15770,6 +15617,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15778,7 +15626,6 @@ dependencies = [
  "viewer-scene-base",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15798,7 +15645,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-politics",
  "content-reader-script",
- "content-reader-unit-path",
  "engine-heap",
  "engine-native-land",
  "getrandom 0.4.3",
@@ -15809,14 +15655,13 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "viewer-scene-base",
- "viewer-terrain",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15839,13 +15684,13 @@ dependencies = [
  "replay-capture-spool",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-gpu",
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15871,6 +15716,7 @@ dependencies = [
  "replay-capture-spool",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-buildings",
  "viewer-gpu",
@@ -15881,7 +15727,6 @@ dependencies = [
  "viewer-unit-history",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15918,6 +15763,7 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-buildings",
  "viewer-foundation",
@@ -15929,7 +15775,6 @@ dependencies = [
  "viewer-unit-models",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -15967,13 +15812,13 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "viewer-unit-reads",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -16008,6 +15853,7 @@ dependencies = [
  "replay-identity",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-buildings",
  "viewer-gpu",
@@ -16018,7 +15864,6 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
@@ -16060,6 +15905,7 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
+ "thiserror 2.0.20",
  "uuid",
  "viewer-aircraft",
  "viewer-borders",
@@ -16080,7 +15926,6 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
- "winapi-util",
  "windows",
  "windows-sys 0.61.2",
 ]
@@ -16602,15 +16447,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "widget-breakdown"
-version = "0.1.0"
-dependencies = [
- "test-unify",
- "widget-heat",
- "widget-models",
-]
-
-[[package]]
 name = "widget-card"
 version = "0.1.0"
 dependencies = [
@@ -16688,15 +16524,6 @@ dependencies = [
  "test-unify",
  "widget-core",
  "widget-frame",
- "widget-models",
-]
-
-[[package]]
-name = "widget-meter"
-version = "0.1.0"
-dependencies = [
- "test-unify",
- "widget-card",
  "widget-models",
 ]
 
