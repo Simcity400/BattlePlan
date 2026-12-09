@@ -1,6 +1,7 @@
 use super::*;
 use content_reader_layers::ResolvedLayers;
 use std::collections::BTreeMap;
+use replay_frame::frame::TableView;
 
 fn synthetic_layers(entries: &[(&str, &[u8])]) -> ResolvedLayers {
     let root = std::env::temp_dir().join(format!("battleplan-mio-test-{}", uuid::Uuid::new_v4()));
@@ -105,7 +106,6 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
             policy_costs: Ok(BTreeMap::new()),
             history: None,
             history_reason: Some("history omitted".to_owned()),
-            sampled_tables: Vec::new(),
             funds_defines: Err("no defines".to_owned()),
             warnings: Vec::new(),
         },
@@ -116,7 +116,6 @@ fn missing_details_sets_na_and_not_recorded_tooltips() {
         tree_background: None,
         history_icons: HashMap::new(),
         read_hour: 100,
-        cadence_warning: None,
         scroll: BTreeMap::new(),
     };
 
@@ -475,7 +474,6 @@ fn unread_organisation(token: &str) -> OrganisationViewData {
         policy_costs: Ok(BTreeMap::new()),
         history: None,
         history_reason: None,
-        sampled_tables: Vec::new(),
         funds_defines: Err("no defines".to_owned()),
         warnings: Vec::new(),
     }
@@ -893,7 +891,6 @@ fn missing_chosen_emblem_trait_policy_and_background_are_named_as_placeholders()
             (102, classified_missing),
         ]),
         read_hour: 0,
-        cadence_warning: None,
         scroll: BTreeMap::new(),
     };
 
@@ -1010,7 +1007,6 @@ fn missing_chosen_emblem_trait_policy_and_background_are_named_as_placeholders()
         tree_background: prepared.tree_background.clone(),
         history_icons: HashMap::new(),
         read_hour: prepared.read_hour,
-        cadence_warning: prepared.cadence_warning.clone(),
         scroll: BTreeMap::new(),
     };
     let mut unspelled_policy_plan = ComposedPlan::default();
@@ -1636,7 +1632,6 @@ fn trait_tree_sizes_to_installed_container_and_scrolls_to_offscreen_traits() {
             tree_background: None,
             history_icons: HashMap::new(),
             read_hour: 0,
-            cadence_warning: None,
             scroll,
         };
         let mut plan = ComposedPlan::default();
@@ -1773,7 +1768,6 @@ fn trait_tree_sizes_to_installed_container_and_scrolls_to_offscreen_traits() {
         tree_background: None,
         history_icons: HashMap::new(),
         read_hour: 0,
-        cadence_warning: None,
         scroll: BTreeMap::new(),
     };
     let mut offset_plan = ComposedPlan::default();
@@ -1985,7 +1979,6 @@ fn hidden_unlocked_trait_is_not_shown_and_undecided_keeps_queued_status() {
         tree_background: None,
         history_icons: HashMap::new(),
         read_hour: 0,
-        cadence_warning: None,
         scroll: BTreeMap::new(),
     };
     let mut plan = ComposedPlan::default();
@@ -2004,147 +1997,6 @@ fn hidden_unlocked_trait_is_not_shown_and_undecided_keeps_queued_status() {
         plan.text.iter().any(|t| t.label == "synthetic_undecided_queued visibility" && t.missing.is_some()),
         "undecided visibility reason must still be emitted independently: {:?}",
         plan.text
-    );
-}
-
-#[test]
-fn history_icon_reads_exclude_unread_tables_after_earlier_error() {
-    content_reader_script::test_game::enter();
-    let mut bmp = vec![0_u8; 58];
-    bmp[..2].copy_from_slice(b"BM");
-    bmp[2..6].copy_from_slice(&58_u32.to_le_bytes());
-    bmp[10..14].copy_from_slice(&54_u32.to_le_bytes());
-    bmp[14..18].copy_from_slice(&40_u32.to_le_bytes());
-    bmp[18..22].copy_from_slice(&1_i32.to_le_bytes());
-    bmp[22..26].copy_from_slice(&1_i32.to_le_bytes());
-    bmp[26..28].copy_from_slice(&1_u16.to_le_bytes());
-    bmp[28..30].copy_from_slice(&24_u16.to_le_bytes());
-    bmp[34..38].copy_from_slice(&4_u32.to_le_bytes());
-    bmp[54..58].copy_from_slice(&[0, 0, 1, 0]);
-    let hist_gui_bytes = br#"guiTypes = {
-        containerWindowType = {
-            name = "industrial_organisation_detail_window"
-            size = { width = 500 height = 300 }
-            containerWindowType = {
-                name = "history_window"
-                position = { x = 0 y = 0 }
-                size = { width = 500 height = 300 }
-                containerWindowType = {
-                    name = "prod_lines_window"
-                    position = { x = 0 y = 0 }
-                    size = { width = 300 height = 240 }
-                    smoothListboxType = { name = "prod_line_history_list" position = { x = 0 y = 0 } size = { x = 260 y = 150 } }
-                }
-            }
-        }
-        containerWindowType = {
-            name = "industrial_organisation_history_item"
-            size = { width = 260 height = 50 }
-        }
-    }"#;
-    let layers = synthetic_layers(&[
-        (
-            "map/default.map",
-            b"definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt\n",
-        ),
-        ("map/continent.txt", b"continents = { europe asia }\n"),
-        (
-            "map/definition.csv",
-            b"0;0;0;0;land;false;unknown;0\n1;1;0;0;land;false;plains;1\n",
-        ),
-        ("map/provinces.bmp", &bmp),
-        (
-            "common/defines/00_defines.lua",
-            b"NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 10 } }\n",
-        ),
-        (
-            "common/country_tags/00_countries.txt",
-            b"SYN = \"countries/Synthetic.txt\"\n",
-        ),
-        ("interface/hist.gui", hist_gui_bytes),
-    ]);
-    let db = designer_database(&layers, "history equipment").unwrap();
-    let registry = content_reader_gui::gui::native::resources::Registry::default();
-    let ic = Arc::new(
-        dashboard_base::products::equipment_icon::IconContent::native(
-            Arc::new(layers.clone()),
-            db,
-            &Err("unread".to_owned()),
-            &registry,
-        )
-        .unwrap(),
-    );
-    let mut frame = empty_frame();
-    let set = |frame: &mut DecodedFrame, id: TableId, rows: replay_data::rows::TableRows, hour: i32| {
-        frame.tables[id.index()] =
-            replay_frame::frame::SharedView::from(TableView::Complete(rows)).with_sampled_at(Some(hour));
-    };
-    set(&mut frame, TableId::CountryLinks, replay_data::rows::TableRows::CountryLinks(Vec::new()), 100);
-    set(&mut frame, TableId::Countries, replay_data::rows::TableRows::Countries(Vec::new()), 100);
-    set(&mut frame, TableId::CountryAppearance, replay_data::rows::TableRows::CountryAppearance(Vec::new()), 100);
-    set(&mut frame, TableId::ReservedCountryNaming, replay_data::rows::TableRows::ReservedCountryNaming(Vec::new()), 100);
-    set(&mut frame, TableId::PoliticalParties, replay_data::rows::TableRows::PoliticalParties(Vec::new()), 100);
-    set(&mut frame, TableId::States, replay_data::rows::TableRows::States(Vec::new()), 10);
-    frame.tables[TableId::Politics.index()] = TableView::Unavailable {
-        reason: "unavailable".to_owned(),
-    }
-    .into();
-
-    let (icon_hour, icon_tables) = read_icon_hour_with_tables(&frame, &Ok(ic));
-    assert!(icon_hour.is_ok(), "IconHour::read retains Politics error internally");
-    assert!(
-        !icon_tables.contains(&TableId::States),
-        "States was never read after Politics failed and must not pollute read_hour: {icon_tables:?}"
-    );
-    assert!(
-        icon_tables.contains(&TableId::CountryAppearance),
-        "tables actually read by IconHour::read must remain accounted for: {icon_tables:?}"
-    );
-
-    let shared = SharedInterface::load(&layers, DEFAULT_VIEWPORT, Some("english")).unwrap();
-    let hist_root = shared.guis.template(DETAIL_WINDOW_NAME.as_bytes()).unwrap();
-    let hist_item = shared.guis.template(b"industrial_organisation_history_item").unwrap();
-    let hist_rows = vec![IndustrialOrganisationHistoryRow {
-        organisation: 1,
-        variant: 42,
-        units: 5,
-        design_hour: Recorded::Value(None),
-    }];
-    let hist_index = HistoryIndex::build(&hist_rows, 1);
-    set(
-        &mut frame,
-        TableId::IndustrialOrganisationHistory,
-        replay_data::rows::TableRows::IndustrialOrganisationHistory(hist_rows),
-        100,
-    );
-    frame.tables[TableId::VariantDefinitions.index()] = TableView::Unavailable {
-        reason: "unavailable".to_owned(),
-    }
-    .into();
-    let scroll = BTreeMap::new();
-    let mut assets = Assets::default();
-    let (resolved, deferred_tables) = prepare_visible_history_icons(
-        &HistoryIconPrep {
-            frame: &frame,
-            layers: &layers,
-            content: None,
-            shared: &shared,
-            language: "english",
-            decode: Decode::default(),
-        },
-        &hist_index,
-        hist_root,
-        hist_item,
-        &scroll,
-        &mut assets,
-    );
-    assert!(
-        deferred_tables.is_empty(),
-        "unavailable VariantDefinitions must not read IconHour or include its tables: {deferred_tables:?}"
-    );
-    assert!(
-        matches!(resolved.get(&42), Some(ResolvedHistoryIcon::Missing { .. })),
-        "visible row with unavailable VariantDefinitions must still become a missing placeholder: {resolved:?}"
     );
 }
 

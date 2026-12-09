@@ -34,7 +34,10 @@ pub const FOREIGN_EQUIPMENT: ColumnSpec = ColumnSpec::new("foreign-equipment", C
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "The manpower one division of the template needs, in whole people, as the game holds it").label("Manpower").unit("Manpower");
 pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete, or when the game holds it obsolete with no date").label("Obsolete Since");
 
-pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE];
+pub const PRIORITY_LEVEL: ColumnSpec = ColumnSpec::new("priority-level", CellKind::Value, "The template's reinforcement priority as the game holds it: 0 reserves, 1 default, 2 elite").label("Priority Level");
+pub const TRAINING_TIME: ColumnSpec = ColumnSpec::new("training-time", CellKind::Value, "The days one division of the template takes to train, as the game holds it").label("Training Time").unit("Days");
+
+pub const COLUMNS: [ColumnSpec; 19] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE, PRIORITY_LEVEL, TRAINING_TIME];
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
@@ -319,12 +322,13 @@ impl Templates {
                     (true, NULL_DATE) => Value::NotApplicable(reason(UNDATED_OBSOLETE)),
                     (true, hour) => Value::known(Fixed::integer(i128::from(hour))),
                 };
-                let kept = [flag(s.locked), flag(s.force_allow_recruiting), flag(s.allow_new_equipment), flag(s.allow_foreign_equipment), Cell::Value(Value::known(Fixed::integer(i128::from(s.total_manpower)))), Cell::Value(since)];
+                let whole = |n: i32| Cell::Value(Value::known(Fixed::integer(i128::from(n))));
+                let kept = [flag(s.locked), flag(s.force_allow_recruiting), flag(s.allow_new_equipment), flag(s.allow_foreign_equipment), whole(s.total_manpower), Cell::Value(since), whole(s.priority), whole(s.training_time)];
                 (priority(&self.names, s.priority), Value::known(Fixed::integer(i128::from(s.roster_ordinal))), Value::known(Fixed::integer(i128::from(s.obsolete != 0))), kept)
             }
             Err(why) => {
                 let (text, value) = not(&why);
-                let kept: [Cell; 6] = std::array::from_fn(|_| Cell::Value(value.clone()));
+                let kept: [Cell; 8] = std::array::from_fn(|_| Cell::Value(value.clone()));
                 (text, value.clone(), value, kept)
             }
         };

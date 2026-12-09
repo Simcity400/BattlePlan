@@ -5,7 +5,7 @@ use super::{
     Wanted, WindowCacheKey, blank, container_holder,
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
     equipment_designer::{
-        RenderContext, compute_read_hour, designer_database, script_tables, witnessed_rows,
+        RenderContext, designer_database, script_tables, witnessed_rows,
         witnessed_single_key,
     },
     layout_window, missing_window_refusal, strip_markup,
@@ -36,7 +36,7 @@ use content_reader_parser::parser::Item;
 use dashboard_text::organisation_quote;
 use dashboard_text::scripted_text::{EventScopes, ScriptedContent, ScriptedText};
 use dashboard_text::triggers::{Evaluator, OrganisationCondition, Undecided};
-use replay_frame::frame::{DecodedFrame, TableView};
+use replay_frame::frame::DecodedFrame;
 use std::cell::RefCell;
 use replay_data::rows::{
     IndustrialOrganisationDetailsRow, IndustrialOrganisationHistoryRow,
@@ -390,7 +390,6 @@ pub struct OrganisationViewData {
     pub policy_costs: Result<BTreeMap<String, PolicySummary>, String>,
     pub history: Option<Arc<HistoryIndex>>,
     pub history_reason: Option<String>,
-    pub sampled_tables: Vec<TableId>,
     pub funds_defines: Result<FundsDefines, String>,
     pub warnings: Vec<String>,
 }
@@ -1353,7 +1352,6 @@ struct PreparedMio {
     tree_background: Option<String>,
     history_icons: HashMap<u64, ResolvedHistoryIcon>,
     read_hour: i32,
-    cadence_warning: Option<String>,
     scroll: BTreeMap<String, f32>,
 }
 
@@ -4017,33 +4015,13 @@ pub fn classify_exhausted_variant_icon(
     }
 }
 
-fn read_icon_hour_with_tables(
+fn read_icon_hour(
     frame: &DecodedFrame,
     icon_content: &Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String>,
-) -> (Result<IconHour, String>, Vec<TableId>) {
-    let (icon_hour, icon_views) = replay_frame::frame::view_reads::record(|| {
-        icon_content.as_ref().map_err(Clone::clone).and_then(|ic| {
-            IconHour::read(frame, ic)
-                .map_err(|error| format!("equipment icon hour context is unavailable: {error}"))
-        })
-    });
-    let icon_tables = if icon_hour.is_ok() {
-        TableId::ALL
-            .iter()
-            .copied()
-            .filter(|table| {
-                let view = &frame.tables[table.index()];
-                icon_views.iter().any(|read| read.is(view))
-                    && !matches!(
-                        view.held(),
-                        TableView::Unavailable { .. } | TableView::NotRecorded { .. }
-                    )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    (icon_hour, icon_tables)
+) -> Result<IconHour, String> {
+    icon_content.as_ref().map_err(Clone::clone).and_then(|ic| {
+        IconHour::read(frame, ic).map_err(|error| format!("equipment icon hour context is unavailable: {error}"))
+    })
 }
 
 fn prepare_visible_history_icons(
@@ -4053,7 +4031,7 @@ fn prepare_visible_history_icons(
     item_tpl: &Element,
     scroll: &BTreeMap<String, f32>,
     assets: &mut Assets,
-) -> (HashMap<u64, ResolvedHistoryIcon>, Vec<TableId>) {
+) -> HashMap<u64, ResolvedHistoryIcon> {
     let HistoryIconPrep {
         shared,
         layers,
@@ -4064,7 +4042,7 @@ fn prepare_visible_history_icons(
     } = *prep;
     let mut resolved = HashMap::new();
     let Ok(item_size) = row_size(item_tpl, "industrial_organisation_history_item") else {
-        return (resolved, Vec::new());
+        return resolved;
     };
     let all_rows = frame
         .complete::<tables::IndustrialOrganisationHistory>()
@@ -4086,7 +4064,7 @@ fn prepare_visible_history_icons(
         }
     }
     if visible_ids.is_empty() {
-        return (resolved, Vec::new());
+        return resolved;
     }
     let variants = frame
         .complete::<tables::VariantDefinitions>()
@@ -4096,7 +4074,6 @@ fn prepare_visible_history_icons(
         Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String>,
         Result<IconHour, String>,
     )> = None;
-    let mut icon_tables = Vec::new();
     for variant_id in visible_ids {
         let state = match &variants {
             Err(why) => ResolvedHistoryIcon::Missing {
@@ -4134,9 +4111,7 @@ fn prepare_visible_history_icons(
                                         )
                                     })
                                 });
-                                let (icon_hour, tables) =
-                                    read_icon_hour_with_tables(frame, &icon_content);
-                                icon_tables = tables;
+                                let icon_hour = read_icon_hour(frame, &icon_content);
                                 (icon_content, icon_hour)
                             });
                             match (ic_res, ih_res) {
@@ -4205,7 +4180,7 @@ fn prepare_visible_history_icons(
         };
         resolved.insert(variant_id, state);
     }
-    (resolved, icon_tables)
+    resolved
 }
 
 #[expect(clippy::too_many_arguments, reason = "window render entry mirrors the host's request parts")]
@@ -4351,7 +4326,6 @@ fn made_data(
             }
 
             let mut history_icons = HashMap::new();
-            let mut extra_sampled_tables = Vec::new();
             if sub_view == SubView::Traits {
                 for sprite in [
                     "GFX_industrial_org_trait_button",
@@ -4413,7 +4387,7 @@ fn made_data(
                     language: &language,
                     decode,
                 };
-                let (icons, icon_tables) = prepare_visible_history_icons(
+                history_icons = prepare_visible_history_icons(
                     &prep,
                     index,
                     root,
@@ -4421,18 +4395,8 @@ fn made_data(
                     scroll,
                     &mut assets,
                 );
-                history_icons = icons;
-                extra_sampled_tables = icon_tables;
             }
-
-            let mut all_tables: BTreeSet<TableId> = data.sampled_tables.iter().copied().collect();
-            all_tables.extend(extra_sampled_tables);
-            let samples: Vec<(TableId, i32)> = all_tables
-                .iter()
-                .filter_map(|&id| frame.tables[id.index()].sampled_at().map(|hour| (id, hour)))
-                .collect();
-            let (final_read_hour, cadence_warning) =
-                compute_read_hour(data.request_hour, &samples);
+            let read_hour = data.request_hour;
 
             Ok(Prepared::uncached(
                 assets,
@@ -4444,8 +4408,7 @@ fn made_data(
                     emblem,
                     tree_background,
                     history_icons,
-                    read_hour: final_read_hour,
-                    cadence_warning,
+                    read_hour,
                     scroll: scroll.clone(),
                 },
             ))
@@ -4549,7 +4512,6 @@ fn made_data(
             }
             plan.title = Some(loc.organisation_name());
             plan.read_hour = Some(prepared.read_hour);
-            plan.warnings.extend(prepared.cadence_warning.iter().cloned());
             plan.warnings.extend(failures.borrow_mut().drain(..));
             Ok(())
         },
@@ -4633,16 +4595,11 @@ fn made(
         Spelled::Text(token) => Ok(token),
         Spelled::Unspelled { reason, .. } => Err(reason),
     };
-    let mut read_tables = vec![TableId::IndustrialOrganisations];
-    if lexical.is_ok() {
-        read_tables.push(TableId::LexicalTokens);
-    }
     let owner_tag = match (
         frame.complete::<tables::Countries>(),
         frame.complete::<tables::CountryLinks>(),
     ) {
         (Ok(countries), Ok(links)) => {
-            read_tables.extend([TableId::Countries, TableId::CountryLinks]);
             let owner = resolve_owner_tag(org_row, countries, links);
             if owner.is_none() {
                 extra_warnings.push(
@@ -4661,12 +4618,8 @@ fn made(
     };
 
     let details = match witnessed_single_key::<tables::IndustrialOrganisationDetails, _>(&frame, org_id, |row| row.organisation) {
-        Ok(Some(row)) => {
-            read_tables.push(TableId::IndustrialOrganisationDetails);
-            RecordedDetails::Available(Box::new(extract_details(row, &lexical)))
-        }
+        Ok(Some(row)) => RecordedDetails::Available(Box::new(extract_details(row, &lexical))),
         Ok(None) => {
-            read_tables.push(TableId::IndustrialOrganisationDetails);
             RecordedDetails::Unavailable(
                 "no organisation details row was recorded for this organisation at this hour".to_owned(),
             )
@@ -4675,11 +4628,7 @@ fn made(
     };
 
     let policy_costs = if sub_view == SubView::Policy {
-        let costs = owner_policy_roster(&frame, org_row, lexical.as_deref());
-        if costs.is_ok() {
-            read_tables.push(TableId::IndustrialOrganisationPolicies);
-        }
-        costs
+        owner_policy_roster(&frame, org_row, lexical.as_deref())
     } else {
         Ok(BTreeMap::new())
     };
@@ -4687,10 +4636,6 @@ fn made(
     let (history, history_reason) = if sub_view == SubView::History {
         match frame.complete::<tables::IndustrialOrganisationHistory>() {
             Ok(rows) => {
-                read_tables.push(TableId::IndustrialOrganisationHistory);
-                if frame.complete::<tables::VariantDefinitions>().is_ok() {
-                    read_tables.push(TableId::VariantDefinitions);
-                }
                 let index_key = HistoryIndexKey {
                     source_id: request.source_id.clone(),
                     revision: request.revision.clone(),
@@ -4709,11 +4654,6 @@ fn made(
         (None, None)
     };
 
-    let samples: Vec<(TableId, i32)> = read_tables
-        .iter()
-        .filter_map(|&id| frame.tables[id.index()].sampled_at().map(|hour| (id, hour)))
-        .collect();
-    let (read_hour, _) = compute_read_hour(request.hour, &samples);
 
     let funds_defines = if sub_view == SubView::Policy {
         Err("not read on policy tab".to_owned())
@@ -4723,7 +4663,7 @@ fn made(
     let data = OrganisationViewData {
         organisation_id: org_id,
         request_hour: request.hour,
-        read_hour,
+        read_hour: request.hour,
         owner_tag,
         token,
         custom_name: String::from_utf8_lossy(&org_row.name).trim().to_owned(),
@@ -4732,7 +4672,6 @@ fn made(
         policy_costs,
         history,
         history_reason,
-        sampled_tables: read_tables,
         funds_defines,
         warnings: extra_warnings,
     };

@@ -212,7 +212,16 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert!(program(view)(&view.options(Vec::new()).unwrap(), h1, &h1.population, &views::Beside::NONE, 1).is_err(), "the table asks for a country");
     let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["template", "fielded", "battalions", "width", "priority"]);
+    let designer: Vec<&str> = crate::template_view::DESIGNER_STATS.iter().map(|(key, _)| *key).collect();
+    assert_eq!(keys[1..3], ["template", "priority"]);
+    assert_eq!(keys[3..3 + designer.len()], designer[..], "the designer's stats follow the name, led by production cost, soft and hard attack, breakthrough and organisation");
+    assert_eq!(keys[3 + designer.len()..], ["fielded", "width", "manpower", "training-time"], "the composition is not a column");
+    let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
+    assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == crate::template_view::NO_DESIGNER_STATS), "a stat the recording does not hold is not recorded, with the reason");
+    assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
+    let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
+    let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");
+    assert_eq!((&*detail.detail, shown.template, shown.hour, shown.stats.len()), (crate::template_view::DETAIL, 501, 1, designer.len()));
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["501", "500", "obsolete", "505"], "current templates in roster order, then the obsolete ones under their own row");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
@@ -225,7 +234,7 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
     let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
-    assert_eq!(rows, ["status-unknown", "502"], "a template whose settings were not read sits under a row that says so");
+    assert_eq!(rows, ["status-unknown", "502", "obsolete", "506"], "a template whose settings were not read sits under a row that says so, apart from the obsolete ones");
 }
 
 fn host_templates() -> Instance {

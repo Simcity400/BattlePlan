@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Popu
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Format, TextValue, Value};
-use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::template::known;
@@ -17,10 +17,37 @@ pub const COUNT_FOR: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
 
+pub const DETAIL: &str = "game:division-designer";
+pub const SUBJECT: &str = "template:";
+
 const CHOOSE: &str = "Choose a country to see its templates.";
 const MISSING: &str = "The dataset holds no division templates";
 const OBSOLETE: &str = "Summary row for obsolete templates";
 const UNKNOWN: &str = "Summary row for templates with unrecorded status";
+pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
+const PRIORITY_SPRITE: &str = "GFX_division_priority_icon_strip";
+const DEFAULT_PRIORITY: i128 = 1;
+
+pub const DESIGNER_STATS: [(&str, &str); 15] = [
+    ("production-cost", "Production Cost"),
+    ("soft-attack", "Soft Attack"),
+    ("hard-attack", "Hard Attack"),
+    ("breakthrough", "Breakthrough"),
+    ("organisation", "Organisation"),
+    ("defense", "Defense"),
+    ("armor", "Armor"),
+    ("piercing", "Piercing"),
+    ("hardness", "Hardness"),
+    ("hp", "HP"),
+    ("reconnaissance", "Reconnaissance"),
+    ("speed", "Speed"),
+    ("reliability", "Reliability"),
+    ("fuel-usage", "Fuel Usage"),
+    ("weight", "Weight"),
+];
+const LEAD: usize = 5;
+const NARROWING: [u16; LEAD] = [4, 1, 5, 6, 3];
+const FIELDED_PRIORITY: u16 = 2;
 
 enum Status {
     Current,
@@ -68,21 +95,100 @@ fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
     tips
 }
 
+fn priority_badge(t: &Table, row: usize, priority: usize, rank: usize) -> Option<MarkCell> {
+    let level = chosen::number(t, row, rank).filter(|&level| level != DEFAULT_PRIORITY)?;
+    let frame = u32::try_from(level).ok()?;
+    let name = chosen::text(t, row, priority);
+    Some(MarkCell::Art(dataset::art::sprite_frame(PRIORITY_SPRITE, frame, name.text()?.as_str())))
+}
+
+fn stat(t: &Table, row: usize, column: Option<usize>) -> Value {
+    column.map_or_else(|| Value::NotRecorded(reason(NO_DESIGNER_STATS)), |column| chosen::value(t, row, column))
+}
+
+fn printed(value: &Value, format: &Format) -> Result<String, String> {
+    match value.measured() {
+        Some(fixed) => widget_data::format::format_shown(fixed, format).map_err(|why| why.to_string()),
+        None => Err(value.reason().map_or_else(|| NO_DESIGNER_STATS.to_owned(), |why| why.as_str().to_owned())),
+    }
+}
+
+pub struct TemplateShown {
+    pub template: u64,
+    pub hour: i32,
+    pub stats: Vec<(String, Result<String, String>)>,
+}
+
+const FIELD: char = '\u{1f}';
+const MARK: [char; 2] = ['+', '-'];
+
+impl TemplateShown {
+    pub fn subject(&self) -> String {
+        let mut out = format!("{SUBJECT}{}{FIELD}{}", self.template, self.hour);
+        for (key, value) in &self.stats {
+            let (mark, words) = match value {
+                Ok(words) => (MARK[0], words),
+                Err(why) => (MARK[1], why),
+            };
+            out.push(FIELD);
+            out.push_str(key);
+            out.push('=');
+            out.push(mark);
+            out.extend(words.chars().filter(|&c| c != FIELD));
+        }
+        out
+    }
+
+    pub fn of(subject: &str) -> Option<Self> {
+        let mut fields = subject.strip_prefix(SUBJECT)?.split(FIELD);
+        let template = fields.next()?.parse().ok()?;
+        let hour = fields.next()?.parse().ok()?;
+        let stats = fields
+            .map(|field| {
+                let (key, value) = field.split_once('=')?;
+                let value = match value.chars().next()? {
+                    '+' => Ok(value[1..].to_owned()),
+                    '-' => Err(value[1..].to_owned()),
+                    _ => return None,
+                };
+                Some((key.to_owned(), value))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { template, hour, stats })
+    }
+}
+
 pub fn templates(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (country, name, counter, fielded, battalions, width, priority, ordinal, obsolete) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("battalions")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?);
+    let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country")?, at("name")?, at("counter")?, at("fielded")?, at("width")?, at("priority")?, at("ordinal")?, at("obsolete")?, at("manpower")?);
+    let (rank, training) = (at("priority-level")?, at("training-time")?);
     let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let designer: Vec<Option<usize>> = DESIGNER_STATS.iter().map(|(key, _)| t.column(key)).collect();
+    let format_of = |column: Option<usize>| column.map_or(Format::Decimal1, |column| t.columns()[column].format.clone());
     let mut rows = chosen::rows(t, country, tag)?;
     rows.sort_by_key(|&row| (chosen::number(t, row, ordinal).is_none(), chosen::number(t, row, ordinal), t.rows()[row].key.as_str().parse::<u64>().ok()));
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates");
     let who = b.who("template", "Template").pinned().hint("Sorted by the game\u{2019}s roster order").id();
-    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).absent(chosen::absent()).id();
-    let battalions_col = b.text("battalions", "Battalions").id();
-    let width_col = b.figure("width", "Base Combat Width", Format::Width).absent(chosen::absent()).id();
-    let priority_col = b.text("priority", "Priority").id();
+    let badge = b.mark("priority", "Priority").id();
+    let stat_cols: Vec<_> = DESIGNER_STATS
+        .iter()
+        .zip(&designer)
+        .enumerate()
+        .map(|(index, ((key, label), &column))| {
+            let col = b.figure(key, label, format_of(column)).absent(chosen::absent());
+            match NARROWING.get(index) {
+                Some(&narrowing) => col.priority(narrowing).id(),
+                None => col.optional().id(),
+            }
+        })
+        .collect();
+    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).priority(FIELDED_PRIORITY).absent(chosen::absent()).id();
+    let width_col = b.figure("width", "Combat Width", Format::Width).optional().absent(chosen::absent()).id();
+    let manpower_col = b.figure("manpower", "Manpower", Format::Integer).optional().absent(chosen::absent()).id();
+    let training_col = b.figure("training-time", "Training Time", Format::Integer).unit("Days").optional().absent(chosen::absent()).id();
     b.product_order();
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);
@@ -107,11 +213,34 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         }
     }
     let template = |b: &mut TableBuilder, row: usize, parent: Option<&str>| {
+        let key = t.rows()[row].key.as_str();
         let mut who_cell = Who::new(chosen::text(t, row, name));
         if let Cell::Art(art) = t.cell(row, counter) {
             who_cell = who_cell.art(art.clone());
         }
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, who_cell).value(fielded_col, chosen::value(t, row, fielded)).text(battalions_col, chosen::text(t, row, battalions)).value(width_col, chosen::value(t, row, width)).text(priority_col, chosen::text(t, row, priority)).tips(tips(t, row, &details));
+        let stats: Vec<Value> = designer.iter().map(|&column| stat(t, row, column)).collect();
+        let shown = key.parse().ok().map(|template| TemplateShown {
+            template,
+            hour,
+            stats: DESIGNER_STATS.iter().zip(&stats).zip(&designer).map(|(((key, _), value), &column)| ((*key).to_owned(), printed(value, &format_of(column)))).collect(),
+        });
+        let mut r = b.row(key).who(who, who_cell);
+        r = match priority_badge(t, row, priority, rank) {
+            Some(mark) => r.mark(badge, mark),
+            None => r.blank(badge),
+        };
+        for (&col, value) in stat_cols.iter().zip(stats) {
+            r = r.value(col, value);
+        }
+        r = r
+            .value(fielded_col, chosen::value(t, row, fielded))
+            .value(width_col, chosen::value(t, row, width))
+            .value(manpower_col, chosen::value(t, row, manpower))
+            .value(training_col, chosen::value(t, row, training))
+            .tips(tips(t, row, &details));
+        if let Some(shown) = shown {
+            r = r.detail(DETAIL, &shown.subject());
+        }
         if let Some(parent) = parent {
             r = r.parent(parent);
         }
@@ -120,20 +249,22 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     for &row in &current {
         template(&mut b, row, None);
     }
-    let summary = |b: &mut TableBuilder, key: &str, label: String, why: &str, children: &[usize]| {
+    let summary = |b: &mut TableBuilder, key: &str, label: &str, why: &str, children: &[usize]| {
         if children.is_empty() {
             return;
         }
         let na = || Value::NotApplicable(reason(why));
-        let text = TextValue::NotApplicable(reason(why));
-        b.row(key).who(who, Who::new(known(&label))).value(fielded_col, na()).text(battalions_col, text.clone()).value(width_col, na()).text(priority_col, text).branch();
+        let mut r = b.row(key).who(who, Who::new(known(label)).note(&children.len().to_string())).blank(badge);
+        for &col in &stat_cols {
+            r = r.value(col, na());
+        }
+        r.value(fielded_col, na()).value(width_col, na()).value(manpower_col, na()).value(training_col, na()).branch();
         for &row in children {
             template(b, row, Some(key));
         }
     };
-    let unknown_label = format!("Status not recorded ({})", unknown.len());
-    summary(&mut b, "status-unknown", unknown_label, unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
-    summary(&mut b, "obsolete", format!("Obsolete templates ({})", old.len()), OBSOLETE, &old);
+    summary(&mut b, "status-unknown", "Status Not Recorded", unknown_why.as_deref().unwrap_or(UNKNOWN), &unknown);
+    summary(&mut b, "obsolete", "Obsolete", OBSOLETE, &old);
     b.build().map_err(|e| e.to_string())
 }
 
@@ -144,7 +275,7 @@ fn program(options: &Options, state: &State, population: &Population, _: &Beside
 pub static TABLE: View = View {
     kind: "division-template",
     view: "default",
-    title: "Division Template",
+    title: "Division Templates",
     group: "Army",
     label: "Table",
     family: Family::Table,

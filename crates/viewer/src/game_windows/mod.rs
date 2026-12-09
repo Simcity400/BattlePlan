@@ -39,6 +39,7 @@ use viewer_native_gui::{
 mod tests;
 
 mod compose;
+pub mod division_designer;
 pub mod equipment_designer;
 pub mod event_window;
 pub mod facts;

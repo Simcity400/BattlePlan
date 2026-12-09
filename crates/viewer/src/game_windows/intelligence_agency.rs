@@ -7,7 +7,7 @@ use super::{
         set_sprite_by_name, set_text_by_name,
     },
     blank,
-    equipment_designer::{RenderContext, compute_read_hour},
+    equipment_designer::RenderContext,
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
@@ -261,14 +261,7 @@ fn made(
     let operations = rows::running(&frame, target.country, &tags, content, &mut extra_warnings)
         .map_err(|error| format!("Not recorded: the agency's operations are not recorded at this hour ({error})."));
 
-    let samples: Vec<(TableId, i32)> = REQUIRED_TABLES
-        .iter()
-        .filter_map(|&id| frame.tables[id.index()].sampled_at().map(|hour| (id, hour)))
-        .collect();
-    let (read_hour, cadence_warning) = compute_read_hour(request.hour, &samples);
-    extra_warnings.extend(cadence_warning);
-
-    let view = AgencyView { agency, branches, operations, upgrade_progress, upgrade, read_hour, warnings: extra_warnings };
+    let view = AgencyView { agency, branches, operations, upgrade_progress, upgrade, read_hour: request.hour, warnings: extra_warnings };
     let key = WindowCacheKey {
         source_id: request.source_id.clone(),
         revision: request.revision.clone(),

@@ -8,7 +8,7 @@ use game_model::industrial_organisations::State as OrgState;
 use native_production::{design_stats, designs, designs_view, lines, lines_view, organisations, organisations_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
-    VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow,
+    VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, View};
@@ -187,6 +187,8 @@ fn campaign_of(loaded: bool) -> Campaign {
         if h != 3 {
             snapshot(synthetic, TableId::VariantDefinitions, &variants);
         }
+        snapshot(synthetic, TableId::VariantModules, &[VariantModuleRow { variant: CARBINE, source_ordinal: 0, slot: 1, definition_token: 11, definition_active: 1 }]);
+        snapshot(synthetic, TableId::VariantUpgrades, &[VariantUpgradeRow { variant: CANNON, source_ordinal: 0, definition_token: 12, level: 2 }]);
         let mut lanes = [Some(1_250_000); 10];
         lanes[VariantStatsRow::RELIABILITY] = None;
         if h != 6 {
@@ -446,21 +448,31 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     let h3 = &by_hour[&(BASE_HOUR + 3)];
     assert!(h3.missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
 
+    assert_eq!(cell(h0, &carbine_key, designs::CUSTOMISABLE.key), &Cell::Value(Value::known(Fixed::from(1))), "a design with module rows can be customised");
+    assert_eq!(cell(h0, &cannon_key, designs::CUSTOMISABLE.key), &Cell::Value(Value::known(Fixed::from(1))), "so can a design with upgrade rows");
+    assert_eq!(cell(h0, &unknown_key, designs::CUSTOMISABLE.key), &Cell::Value(Value::Zero), "a design with neither cannot");
+    assert_eq!(cell(h0, &carbine_key, designs::COST.key), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "the cached build cost is the design's cost");
+    assert_eq!(cell(h0, &carbine_key, designs::SPEED.key), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())));
+    assert!(matches!(cell(h0, &carbine_key, designs::RELIABILITY.key), Cell::Value(Value::NotRecorded(_))), "a stat the game holds no cached value for is not recorded, never zero");
+    assert!(matches!(cell(h0, &cannon_key, designs::COST.key), Cell::Value(Value::NotRecorded(_))), "a design with no stats row is not recorded");
+
     let view = &designs_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment Designs", "Economy", "Table"));
     assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
-    let keys = widget_models::table::default_sorted_keys(&model);
-    assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
-    let state = model.columns().iter().position(|c| &*c.key == designs::STATE.key).unwrap();
-    assert_eq!(model.look(state).kind, widget_models::table::Kind::Status, "a design's state is a status dot");
-    for (key, word, tone) in [(&carbine_key, "Current", widget_models::table::Tone::Positive), (&cannon_key, "Obsolete", widget_models::table::Tone::Muted)] {
-        let widget_models::table::TableCell::Status(status) = model.rows().cell(model.rows().position(&RowKey::from(key.as_str())).unwrap(), state) else { panic!("state is a status cell") };
-        assert_eq!((status.word.text().map(Text::as_str), status.mark, status.tone), (Some(word), widget_models::table::StatusMark::Dot, tone), "the dot speaks its state");
-    }
+    let keys: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
+    let group = keys.iter().copied().find(|key| key.starts_with("category:") && !key.ends_with("/obsolete")).expect("customisable designs sit under their production category");
+    let folded = format!("{group}/obsolete");
+    let parent = |key: &str| model.rows().info(model.rows().position(&RowKey::from(key)).unwrap()).parent.as_ref().map(|parent| parent.as_str().to_owned());
+    assert_eq!(parent(&carbine_key).as_deref(), Some(group), "a current design sits under its category");
+    assert_eq!(parent(&cannon_key).as_deref(), Some(folded.as_str()), "an obsolete design is folded under its category's obsolete row");
+    assert_eq!(parent(&folded).as_deref(), Some(group));
+    assert!(model.columns().iter().all(|c| &*c.key != designs::EQUIPMENT.key && &*c.key != designs::STATE.key), "the type and state are hover facts, not columns");
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
     }
+    let other = project(view, Some("KQB"), h2, BASE_HOUR + 2).unwrap();
+    assert!((0..other.len()).all(|row| other.rows().key(row).as_str() != unknown_key), "a design the game does not let the country customise is not listed");
 }
 
 #[test]

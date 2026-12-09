@@ -33,7 +33,7 @@ use replay_data::rows::{
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, atomic::AtomicBool},
 };
 use viewer_native_gui::native_gui::{
@@ -749,25 +749,6 @@ pub fn build_stat_columns(
     }
 }
 
-pub fn compute_read_hour(request_hour: i32, samples: &[(TableId, i32)]) -> (i32, Option<String>) {
-    let Some(min_hour) = samples.iter().map(|(_, hour)| *hour).min() else {
-        return (request_hour, None);
-    };
-    let max_hour = samples.iter().map(|(_, hour)| *hour).max().unwrap_or(min_hour);
-    let warning = (min_hour < max_hour).then(|| {
-        let earlier: Vec<String> = samples
-            .iter()
-            .filter(|(_, hour)| *hour < max_hour)
-            .map(|(table, hour)| format!("{table:?} at hour {hour}"))
-            .collect();
-        format!(
-            "Some design tables were sampled earlier than hour {max_hour}: {}.",
-            earlier.join(", ")
-        )
-    });
-    (min_hour, warning)
-}
-
 pub struct RenderContext<'a> {
     pub frames: &'a viewer_playback::reader_frames::Frames,
     pub content: &'a Arc<ResolvedContent>,
@@ -1066,7 +1047,7 @@ fn made(
         dlc_mask.as_ref().copied().map_err(String::as_str),
     )
         .map_err(GameWindowError::refused)?;
-    let (tag, tag_tables) = resolve_variant_tag(&frame, definition);
+    let tag = resolve_variant_tag(&frame, definition);
     let (design_state, design_state_reason) = match &definition.design {
         Recorded::Value(state) => (Some(state), None),
         Recorded::NotRecorded => (
@@ -1130,28 +1111,6 @@ fn made(
         }
     }
 
-    let mut base_sampled_tables = BTreeSet::new();
-    base_sampled_tables.insert(TableId::VariantDefinitions);
-    base_sampled_tables.insert(TableId::LexicalTokens);
-    if matches!(
-        data.stats,
-        RecordedStats::Available { .. } | RecordedStats::MissingRow { .. }
-    ) {
-        base_sampled_tables.insert(TableId::VariantStats);
-    }
-    if kind.is_modular() && modules_table.is_ok() {
-        base_sampled_tables.insert(TableId::VariantModules);
-    }
-    if matches!(data.mio, RecordedMio::Resolved(_)) {
-        base_sampled_tables.insert(TableId::IndustrialOrganisations);
-    }
-    if !equipment.module_slots.is_empty() && dlc_mask.is_ok() {
-        base_sampled_tables.insert(TableId::SimulationFeatures);
-    }
-    for table in tag_tables {
-        base_sampled_tables.insert(table);
-    }
-
     extra_warnings.extend(data.extra_warnings.iter().cloned());
     if let Some(reason) = &data.design_state_reason {
         extra_warnings.push(reason.clone());
@@ -1182,17 +1141,10 @@ fn made(
         blueprint_name: Option<String>,
         mio_sprite: Option<String>,
         prep_warnings: Vec<String>,
-        read_hour: i32,
     }
 
     let empty_tooltips = BTreeMap::new();
     let recorded_language = language.to_owned();
-    let base_samples: Vec<(TableId, i32)> = base_sampled_tables
-        .iter()
-        .filter_map(|&id| frame.tables[id.index()].sampled_at().map(|h| (id, h)))
-        .collect();
-    let (provisional_read_hour, _) = compute_read_hour(request.hour, &base_samples);
-
     service.made_from_layers(
         wanted,
         cache_key,
@@ -1200,7 +1152,7 @@ fn made(
         RenderParams {
             window_name,
             scale: request.scale,
-            read_hour: Some(provisional_read_hour),
+            read_hour: None,
             art_from_current_install: true,
             close_paths: &["close_button"],
             tooltip_overrides: &empty_tooltips,
@@ -1214,13 +1166,11 @@ fn made(
             let registry = shared.registry.as_ref();
             let localisation = shared.localisation.as_ref();
             let mut extra = Assets::default();
-            let mut bound_tables = base_sampled_tables.clone();
             let mut visuals = ResolvedVisuals {
                 equipment_icon: ResolvedEquipmentIcon::NoneExpected,
                 blueprint_name: None,
                 mio_sprite: None,
                 prep_warnings: Vec::new(),
-                read_hour: request.hour,
             };
             add_sprite(&mut extra, "GFX_resources_strip");
             add_sprite(&mut extra, "GFX_production_cost");
@@ -1231,9 +1181,7 @@ fn made(
             add_sprite(&mut extra, "GFX_idea_unknown");
 
             if reads_upgrades(kind, guis.template(window_name.as_bytes())) {
-                if upgrades_table.is_ok() {
-                    bound_tables.insert(TableId::VariantUpgrades);
-                } else if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
+                if let RecordedUpgrades::Unavailable { reason, .. } = &data.upgrades {
                     visuals.prep_warnings.push(format!(
                         "Upgrade levels are unknown because VariantUpgrades is unavailable at this hour ({reason})."
                     ));
@@ -1250,24 +1198,6 @@ fn made(
                 Ok(icon_content) => {
                     match IconHour::read(&frame, &icon_content) {
                         Ok(icon_hour) => {
-                            for table in [
-                                TableId::Countries,
-                                TableId::CountryLinks,
-                                TableId::CountryAppearance,
-                                TableId::ReservedCountryNaming,
-                                TableId::PoliticalParties,
-                                TableId::Politics,
-                                TableId::Factions,
-                                TableId::FactionMembers,
-                                TableId::States,
-                            ] {
-                                if !matches!(
-                                    frame.tables[table.index()].held(),
-                                    TableView::Unavailable { .. } | TableView::NotRecorded { .. }
-                                ) {
-                                    bound_tables.insert(table);
-                                }
-                            }
                             match variant_icon(&icon_content, &icon_hour, definition, &equipment_key)
                             {
                                 Ok(Some(selected)) => {
@@ -1459,13 +1389,6 @@ fn made(
                 );
             }
 
-            let samples: Vec<(TableId, i32)> = bound_tables
-                .iter()
-                .filter_map(|&id| frame.tables[id.index()].sampled_at().map(|h| (id, h)))
-                .collect();
-            let (read_hour, mixed_warning) = compute_read_hour(request.hour, &samples);
-            visuals.read_hour = read_hour;
-            visuals.prep_warnings.extend(mixed_warning);
             let fingerprint = fingerprint_frame(&data, &visuals);
             Ok(Prepared {
                 assets: extra,
@@ -1504,7 +1427,6 @@ fn made(
                     equipment_icon: &visuals.equipment_icon,
                 },
             )?;
-            plan.read_hour = Some(visuals.read_hour);
             plan.title = Some(resolve_full_title(&data, localisation));
             if let ResolvedEquipmentIcon::Ready { provenance, .. } = &visuals.equipment_icon {
                 plan.art_label = Some(provenance.label.clone());
@@ -1521,55 +1443,37 @@ fn slice_by_variant<T>(rows: &[T], variant_id: u64, key: impl Fn(&T) -> u64) -> 
     &rows[start..end]
 }
 
-fn resolve_variant_tag(
-    frame: &DecodedFrame,
-    definition: &VariantDefinitionRow,
-) -> (String, Vec<TableId>) {
-    let mut tables = Vec::new();
-    let link_id = if definition.origin_link != 0 {
-        definition.origin_link
-    } else {
-        definition.creator_link
-    };
+fn resolve_variant_tag(frame: &DecodedFrame, definition: &VariantDefinitionRow) -> String {
+    let link_id = if definition.origin_link != 0 { definition.origin_link } else { definition.creator_link };
     if link_id == 0 {
-        return (String::new(), tables);
+        return String::new();
     }
     let Ok(links) = frame.complete::<tables::CountryLinks>() else {
-        return (String::new(), tables);
+        return String::new();
     };
-    tables.push(TableId::CountryLinks);
     let Some(slot) = link_slot(links, link_id) else {
-        return (String::new(), tables);
+        return String::new();
     };
-    if let Ok(model_countries) = graphics_countries::read(frame) {
-        tables.push(TableId::Countries);
-        if !matches!(
-            frame.tables[TableId::CountryAppearance.index()].held(),
-            TableView::Unavailable { .. } | TableView::NotRecorded { .. }
-        ) {
-            tables.push(TableId::CountryAppearance);
-        }
-        if let Some(country) = model_countries.get(&slot) {
-            if let Some(orig) = country.original_tag.as_deref()
-                && !orig.is_empty()
-            {
-                return (orig.to_owned(), tables);
-            }
-            if !country.tag.is_empty() {
-                return (country.tag.clone(), tables);
-            }
-        }
-    }
-    if let Ok(countries) = frame.complete::<tables::Countries>() {
-        tables.push(TableId::Countries);
-        if let Some(country) = countries.iter().find(|row| row.canonical_slot == slot)
-            && let Ok(tag) = std::str::from_utf8(c_string(&country.tag))
-            && !tag.is_empty()
+    if let Ok(model_countries) = graphics_countries::read(frame)
+        && let Some(country) = model_countries.get(&slot)
+    {
+        if let Some(orig) = country.original_tag.as_deref()
+            && !orig.is_empty()
         {
-            return (tag.to_owned(), tables);
+            return orig.to_owned();
+        }
+        if !country.tag.is_empty() {
+            return country.tag.clone();
         }
     }
-    (String::new(), tables)
+    if let Ok(countries) = frame.complete::<tables::Countries>()
+        && let Some(country) = countries.iter().find(|row| row.canonical_slot == slot)
+        && let Ok(tag) = std::str::from_utf8(c_string(&country.tag))
+        && !tag.is_empty()
+    {
+        return tag.to_owned();
+    }
+    String::new()
 }
 
 struct ExtractInputs<'a> {
@@ -2020,7 +1924,7 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
     out
 }
 
-fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
+pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
     localisation
         .get(key)
         .map(|raw| expand_loc_refs(localisation, &strip_markup(raw), 4))

@@ -46,15 +46,25 @@ pub const DESIGNER: &str = native_production::designs_view::DETAIL;
 pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const AGENCY: &str = native_intelligence::agency_comparison::DETAIL;
 pub const EVENT: &str = native_politics::feed_view::DETAIL;
-pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, AGENCY, EVENT];
+pub const DIVISION: &str = native_land::template_view::DETAIL;
+pub const ENDPOINTS: [&str; 5] = [DESIGNER, ORGANISATION, AGENCY, EVENT, DIVISION];
 pub const NO_EVENT: &str = "That row names no event the feed recorded.";
+pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
     Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
     Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
+    Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", read: template_of_row, window: &games::division_designer::DESIGNER },
 ];
+
+fn template_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
+    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
+    let row = native_land::template_view::TemplateShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_TEMPLATE))?;
+    let shown = games::division_designer::Shown { template: row.template, hour: row.hour, stats: row.stats };
+    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown }, Vec::new()))
+}
 
 fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
     let row = native_politics::feed_view::EventShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_EVENT))?;
@@ -1214,12 +1224,12 @@ mod tests {
 
     #[test]
     fn the_game_windows_are_registered_the_reader_windows_read_through_the_reader_and_the_event_window_reads_its_row() {
-        for endpoint in [DESIGNER, ORGANISATION, AGENCY, EVENT] {
+        for endpoint in ENDPOINTS {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
         let reading = Reading { asked: &asked, frames: None };
-        for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
+        for endpoint in [DESIGNER, ORGANISATION, AGENCY, DIVISION] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");
         }
@@ -1242,6 +1252,11 @@ mod tests {
         assert_eq!(native_production::designs_view::SUBJECT, games::equipment_designer::SUBJECT, "a design row names the designer's subject");
         assert_eq!(native_production::organisations_view::SUBJECT, games::industrial_organisation::SUBJECT, "an organisation row names the organisation window's subject");
         assert_eq!(native_intelligence::agency_comparison::SUBJECT, games::intelligence_agency::SUBJECT, "an agency row names the agency window's subject");
+        assert_eq!(native_land::template_view::SUBJECT, games::division_designer::SUBJECT, "a template row names the division designer's subject");
+        let template = native_land::template_view::TemplateShown { template: 41, hour: 10, stats: vec![("soft-attack".to_owned(), Ok("13.8".to_owned())), ("hp".to_owned(), Err("The recording holds no designer stats".to_owned()))] };
+        let round = native_land::template_view::TemplateShown::of(&template.subject()).expect("a template row's subject reads back");
+        assert_eq!((round.template, round.hour, &round.stats), (41, 10, &template.stats), "the template, the hour and every stat with its missing reason arrive unchanged");
+        assert!(native_land::template_view::TemplateShown::of("template:").is_none(), "a subject that names no template reads as none, which the window refuses by name");
         assert!(crate::details::withheld(true).is_empty(), "a new-format recording offers every row's window");
         assert_eq!(crate::details::withheld(false), ENDPOINTS, "an older-format recording offers no game window from a row");
         assert!(ENDPOINTS.iter().all(|endpoint| crate::details::withheld_from_rows(false).contains(endpoint)), "an older-format recording offers no game window from a row");

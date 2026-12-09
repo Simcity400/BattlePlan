@@ -7,7 +7,8 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
-use widget_data::TextValue;
+use widget_data::format::{NumberFormat, Percent};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::organisations::{known_text, spell_token, stirred};
 
@@ -16,8 +17,12 @@ pub const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The 
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
 pub const CURRENT: &str = "Current";
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)").label("State");
+pub const CUSTOMISABLE: ColumnSpec = ColumnSpec::new("customisable", CellKind::Value, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither").label("Customisable");
+pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)").label("Cost").unit("IC").decimals(2);
+pub const RELIABILITY: ColumnSpec = ColumnSpec::new("reliability", CellKind::Value, "The design's reliability as the game caches it (VariantStats reliability), a fraction").label("Reliability");
+pub const SPEED: ColumnSpec = ColumnSpec::new("speed", CellKind::Value, "The design's maximum speed in km/h as the game caches it (VariantStats maximum speed); not recorded for a ship, whose speed the game keeps outside the cached lanes").label("Speed");
 
-const COLUMNS: [ColumnSpec; 8] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE];
+const COLUMNS: [ColumnSpec; 12] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED];
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
@@ -38,8 +43,15 @@ const LEXICAL: usize = FIRST + 1;
 const EXTRA: usize = FIRST + designs::INPUTS.len();
 
 const EXTRA_FIELDS: [&str; 1] = ["obsolete"];
+const STATS: usize = EXTRA + 1;
+const MODULES: usize = EXTRA + 2;
+const UPGRADES: usize = EXTRA + 3;
+const STAT_FIELDS: [&str; 3] = ["values[9]", "values[5]", "values[4]"];
+const NOT_CACHED: &str = "The game holds no cached value of this stat for the design at this hour";
+const SHIP_SPEED: &str = "A ship's speed is kept outside the game's cached stat lanes, and the recording holds it only for designs with named bonuses";
+const SPEED_LANE: usize = 2;
 
-const INPUTS: [Input; 15] = [
+const INPUTS: [Input; 18] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -55,6 +67,9 @@ const INPUTS: [Input; 15] = [
     designs::INPUTS[10],
     designs::INPUTS[11],
     Input { table: TableId::VariantDefinitions, columns: &EXTRA_FIELDS, keyed: true },
+    Input { table: TableId::VariantStats, columns: &STAT_FIELDS, keyed: true },
+    Input { table: TableId::VariantModules, columns: &["slot"], keyed: true },
+    Input { table: TableId::VariantUpgrades, columns: &["level"], keyed: true },
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -81,7 +96,31 @@ pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize
 }
 
 fn table_columns() -> Vec<Column> {
-    COLUMNS.iter().map(|spec| Column::new(spec.key, spec.label)).collect()
+    let percent = Format::Number(NumberFormat::new(1).percent(Percent::Fraction));
+    COLUMNS
+        .iter()
+        .map(|spec| match spec.key {
+            "cost" => Column::new(spec.key, spec.label).format(Format::Amount),
+            "reliability" => Column::new(spec.key, spec.label).format(percent.clone()),
+            "speed" => Column::new(spec.key, spec.label).format(Format::Decimal1),
+            "customisable" => Column::new(spec.key, spec.label).format(Format::Integer),
+            _ => Column::new(spec.key, spec.label),
+        })
+        .collect()
+}
+
+fn customisable(input: &In<'_>) -> BTreeSet<u64> {
+    input.rows().into_iter().map(|(_, key)| (key >> 32) as u64).collect()
+}
+
+fn stat_value(stats: &In<'_>, column: usize, variant: u64) -> Value {
+    if !stats.complete() {
+        return Value::NotRecorded(reason(&stats.refusal(TableId::VariantStats)));
+    }
+    match stats.find(u128::from(variant)).and_then(|slot| stats.number(column, slot)) {
+        Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
+        None => Value::NotRecorded(reason(NOT_CACHED)),
+    }
 }
 
 pub struct EquipmentDesigns {
@@ -91,6 +130,7 @@ pub struct EquipmentDesigns {
     equipment_col: usize,
     obsolete_col: usize,
     literal_col: usize,
+    stat_cols: [usize; 3],
     shown: Shown<(u32, u64)>,
     refused: bool,
 }
@@ -104,6 +144,7 @@ impl EquipmentDesigns {
             equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
             obsolete_col: fold::column(TableId::VariantDefinitions, "obsolete"),
             literal_col: fold::column(TableId::LexicalTokens, "literal"),
+            stat_cols: STAT_FIELDS.map(|field| fold::column(TableId::VariantStats, field)),
             shown: Shown::new(table_columns()),
             refused: true,
         }
@@ -122,6 +163,13 @@ impl EquipmentDesigns {
         let definitions = at.input(DEFINITIONS);
         let extra = at.input(EXTRA);
         let lexical = at.input(LEXICAL);
+        let stats = at.input(STATS);
+        let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
+        let customised = match (modules.complete(), upgrades.complete()) {
+            (true, true) => Ok(customisable(&modules).union(&customisable(&upgrades)).copied().collect::<BTreeSet<u64>>()),
+            (false, _) => Err(modules.refusal(TableId::VariantModules)),
+            (_, false) => Err(upgrades.refusal(TableId::VariantUpgrades)),
+        };
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
         for (slot_row, key) in definitions.rows() {
@@ -147,6 +195,14 @@ impl EquipmentDesigns {
             let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
             cells.extend(design.category_cells(&self.names));
             cells.push(Cell::Text(state));
+            cells.push(Cell::Value(match &customised {
+                Ok(set) => Value::known(Fixed::integer(i128::from(set.contains(&variant)))),
+                Err(why) => Value::NotRecorded(reason(why)),
+            }));
+            let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
+            for (lane, column) in self.stat_cols.into_iter().enumerate() {
+                cells.push(Cell::Value(if ship && lane == SPEED_LANE { Value::NotRecorded(reason(SHIP_SPEED)) } else { stat_value(&stats, column, variant) }));
+            }
             by_key.insert((country_slot, variant), (row_key, cells));
         }
         self.shown.clear();
@@ -175,7 +231,7 @@ impl Fold for EquipmentDesigns {
                 return self.refuse(&why);
             }
         }
-        let moved = stirred(&at.input(EXTRA)) || stirred(&at.input(LEXICAL)) || stirred(&at.input(DEFINITIONS));
+        let moved = [EXTRA, LEXICAL, DEFINITIONS, STATS, MODULES, UPGRADES].into_iter().any(|input| stirred(&at.input(input)));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }
