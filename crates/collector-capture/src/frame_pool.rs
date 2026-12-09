@@ -579,6 +579,11 @@ impl FramePool {
         self.surplus_after(SURPLUS_STREAK)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ripen_surplus(&self) {
+        self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
+    }
+
     fn surplus_after(&self, threshold: u32) -> bool {
         let live = self.live();
         if live <= STEADY || self.len() < AHEAD {

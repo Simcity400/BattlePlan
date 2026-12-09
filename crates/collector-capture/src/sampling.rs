@@ -2028,8 +2028,8 @@ impl Shared {
         freed
     }
 
-    #[cfg(test)]
-    pub(crate) fn idle_until_steady(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle_until_steady(&self) {
         let steady = crate::frame_pool::STEADY;
         let bound = self.frames.live().saturating_sub(steady) * crate::frame_pool::SURPLUS_STREAK as usize;
         for _ in 0..=bound {
