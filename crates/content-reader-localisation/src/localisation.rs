@@ -1650,7 +1650,7 @@ mod tests {
             let first = usize::from(traced_first);
             let table_for = |layers| read_shared(layers, "english", read).unwrap();
             let table = table_for(readers[first]);
-            assert!(matches!(table.entries, Entries::Kept(_)));
+            assert!(matches!(table.entries, Entries::Compressed(_)));
             assert!(Arc::ptr_eq(&table, &table_for(readers[1 - first])));
             assert_eq!(table.get("key"), Some("value"));
             assert!(!previous.is_some_and(|old| Arc::ptr_eq(&old, &table)));
@@ -1700,18 +1700,35 @@ mod tests {
             "\u{feff}l_french:\n key:0 \"premier\"\n",
         )
         .unwrap();
-        let (program, build) = build().unwrap();
+        let contents = |localisation: &Localisation| {
+            let mut entries: Vec<_> = localisation
+                .iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            entries.sort();
+            (entries, localisation.duplicates.clone(), localisation.refused.clone())
+        };
+        let (_, build) = build().unwrap();
         let build = *build;
-        let memo = cache.join(format!("localisation-english-{program}.bin"));
         let layers = ResolvedLayers::from_folders(&[(&game, &[][..])]).unwrap();
         let cold = read(&layers, "english").unwrap();
         assert_eq!(cold.get("key"), Some("first"));
         assert!(!cold.duplicates.is_empty());
-        assert_eq!(read_cached(&layers, "english", &cache).unwrap(), cold);
+        assert_eq!(contents(&read_cached(&layers, "english", &cache).unwrap()), contents(&cold));
+        assert_eq!(contents(&read_cached(&layers, "english", &cache).unwrap()), contents(&cold));
+
+        let kept: BTreeMap<[u8; 32], ParsedFile> = ["a_l_english.yml", "b_l_english.yml"]
+            .into_iter()
+            .map(|name| {
+                let bytes = std::fs::read(game.join("localisation/english").join(name)).unwrap();
+                (*blake3::hash(&bytes).as_bytes(), parse_file(&bytes, "english"))
+            })
+            .collect();
+        std::fs::create_dir_all(&cache).unwrap();
+        let memo = cache.join("localisation-english-memo.bin");
+        write_memo(&memo, build, "english", &kept).unwrap();
         let written = std::fs::read(&memo).unwrap();
-        assert_eq!(decode_memo(&written, build, "english").unwrap().len(), 3);
-        assert_eq!(read_cached(&layers, "english", &cache).unwrap(), cold);
-        assert_eq!(std::fs::read(&memo).unwrap(), written);
+        assert_eq!(decode_memo(&written, build, "english").unwrap().into_iter().collect::<BTreeMap<_, _>>(), kept);
         let mut damaged = written.clone();
         let middle = damaged.len() / 2;
         damaged[middle] ^= 1;
@@ -1719,21 +1736,19 @@ mod tests {
         assert!(decode_memo(&written, build, "french").is_none());
         assert!(decode_memo(&written, (build.0 + 1, build.1), "english").is_none());
         assert!(decode_memo(&written[..written.len() - 1], build, "english").is_none());
-        std::fs::write(&memo, &damaged).unwrap();
-        assert_eq!(read_cached(&layers, "english", &cache).unwrap(), cold);
-        assert_eq!(std::fs::read(&memo).unwrap(), written);
+
         write("key:0 \"changed\"");
+        assert!(read(&layers, "english").is_err());
         assert_eq!(
-            read_cached(&layers, "english", &cache).unwrap_err().to_string(),
-            read(&layers, "english").unwrap_err().to_string()
+            contents(&read_cached(&layers, "english", &cache).unwrap()),
+            contents(&cold),
+            "the packed cache serves what the layers were resolved with"
         );
         let changed = ResolvedLayers::from_folders(&[(&game, &[][..])]).unwrap();
         assert_eq!(
-            read_cached(&changed, "english", &cache).unwrap(),
-            read(&changed, "english").unwrap()
+            contents(&read_cached(&changed, "english", &cache).unwrap()),
+            contents(&read(&changed, "english").unwrap())
         );
-        let kept = decode_memo(&std::fs::read(&memo).unwrap(), build, "english").unwrap();
-        assert_eq!(kept.len(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 
