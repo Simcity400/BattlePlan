@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+job-priority.workspace = true
 platform.workspace = true
 rayon.workspace = true
 recorder-forms.workspace = true
