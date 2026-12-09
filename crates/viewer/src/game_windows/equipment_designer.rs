@@ -759,7 +759,6 @@ pub struct RenderContext<'a> {
     pub decode: Decode,
     pub admitted_gen: (u64, u64),
     pub extra_warnings: Vec<String>,
-    pub intelligence: &'a std::sync::OnceLock<super::facts::Intelligence>,
 }
 
 pub(super) fn script_tables() -> Result<(), String> {
@@ -977,7 +976,6 @@ fn made(
         decode,
         admitted_gen,
         mut extra_warnings,
-        intelligence: _,
     } = ctx;
     let target: Target = serde_json::from_value(request.target.clone())
         .map_err(|error| GameWindowError::refused(format!("Invalid equipment designer target: {error}")))?;

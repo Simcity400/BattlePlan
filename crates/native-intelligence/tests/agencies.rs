@@ -384,37 +384,23 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
 }
 
 #[test]
-fn an_agency_row_links_the_agency_window_of_the_country_its_holder_holds_at_the_hour_when_a_tag_moves_to_another_slot() {
-    let recording = recording(1, |synthetic, hour| {
-        let names = [(0, "KRR"), (1, "MNN"), (3, "VXX")].map(|(number, tag)| TagNameRow { number, tag: tag.as_bytes().to_vec() });
+fn an_agency_row_opens_nothing() {
+    let recording = recording(1, |synthetic, _| {
+        let names = [(0, "KRR"), (1, "MNN")].map(|(number, tag)| TagNameRow { number, tag: tag.as_bytes().to_vec() });
         snapshot(synthetic, TableId::TagNames, &names);
-        let holders = if hour < 4 {
-            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("VXX", 3, 3, 103)]
-        } else {
-            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 3, 103), holder("VXX", 3, 5, 105)]
-        };
-        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
         let agency = |country: u32, name: &str| IntelligenceAgencyRow { country, created: 1, name: name.as_bytes().to_vec(), defense_raw: 100_000, active_count: 1, unknown_f0: 1, ..Default::default() };
-        snapshot(synthetic, TableId::IntelligenceAgencies, &[agency(100, "Silver Bureau"), agency(101, "Paper Office"), agency(103, "Glass Watch"), agency(105, "Cinder Desk")]);
+        snapshot(synthetic, TableId::IntelligenceAgencies, &[agency(100, "Silver Bureau"), agency(101, "Paper Office")]);
         snapshot(synthetic, TableId::AgencyUpgradeLevels, &Vec::<AgencyUpgradeLevelRow>::new());
     });
     let facts = Facts { identities: Arc::new(synthetic_identities()), names: Arc::new(Names::with_source(Arc::new(AgencyNames))), ..Facts::default() };
-    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
     let states = capture(&campaign);
     let view = &agency_comparison::DEFAULT;
     let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("agency comparison is a table view") };
-    let options = view.options(Vec::new()).unwrap();
-    let links = |hour: i32| -> Vec<(String, String, String)> {
-        let model = program(&options, &states[&hour], &Population::default(), &Beside::NONE, hour).unwrap();
-        let mut out: Vec<(String, String, String)> = (0..model.rows().len())
-            .filter_map(|row| model.rows().info(row).detail.as_ref().map(|link| (model.rows().key(row).as_str().to_owned(), link.detail.to_string(), link.subject.to_string())))
-            .collect();
-        out.sort();
-        out
-    };
-    let link = |key: &str, country: u32| (key.to_owned(), agency_comparison::DETAIL.to_owned(), format!("{}{country}", agency_comparison::SUBJECT));
-    assert_eq!(links(2), [link("KRR#0", 100), link("MNN#1", 101), link("VXX#3", 103)], "each row opens the agency of the country its holder holds");
-    assert_eq!(links(6), [link("KRR#0", 100), link("MNN#3", 103), link("VXX#5", 105)], "after VXX moves to slot 5 its row opens country 105's agency, and slot 3's new holder opens 103's, never by the tag's earlier slot");
+    let model = program(&view.options(Vec::new()).unwrap(), &states[&2], &Population::default(), &Beside::NONE, 2).unwrap();
+    assert_eq!(model.rows().len(), 2);
+    assert!((0..model.rows().len()).all(|row| model.rows().info(row).detail.is_none()), "no agency row opens a window");
 }
 
 struct UpgradeDays;

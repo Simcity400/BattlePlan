@@ -2010,8 +2010,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
     use viewer_layer_core::test_support::dual::{Rng, campaign, plain, plain_campaign, state_tables};
     use viewer_playback::reader_frames::Frames;
     const HOURS: u32 = 120;
-    let windows: [(&str, &[TableId]); 5] = [
-        ("intelligence agency", intelligence_agency::REQUIRED_TABLES),
+    let windows: [(&str, &[TableId]); 4] = [
         ("equipment designer", equipment_designer::REQUIRED_TABLES),
         ("organisation traits", industrial_organisation::SubView::Traits.required_tables()),
         ("organisation history", industrial_organisation::SubView::History.required_tables()),
@@ -2061,7 +2060,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
 fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_reads_its_kept_frame() {
     use viewer_layer_core::test_support::dual::campaign;
     use viewer_playback::reader_frames::Frames;
-    let tables = intelligence_agency::REQUIRED_TABLES.iter().copied().filter(|table| viewer_layer_core::test_support::dual::state_tables().contains(table)).collect::<Vec<_>>();
+    let tables = equipment_designer::REQUIRED_TABLES.iter().copied().filter(|table| viewer_layer_core::test_support::dual::state_tables().contains(table)).collect::<Vec<_>>();
     let written = campaign(331, &tables, 120);
     let frames = Frames::new(&written.reader, Default::default());
     let service = Service::default();
@@ -2070,7 +2069,7 @@ fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_r
         revision: "one".into(),
         branch_id: "0".into(),
         hour: 97,
-        kind: "intelligence agency".into(),
+        kind: "equipment designer".into(),
         target: serde_json::Value::Null,
         scale: 1.0,
         sub_view: None,
@@ -2089,9 +2088,8 @@ fn each_game_window_composed_through_the_reader_asks_it_once_and_withdraws_its_i
     use viewer_layer_core::test_support::dual::{campaign, state_tables};
     use viewer_playback::reader_frames::Frames;
     let recorded = state_tables();
-    let mut tables: Vec<TableId> = intelligence_agency::REQUIRED_TABLES
+    let mut tables: Vec<TableId> = equipment_designer::REQUIRED_TABLES
         .iter()
-        .chain(equipment_designer::REQUIRED_TABLES)
         .chain(industrial_organisation::SubView::Traits.required_tables())
         .copied()
         .filter(|table| recorded.contains(table))
@@ -2104,12 +2102,11 @@ fn each_game_window_composed_through_the_reader_asks_it_once_and_withdraws_its_i
     let resolve = content_reader_layers::ResolveOptions { game_dir: fixture.root_dir.join("base"), user_dir: fixture.root_dir.join("user"), cache_dir: fixture.root_dir.join("cache") };
     let art = facts::Art::resolve(facts::Recorded { source_id: "a campaign", revision: "one", content, resolve, mods: &[], language: "english".to_owned() }, &[], &AtomicBool::new(false)).unwrap();
     let service = Service::default();
-    let windows: [(&str, &dyn facts::Window, String); 3] = [
+    let windows: [(&str, &dyn facts::Window, String); 2] = [
         ("equipment designer", &equipment_designer::DESIGNER, format!("{}7", equipment_designer::SUBJECT)),
         ("military industrial organisation", &industrial_organisation::ORGANISATION, format!("{}3", industrial_organisation::SUBJECT)),
-        ("intelligence agency", &intelligence_agency::AGENCY, format!("{}2", intelligence_agency::SUBJECT)),
     ];
-    for (hour, (name, window, subject)) in [90, 60, 30].into_iter().zip(windows) {
+    for (hour, (name, window, subject)) in [90, 60].into_iter().zip(windows) {
         let frames = Arc::new(Frames::new(&written.reader, Default::default()));
         let asked = facts::Asked { kind: name.to_owned(), subject, recording: "a campaign".to_owned(), revision: "one".to_owned(), branch: 0, hour };
         let facts = facts::Facts::new(asked, None, facts::Reads(Arc::clone(&frames)), Vec::new());
