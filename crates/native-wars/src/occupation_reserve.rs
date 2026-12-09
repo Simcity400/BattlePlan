@@ -27,7 +27,7 @@ pub const MANPOWER: ColumnSpec = ColumnSpec::new(
 
 pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",
-    version: 2,
+    version: 1,
     title: "Occupation reserve manpower",
     shape: Shape::Series,
     key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked",

@@ -2151,7 +2151,7 @@ impl Writer for PowerLedger {
     }
 
     fn version(&self) -> u32 {
-        5
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

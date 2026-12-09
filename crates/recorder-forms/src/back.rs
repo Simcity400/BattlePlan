@@ -1076,14 +1076,6 @@ pub struct Formed {
     by_key: bool,
     cells: Slot<CarriedView>,
     attrs: Slot<CarriedView>,
-    restarted: Option<Arc<str>>,
-}
-
-pub(crate) fn restarted(reader: &Reader, line: &recording::Line, hour: i32, name: &str, least: u32) -> Option<Arc<str>> {
-    let run = place_run(reader, line, hour)?;
-    line.joins.iter().find(|join| join.child == run && join.carried)?;
-    let written = reader.run(run)?.tables.iter().filter(|held| matches!(held.table, TableId::Form(_))).filter_map(|held| crate::decl::version_of(&held.title, name)).max();
-    written.is_none_or(|version| version < least).then(|| Arc::from(crate::decl::RESTARTED))
 }
 
 pub struct FormedRead {
@@ -1095,7 +1087,6 @@ pub struct FormedRead {
     by_key: bool,
     cells: CarriedView,
     attrs: CarriedView,
-    restarted: Option<Arc<str>>,
 }
 
 fn unites_across_a_join(reader: &Reader, line: &recording::Line, decl: &Decl, hour: i32) -> bool {
@@ -1124,7 +1115,6 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
         by_key: unites_across_a_join(reader, line, decl, at.hour),
         cells: batch.carried_view(at, form),
         attrs: batch.carried_view(at, attrs),
-        restarted: crate::decl::carried_from(registration.name()).and_then(|least| restarted(reader, line, at.hour, &name, least)),
     })
 }
 
@@ -1228,7 +1218,6 @@ impl Formed {
             by_key: self.by_key,
             cells,
             attrs,
-            restarted: self.restarted,
         })
     }
 
@@ -1341,7 +1330,7 @@ impl FormedRead {
     }
 
     pub fn standing(&self) -> Standing {
-        match (&self.cells.standing, self.cells.note.as_ref().or(self.attrs.note.as_ref()).or(self.restarted.as_ref())) {
+        match (&self.cells.standing, self.cells.note.as_ref().or(self.attrs.note.as_ref())) {
             (Standing::Complete, Some(note)) => Standing::NotRecorded(Arc::clone(note)),
             (standing, _) => standing.clone(),
         }

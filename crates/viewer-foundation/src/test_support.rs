@@ -331,7 +331,7 @@ pub fn map_scoped(
 ) -> replay_frame::frame::DecodedFrame {
     use replay_data::scope::{self, CaptureMode};
     for table in replay_data::rows::TableId::ALL {
-        if table.last_change().present(replay_data::FORMAT_VERSION)
+        if !table.retired()
             && !scope::records(CaptureMode::Map, table)
         {
             frame.tables[table.index()] = replay_frame::frame::TableView::NotRecorded {

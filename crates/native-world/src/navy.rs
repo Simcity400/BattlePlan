@@ -46,7 +46,7 @@ pub const OWNERSHIP: OptionSpec = OptionSpec {
 
 pub static NAVY: Descriptor = Descriptor {
     name: "naval.navy-size",
-    version: 2,
+    version: 1,
     title: "Navy size by country",
     shape: Shape::Series,
     key: "The country's holder slot, as the recording keys its navy totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)",

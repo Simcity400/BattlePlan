@@ -1197,9 +1197,7 @@ impl Frame {
 }
 
 fn recorded_here(table: TableId) -> bool {
-    table
-        .last_change()
-        .present(crate::format::FormatVersion::CURRENT.version())
+    !table.retired()
 }
 
 fn capture_mode(not_recorded: impl Fn(usize) -> Option<CaptureMode>) -> io::Result<CaptureMode> {
@@ -1308,14 +1306,8 @@ fn validate_delta_keys(
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn current_absence(table: TableId) -> Option<TableView> {
-    let format = crate::format::FormatVersion::CURRENT.version();
-    let change = table.last_change();
-    if !change.present(format) {
-        return Some(TableView::Unavailable {
-            reason: change
-                .table_gap(table, format)
-                .expect("absent table has a catalogued gap"),
-        });
+    if let Some(reason) = table.retired_refusal() {
+        return Some(TableView::Unavailable { reason });
     }
     (!scope::records(CaptureMode::Full, table)).then_some(TableView::NotRecorded {
         mode: CaptureMode::Full,

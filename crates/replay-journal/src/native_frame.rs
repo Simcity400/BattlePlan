@@ -257,7 +257,6 @@ impl FrameWriter {
         engine_allocation::reserve(&mut columns, TABLE_COUNT)?;
         let mut absent = Vec::new();
         engine_allocation::reserve(&mut absent, TABLE_COUNT)?;
-        let format = FormatVersion::CURRENT.version();
         for id in TableId::ALL {
             let kinds = replay_recording::column_kind::columns(id.schema())?;
             columns.push(kinds.len());
@@ -266,15 +265,7 @@ impl FrameWriter {
                 writer.keep_last();
             }
             tables.push(writer);
-            let change = id.last_change();
-            absent.push(if change.present(format) {
-                None
-            } else {
-                let gap = change
-                    .gap(id, format)
-                    .ok_or_else(|| invalid("An absent table has no catalogued gap"))?;
-                Some(replay_data::codec::try_format(format_args!("{gap}"))?)
-            });
+            absent.push(id.retired_refusal());
         }
         let mut lanes = Vec::new();
         engine_allocation::reserve(&mut lanes, 1)?;
@@ -980,7 +971,7 @@ impl FrameWriter {
         let dictionary = &self.dictionary;
         let rows = id.rows_from_wire_fields(&keys, id.full_mask(), &mut |at, column| {
             let slot = keyed[at].1;
-            if id.column_withheld_at(column, format) || !table.recorded(column, slot) {
+            if !table.recorded(column, slot) {
                 return Ok(Field::NotRecorded);
             }
             let cell = table

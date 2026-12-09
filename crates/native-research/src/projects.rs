@@ -78,7 +78,7 @@ pub static PROJECTS: Descriptor = Descriptor {
 
 pub static PROJECT_HISTORY: Descriptor = Descriptor {
     name: "research.project-history",
-    version: 2,
+    version: 1,
     title: "Special project history",
     shape: Shape::History,
     key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded",

@@ -50,7 +50,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 3,
+    version: 1,
     title: "Equipment produced by country",
     shape: Shape::Series,
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; a country whose id no slot holds is not shown",

@@ -41,7 +41,7 @@ pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was n
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
-    version: 3,
+    version: 1,
     title: "Naval supremacy by sea region",
     shape: Shape::Table,
     key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the game's naval control state (0 contested, 1 friendly, 2 enemy), for 1 the friendly and for 2 the hostile dominance score in hundred-thousandths",
@@ -1235,7 +1235,6 @@ mod tests {
         assert_eq!(series.at(5, series_key(4, 7)), Held::Value(i64::from(CONTROL_CONTESTED)));
 
         let scored = |viewer: u32, region: u32, measure: Measure| sided::key(viewer, region, measure).unwrap();
-        assert_eq!(SUPREMACY.version, 3, "the series holds both dominance scores beside the control state");
         assert_eq!(scored(4, 7, Measure::Main), series_key(4, 7), "the control state keeps its key");
         assert_eq!(series.at(0, scored(4, 7, Measure::Friendly)), Held::Value(300_000), "each side's dominance is held in hundred-thousandths");
         assert_eq!(series.at(0, scored(4, 7, Measure::Enemy)), Held::Value(100_000));

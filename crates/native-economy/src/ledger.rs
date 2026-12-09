@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 2,
+    version: 1,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",

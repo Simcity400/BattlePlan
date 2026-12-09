@@ -40,7 +40,7 @@ const fn part(value: &'static str, reason: &'static str, missing: &'static str) 
 
 pub static SCORE: Descriptor = Descriptor {
     name: "world.score",
-    version: 5,
+    version: 1,
     title: "Game score by country",
     shape: Shape::Series,
     key: "Composite (slot << 32) | part where slot holds the country's id (matching world.countries' TAG#slot rows) and part is 0 total, 1 army, 2 navy, 3 air, 4 industry, 5 land; a score whose id no slot holds is not shown",

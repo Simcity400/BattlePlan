@@ -315,7 +315,6 @@ pub struct Band {
 pub struct RecordedWith {
     pub game_version: String,
     pub format: Option<u32>,
-    pub cutover: u32,
     pub recorder: Option<String>,
     pub mods: Vec<String>,
     pub dlc: Vec<String>,

@@ -40,7 +40,7 @@ const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at
 
 pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 2,
+    version: 1,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
     key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",

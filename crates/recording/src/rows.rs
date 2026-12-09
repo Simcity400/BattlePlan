@@ -109,9 +109,6 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[
 }
 
 fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc<Plane>], ordinal: usize, format: u16) -> io::Result<RowField<'a>> {
-    if table.column_withheld_at(column, format) {
-        return Ok(RowField::NotRecorded);
-    }
     let Some(plane) = planes.get(column) else { return Ok(RowField::NotRecorded) };
     let kind: Kind = plane.kind;
     let value = match plane.state(ordinal) {

@@ -12,7 +12,7 @@ use crate::content::{Content, Scripting};
 use crate::definitions::{Holder, Recorded};
 
 pub const SESSION_FACTS: &str = "session facts";
-pub const SESSION_FACTS_FORMAT: u32 = 2;
+pub const SESSION_FACTS_FORMAT: u32 = 1;
 
 pub const NO_CONTENT: &str = "The recording holds no content facts, so names and definitions are not read from it";
 pub const NO_SESSION: &str = "The recording names no session its content facts belong to, so names and definitions are not read from them";

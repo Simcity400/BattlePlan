@@ -29,7 +29,7 @@ const ONE: i64 = 100_000;
 
 pub static TRADE: Descriptor = Descriptor {
     name: "economy.trade",
-    version: 2,
+    version: 1,
     title: "Trade flows",
     shape: Shape::Table,
     key: "An exporting country's canonical slot (from) for its coverage row, or from>to for a directed trade pair between distinct country slots",

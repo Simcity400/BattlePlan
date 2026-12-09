@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 2,
+    version: 1,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",

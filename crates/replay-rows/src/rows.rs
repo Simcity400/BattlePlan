@@ -115,7 +115,6 @@ pub trait Fields {
 }
 
 
-pub mod compatibility;
 
 #[path = "rows/checkpoint.rs"]
 pub mod checkpoint;
@@ -725,9 +724,8 @@ impl<T: NativeValue> NativeValue for Recorded<T> {
     }
     fn from_field(field: Field<'_>) -> io::Result<Self> {
         if T::RESTORED
-            && let Field::Opaque(Opaque::Encoded(bytes, format)) = &field
+            && let Field::Opaque(Opaque::Encoded(bytes, _)) = &field
             && bytes.is_empty()
-            && *format >= compatibility::RETIRED_INPUTS_FORMAT
         {
             return Ok(Self::NotRecorded);
         }
@@ -752,7 +750,7 @@ pub fn read_stepped_field<T: NativeValue>(
 ) -> io::Result<T> {
     let value: T = read_field(index, kind, input)?;
     match step {
-        Some(step) if crate::display::stepped_format(input.format) => value.from_units(step),
+        Some(step) => value.from_units(step),
         _ => Ok(value),
     }
 }
@@ -884,7 +882,7 @@ pub fn apply_stepped_value<T: NativeValue>(
     input: &mut Decoder<'_>,
 ) -> io::Result<()> {
     match step {
-        Some(step) if crate::display::stepped_format(input.format) => {
+        Some(step) => {
             let mut units = target.to_units(step)?;
             apply_value(&mut units, kind, input)?;
             *target = units.from_units(step)?;

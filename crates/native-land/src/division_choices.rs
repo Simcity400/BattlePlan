@@ -37,7 +37,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVI
 
 pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
-    version: 2,
+    version: 1,
     title: "Division choices",
     shape: Shape::Table,
     key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures",

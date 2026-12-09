@@ -35,7 +35,7 @@ const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHI
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
-    version: 4,
+    version: 1,
     title: "Navy mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour",

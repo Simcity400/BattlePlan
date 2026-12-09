@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use recorder_forms::cache::stale_forms;
 use recorder_forms::rebuild::RebuildOptions;
-use recording_format::{CUTOVER_FORMAT, ColumnKind, RecordingFile};
+use recording_format::{ColumnKind, FORMAT, RecordingFile};
 use replay::campaign::recorded::rebuild_forms_file;
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 
@@ -41,7 +41,7 @@ fn dump_schema(path: &PathBuf) -> io::Result<()> {
         }));
     }
     let doc = serde_json::json!({
-        "cutover_format": CUTOVER_FORMAT,
+        "format": FORMAT,
         "tables": tables,
     });
     let text = serde_json::to_string_pretty(&doc).map_err(io::Error::other)?;
@@ -57,8 +57,8 @@ fn main() -> io::Result<()> {
             println!("Wrote schema baseline to {}", dst.display());
         }
         Some("rebuild") => {
-            let src = PathBuf::from(args.get(2).expect("src v19 path"));
-            let dst = PathBuf::from(args.get(3).expect("dst v19 path"));
+            let src = PathBuf::from(args.get(2).expect("source path"));
+            let dst = PathBuf::from(args.get(3).expect("destination path"));
             let mut force = BTreeSet::new();
             if args.get(4).map(String::as_str) == Some("--force")
                 && let Some(list) = args.get(5)
@@ -87,7 +87,7 @@ fn main() -> io::Result<()> {
             );
         }
         _ => {
-            eprintln!("Usage:\n  rebuild <src_v19> <dst_v19> [--force g1,g2]\n  dump-schema <dst.json>");
+            eprintln!("Usage:\n  rebuild <src> <dst> [--force g1,g2]\n  dump-schema <dst.json>");
             std::process::exit(2);
         }
     }

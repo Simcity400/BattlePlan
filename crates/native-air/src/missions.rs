@@ -58,7 +58,7 @@ pub const COLUMNS: [ColumnSpec; 2 + MISSION_COUNT] = [
 
 pub static MISSIONS: Descriptor = Descriptor {
     name: "air.missions",
-    version: 2,
+    version: 1,
     title: "Air missions",
     shape: Shape::Table,
     key: "One row per (country, strategic region) with registered air wings (TAG#slot/<region>)",

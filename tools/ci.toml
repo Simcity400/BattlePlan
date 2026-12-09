@@ -176,7 +176,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/schema-v19.json", "tools/check-recording-schema.py"]
+inputs = ["crates/recording-format/src/header.rs", "crates/recording-format/schema-v1.json", "tools/check-recording-schema.py"]
 command = ["{python}", "tools/check-recording-schema.py", "--against", "{base}"]
 
 [[job]]

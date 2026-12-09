@@ -38,9 +38,9 @@ fn every_refusal_is_named_with_its_code() {
     let unreadable = super::open_failure(&garbage, &why);
     assert_eq!((unreadable.code.as_str(), unreadable.class.exit()), ("recording.unreadable", 1));
     assert!(unreadable.message.contains("not-a-recording"), "the reader's own reason: {}", unreadable.message);
-    std::fs::write(&garbage, [b"H4COLUMN".as_slice(), &12u32.to_le_bytes()].concat()).unwrap();
-    let why = super::reader::open(&garbage, None, &Default::default(), false).err().expect("format 12 doesn't open");
-    assert!(why.contains("BattlePlan recording format 12 is no longer supported."), "{why}");
+    std::fs::write(&garbage, [b"H4COLUMN".as_slice(), &19u32.to_le_bytes()].concat()).unwrap();
+    let why = super::reader::open(&garbage, None, &Default::default(), false).err().expect("a development build's recording doesn't open");
+    assert!(why.contains(recording_format::refused::DEVELOPMENT_BUILD), "{why}");
     assert_eq!(super::open_failure(&garbage, &why).code, "recording.olderFormat");
     assert_eq!(super::recording_path(root.0.join("absent.battleplan")).unwrap_err().code, "recording.notFound");
 }

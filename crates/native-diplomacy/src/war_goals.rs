@@ -29,7 +29,7 @@ const POINTS: u8 = 5;
 
 pub static WAR_GOALS: Descriptor = Descriptor {
     name: "diplomacy.war-goals",
-    version: 2,
+    version: 1,
     title: "War goals",
     shape: Shape::Table,
     key: "The owning country's TAG#slot, then justify/ordinal for a war goal it is justifying or goal/ordinal for one it holds, the ordinal as the recording lists it",

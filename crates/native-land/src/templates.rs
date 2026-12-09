@@ -38,7 +38,7 @@ pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIO
 
 pub static TEMPLATES: Descriptor = Descriptor {
     name: "land.templates",
-    version: 3,
+    version: 1,
     title: "Division templates",
     shape: Shape::Table,
     key: "The template's recorded id; one row for every division template whose owner a slot holds",

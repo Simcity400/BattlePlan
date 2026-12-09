@@ -36,7 +36,7 @@ pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
-    version: 5,
+    version: 1,
     title: "Training queue",
     shape: Shape::Table,
     key: "o<order handle> for each training order of a country a slot holds, o<order>/l<line handle> for each division training under it, and o<order>/l<line>/e<equipment type> for each equipment type the division's template needs, in the type's order",

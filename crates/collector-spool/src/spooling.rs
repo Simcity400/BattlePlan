@@ -5035,15 +5035,7 @@ fn unavailable_tables(reason: &'static str) -> [TableInput; TABLE_COUNT] {
 
 fn retired_reason(table: TableId) -> Option<&'static str> {
     static REASONS: std::sync::OnceLock<[Option<String>; TABLE_COUNT]> = std::sync::OnceLock::new();
-    REASONS.get_or_init(|| {
-        let current = replay_data::format::FormatVersion::CURRENT.version();
-        std::array::from_fn(|index| {
-            let table = TableId::ALL[index];
-            (!table.last_change().present(current))
-                .then(|| replay_data::format::FormatVersion::CURRENT.table_refusal(table))
-                .flatten()
-        })
-    })[table.index()]
+    REASONS.get_or_init(|| std::array::from_fn(|index| TableId::ALL[index].retired_refusal()))[table.index()]
     .as_deref()
 }
 
@@ -6326,7 +6318,7 @@ mod tests {
                     let decoded = decoder.apply(&frame).unwrap();
                     frames += 1;
                     for table in TableId::ALL {
-                        let present = table.last_change().present(replay_data::FORMAT_VERSION);
+                        let present = !table.retired();
                         let held = scope::records(mode, table) && super::spooled(table);
                         let view = &*decoded.tables[table.index()];
                         assert_eq!(
@@ -6565,7 +6557,7 @@ mod tests {
                 let mut omitted_slice_reads = 0;
                 for (hour, (full, map)) in full.iter().zip(&map).enumerate() {
                     for table in TableId::ALL {
-                        if !table.last_change().present(replay_data::FORMAT_VERSION) {
+                        if table.retired() {
                             continue;
                         }
                         let index = table.index();

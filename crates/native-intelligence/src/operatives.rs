@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
-    version: 4,
+    version: 1,
     title: "Operatives",
     shape: Shape::Table,
     key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed",

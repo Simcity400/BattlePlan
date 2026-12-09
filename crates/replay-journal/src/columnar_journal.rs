@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MAGIC: &[u8; 8] = b"H4JRNL02";
+pub const MAGIC: &[u8; 8] = b"H4JRNL01";
 
 fn check_magic(bytes: &[u8]) -> io::Result<()> {
     if bytes.starts_with(MAGIC) {
@@ -981,13 +981,13 @@ mod tests {
     fn a_segment_of_another_version_is_refused_by_name() {
         let folder = Folder::new("version");
         let older = folder.0.join("columnar.0.0.h4j");
-        std::fs::write(&older, b"H4JRNL01\x05\0\0\0\0").unwrap();
+        std::fs::write(&older, b"H4JRNL02\x05\0\0\0\0").unwrap();
         let refused = |error: io::Error| {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             error.to_string()
         };
         let whole = refused(Segment::read(&older).err().unwrap());
-        assert!(whole.contains("version 01") && whole.contains("version 02 only"), "{whole}");
+        assert!(whole.contains("version 02") && whole.contains("version 01 only"), "{whole}");
         let growing = refused(Tail::open(&older).unwrap().records(|_| Ok(true)).unwrap_err());
         assert_eq!(growing, whole);
         let other = folder.0.join("columnar.0.1.h4j");

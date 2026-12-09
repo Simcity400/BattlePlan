@@ -38,9 +38,6 @@ pub fn expected_groups() -> Vec<FormGroup> {
                 let series = format!("{name}{SERIES}");
                 optional.push(format!("{series}{}", recording::GONE));
                 mandatory.push(series);
-                if decl.not_live.is_none() && decl::marks_version(decl.name) {
-                    mandatory.push(decl::version_form(&name, version));
-                }
             } else {
                 mandatory.push(name.clone());
                 if decl.not_live.is_none() {
@@ -64,9 +61,6 @@ pub fn expected_groups() -> Vec<FormGroup> {
                             }
                             optional.push(format!("{name}{}", recording::AMENDED));
                         }
-                    }
-                    if decl::marks_version(decl.name) {
-                        mandatory.push(decl::version_form(&name, version));
                     }
                 }
             }

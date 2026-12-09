@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, Reason, Value};
 
 pub static ELECTIONS: Descriptor = Descriptor {
     name: "politics.elections",
-    version: 2,
+    version: 1,
     title: "Next elections",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that holds elections or whose election eligibility is not recorded at the hour",

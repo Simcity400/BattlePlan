@@ -136,65 +136,6 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
 ];
 
-pub const CARRIED_FROM: &[(&str, u32)] = &[
-    ("wars.casualty-totals", 2),
-    ("wars.casualty-pairs", 2),
-    ("wars.casualty-breakdown", 2),
-    ("land.leader-choices", 2),
-    ("land.leader-career", 3),
-    ("land.division-choices", 2),
-    ("naval.losses", 2),
-    ("naval.sunk-classes", 2),
-    ("production.repairs", 2),
-    ("production.losses", 2),
-    ("production.produced", 3),
-    ("air.bombing", 3),
-    ("air.losses", 3),
-    ("air.bombing-totals", 2),
-    ("wars.scoreboard", 3),
-    ("production.produced-types", 2),
-    ("production.produced-models", 2),
-    ("politics.power-spending", 4),
-    ("production.spending-months", 2),
-    ("production.lines", 4),
-    ("production.spending-month-totals", 2),
-];
-
-pub const REFORMED_FROM: &[(&str, u32)] = &[("air.superiority", 3), ("naval.supremacy", 3)];
-
-pub const VERSION: &str = "#v";
-
-pub const OLDER_FORM: &str = "formed by an older build";
-
-pub const RESTARTED: &str = "Counts only since the last load";
-
-pub fn carried_from(name: &str) -> Option<u32> {
-    CARRIED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
-}
-
-pub fn reformed_from(name: &str) -> Option<u32> {
-    REFORMED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
-}
-
-pub fn marks_version(name: &str) -> bool {
-    carried_from(name).is_some() || reformed_from(name).is_some()
-}
-
-pub fn formed_since(name: &str, least: u32, current: u32, holds: impl Fn(&str) -> bool) -> Result<(), String> {
-    if (least..=current).any(|version| holds(&version_form(name, version))) {
-        return Ok(());
-    }
-    Err(format!("{name} in this recording was {OLDER_FORM}, before version {least}: this build reads its version {current}, so the recording's forms are to be made again"))
-}
-
-pub fn version_form(name: &str, version: u32) -> String {
-    format!("{name}{VERSION}{version}")
-}
-
-pub fn version_of(title: &str, name: &str) -> Option<u32> {
-    title.strip_prefix(name)?.strip_prefix(VERSION)?.parse().ok()
-}
-
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
 }
