@@ -13009,7 +13009,6 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
- "widget-core",
 ]
 
 [[package]]
@@ -16466,6 +16465,7 @@ dependencies = [
  "foldhash 0.2.0",
  "game-base",
  "proptest",
+ "scene-controls",
  "scene-marks",
  "scene-style",
  "test-unify",

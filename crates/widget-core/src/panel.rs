@@ -293,6 +293,7 @@ impl<F: Family> Panel<F> {
 
     pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
         self.pressed = Presses::NONE;
+        self.relight();
         self.fault = None;
         if self.model.is_none() && self.next.is_none() {
             return None;
@@ -609,6 +610,7 @@ impl<F: Family> Panel<F> {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
         });
+        self.relight();
         let Some((model, layout)) = self.shown() else { return true };
         let before = F::hover(&self.state);
         let hover = F::rest(model, layout, &before, &Rest { at, over: over.and_then(body) });
@@ -866,6 +868,20 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    fn relight(&mut self) {
+        let lit = match &self.under {
+            Some(Target::Action(action)) => {
+                let pressed = self.pressed.primary.as_ref().is_some_and(|p| !p.lost && p.target.as_ref() == self.under.as_ref());
+                Some(states::Lit { action: action.clone(), pressed })
+            }
+            _ => None,
+        };
+        if self.out.lit != lit {
+            self.out.lit = lit;
+            self.dirty = true;
+        }
+    }
+
     fn lit(&self) -> bool {
         self.pointer.is_some() || self.focused
     }
@@ -884,6 +900,7 @@ impl<F: Family> Panel<F> {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
         });
+        self.relight();
         self.body_input(cx, Input::Move { at, over: over.and_then(body) })
     }
 
@@ -893,12 +910,14 @@ impl<F: Family> Panel<F> {
         self.pressed = Presses::NONE;
         self.pointer = None;
         self.under = None;
+        self.relight();
         self.body_input(cx, Input::Leave)
     }
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.pick(at);
         *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
+        self.relight();
         match over {
             Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
             Some(_) => Vec::new(),
@@ -908,6 +927,7 @@ impl<F: Family> Panel<F> {
     pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.pick(at);
         let pressed = self.pressed.of(button).take().filter(|p| !p.lost).and_then(|p| p.target);
+        self.relight();
         let primary = button == Button::Primary;
         let secondary = button == Button::Secondary;
         match over.as_ref().map(|h| &h.target) {
@@ -978,6 +998,7 @@ impl<F: Family> Panel<F> {
         self.focused = on;
         if !on {
             self.pressed = Presses::NONE;
+            self.relight();
         }
         self.body_input(cx, Input::Focus { on })
     }
