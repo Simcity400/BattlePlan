@@ -187,6 +187,13 @@ impl Store {
         self.read_under(&EXIT)
     }
 
+    pub fn peek(&self) -> io::Result<SharedFolders> {
+        Ok(match self.load()? {
+            Some(read) => read.folders,
+            None => from_recorder(&self.recorder).0,
+        })
+    }
+
     pub fn read_under(&self, exit: &Exit) -> io::Result<Read> {
         if let Some(read) = self.load()? {
             return Ok(read);

@@ -7,11 +7,13 @@ use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
-fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
+fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
     let config = chosen.config().map_err(|error| error.to_string())?;
     let roots = vec![chosen.cache().map_err(|error| error.to_string())?, chosen.data().map_err(|error| error.to_string())?, config.clone()];
-    let saved = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
+    let game = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().and_then(|settings| settings.folders.game);
+    let shared = shared.peek().unwrap_or_default();
+    let saved = Folders { game, user: shared.user, recordings: shared.recordings };
     let session = Folders { game: args.game.clone(), user: args.user.clone(), recordings: args.library.clone() };
     let holds = |folders: &Folders| {
         let protection = crate::publish::Protection::of(Vec::new(), folders, &Folders::default());
@@ -30,7 +32,8 @@ fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(Vec<std::path::P
 }
 
 pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
-    let (roots, set_aside) = disjoint(args, &chosen)?;
+    let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
+    let (roots, set_aside) = disjoint(args, &chosen, &shared)?;
     if args.headless {
         crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     }
@@ -50,7 +53,6 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
         }
     }
     let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
-    let shared = replay_settings::shared_folders::Store::in_folders(entered).map_err(|error| error.to_string())?;
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
 

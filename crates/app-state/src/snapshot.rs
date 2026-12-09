@@ -43,10 +43,23 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettingsView {
-    pub folders: crate::settings::Folders,
-    pub session: crate::settings::Folders,
+    pub folders: FoldersView,
+    pub session: FoldersView,
     pub appearance: crate::settings::Appearance,
     pub map: crate::settings::MapSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FoldersView {
+    pub game: Option<PathBuf>,
+    pub user: Option<PathBuf>,
+    pub recordings: Option<PathBuf>,
+}
+
+impl From<&crate::settings::Folders> for FoldersView {
+    fn from(folders: &crate::settings::Folders) -> Self {
+        Self { game: folders.game.clone(), user: folders.user.clone(), recordings: folders.recordings.clone() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -418,7 +431,7 @@ impl App {
             map,
             popout,
             notices: self.notices().shown().to_vec(),
-            settings: SettingsView { folders: self.settings().value().folders.clone(), session: self.session().clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map.clone() },
+            settings: SettingsView { folders: (&self.settings().value().folders).into(), session: self.session().into(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map.clone() },
             unsaved,
             writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()) },
             export,

@@ -982,7 +982,7 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     assert!(written.iter().all(|folders| folders.user.is_none() && folders.game == saved.game), "{written:?}");
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands, so the library is not read again: {effects:?}");
     assert_eq!(app.folders().recordings, session.recordings);
-    assert_eq!(app.snapshot().settings.session, session);
+    assert_eq!(app.snapshot().settings.session, (&session).into());
     let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     assert!(effects.is_empty(), "a session folder that is not a full path here is never read: {effects:?}");
     assert_eq!(app.folders(), Folders::default());

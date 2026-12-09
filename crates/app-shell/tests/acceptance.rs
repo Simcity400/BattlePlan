@@ -145,6 +145,23 @@ fn config(run: &Run) -> PathBuf {
     config
 }
 
+fn shared_folders(run: &Run) -> PathBuf {
+    config(run).join(replay_settings::shared_folders::FILE)
+}
+
+fn share_folders(run: &Run, recordings: Option<&Path>, user: Option<&Path>) {
+    let folders = replay_settings::shared_folders::SharedFolders { recordings: recordings.map(Path::to_path_buf), user: user.map(Path::to_path_buf), ..Default::default() };
+    std::fs::write(shared_folders(run), serde_json::to_vec(&folders).unwrap()).unwrap();
+}
+
+fn shared(run: &Run) -> replay_settings::shared_folders::SharedFolders {
+    serde_json::from_slice(&std::fs::read(shared_folders(run)).unwrap()).unwrap()
+}
+
+fn type_folder(field: &str, path: &str) -> Vec<Value> {
+    vec![json!({ "press": field }), frames(1), json!({ "key": { "name": "A", "ctrl": true } }), json!({ "text": path }), frames(1), json!({ "key": { "name": "Enter" } })]
+}
+
 const LIGHT: &str = "Colour Scheme: Light";
 
 fn named_theme(name: &str) -> Value {
@@ -562,7 +579,8 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         vec![frames(1), json!({ "snapshot": run.path("first.json") }), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
         vec![json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
         vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(2), json!({ "snapshot": run.path("slash.json") })],
-        vec![json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+        type_folder("Recordings Folder", &typed),
+        vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
         vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
@@ -579,6 +597,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
     assert_eq!(end["app"]["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
+    assert_eq!(shared(&run).recordings, Some(folder.clone()), "the chosen folder is written to the shared folders");
     assert_eq!(end["app"]["library"]["state"], "listed", "{:#}", end["app"]["library"]);
     assert_eq!(end["app"]["library"]["entries"][0]["name"], "first");
     assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
@@ -592,9 +611,10 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
 fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
     app_shell::install();
     let run = Run::new("relative");
-    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", "recordings"), vec![frames(2)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(end["app"]["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["app"]["settings"]["folders"]);
+    let captures = config(&run).join("captures");
+    assert_eq!(end["app"]["settings"]["folders"]["recordings"], json!(captures), "nothing was kept, so the default captures folder stands: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains("recordings")), "the refusal names the path: {:#}", end["app"]["notices"]);
 }
 
@@ -2559,10 +2579,9 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
     assert!(!out.status.success() && said.contains(app_shell::publish::DATA_INSIDE), "the start is refused by name: {said}");
     assert_eq!(listing(&game), before, "nothing was created or removed in the game install");
 
-    let mut moved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    moved["folders"]["user"] = json!(run.dir.to_string_lossy());
-    let end = run.play(script([vec![frames(1), app(json!({ "Settings": moved })), frames(2), json!("settle"), frames(1)]]), &[]);
-    assert!(end["documents"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["documents"]["settings"]["folders"]);
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Paradox User Folder", &run.dir.to_string_lossy()), vec![frames(2), json!("settle"), frames(1)]]), &[]);
+    assert!(end["app"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["app"]["settings"]["folders"]);
+    assert_eq!(shared(&run).user, None, "and is not shared");
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "by name: {:?}", notices(&end));
 }
 
@@ -2571,9 +2590,10 @@ fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
     app_shell::install();
     let run = Run::new("typed-folder");
     let typed = run.dir.to_string_lossy().into_owned();
-    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &typed), vec![frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
-    assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
+    assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(run.dir), "a typed folder that holds the data folder is not taken: {:#}", end["app"]["settings"]["folders"]);
+    assert!(!shared_folders(&run).exists() || shared(&run).recordings.is_none(), "nor saved: {:?}", shared(&run));
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
     let again = run.attempt(script([vec![frames(1)]]), &run.dir.join("again.json"), &[]);
     assert!(again.status.success(), "the profile still opens: {}", String::from_utf8_lossy(&again.stderr));
@@ -2583,30 +2603,31 @@ fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
 fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
     app_shell::install();
     let run = Run::new("set-aside");
-    let mut settings = app_state::settings::Settings::default();
-    settings.folders.recordings = Some(run.dir.clone());
-    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    share_folders(&run, Some(&run.dir), None);
     let end = run.play(script([vec![frames(2), json!("settle"), frames(1)]]), &[]);
     let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
     assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*run.dir.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
     assert!(end["library"]["watching"].is_null(), "nothing is read from the set-aside folder: {:#}", end["library"]);
-    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
-    assert!(written.to_string().contains("recordings"), "the saved setting itself is left as it was: {written:#}");
+    assert_eq!(shared(&run).recordings, Some(run.dir.clone()), "the saved setting itself is left as it was");
 }
 
 #[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");
-    let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
-    let steps = script([past_first_run(), vec![json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let chosen = run.dir.join("elsewhere");
+    let steps = script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-pool")],
+        type_folder("Paradox User Folder", &chosen.to_string_lossy()),
+        vec![frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)],
+    ]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
-    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the press after the folder change was taken while its check was held");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Appearance" }), "the press after the folder change was taken while its check was held");
     assert!(held["app"]["awaiting"].as_array().unwrap().iter().any(|awaited| awaited["for"] == "Folders"), "the check waits on a worker: {:#}", held["app"]["awaiting"]);
     assert!(held["app"]["settings"]["folders"]["user"].is_null(), "the folder is not taken before its check answers");
-    assert_eq!(end["app"]["settings"]["folders"]["user"], chosen["folders"]["user"], "and is taken once it does: {:?}", notices(&end));
+    assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "and is taken once it does: {:?}", notices(&end));
 }
 
 #[test]
@@ -2661,13 +2682,16 @@ fn pending_exports_respect_saved_and_newly_selected_protected_folders() {
     }
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["folders"]["game"] = json!(saved_game.to_string_lossy());
-    let mut chosen = saved.clone();
-    chosen["folders"]["user"] = json!(picked.to_string_lossy());
-    let steps = script([vec![
-        frames(1), app(json!({ "Settings": saved })), frames(1), json!("settle"), frames(1),
-        export_theme(&saved_game.join("out.json")), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("saved.json") }), app(json!({ "Files": "Dismiss" })), frames(1),
-        json!("hold-files"), export_theme(&picked.join("out.json")), frames(1), app(json!({ "Settings": chosen })), frames(1), json!("release-files"), frames(1), json!("settle"), frames(2),
-    ]]);
+    let steps = script([
+        vec![
+            frames(1), app(json!({ "Settings": saved })), frames(1), json!("settle"), frames(1),
+            export_theme(&saved_game.join("out.json")), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("saved.json") }), app(json!({ "Files": "Dismiss" })), frames(1),
+            app(json!({ "Go": "Map" })), frames(1), json!({ "press": "Settings" }), frames(2),
+            json!("hold-files"), export_theme(&picked.join("out.json")), frames(1),
+        ],
+        type_folder("Paradox User Folder", &picked.to_string_lossy()),
+        vec![frames(1), json!("release-files"), frames(1), json!("settle"), frames(2)],
+    ]);
     let end = run.play(steps, &["--game", session_game.to_str().unwrap(), "--user", run.dir.join("session-user").to_str().unwrap()]);
     let failed = |snapshot: &Value| snapshot["fileFailure"].as_str().unwrap_or("").to_owned();
     assert!(failed(&run.snapshot("saved.json")).contains(app_shell::io::RECORDING_DESTINATION), "the saved game folder stays protected under a session override: {}", failed(&run.snapshot("saved.json")));
