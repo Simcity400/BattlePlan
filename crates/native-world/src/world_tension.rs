@@ -51,7 +51,7 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The cou
 
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
-    version: 2,
+    version: 1,
     title: "World tension and country contributions",
     shape: Shape::Series,
     key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0",

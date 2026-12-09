@@ -502,7 +502,7 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 1;
 
     fn check(&self) -> Result<(), Refusal> {
         within(f32::from(self.typography.size), TEXT_SIZE, "The text size")?;

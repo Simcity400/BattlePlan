@@ -21,10 +21,7 @@ pub const MAGIC_FOR_FIXTURES: &[u8; 4] = MAGIC;
 const MAGIC: &[u8; 4] = b"H4FP";
 #[cfg(any(test, feature = "layer-fixtures"))]
 pub const VERSION_FOR_FIXTURES: u16 = VERSION;
-const VERSION: u16 = 2;
-#[cfg(any(test, feature = "layer-fixtures"))]
-pub const UNEQUIPPED_FOR_FIXTURES: u16 = UNEQUIPPED;
-const UNEQUIPPED: u16 = 1;
+const VERSION: u16 = 1;
 const ART_POLICY: u32 = 1;
 const CHUNK_BYTES: usize = 2 << 20;
 const LEVEL: i32 = 19;
@@ -278,9 +275,9 @@ impl Pack {
             return Err(invalid("not a fact pack"));
         }
         let version = u16::from_le_bytes([prefix[4], prefix[5]]);
-        if version != VERSION && version != UNEQUIPPED {
+        if version != VERSION {
             return Err(invalid(format!(
-                "fact pack version {version} is not one this build reads ({UNEQUIPPED} or {VERSION})"
+                "fact pack version {version} is not one this build reads ({VERSION})"
             )));
         }
         let compressed = u32::from_le_bytes(prefix[6..10].try_into().unwrap()) as usize;
@@ -368,25 +365,22 @@ impl Pack {
             0 => Ok(input.bytes()?.to_vec()),
             _ => Err(input.string()?),
         };
-        let equipment = match version {
-            UNEQUIPPED => Err("the recording's game facts were packed before they carried equipment facts".to_owned()),
-            _ => match input.u8()? {
-                0 => {
-                    let packed = input.u32()?;
-                    let held = input.u32()?;
-                    if held as usize >= files.len() {
-                        return Err(invalid("fact pack names a file it does not hold"));
-                    }
-                    match packed {
-                        EQUIPMENT_VERSION => Ok(held),
-                        _ => Err(format!(
-                            "the recording's game facts carry equipment facts of version {packed}; this build reads version {}",
-                            EQUIPMENT_VERSION
-                        )),
-                    }
+        let equipment = match input.u8()? {
+            0 => {
+                let packed = input.u32()?;
+                let held = input.u32()?;
+                if held as usize >= files.len() {
+                    return Err(invalid("fact pack names a file it does not hold"));
                 }
-                _ => Err(input.string()?),
-            },
+                match packed {
+                    EQUIPMENT_VERSION => Ok(held),
+                    _ => Err(format!(
+                        "the recording's game facts carry equipment facts of version {packed}; this build reads version {}",
+                        EQUIPMENT_VERSION
+                    )),
+                }
+            }
+            _ => Err(input.string()?),
         };
         if !input.0.is_empty() || at != offset + length {
             return Err(invalid("fact pack manifest does not match its length"));
@@ -1274,40 +1268,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fact_an_older_policy_never_hashed_is_never_read_from_the_installed_game() {
-        let root = std::env::temp_dir().join(format!("hoi4_facts_unhashed_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (path, bytes) in [("game/events/installed.txt", b"installed = yes".as_slice()), ("game/gfx/world/art.dds", b"art")] {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        }
-        std::fs::create_dir_all(root.join("user")).unwrap();
-        let identity = Identity {
-            game_version: "synthetic".into(),
-            exe_hash: [1; 32],
-            exe_size: 1,
-            vanilla_hash: [2; 32],
-            dlc: Vec::new(),
-            mods: Vec::new(),
-            coverage_policy: 2,
-            language: "l_english".into(),
-            recorder_version: "test".into(),
-            collector_hash: [0; 32],
-            verification: replay_identity::Verification::Unchecked,
-        };
-        let options = ResolveOptions { game_dir: root.join("game"), user_dir: root.join("user"), cache_dir: root.join("cache") };
-        let pack = Pack::withheld(&identity, "none gathered", Vec::new());
-        let content = super::super::playback(&identity, Ok(Arc::new(pack)), &options).unwrap();
-        let read = content.layers.read_uncovered("events/installed.txt").unwrap_err().to_string();
-        assert!(read.contains("never hashed"), "{read}");
-        let probed = content.layers.has_file("events/installed.txt").unwrap_err().to_string();
-        assert!(probed.contains("never hashed"), "{probed}");
-        assert_eq!(content.layers.read_uncovered("gfx/world/art.dds").unwrap(), b"art");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_fact_read_in_pieces_is_the_fact_read_whole_and_keeps_no_chunk() {
         let raws: [&[u8]; 3] = [b"0123456789", b"abcdefghij", b"KLMNOPQRST"];
         let read = pack(&raws, 4, 26, None);
@@ -1376,7 +1336,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],
@@ -1466,7 +1426,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],
@@ -1546,7 +1506,7 @@ mod tests {
                 declared_version: "1.0".into(),
                 hash: mod_hash,
             }],
-            coverage_policy: 5,
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "test".into(),
             collector_hash: [0; 32],

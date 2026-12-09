@@ -1,6 +1,6 @@
 
 #[cfg(any(test, feature = "recording"))]
-use replay::campaign::{live, recorded::is_older_format};
+use replay::campaign::{live, recorded::is_development_build};
 #[cfg(any(test, feature = "recording"))]
 use std::collections::BTreeMap;
 use std::{
@@ -27,7 +27,7 @@ fn at(path: &Path, error: io::Error) -> io::Error {
 #[cfg(any(test, feature = "recording"))]
 pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match live::newest(path) {
-        Err(error) if is_older_format(&error) => Ok(None),
+        Err(error) if is_development_build(&error) => Ok(None),
         Err(error) => Err(at(path, error)),
         Ok(newest) => Ok(newest.campaign.filter(|campaign| replay_data::identity::is_campaign_uuid(campaign))),
     }

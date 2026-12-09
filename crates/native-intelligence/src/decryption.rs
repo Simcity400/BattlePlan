@@ -73,7 +73,7 @@ const FIXED5_SCALE: u8 = 5;
 
 pub static DECRYPTION: Descriptor = Descriptor {
     name: "intelligence.decryption",
-    version: 3,
+    version: 1,
     title: "Decryption ciphers",
     shape: Shape::Table,
     key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots",

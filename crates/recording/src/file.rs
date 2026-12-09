@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
+use recording_format::{Birth, ColumnKind, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
@@ -243,12 +243,7 @@ impl crate::ReadAt for SpilledFact {
 fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
     let mut packs = Vec::with_capacity(file.facts().len());
     for listed in file.facts() {
-        let pack = if listed.format == FACT_TABLE {
-            match file.fact_table(&listed.name).map_err(refused)? {
-                Some(table) => Pack::Table(table),
-                None => continue,
-            }
-        } else if let Some((_, read, offset, length)) = file.fact_extent(&listed.name).map_err(refused)? {
+        let pack = if let Some((_, read, offset, length)) = file.fact_extent(&listed.name).map_err(refused)? {
             Pack::Sliced { read, offset, length, loaded: Arc::new(std::sync::OnceLock::new()) }
         } else if let Some((_, length, load)) = file.fact_loader(&listed.name).map_err(refused)? {
             let spilled: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(SpilledFact {
@@ -271,22 +266,7 @@ fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
 }
 
 pub fn run_directories(file: &RecordingFile) -> impl Iterator<Item = Result<RunDir, Refused>> + '_ {
-    let forms = &file.root().forms;
-    let chains: HashSet<&str> = forms.iter().filter(|form| form.kind == FormKind::Points).filter_map(|form| form.name.strip_suffix("#table")).collect();
-    file.runs().iter().map(move |listed| {
-        let dir = file.run_dir(listed.run).map_err(refused)?;
-        for table in &dir.tables {
-            if let TableId::Form(id) = table.spec.table
-                && let Some(form) = forms.get(usize::from(id.0))
-                && form.kind == FormKind::Points
-                && chains.contains(form.name.as_str())
-                && table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count() == 1
-            {
-                return Err(Refused::new("one-column chain form", "This recording layout is no longer supported."));
-            }
-        }
-        Ok(dir)
-    })
+    file.runs().iter().map(move |listed| file.run_dir(listed.run).map_err(refused))
 }
 
 impl File {

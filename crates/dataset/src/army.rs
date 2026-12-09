@@ -45,7 +45,7 @@ pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "sup
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 12,
+    version: 1,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",

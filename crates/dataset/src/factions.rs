@@ -5,7 +5,7 @@ pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::T
 
 pub static FACTIONS: Descriptor = Descriptor {
     name: "wars.factions",
-    version: 2,
+    version: 1,
     title: "Faction members",
     shape: Shape::Table,
     key: "The member country's TAG#slot; one row for every country a faction holds at the hour",

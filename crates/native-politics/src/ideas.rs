@@ -83,7 +83,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 6,
+    version: 1,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -117,7 +117,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 5,
+    version: 1,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",

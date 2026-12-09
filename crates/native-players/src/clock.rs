@@ -24,7 +24,7 @@ pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Wh
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 2,
+    version: 1,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",

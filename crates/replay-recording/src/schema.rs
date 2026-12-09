@@ -20,13 +20,9 @@ pub fn names() -> replay_columnar::store::journal::Names {
 }
 
 pub fn schema() -> io::Result<Vec<Vec<Column>>> {
-    schema_at(replay_data::format::FormatVersion::CURRENT.version())
-}
-
-pub fn schema_at(format: u16) -> io::Result<Vec<Vec<Column>>> {
     let mut schema = engine_allocation::vec(TableId::ALL.len())?;
     for table in TableId::ALL {
-        schema.push(crate::column_kind::columns(table.schema_at(format))?);
+        schema.push(crate::column_kind::columns(table.schema())?);
     }
     Ok(schema)
 }

@@ -8,7 +8,7 @@ use std::io;
 mod tests;
 
 pub const UNIT_ORDINALS: u32 = 720;
-const CAPTURE_IDENTITY_VERSION: u64 = 12;
+const CAPTURE_IDENTITY_VERSION: u64 = 1;
 pub fn digest(bytes: &[u8]) -> [u8; 16] {
     let hash = blake3::hash(bytes);
     hash.as_bytes()[..16].try_into().expect("sixteen bytes")
@@ -64,7 +64,10 @@ impl Identity {
 
     pub fn read_capture(bytes: &[u8]) -> io::Result<Self> {
         let mut identity = Reader::new(bytes);
-        identity.varint()?;
+        let version = identity.varint()?;
+        if version != CAPTURE_IDENTITY_VERSION {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a capture identity of version {version}; this build reads version {CAPTURE_IDENTITY_VERSION} only")));
+        }
         let schema = identity.raw(32)?.try_into().expect("thirty-two bytes");
         let length = identity.count()?;
         let campaign = identity.raw(length)?.to_vec();

@@ -31,7 +31,7 @@ const LINES_UNREAD: &str = "Which production lines run on a licence was not read
 
 pub static LICENCES: Descriptor = Descriptor {
     name: "economy.licences",
-    version: 2,
+    version: 1,
     title: "Production licences between countries",
     shape: Shape::Table,
     key: "from>to>design: the licensing country's canonical slot, the licensee's and the licensed design's variant handle, one row for each design licensed between a pair at the hour; ?>to>design for licensed production the licensee runs on a design no single licence it holds names",

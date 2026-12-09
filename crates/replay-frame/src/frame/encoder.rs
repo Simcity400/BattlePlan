@@ -5,7 +5,6 @@ use super::{
 use crate::{
     BranchId, Hour, KEYFRAME_INTERVAL,
     codec::{invalid_static as invalid, put_bytes, put_string},
-    format::FormatVersion,
     rows::{ChangedRows, Field, RowCodec, RowsPairVisit, RowsVisit, TableId, TableRows, TableSchema},
 };
 use engine_allocation as allocation;
@@ -714,7 +713,7 @@ impl FrameEncoder {
         output.push(mode.byte());
         output.extend_from_slice(&source.metrics.total_ns.to_le_bytes());
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             output.extend_from_slice(&source.metrics.table_ns[table.index()].to_le_bytes());
@@ -726,7 +725,7 @@ impl FrameEncoder {
         let mut changed_rows = Vec::new();
         let mut deleted = std::mem::take(&mut self.deleted);
         for table in TableId::ALL {
-            if !table_stored(table, FormatVersion::CURRENT, mode) {
+            if !table_stored(table, mode) {
                 continue;
             }
             let mut changed = None;
@@ -1283,10 +1282,7 @@ impl FrameEncoder {
             let Some(view) = view else {
                 continue;
             };
-            let retention = if table
-                .last_change()
-                .present(FormatVersion::CURRENT.version())
-            {
+            let retention = if !table.retired() {
                 keep_baseline(table)
             } else {
                 BaselineRetention::Drop

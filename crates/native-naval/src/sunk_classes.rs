@@ -32,7 +32,7 @@ pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, 
 
 pub static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
-    version: 2,
+    version: 1,
     title: "Naval losses by ship class",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour",

@@ -32,7 +32,7 @@ const OPERAND_MISSING: &str = "A recorded resource balance operand was not recor
 
 pub static RESOURCES: Descriptor = Descriptor {
     name: "economy.resources",
-    version: 2,
+    version: 1,
     title: "Resource balance",
     shape: Shape::Table,
     key: "r:<id> for a recorded resource's metadata row (name, paint, icon), or <slot>/<id> for one country slot's daily balance of that resource",

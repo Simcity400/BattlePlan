@@ -40,7 +40,7 @@ foreach ($source in @($buildLiteral, $buildAlias)) {
 }
 
 $recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Driver)) 'crates\recording-format\src\header.rs')))
-if ($recordingFormat -lt 19) { throw 'The smoke driver did not read the published recording format.' }
+if ($recordingFormat -lt 1) { throw 'The smoke driver did not read the published recording format.' }
 $inspected = "replay=x format=1 bytes=2`r`nheader game=1`r`ncontent_verified=true sessions=1 branches=1 runs=3`r`nsession=1"
 Assert-RecordingInspection $inspected
 foreach ($refused in @('content_verified=true sessions=1 branches=1 blocks=3', 'content_verified=true sessions=1 branches=1 runs=0', 'content_verified=false sessions=1 branches=1 runs=3')) {
@@ -161,12 +161,12 @@ function Assert-SmokeRestore([byte[]]$before, [string]$mode = 'normal') {
 
 try {
     $published = Join-Path $root 'published.battleplan'
-    [IO.File]::WriteAllBytes($published, [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]$recordingFormat) + @(0, 0, 0, 0)))
+    [IO.File]::WriteAllBytes($published, [byte[]]([Text.Encoding]::ASCII.GetBytes('BPRECORD') + [BitConverter]::GetBytes([uint32]$recordingFormat) + @(0, 0, 0, 0)))
     Assert-PublishedRecording $published $recordingFormat
     $olderHeaders = [ordered]@{
         'H4RP container' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4RP') + [BitConverter]::GetBytes([uint16]$recordingFormat) + @(0, 0, 0, 0, 0, 0))
-        'older H4COLUMN format' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]($recordingFormat - 1)))
-        'truncated header' = [byte[]][Text.Encoding]::ASCII.GetBytes('H4COLUMN')
+        'development H4COLUMN format' = [byte[]]([Text.Encoding]::ASCII.GetBytes('H4COLUMN') + [BitConverter]::GetBytes([uint32]$recordingFormat))
+        'truncated header' = [byte[]][Text.Encoding]::ASCII.GetBytes('BPRECORD')
     }
     foreach ($name in $olderHeaders.Keys) {
         [IO.File]::WriteAllBytes($published, $olderHeaders[$name])

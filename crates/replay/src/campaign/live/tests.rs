@@ -1096,7 +1096,6 @@ fn a_recording_written_with_its_session_facts_opens_on_the_reader_and_hands_the_
     assert_eq!(opened(&folder.recording()).fact(SESSION_FACTS).unwrap().map(|(format, _)| format), Some(SESSION_FACTS_FORMAT));
     let recorded = crate::campaign::recorded::Recorded::open_path(&folder.recording()).expect("the reader opens a recording holding its session's facts");
     assert_eq!(recorded.facts(), Some(&pack[..]), "the reader hands the pack back as it was written");
-    assert_ne!(SESSION_FACTS_FORMAT, recording_format::FACT_TABLE, "a session's facts pack is not read as a fact table");
 }
 
 #[test]

@@ -61,7 +61,7 @@ const ACTIVE_COL: usize = 8;
 
 pub static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
-    version: 2,
+    version: 1,
     title: "War contributions",
     shape: Shape::Table,
     key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour",

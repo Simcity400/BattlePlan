@@ -7,8 +7,8 @@ use replay_columnar::{
     store::{Dropped, Kept, TableView, Value as Held},
 };
 use replay_data::rows::{
-    EQUIPMENT_DESTRUCTION_LEGACY_PARTIAL_REASON, EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCoverage, EquipmentLossCoverageRow as Coverage, EquipmentLossTotalRow as Total, Recorded, RowCodec, ShipLossRow, SunkShipEntry,
-    TableId, compatibility::EQUIPMENT_DESTRUCTION_STARTUP_FORMAT,
+    EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCoverage, EquipmentLossCoverageRow as Coverage, EquipmentLossTotalRow as Total, Recorded, RowCodec, ShipLossRow, SunkShipEntry,
+    TableId,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -562,12 +562,6 @@ impl EquipmentLosses {
             }
             Status::Unavailable { reason } => {
                 let text = view.string(reason).map(|text| String::from_utf8_lossy(text).into_owned()).unwrap_or_default();
-                if hour.format < EQUIPMENT_DESTRUCTION_STARTUP_FORMAT && text == EQUIPMENT_DESTRUCTION_LEGACY_PARTIAL_REASON {
-                    if self.run.counted_from.is_some() {
-                        earliest(&mut self.run.incomplete_from, at);
-                    }
-                    return Ok((Coverage::DRAIN_STATE_PARTIAL_INTERVAL, text));
-                }
                 let detail = if text.starts_with(replay_frame::frame::TRUNCATED_KEYFRAME_REASON) { DESTRUCTION_TRUNCATED.to_owned() } else { text };
                 return Ok((Coverage::DRAIN_STATE_WITHHELD, self.withhold(at, out, detail, pending)));
             }
@@ -1076,7 +1070,7 @@ impl Writer for EquipmentLosses {
     }
 
     fn version(&self) -> u32 {
-        5
+        1
     }
 
     fn tables(&self) -> &'static [Output] {

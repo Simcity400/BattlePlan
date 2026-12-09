@@ -594,7 +594,6 @@ fn changes(
     let mut input = Decoder::new(&bytes);
     let update = match decode_update(
         table,
-        &crate::rows::compatibility::HISTORY[table.index()],
         crate::format::FormatVersion::CURRENT,
         false,
         &mut input,

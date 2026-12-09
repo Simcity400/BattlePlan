@@ -36,9 +36,6 @@ pub(crate) fn appended(ctx: &Ctx<'_>, at: &At, table: TableId) -> Result<LogAt, 
 }
 
 fn field<'a>(table: replay_frame::rows::TableId, kinds: &[Kind], cell: &'a Cell<'static>, column: usize, format: u16) -> io::Result<RowField<'a>> {
-    if table.column_withheld_at(column, format) {
-        return Ok(RowField::NotRecorded);
-    }
     let Some(&kind) = kinds.get(column) else { return Ok(RowField::NotRecorded) };
     let (value, bytes) = match cell {
         Cell::Value(Scalar::Int(value)) => (Value::Number(*value as u64), None),

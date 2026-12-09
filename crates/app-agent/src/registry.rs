@@ -410,7 +410,7 @@ pub fn defs() -> Value {
 const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.notFound", Class::Usage, "no file is at that path"),
     ("recording.notARecording", Class::Usage, "the file is not a .battleplan recording"),
-    ("recording.olderFormat", Class::Failed, "the recording predates format 19, the oldest that opens"),
+    ("recording.olderFormat", Class::Failed, "the recording was made by a development build of BattlePlan"),
     ("recording.newerFormat", Class::Failed, "the recording was written by a newer BattlePlan"),
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];

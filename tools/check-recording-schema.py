@@ -1,13 +1,12 @@
-"""Enforce the ADR 1418 recording cutover and monotonic raw-schema baseline.
+"""Enforce the ADR 1418 monotonic raw-schema baseline from recording format 1.
 
 usage: python tools/check-recording-schema.py [--against REF]
 
 Checks:
-1. crates/recording-format/src/header.rs keeps CUTOVER_FORMAT == 19 and
-   FORMAT >= CUTOVER_FORMAT.
-2. crates/recording-format/schema-v19.json is well-formed and holds unique
+1. crates/recording-format/src/header.rs keeps FORMAT >= 1.
+2. crates/recording-format/schema-v1.json is well-formed and holds unique
    recorded table IDs.
-3. With --against REF, if crates/recording-format/schema-v19.json existed at
+3. With --against REF, if crates/recording-format/schema-v1.json existed at
    the merge base with REF, the current baseline is a strict monotonic
    extension of it (no baseline table removed, renumbered, renamed, or
    re-shaped; no baseline column removed, reordered, or retyped; only new
@@ -22,43 +21,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "crates/recording-format/src/header.rs"
-SCHEMA_REL = "crates/recording-format/schema-v19.json"
+SCHEMA_REL = "crates/recording-format/schema-v1.json"
 SCHEMA = ROOT / SCHEMA_REL
 
-CUTOVER_RE = re.compile(r"pub\s+const\s+CUTOVER_FORMAT\s*:\s*u32\s*=\s*(\d+)\s*;")
 FORMAT_RE = re.compile(r"pub\s+const\s+FORMAT\s*:\s*u32\s*=\s*(\d+)\s*;")
-REQUIRED_CUTOVER = 19
+BASELINE_FORMAT = 1
 
 
 def check_header() -> list[str]:
-    errors: list[str] = []
-    text = HEADER.read_text(encoding="utf-8")
-    cutover_match = CUTOVER_RE.search(text)
-    format_match = FORMAT_RE.search(text)
-    if not cutover_match:
-        errors.append(f"{HEADER}: missing `pub const CUTOVER_FORMAT: u32 = {REQUIRED_CUTOVER};`")
-    else:
-        cutover = int(cutover_match.group(1))
-        if cutover != REQUIRED_CUTOVER:
-            errors.append(
-                f"{HEADER}: CUTOVER_FORMAT is {cutover}, expected {REQUIRED_CUTOVER} "
-                "(ADR 1418: recordings from format 19 onward remain readable forever)"
-            )
+    format_match = FORMAT_RE.search(HEADER.read_text(encoding="utf-8"))
     if not format_match:
-        errors.append(f"{HEADER}: missing `pub const FORMAT: u32 = ...;`")
-    elif cutover_match:
-        fmt = int(format_match.group(1))
-        cutover = int(cutover_match.group(1))
-        if fmt < cutover:
-            errors.append(f"{HEADER}: FORMAT ({fmt}) is below CUTOVER_FORMAT ({cutover})")
-    return errors
+        return [f"{HEADER}: missing `pub const FORMAT: u32 = ...;`"]
+    if int(format_match.group(1)) < BASELINE_FORMAT:
+        return [f"{HEADER}: FORMAT ({format_match.group(1)}) is below the baseline format {BASELINE_FORMAT}"]
+    return []
 
 
 def validate_schema(data: dict, label: str) -> tuple[dict[int, dict], list[str]]:
     errors: list[str] = []
     by_id: dict[int, dict] = {}
-    if data.get("cutover_format") != REQUIRED_CUTOVER:
-        errors.append(f"{label}: cutover_format must be {REQUIRED_CUTOVER}")
+    if data.get("format") != BASELINE_FORMAT:
+        errors.append(f"{label}: format must be {BASELINE_FORMAT}")
     tables = data.get("tables")
     if not isinstance(tables, list) or not tables:
         errors.append(f"{label}: `tables` must be a non-empty list")
@@ -140,7 +123,7 @@ def check_monotonic(old_tables: dict[int, dict], new_tables: dict[int, dict]) ->
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--against", help="Compare schema-v19.json monotonically against merge base with REF")
+    parser.add_argument("--against", help="Compare schema-v1.json monotonically against merge base with REF")
     args = parser.parse_args()
 
     errors = check_header()

@@ -109,9 +109,7 @@ pub fn candidate(
                                 Some(path) => Some(generation::metadata(path)?),
                                 None => None,
                             };
-                            let portable = (coverage.portable_mod_descriptor())
-                                .then(|| portable_descriptor(&document, &replace_paths))
-                                .transpose()?;
+                            let portable = Some(portable_descriptor(&document, &replace_paths)?);
                             let layer = ResolvedLayer {
                                 content_digest: [0; 32],
                                 inventory_witnesses: Default::default(),
