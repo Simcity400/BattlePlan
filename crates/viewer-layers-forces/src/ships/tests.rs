@@ -1,5 +1,5 @@
 use super::{Naval, Roster, Ships};
-use viewer_layer_core::{layers::{Layer, Published, View}, test_support::recorded::{self, column}, playhead_host::{MapSide, open, views::Recording}};
+use viewer_layer_core::{layers::{Layer, Published, View}, test_support::recorded::{self, column}, playhead_host::{MapSide, open, views::{self, Recording}}};
 use playhead::Settings;
 use replay_columnar::{manifest::Status, state::Cell, store::Store};
 use replay_data::rows::TableId;
@@ -356,12 +356,23 @@ fn over(province: u32, height: f32) -> View {
 }
 
 #[test]
-fn a_view_that_draws_no_ship_declares_nothing_and_one_that_does_composes() {
+fn a_view_that_draws_no_ship_declares_nothing_and_one_that_does_declares_its_rosters_and_composes() {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut far = Ships::new(fake()).unwrap();
     let mut inputs = viewer_layer_core::layers::Inputs::new(&kinds, "ships");
     far.inputs(&over(10, 600.0), &mut inputs).unwrap();
     assert!(inputs.into_tables().is_empty(), "above the cutoff the layer reads nothing");
+    let entry = open(recorded::record("ships-declared", HOURS, campaign), Settings::default()).unwrap();
+    let store = views::Store::new(&entry);
+    let mut near = Ships::new(fake()).unwrap();
+    near.rosters.shared.stop();
+    near.views(&store).unwrap();
+    near.inputs(&View::default(), &mut viewer_layer_core::layers::Inputs::new(&kinds, "ships")).unwrap();
+    let declared: Vec<usize> = store.declared().iter().map(|read| read.table).collect();
+    assert!(
+        super::ROSTER_TABLES.iter().all(|table| declared.contains(&table.index())),
+        "the rosters' tables are declared as the layer opens, with the map's own declaration, not whenever the rosters' worker first runs: {declared:?}"
+    );
     let mut side = side("ships-far");
     to(&mut side, 60);
     side.set_view(over(10, 600.0)).unwrap();
