@@ -13,7 +13,6 @@ doctest = false
 [features]
 link = [
     "dep:app-state",
-    "dep:app-update-linux",
     "dep:branch-links",
     "dep:content-reader-script",
     "dep:engagement-fold",
@@ -38,7 +37,6 @@ link = [
 
 [dependencies]
 app-state = { workspace = true, optional = true }
-app-update-linux = { workspace = true, optional = true }
 branch-links = { workspace = true, optional = true }
 content-reader-script = { workspace = true, optional = true }
 engagement-fold = { workspace = true, optional = true }

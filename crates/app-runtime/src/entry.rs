@@ -177,7 +177,9 @@ fn run(args: Args) -> Result<(), String> {
         }
         None => Vec::new(),
     };
-    crate::window::run(crate::chrome::app_name().to_owned(), size, prepared_gpu, wake, build, script, arrivals)
+    let ran = crate::window::run(crate::chrome::app_name().to_owned(), size, prepared_gpu, wake, build, script, arrivals);
+    let restarted = app_update::restart_into_update();
+    ran.and(restarted)
 }
 
 type Command = fn(Vec<OsString>) -> u8;
