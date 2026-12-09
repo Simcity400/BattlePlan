@@ -578,6 +578,7 @@ pub struct Ships {
     statuses: HashMap<usize, Status>,
     rosters: Rosters,
     reuse: bool,
+    rows: Option<(Hour, u64)>,
     day: Option<i32>,
     frame: u64,
     marked: [usize; 3],
@@ -620,6 +621,7 @@ impl Ships {
             statuses: HashMap::new(),
             rosters,
             reuse: false,
+            rows: None,
             day: None,
             frame: 0,
             marked: [0; 3],
@@ -796,7 +798,7 @@ impl Ships {
             if let Some(roster) = &self.forces[slot as usize].roster {
                 fresh.forces.resize(fresh.forces.len().max(slot as usize + 1), Held::default());
                 fresh.forces[slot as usize].roster = Some(Arc::clone(roster));
-                let _ = id;
+                fresh.by_id.insert(id, slot);
             }
         }
         Ok(fresh)
@@ -940,11 +942,24 @@ impl Ships {
                 }
             }
         }
-        if !self.reuse {
-            for held in &mut self.forces {
-                (held.roster, held.asked) = (None, false);
+        let kept: HashMap<u64, (Option<Arc<Roster>>, bool)> = match self.reuse {
+            true => self.by_id.iter().map(|(&id, &slot)| (id, (self.forces[slot as usize].roster.clone(), self.forces[slot as usize].asked))).collect(),
+            false => HashMap::new(),
+        };
+        for held in &mut self.forces {
+            (held.roster, held.asked) = (None, false);
+        }
+        match mirrors.get(TableId::TaskForces).filter(|_| !kept.is_empty()) {
+            Some(forces) => {
+                for slot in forces.rows() {
+                    let Some((roster, asked)) = forces.key(slot).and_then(|key| kept.get(&(key as u64))) else { continue };
+                    if self.forces.len() <= slot as usize {
+                        self.forces.resize(slot as usize + 1, Held::default());
+                    }
+                    (self.forces[slot as usize].roster, self.forces[slot as usize].asked) = (roster.clone(), *asked);
+                }
             }
-            self.rosters.forget_all();
+            None => self.rosters.forget_all(),
         }
         self.all_dirty = true;
     }
@@ -1050,6 +1065,7 @@ impl Ships {
     fn settle_dirty(&mut self, mirrors: &Mirrors) {
         self.settle_marked(mirrors);
         self.head = mirrors.get(TableId::TaskForces).and_then(Mirror::head);
+        self.rows = self.head.filter(|_| self.columns.is_some() && self.refused.is_none()).map(|head| (head, mirrors.epoch()));
         let stood = self.product_hour.is_some() || (self.marks() == 0 && self.waiting() == 0);
         if self.columns.is_some() && self.refused.is_none() && stood {
             self.product_hour = self.standing().or(self.product_hour);
@@ -1310,10 +1326,12 @@ impl Layer for Ships {
             return Ok(());
         }
         let marked = self.marked;
+        let rows = mirrors.get(TableId::TaskForces).and_then(Mirror::head).map(|head| (head, mirrors.epoch()));
+        self.reuse |= rows.is_some() && rows == self.rows;
         (self.all_dirty, self.rosters_dirty, self.like_today) = (true, true, false);
         self.refused = Some("composing".into());
         self.settle_dirty(mirrors);
-        self.marked = marked;
+        (self.marked, self.reuse) = (marked, false);
         Ok(())
     }
 
@@ -1353,6 +1371,7 @@ impl Layer for Ships {
     fn apply(&mut self, step: &Step, mirrors: &Mirrors) {
         self.rosters.applied(step.last());
         if step.gap() || self.columns.is_none() {
+            self.rows = None;
             return;
         }
         let columns = self.columns();
