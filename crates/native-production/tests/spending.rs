@@ -5,10 +5,12 @@ use dataset::definitions::{Building, Decision, DefinitionSource, Definitions, Fo
 use dataset::parts::{NAME, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
+use native_production::civilian_use;
 use native_production::construction;
 use native_production::repairs;
 use native_production::spending;
 use replay_data::rows::{
+    CivilianFactorySinks, ConstructionFactoryUse, CountryFactoriesRow, ModifierBreakdownNode, CONSTRUCTION_BUILDING, CONSTRUCTION_RAILWAY,
     ConstructionSpendRow, CountryAppearanceRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, LexicalTokenRow, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow,
     ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
 };
@@ -122,7 +124,20 @@ fn names() -> Names {
     names.insert("zz_rocket_pad", "Zeqq Rocket Pad");
     names.insert("rail_way", "Zeqq Iron Way");
     names.insert("PRODUCTION_EQUIPMENT_FILTER", "Zeqq infantry kit");
+    names.insert("CREATE_AGENCY_MODIFIER_NAME", "Agency Creation");
     names
+}
+
+fn civilian(country: u32, used: i32, projects: i32, sinks: CivilianFactorySinks) -> CountryFactoriesRow {
+    CountryFactoriesRow { country, civilian_used: used, civilian_unavailable: 5 + projects, consumer_goods: 4, special_projects: projects, trade_imports: 1, sinks, ..Default::default() }
+}
+
+fn source(children: u32, value: i64, name: &str) -> ModifierBreakdownNode {
+    ModifierBreakdownNode { children, value, name: name.as_bytes().to_vec() }
+}
+
+fn line_use(kind: u8, repairing: bool, factories: i32) -> ConstructionFactoryUse {
+    ConstructionFactoryUse { kind, building_type: if kind == CONSTRUCTION_BUILDING { 11 } else { 0 }, repairing, factories }
 }
 
 fn variant(id: u64, domain: EquipmentDomain, token: u32, name: &str) -> VariantDefinitionRow {
@@ -223,6 +238,21 @@ fn campaign_with(extra: &[ProductionTotalRow]) -> Campaign {
             rates.extend([rate(MNN, DockyardRepairRateRow::TOTAL, 0, Some(100_000), true), rate(MNN, DockyardRepairRateRow::DESIGN, SKIFF, Some(100_000), true)]);
         }
         snapshot(s, TableId::DockyardRepairRates, &rates);
+        let lines = if h < 3 {
+            vec![line_use(CONSTRUCTION_BUILDING, false, 7), line_use(CONSTRUCTION_RAILWAY, false, 3)]
+        } else {
+            vec![line_use(CONSTRUCTION_BUILDING, false, 4), line_use(CONSTRUCTION_BUILDING, true, 3), line_use(CONSTRUCTION_RAILWAY, false, 3)]
+        };
+        let projects = vec![source(2, 500_000, ""), source(0, 300_000, "CREATE_AGENCY_MODIFIER_NAME"), source(0, 200_000, "zq_decision")];
+        let starved = vec![source(1, 400_000, ""), source(0, 400_000, "zq_decision")];
+        snapshot(
+            s,
+            TableId::CountryFactories,
+            &[
+                civilian(KRR, 10, 5, CivilianFactorySinks { projects, construction: lines, ..Default::default() }),
+                CountryFactoriesRow { civilian_unavailable: 9, ..civilian(MNN, 2, 3, CivilianFactorySinks { projects: starved, ..Default::default() }) },
+            ],
+        );
         if h != REFUSED_HOUR {
             snapshot(
                 s,
@@ -251,6 +281,11 @@ fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&s
     let descriptor = dataset.descriptor;
     let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
     dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
+}
+
+fn countries(campaign: &Campaign) -> BTreeMap<i32, State> {
+    let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 fn scope(campaign: &Campaign, scope: &str) -> BTreeMap<i32, State> {
@@ -640,12 +675,39 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
         assert_eq!(other.spec.0.whole, all.spec.0.whole, "{}: the same reading in another view", laid.id());
     }
 
+    let used = states(&campaign, &civilian_use::DATASET, &[]);
     let construction = states(&campaign, &construction::DATASET, &[]);
+    let reads = BUILDING_PARTS.beside();
+    let named = countries(&campaign);
+    let sides = [Side::Read(Arc::new(named[&6].clone())), Side::Read(Arc::new(construction[&6].clone())), Side::Without(Arc::from("no log"))];
+    let new = child_key("construction", "new");
     for laid in [&BUILDING_PARTS, &BUILDING_RING, &BUILDING_MOSAIC] {
-        let model = project(laid, &options(laid, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
-        assert_eq!(row_value(&model, &child_key("repair", "b11")), &ic(50_000), "{}", laid.id());
-        assert!(title(&model, "repair").is_some_and(|t| t.ends_with(" Construction")), "{}", laid.id());
+        let model = project(laid, &options(laid, &[country("KRR")]), &used[&6], &Beside::new(reads, &sides), 6).unwrap();
+        assert_eq!(model.spec.0.unit.as_deref(), Some("Factory-Days"), "{}", laid.id());
+        assert_eq!(model.spec.0.whole, ic(500_000), "{}: twenty civilian factories in use for six hours are five factory-days", laid.id());
+        assert_eq!(row_value(&model, "construction"), &ic(250_000));
+        assert_eq!(row_value(&model, &child_key(&new, "b11")), &ic(137_500), "{}: the factories the game assigned to the line each hour, seven for three hours then four", laid.id());
+        assert_eq!(row_value(&model, &child_key(&child_key("construction", "repair"), "b11")), &ic(37_500));
+        assert_eq!(row_value(&model, &child_key(&new, "railway")), &ic(75_000));
+        assert!(title(&model, &child_key(&new, "b11")).is_some_and(|t| t.ends_with(" Construction")), "{}", laid.id());
+        assert_eq!(row_value(&model, "consumer-goods"), &ic(100_000));
+        assert_eq!(row_value(&model, "trade-imports"), &ic(25_000));
+        assert_eq!(row_value(&model, "national-projects"), &ic(125_000));
+        let mut sources: Vec<(String, Value)> = model_keys(&model).into_iter().filter(|key| key.starts_with("national-projects/s")).map(|key| { let value = row_value(&model, &key.replace('/', &widget_models::breakdown::PATH.to_string())).clone(); (key, value) }).collect();
+        sources.sort_by_key(|(_, value)| value.measured());
+        assert_eq!(sources.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>(), [ic(50_000), ic(75_000)], "{}: each civilian_factory_use source the game names is its own part", laid.id());
+        assert!(!model_keys(&model).iter().any(|key| key.ends_with(civilian_use::UNSPLIT)), "{}", laid.id());
+        match model.spec.0.detail(Some(&RowKey::from("construction"))) {
+            Some(widget_models::breakdown::Detail::Table(table)) => assert_eq!(&*table.title, native_production::spending_views::CONSTRUCTION_IC_TITLE, "the construction IC stays readable"),
+            other => panic!("{}: {other:?}", laid.id()),
+        }
     }
+    let menn = project(&BUILDING_PARTS, &options(&BUILDING_PARTS, &[country("MNN")]), &used[&6], &Beside::new(reads, &sides), 6).unwrap();
+    let unsplit = |top: &str| row_value(&menn, &child_key(top, civilian_use::UNSPLIT)).clone();
+    assert_eq!(unsplit("national-projects"), ic(75_000), "national projects short of what their sources ask are one part the game does not split");
+    assert_eq!(unsplit("construction"), ic(50_000), "construction lines that do not add up to the game's total are one part, named with why");
+    assert_eq!(row_value(&menn, "other"), &ic(25_000), "a factory the game counts in use but names nowhere is Other, never folded into a named part");
+    assert_eq!(menn.spec.0.whole, ic(275_000), "the whole is the game's own civilian factories in use: two building and nine withheld");
 }
 
 #[test]
@@ -723,7 +785,7 @@ fn construction_spending_drills_from_a_building_type_into_its_projects() {
     use native_production::spending_views::{BUILDING_PARTS as view, PROJECTS};
     use widget_models::breakdown::{Detail, DetailCell};
     let campaign = campaign();
-    let construction = states(&campaign, &construction::DATASET, &[]);
+    let used = states(&campaign, &civilian_use::DATASET, &[]);
     let page = dataset::log_read::Page {
         hour: 2,
         ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
@@ -741,8 +803,10 @@ fn construction_spending_drills_from_a_building_type_into_its_projects() {
     };
     let reads = [views::Read { dataset: &LOG, params: &[] }];
     let windows = [views::WindowSide::Read(views::Slice { window: views::Window::new(views::Base::Log(Box::new(page)), 0, 2, Vec::new()), through: 2 })];
-    let beside = Beside::with_windows(&[], &[], &reads, &windows);
-    let model = project(&view, &options(&view, &[country("KRR")]), &construction[&2], &beside, 2).unwrap();
+    let labels = [views::series::LABELS];
+    let named = [Side::Read(Arc::new(countries(&campaign)[&4].clone()))];
+    let beside = Beside::with_windows(&labels, &named, &reads, &windows);
+    let model = project(&view, &options(&view, &[country("KRR")]), &used[&4], &beside, 4).unwrap();
     let projects = |key: &str| match model.spec.0.detail(Some(&RowKey::from(key))) {
         Some(Detail::Table(table)) => {
             assert_eq!(&*table.title, PROJECTS);
@@ -750,10 +814,11 @@ fn construction_spending_drills_from_a_building_type_into_its_projects() {
         }
         other => panic!("{key}: {other:?}"),
     };
-    let built = projects(&child_key("new", "b11"));
+    let new = child_key("construction", "new");
+    let built = projects(&child_key(&new, "b11"));
     assert_eq!(built.len(), 1, "a building type drills into the chosen country's projects that build it: {built:?}");
     assert!(built[0].contains(&"1 of 2".to_owned()) && built[0].contains(&"Building".to_owned()), "{built:?}");
-    let repaired = projects(&child_key("repair", "b11"));
+    let repaired = projects(&child_key(&child_key("construction", "repair"), "b11"));
     assert!(repaired.len() == 1 && repaired[0].contains(&"Repairing".to_owned()), "repairs drill into the projects that repair it: {repaired:?}");
-    assert_eq!(projects(&child_key("new", "railway")).len(), 1, "a railway drills into its lines");
+    assert_eq!(projects(&child_key(&new, "railway")).len(), 1, "a railway drills into its lines");
 }

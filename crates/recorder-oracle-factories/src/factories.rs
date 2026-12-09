@@ -6,7 +6,7 @@ use std::{
 
 use content_reader_key_names::buildings::Buildings;
 use content_reader_save::{PartialMapMembership, Save, StateControlEmission};
-use replay_data::{rows::CountryRow, rows::tables};
+use replay_data::{rows::CountryFactoriesRow, rows::CountryRow, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
 use super::{Report, complete, invalid, required_country_tag};
@@ -22,8 +22,10 @@ pub fn compare(
     report: &mut Report,
 ) -> io::Result<()> {
     let mut actual = BTreeMap::new();
+    let mut sink_failures = 0;
     for row in complete::<tables::CountryFactories>(frame)? {
         let tag = required_country_tag(row.country, links)?;
+        sink_failures += sinks(row, &String::from_utf8_lossy(tag), report);
         if actual.insert(tag, row).is_some() {
             return Err(invalid("duplicate resolved country in factory table"));
         }
@@ -192,6 +194,12 @@ pub fn compare(
         "the save writes neither the stored group-head levels nor the other factory totals (the production save writer omits them; factory-total recalculation rebuilds them); levels are compared only with saved building inputs: totals, controlled, owned and damaged factories (state output factors and country modifiers are not saved), assigned and withheld factories, subject and other-country transfers, licence and trade exports and each civilian consumer's allocation, consumer goods included, are not compared",
         "CountryFactories",
     );
+    if sink_failures > 0 {
+        report.limitation(
+            "a construction or national project split the collector could not read is kept with its reason and not compared",
+            format!("CountryFactories.sinks: {sink_failures} splits"),
+        );
+    }
     if pending > 0 {
         report.limitation(
             "a country whose save shows a factory recalculation pending (production dirty, or refresh bit 1 or 9) holds totals from before it; its levels are not compared",
@@ -205,6 +213,34 @@ pub fn compare(
         );
     }
     Ok(())
+}
+
+fn sinks(row: &CountryFactoriesRow, tag: &str, report: &mut Report) -> usize {
+    let sinks = &row.sinks;
+    let mut failures = 0;
+    let named = [row.civilian_to_overlord, row.civilian_to_others, row.consumer_goods, row.contract_payments, row.special_projects, row.license_imports, row.trade_imports].into_iter().map(i64::from).sum::<i64>();
+    if named != i64::from(row.civilian_unavailable) {
+        report.difference(format!("{tag}.factories.civilian_withheld_parts"), named, row.civilian_unavailable);
+    }
+    if sinks.construction_failure.is_empty() {
+        let read: i64 = sinks.construction.iter().map(|line| i64::from(line.factories)).sum();
+        if read != i64::from(row.civilian_used.max(0)) {
+            report.difference(format!("{tag}.factories.construction_lines"), read, row.civilian_used);
+        }
+    } else {
+        failures += 1;
+    }
+    if !sinks.projects_failure.is_empty() {
+        failures += 1;
+    } else if row.special_projects > 0 {
+        let demand = sinks.projects.first().map(|root| root.value);
+        if demand.is_none_or(|raw| raw < i64::from(row.special_projects) * 100_000 - 50_000) {
+            report.difference(format!("{tag}.factories.national_project_sources"), demand.map_or_else(|| "absent".to_owned(), |raw| raw.to_string()), format!("at least the {} factories allocated", row.special_projects));
+        }
+    } else if !sinks.projects.is_empty() {
+        report.difference(format!("{tag}.factories.national_project_sources"), "present", "none while no factories are allocated");
+    }
+    failures
 }
 
 #[cfg(test)]

@@ -65,6 +65,7 @@ const HEAVY_FAMILIES: &[&str] = &[
     "politics.focus",
     "politics.active-ideas",
     "economy.trade-totals",
+    "production.civilian-use",
     "economy.lend-lease-totals",
     "intelligence.raids",
     "intelligence.decryption",

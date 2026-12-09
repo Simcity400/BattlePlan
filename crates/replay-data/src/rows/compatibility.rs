@@ -3979,6 +3979,12 @@ pub static HISTORY: [LastChange; TableId::ALL.len() + RecordKind::ALL.len()] = {
             "conversion sources",
         )
     };
+    history[TableId::CountryFactories.index()] = appended_at(
+        TableId::CountryFactories,
+        CIVILIAN_FACTORY_SINKS_FORMAT,
+        "civilian factory sinks",
+        &[AppendedField { index: 40, name: "sinks", introduced: CIVILIAN_FACTORY_SINKS_FORMAT }],
+    );
     history
 };
 
@@ -4339,6 +4345,9 @@ mod tests {
             }
             if format < CONSTRUCTION_OUTPUT_OWNER_FORMAT {
                 fewer.push((TableId::ConstructionLineOutput, 15));
+            }
+            if format < CIVILIAN_FACTORY_SINKS_FORMAT {
+                fewer.push((TableId::CountryFactories, 40));
             }
             fewer
         };
@@ -4938,6 +4947,9 @@ mod tests {
         assert_eq!(conversions.introduced, CONVERSION_SOURCES_FORMAT);
         assert!(conversions.table_gap(TableId::ProductionLineConversions, POWER_SPEND_SUMMARY_FORMAT).is_some());
         assert!(conversions.table_gap(TableId::ProductionLineConversions, CONVERSION_SOURCES_FORMAT).is_none());
+        let factories = TableId::CountryFactories.last_change();
+        assert_eq!(factories.fields(TableId::CountryFactories, POWER_SPEND_SUMMARY_FORMAT), 40);
+        assert_eq!(factories.fields(TableId::CountryFactories, CIVILIAN_FACTORY_SINKS_FORMAT), 41);
         let spend_totals = TableId::PowerSpendTotals.last_change();
         assert_eq!(spend_totals.retired, Some(POWER_SPEND_SUMMARY_FORMAT));
         assert!(spend_totals.present(SURRENDER_INPUTS_FORMAT));

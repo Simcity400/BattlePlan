@@ -40,6 +40,7 @@ fn row(country: u32, levels: [i32; 3]) -> CountryFactoriesRow {
         civilian_levels: levels[2],
         civilian_total_raw: -1,
         consumer_goods: -1,
+        civilian_unavailable: -1,
         ..Default::default()
     }
 }
@@ -316,4 +317,35 @@ fn missing_rows_inputs_or_content_are_not_silently_compared() {
     )
     .unwrap();
     assert!(run(&save(CLEAN, CLEAN), &undeclared, rows()).is_err());
+}
+
+#[test]
+fn civilian_factory_sinks_must_account_for_construction_and_national_projects() {
+    use replay_data::rows::{CivilianFactorySinks, ConstructionFactoryUse, ModifierBreakdownNode};
+    content_reader_script::test_game::enter();
+    let saved = save(CLEAN, CLEAN);
+    let busy = |sinks: CivilianFactorySinks| CountryFactoriesRow { civilian_used: 15, special_projects: 5, civilian_unavailable: 4, sinks, ..row(5, [3, 3, 7]) };
+    let line = |kind: u8, repairing: bool, factories: i32| ConstructionFactoryUse { kind, building_type: 9, repairing, factories };
+    let node = |children: u32, value: i64, name: &[u8]| ModifierBreakdownNode { children, value, name: name.to_vec() };
+    let accounted = CivilianFactorySinks {
+        projects: vec![node(2, 500_000, b""), node(0, 300_000, b"CREATE_AGENCY_MODIFIER_NAME"), node(0, 200_000, b"some_decision")],
+        construction: vec![line(0, false, 10), line(2, true, 5)],
+        ..Default::default()
+    };
+    let report = run(&saved, &content(""), vec![busy(accounted.clone()), row(6, [1, 0, 1])]).unwrap();
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+
+    let short = CivilianFactorySinks { construction: vec![line(0, false, 10)], projects: Vec::new(), ..accounted.clone() };
+    let report = run(&saved, &content(""), vec![busy(short), row(6, [1, 0, 1])]).unwrap();
+    let labels: Vec<&str> = report.differences.iter().map(|difference| difference.split(':').next().unwrap()).collect();
+    assert_eq!(labels, ["GER.factories.construction_lines", "GER.factories.national_project_sources"]);
+
+    let unnamed = CountryFactoriesRow { civilian_unavailable: 6, ..busy(accounted.clone()) };
+    let report = run(&saved, &content(""), vec![unnamed, row(6, [1, 0, 1])]).unwrap();
+    assert_eq!(report.differences, ["GER.factories.civilian_withheld_parts: replay 4, save 6"], "withheld factories the game names no consumer or transfer for are a difference");
+
+    let unread = CivilianFactorySinks { construction: Vec::new(), construction_failure: b"construction queue unreadable or invalid".to_vec(), ..accounted };
+    let report = run(&saved, &content(""), vec![busy(unread), row(6, [1, 0, 1])]).unwrap();
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert!(report.limitations.values().flatten().any(|subject| subject == "CountryFactories.sinks: 1 splits"), "{:?}", report.limitations);
 }
