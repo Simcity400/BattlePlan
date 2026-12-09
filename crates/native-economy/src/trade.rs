@@ -74,7 +74,7 @@ pub static TOTALS_DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[] }), facts, TOTALS_DATASET.inputs),
+    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS }), facts, TOTALS_DATASET.inputs),
 };
 
 const INPUTS: [Input; 7] = [

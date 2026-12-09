@@ -25,6 +25,7 @@ pub fn banked(key: &str) -> String {
 pub struct Spec {
     pub measured: fn(&str) -> bool,
     pub named: &'static [&'static str],
+    pub descriptor: &'static dataset::Descriptor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,9 +179,10 @@ pub struct Totals {
 }
 
 fn base(spec: &Spec) -> Vec<Column> {
-    let mut columns = vec![Column::new(FROM, "From").format(Format::Integer), Column::new(TO, "To").format(Format::Integer)];
-    columns.extend(spec.named.iter().map(|k| Column::new(*k, *k)));
-    columns.push(Column::new(SINCE, "Since").format(Format::Integer));
+    let label = |key: &'static str| spec.descriptor.column(key).map_or(key, |column| column.label);
+    let mut columns = vec![Column::new(FROM, label(FROM)).format(Format::Integer), Column::new(TO, label(TO)).format(Format::Integer)];
+    columns.extend(spec.named.iter().map(|&key| Column::new(key, label(key))));
+    columns.push(Column::new(SINCE, label(SINCE)).format(Format::Integer));
     columns
 }
 
@@ -198,6 +200,11 @@ impl Totals {
             b.format = Format::Integer;
             b
         }));
+        for column in &mut columns {
+            if let Some(spec) = self.spec.descriptor.column(&column.key) {
+                column.label = Arc::from(spec.label);
+            }
+        }
         columns
     }
 
@@ -255,6 +262,9 @@ impl Totals {
                 self.measured.push(column.clone());
                 columns_changed = true;
             }
+        }
+        if columns_changed {
+            self.measured.sort_by(|a, b| a.key.cmp(&b.key));
         }
         let named: Vec<Option<usize>> = self.spec.named.iter().map(|k| table.column(k)).collect();
         let keys = self.inner.keys();
@@ -352,6 +362,7 @@ impl Totals {
                     self.measured.push(Column::new(key.as_str(), key.as_str()).format(Format::Number(widget_data::NumberFormat::new(DECIMALS))));
                 }
             }
+            self.measured.sort_by(|a, b| a.key.cmp(&b.key));
         }
         let columns = self.columns();
         let reset = self.shown.columns() != columns.as_slice();
@@ -492,6 +503,7 @@ impl Fold for Totals {
         handover::claimed(records, &[handover::SHOWN, HELD, COLUMNS, handover::KEYS])?;
         if let Some((_, bytes)) = handover::of(records, COLUMNS).next() {
             self.measured = handover::read("total columns", bytes, columns_of)?;
+            self.measured.sort_by(|a, b| a.key.cmp(&b.key));
             self.told = Some(self.measured.clone());
         }
         self.shown.import(handover::SHOWN, records)?;
@@ -526,6 +538,7 @@ impl Fold for Totals {
         handover::claimed(records, &[HELD, COLUMNS])?;
         if let Some((_, bytes)) = handover::of(records, COLUMNS).next() {
             self.measured = handover::read("total columns", bytes, columns_of)?;
+            self.measured.sort_by(|a, b| a.key.cmp(&b.key));
             self.told = Some(self.measured.clone());
         }
         self.held.import_by_key(HELD, records, held_of)?;
