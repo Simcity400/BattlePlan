@@ -1209,6 +1209,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
     let head = named.min((inner - beside).max(0.0));
     let lines = tip.lines();
+    let note = tip.shown_note();
     let _ = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(false, false), 1.0, place, |m| {
         m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
             m.row(c.tooltip_head_gap, |m| {
@@ -1285,9 +1286,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     });
                 }
             });
-            if let Some(note) = &tip.note {
+            if let Some(note) = &note {
                 m.space(c.tooltip_row_gap);
-                let width = natural(note, TypeRole::Label).min(inner);
+                let width = note.lines().map(|line| natural(line, TypeRole::Label)).fold(0.0, f32::max).min(inner);
                 m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(note, TypeRole::Label, c.overlay_quiet_ink));
             }
         });

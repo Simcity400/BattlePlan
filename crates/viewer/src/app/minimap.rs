@@ -26,7 +26,8 @@ pub struct MinimapState {
     image: Option<[i32; 4]>,
     pub(super) now: f32,
     dlc: Option<u32>,
-    rested_for: Option<[i32; 2]>,
+    footprint: Option<([i32; 2], [i32; 2])>,
+    rested_for: Option<([i32; 2], bool)>,
     chosen: bool,
     pub refused: BTreeMap<String, usize>,
 }
@@ -229,11 +230,18 @@ impl Viewer {
         let mut refused = BTreeMap::new();
         let viewport = extent.map(|value| value as i32);
         let state = &mut self.picker.minimap;
-        if !state.chosen && state.rested_for != Some(viewport) {
-            match minimap::footprint(&document.combat, extent) {
+        if !state.chosen {
+            let footprint = match state.footprint {
+                Some((at, footprint)) if at == viewport => Ok(footprint),
+                _ => minimap::footprint(&document.combat, extent).inspect(|&footprint| state.footprint = Some((viewport, footprint))),
+            };
+            match footprint {
                 Ok(footprint) => {
-                    state.slide.rest(!minimap::crowds(footprint, viewport));
-                    state.rested_for = Some(viewport);
+                    let met = self.combat_painted.any(|rect| minimap::meets(rect, footprint, viewport));
+                    if state.rested_for != Some((viewport, met)) {
+                        state.slide.rest(!minimap::crowds(footprint, viewport) && !met);
+                        state.rested_for = Some((viewport, met));
+                    }
                 }
                 Err(why) => {
                     refused.insert(format!("its footprint is unknown, so it rests open: {why}"), 1);

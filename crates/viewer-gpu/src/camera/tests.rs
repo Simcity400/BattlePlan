@@ -253,16 +253,16 @@ fn a_degenerate_camera_is_refused() {
 }
 
 #[test]
-fn a_map_icon_projection_divides_by_any_w() {
+fn a_map_icon_behind_the_camera_has_no_place_on_screen() {
     let camera = reference();
     let behind = [camera.center[0] + 10.0, 0.0, camera.center[1] - 5000.0];
     assert!(camera.project(behind, VIEWPORT).is_none());
     let extent = VIEWPORT.map(|value| value as i32);
-    let point = camera
-        .project_map_icon(behind, VIEWPORT, extent)
-        .unwrap()
-        .position;
-    assert!(point.iter().all(|value| value.is_finite()), "{point:?}");
+    assert_eq!(
+        camera.project_map_icon(behind, VIEWPORT, extent),
+        None,
+        "a place behind the camera draws no icon and no name, though the game's projection divides by any w (ADR 1307)"
+    );
     let front = [camera.center[0], 0.0, camera.center[1]];
     assert_eq!(
         camera
@@ -420,11 +420,6 @@ fn map_icons_behind_a_free_eye_are_refused() {
             .project_map_icon(front, VIEWPORT, extent)
             .map(|icon| icon.position),
         camera.project(front, VIEWPORT)
-    );
-    assert!(
-        reference()
-            .project_map_icon([eye[0], 9.5, eye[2] - 5000.0], VIEWPORT, extent)
-            .is_some()
     );
 }
 

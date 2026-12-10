@@ -407,7 +407,12 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.80 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
-    assert!(tip.note.unwrap().contains("no production cost"));
+    let said: Vec<String> = tip.lines().into_iter().filter_map(|line| match line {
+        widget_core::tooltip::Line::Why(why) => Some(why.reason.as_str().to_owned()),
+        widget_core::tooltip::Line::Row(_) => None,
+    }).collect();
+    assert_eq!(said.iter().filter(|r| r.contains("no production cost")).count(), 1, "the reason is said once, under the figure: {said:?}");
+    assert!(tip.shown_note().is_none_or(|n| !n.contains("no production cost")), "and not again in the note");
 }
 
 #[test]

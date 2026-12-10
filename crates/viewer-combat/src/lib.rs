@@ -1399,6 +1399,10 @@ impl Footprint {
     pub fn contains(&self, point: [f32; 2]) -> bool {
         self.0.iter().any(|rect| contains(*rect, point))
     }
+
+    pub fn any(&self, test: impl Fn([f32; 4]) -> bool) -> bool {
+        self.0.iter().any(|&rect| test(rect))
+    }
 }
 
 impl Drawn {

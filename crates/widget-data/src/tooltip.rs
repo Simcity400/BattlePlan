@@ -190,22 +190,35 @@ impl Tooltip {
 
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
+        let mut said: Vec<Why> = Vec::new();
+        let mut say = |lines: &mut Vec<Line>, why: Why| {
+            if !said.contains(&why) {
+                said.push(why.clone());
+                lines.push(Line::Why(why));
+            }
+        };
         for (at, row) in self.rows.iter().enumerate() {
             lines.push(Line::Row(TipRow { exact: None, ..row.clone() }));
             if let Some(e) = &row.exact {
                 lines.push(Line::Row(TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) }));
             }
-            let why = row.value.why();
-            if why.is_some() && self.rows.get(at + 1).and_then(|next| next.value.why()) != why {
-                lines.extend(why.map(Line::Why));
+            if let Some(why) = row.value.why()
+                && self.rows.get(at + 1).and_then(|next| next.value.why()).as_ref() != Some(&why)
+            {
+                say(&mut lines, why);
             }
         }
         for why in &self.said_once {
-            if lines.last() != Some(&Line::Why(why.clone())) {
-                lines.push(Line::Why(why.clone()));
-            }
+            say(&mut lines, why.clone());
         }
         lines
+    }
+
+    pub fn shown_note(&self) -> Option<String> {
+        let note = self.note.as_deref()?;
+        let stated = |line: &str| self.rows.iter().filter_map(|row| row.value.why()).chain(self.said_once.iter().cloned()).any(|why| why.reason.as_str() == line.trim());
+        let kept: Vec<&str> = note.lines().filter(|line| !line.trim().is_empty() && !stated(line)).collect();
+        (!kept.is_empty()).then(|| kept.join("\n"))
     }
 
     pub fn row_hour(&self, row: &TipRow) -> Option<i32> {
@@ -243,6 +256,27 @@ mod tests {
             })
             .collect();
         assert_eq!(lines, [("IC".to_owned(), TipValue::Figure("632K IC".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("632,068 IC".into())), ("IC".to_owned(), TipValue::Figure("632,068 IC".into()))], "the full figure sits under its own row");
+    }
+
+    #[test]
+    fn a_card_says_each_reason_once_and_its_note_keeps_only_what_the_card_has_not_said() {
+        use super::{Line, State, Why};
+        use crate::value::Reason;
+        let why = "Power spend payments not available at this hour: politics observation restarted";
+        let partial = |label: &str, figure: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: Reason::from(why) });
+        let tip = Tooltip::new("Advisors", Some(100), vec![partial("PP Spent", "550"), TipRow::new("Share Of Total", TipValue::Figure("13%".into())), partial("Political Advisor", "450"), partial("Chief of Army", "100")], Rect::new(0.0, 0.0, 1.0, 1.0))
+            .said_once(vec![Why { state: State::Partial, reason: Reason::from(why) }])
+            .note(Some(format!("{why}\nLast Paid 14 Jan 1938\n{why}")));
+        let said: Vec<String> = tip.lines().into_iter().filter_map(|line| match line {
+            Line::Why(w) => Some(w.reason.as_str().to_owned()),
+            Line::Row(_) => None,
+        }).collect();
+        assert_eq!(said, [why], "the reason is said once, under the first figure it explains");
+        assert_eq!(tip.shown_note().as_deref(), Some("Last Paid 14 Jan 1938"), "the note keeps only the fact the card has not said, on its own line");
+        let repeated = Tooltip { note: Some(why.to_owned()), ..tip.clone() };
+        assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");
+        let own = Tooltip { note: Some("Counted at noon".to_owned()), ..tip };
+        assert_eq!(own.shown_note().as_deref(), Some("Counted at noon"));
     }
 
     #[test]

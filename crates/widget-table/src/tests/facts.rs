@@ -330,7 +330,7 @@ fn what_is_only_painted_is_also_said() {
             .head(HeadGroup::Parts(vec![Part { label: "Short".into(), operator: None, missing: Some(reason("Shortages unread")) }, Part { label: "Over".into(), operator: None, missing: None }].into()))
             .id();
         let shade = t.figure_as("s", "Swing", Format::Integer, Kind::Shaded).id();
-        t.sort(v, Direction::Descending).rank_markers().end_note("Counted at noon");
+        t.sort(v, Direction::Descending).rank_markers().end_note("Counted at noon").end_why("The game counts factories once a day, at noon.");
         for (k, n) in [("x", x), ("y", 20), ("z", 30)] {
             t.row(k).who(who, Who::named(k)).value(v, known(n)).value(parts, known(1)).value(shade, if k == "x" { Value::Zero } else { known(4) });
         }
@@ -346,8 +346,8 @@ fn what_is_only_painted_is_also_said() {
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
     assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Not recorded; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
-    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| s.text);
-    assert_eq!(scope.as_deref(), Some("Counted at noon \u{b7} per day"), "the end note goes to the frame's foot, which speaks it, with the sorted column's unit");
+    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| (s.text, s.note));
+    assert_eq!(scope, Some(("Counted at noon \u{b7} per day".to_owned(), Some("The game counts factories once a day, at noon.".to_owned()))), "the end note goes to the frame's foot, which speaks it, with the sorted column's unit, and its reason is the foot's note");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
     assert_eq!(zero, cx.ink(cx.styles.table.tertiary_ink), "a recorded zero in a shaded column is drawn in the muted ink");

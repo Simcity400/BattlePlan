@@ -918,7 +918,7 @@ fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
         t.row(&format!("e{i}"))
             .at(date, 100 + i)
             .label(event, &format!("Event {i}"))
-            .flags(country, ["GER", "ITA"].iter().map(|tag| Who::named(tag).art(Art::new(format!("flag:{tag}"), *tag))).collect())
+            .flags(country, ["GER", "ITA", "JAP"].iter().map(|tag| Who::named(tag).art(Art::new(format!("flag:{tag}"), *tag))).collect())
             .label(choice, "A \u{b7} The king is dead. Viva el Rey!")
             .who(kind, Who::named("Country event"))
             .at(resolved, 100 + i)
@@ -929,7 +929,7 @@ fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
     }
     let m = t.build().unwrap().into_model();
     let mut p = table_panel();
-    p.resize((1600.0, 860.0));
+    p.resize((1800.0, 860.0));
     p.set_model(widget_core::model::Valid::new(m.clone()).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     let scaled = p.layout().unwrap();
@@ -938,6 +938,16 @@ fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
     assert!(p.fit() > 1.0, "a list that scrolls still grows by the chart curve: {}", p.fit());
     assert_eq!(scaled.fit.hidden, Vec::<usize>::new(), "scaling hides no column that one shows, so no \"+N More\" appears");
     assert!(scaled.fit.cols.iter().all(|c| !c.compact), "scaling compacts no column that one shows whole");
+    let st = &cx.styles.table;
+    let flags = |f: &crate::fit::Fit, scale: f32| {
+        let c = f.cols.iter().find(|c| c.column == country.index()).expect("the country column shows");
+        let inner = c.width - c.lead - c.trail - (st.cell_pad_x + st.cell_pad_x) * scale;
+        (inner + 0.5, (3.0 * (st.flag_w + st.flags_gap) - st.flags_gap) * scale)
+    };
+    let (room, need) = flags(&at_one.layout.fit, 1.0);
+    assert!(room >= need, "a flags column is as wide as its longest list at one: {room} < {need}");
+    let (room, need) = flags(&scaled.fit, p.fit());
+    assert!(room >= need, "and scaled, so growing a table never folds flags the tile drew: {room} < {need}");
 }
 
 fn group(n: usize) -> String {

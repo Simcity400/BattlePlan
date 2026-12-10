@@ -244,6 +244,11 @@ pub fn crowds([width, height]: [i32; 2], [across, down]: [i32; 2]) -> bool {
     width * 2 > across || height * 3 > down
 }
 
+pub fn meets([x, y, w, h]: [f32; 4], [width, height]: [i32; 2], [across, down]: [i32; 2]) -> bool {
+    let (left, top) = ((across - width) as f32, (down - height) as f32);
+    w > 0.0 && h > 0.0 && x + w > left && y + h > top && x < across as f32 && y < down as f32
+}
+
 pub fn handle_shortcut(content: &super::content::Content, extent: [f32; 2]) -> io::Result<Option<String>> {
     let windows = content.window_cache.at(extent.map(|value| value as u32))?;
     let root = gui::template(&windows, WINDOW).map_err(super::invalid)?;
@@ -597,6 +602,17 @@ mod tests {
         ] {
             assert_eq!(crowds(footprint, viewport), crowded, "{viewport:?}");
         }
+    }
+
+    #[test]
+    fn an_open_game_window_meets_the_open_minimap_only_where_they_overlap() {
+        let footprint = [343, 98];
+        let view = [792, 515];
+        assert!(meets([0.0, 0.0, 567.0, 617.0], footprint, view), "the battle window fitted into the 1024x640 map view reaches the minimap's corner");
+        assert!(!meets([0.0, 0.0, 455.0, 400.0], footprint, view), "a window clear of its corner does not");
+        assert!(!meets([0.0, 0.0, 448.0, 617.0], footprint, view), "nor one that ends just left of it");
+        assert!(meets([449.0, 0.0, 10.0, 418.0], footprint, view), "one pixel into it does");
+        assert!(!meets([0.0, 0.0, 0.0, 0.0], footprint, view), "no window meets nothing");
     }
 
     #[test]

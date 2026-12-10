@@ -301,9 +301,6 @@ fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
             out.push(n.to_owned());
         }
     }
-    if let Some(r) = facts::missing_reason(&s.value).or_else(|| facts::lower(&s.value)) {
-        out.push(r.to_owned());
-    }
     if matches!(s.piece, Piece::Unaccounted(_)) {
         out.push(level::UNACCOUNTED_REASON.to_owned());
     }
@@ -328,12 +325,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     match target {
         Piece::Whole => {
             let whole = layout::shown_whole(model, &layout.level);
-            let mut rows = vec![figure_row(model, whole)];
-            let note = facts::missing_reason(whole).or_else(|| facts::lower(whole)).map(str::to_owned);
-            if let Some(n) = note {
-                rows.push(TipRow::new("", TipValue::Text(n)));
-            }
-            Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
+            Some(Tooltip::new(facts::TOTAL, hour, vec![figure_row(model, whole)], anchor))
         }
         Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(_) => None,

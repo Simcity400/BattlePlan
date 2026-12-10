@@ -301,6 +301,7 @@ pub struct TableSpec {
     pub empty: Option<Empty>,
     pub refused: Option<Arc<str>>,
     pub end_note: Option<Arc<str>>,
+    pub end_why: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
@@ -340,6 +341,7 @@ impl Default for TableSpec {
             empty: None,
             refused: None,
             end_note: None,
+            end_why: None,
             title: None,
             paged: None,
             noun: None,
@@ -1342,6 +1344,7 @@ impl Codec for TableSpec {
         w.opt(&self.empty, |w, e| e.encode(w));
         opt_str(w, &self.refused);
         opt_str(w, &self.end_note);
+        opt_str(w, &self.end_why);
         opt_str(w, &self.title);
         w.opt(&self.paged, |w, p| {
             w.u64(p.newer);
@@ -1383,6 +1386,7 @@ impl Codec for TableSpec {
             empty: r.opt(Empty::decode)?,
             refused: read_opt_str(r)?,
             end_note: read_opt_str(r)?,
+            end_why: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
             noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,

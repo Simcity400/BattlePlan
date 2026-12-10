@@ -448,14 +448,12 @@ impl Camera {
         }
         let matrix = self.view_projection(viewport);
         let world = [x, world[1], world[2]];
-        if self.free().is_some() {
-            let w = world[0] * matrix[0][3]
-                + world[1] * matrix[1][3]
-                + world[2] * matrix[2][3]
-                + matrix[3][3];
-            if w.is_nan() || w <= self.lens().near * 0.5 {
-                return None;
-            }
+        let w = world[0] * matrix[0][3]
+            + world[1] * matrix[1][3]
+            + world[2] * matrix[2][3]
+            + matrix[3][3];
+        if w.is_nan() || w <= self.lens().near * 0.5 {
+            return None;
         }
         Some(Self::project_map_icon_matrix(&matrix, world, extent))
     }
