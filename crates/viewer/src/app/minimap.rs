@@ -237,7 +237,7 @@ impl Viewer {
             };
             match footprint {
                 Ok(footprint) => {
-                    let met = self.pane_rect.is_some_and(|rect| minimap::meets(rect, footprint, viewport));
+                    let met = self.combat_painted.any(|rect| minimap::meets(rect, footprint, viewport));
                     if state.rested_for != Some((viewport, met)) {
                         state.slide.rest(!minimap::crowds(footprint, viewport) && !met);
                         state.rested_for = Some((viewport, met));

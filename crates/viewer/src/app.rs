@@ -865,7 +865,6 @@ pub struct Viewer {
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
     pane_cut: bool,
-    pane_rect: Option<[f32; 4]>,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -1548,7 +1547,6 @@ impl Viewer {
             counter_report: Arc::default(),
             combat_painted: Default::default(),
             pane_cut: false,
-            pane_rect: None,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -6532,7 +6530,6 @@ impl Viewer {
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
             self.pane_cut = drawn.as_ref().is_some_and(|drawn| drawn.rect[2] > extent[0] || drawn.rect[3] > extent[1]);
-            self.pane_rect = drawn.as_ref().map(|drawn| drawn.rect);
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn
