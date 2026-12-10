@@ -120,11 +120,6 @@ fn reason_of(cell: &Cell) -> Arc<str> {
     }
 }
 
-fn count_of(cell: &Cell) -> Option<i64> {
-    let v = cell.value()?.measured()?;
-    i64::try_from(v.trunc()).ok()
-}
-
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -136,13 +131,12 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
     let mut unknown: BTreeMap<u64, (Value, Arc<str>)> = BTreeMap::new();
     let mut names: HashMap<(u64, Option<u64>), TextValue> = HashMap::new();
-    let mut activity: HashMap<u64, i64> = HashMap::new();
+    let mut activity: HashMap<u64, Vec<Value>> = HashMap::new();
 
     for (at, row) in state.table.rows().iter().enumerate() {
         let Some((left, right)) = row.key.as_str().split_once('>') else { continue };
         let Some(spy) = slot_of(left) else { continue };
         let cell = state.table.cell(at, ops_col);
-        let n = count_of(cell).unwrap_or(0);
         if let Some(listed) = state.table.cell(at, names_col).text() {
             names.insert((spy, if right == "?" { None } else { slot_of(right) }), listed.clone());
         }
@@ -153,16 +147,17 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                 Some(other) => other,
                 None => Value::NotRecorded(reason(&why)),
             };
+            activity.entry(spy).or_default().push(cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(&why))));
             unknown.insert(spy, (value, why));
-            *activity.entry(spy).or_default() += n;
         } else if let Some(target) = slot_of(right) {
             let value = cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(TARGET_MISSING)));
+            activity.entry(spy).or_default().push(value.clone());
+            activity.entry(target).or_default().push(value.clone());
             pairs.insert((spy, target), value);
-            *activity.entry(spy).or_default() += n;
-            *activity.entry(target).or_default() += n;
         }
     }
 
+    let activity: HashMap<u64, Value> = activity.into_iter().map(|(slot, each)| (slot, views::matrix::traffic_of(&each, TARGET_MISSING))).collect();
     let labels = Labels::of(beside);
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
@@ -174,12 +169,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         held => slots.extend(held),
     };
     if chosen.is_empty() {
-        let mut candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
-        if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| activity.get(b).copied().unwrap_or(0).cmp(&activity.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        slots.extend(candidates);
+        let candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
+        slots.extend(views::matrix::topped(candidates, &activity, options.count(TOP.name)));
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
@@ -190,15 +181,19 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let meta = meta(beside);
     let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, &labels, &meta)).collect();
     let busy = |e: &End| match e.axis {
-        Axis::Held(slot) => activity.get(&slot).copied().unwrap_or(0),
-        Axis::Unheld(_) => -1,
+        Axis::Held(slot) => Some(activity.get(&slot).unwrap_or(&Value::Zero)),
+        Axis::Unheld(_) => None,
     };
-    ends.sort_by(|a, b| busy(b).cmp(&busy(a)).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
+    let ranked = |a: &End, b: &End| match (busy(a), busy(b)) {
+        (Some(x), Some(y)) => x.compare(y, widget_data::value::Direction::Descending),
+        (x, y) => y.is_some().cmp(&x.is_some()),
+    };
+    ends.sort_by(|a, b| ranked(a, b).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
     ends.extend(tags.iter().map(|tag| unheld(tag)));
     let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
     let manual = !options.rows(ORDER.name).is_empty();
     let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => Some(activity.get(&slot).copied().unwrap_or(0) as f64),
+        Axis::Held(slot) if !manual => activity.get(&slot).unwrap_or(&Value::Zero).measured().map(widget_data::Fixed::approx_f64),
         _ => None,
     });
     let most = pairs.values().filter_map(Value::measured).map(|v| v.trunc()).max().unwrap_or(0).max(SPIES_FLOOR);

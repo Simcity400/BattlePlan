@@ -4,6 +4,8 @@ use widget_core::model::RowKey;
 use widget_core::value::Reason;
 use widget_core::{Ctx, Fixed, Value};
 
+use widget_core::value::{Direction, holds_place, ranks_zero};
+
 use crate::facts::{Cols, Index, Unaccounted, amount_of, compose_node, summed};
 use crate::model::{FlowModel, Form, Side, escaped, generated};
 
@@ -65,7 +67,20 @@ pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
     if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
 }
 
-fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>) -> (Vec<Entry>, Option<Reason>) {
+/// The reason an edge the node's figure sums was not read: beside nothing read, the figure is not a zero but unread.
+fn unread_edge(m: &FlowModel, cols: &Cols, ix: &Index, i: usize, side: Side) -> Option<Reason> {
+    let edges = match side {
+        Side::Left => ix.out_of(i),
+        Side::Right => ix.into_of(i),
+        Side::Centre => return None,
+    };
+    edges.iter().find_map(|&e| match amount_of(m, cols, e) {
+        Value::NotRecorded(r) | Value::Pending(r) => Some(r.clone()),
+        _ => None,
+    })
+}
+
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>) -> (Vec<Entry>, Option<Reason>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
@@ -77,14 +92,14 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
             Value::Partial { reason, .. } => Some(reason.clone()),
             _ => None,
         };
-        match figure.measured() {
-            Some(v) => ranked.push((i, v, bound)),
-            _ => {
-                if figure.measured().is_none()
-                    && let Some(r) = figure.reason()
+        let missing = if bound.is_some() && figure.is_nothing() { unread_edge(m, cols, ix, i, side) } else { None };
+        match (figure.measured(), missing) {
+            (Some(v), None) => ranked.push((i, v, bound)),
+            (_, missing) => {
+                if let Some(r) = missing.or_else(|| figure.reason().cloned())
                     && unread.as_ref().is_none_or(|(k, _)| t.rows()[i].key.as_str() < k.as_str())
                 {
-                    unread = Some((&t.rows()[i].key, r.clone()));
+                    unread = Some((&t.rows()[i].key, r));
                 }
                 held.push(i);
             }
@@ -94,11 +109,13 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     let key = |i: usize| &t.rows()[i].key;
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
     held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
+    let figure = |i: usize| &reads[i].figure;
+    let placed = if top.is_some() && !ranks_zero(Direction::Descending, ranked.iter().map(|r| figure(r.0))) { ranked.iter().take_while(|r| holds_place([figure(r.0)])).count() } else { ranked.len() };
     let keep_with = |reserved: usize| {
         let limit = limit.saturating_sub(reserved).max(1);
         let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
         match (top, &unread) {
-            (Some(top), None) => (top as usize).min(shown),
+            (Some(top), None) => (top as usize).min(shown).min(placed),
             _ => shown,
         }
     };
@@ -117,14 +134,14 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
     (entries, unsure)
 }
 
-pub fn fold(m: &FlowModel, cols: &Cols, reads: &[EntryRead], limit: usize, top: Option<u32>) -> Plan {
+pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>) -> Plan {
     let mut unsure = Vec::new();
-    let (mut entries, why) = lane(m, cols, reads, Side::Left, limit, top);
+    let (mut entries, why) = lane(m, cols, ix, reads, Side::Left, limit, top);
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, reads, Side::Centre, usize::MAX, None).0);
+        entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None).0);
     }
-    let (right, why) = lane(m, cols, reads, Side::Right, limit, top);
+    let (right, why) = lane(m, cols, ix, reads, Side::Right, limit, top);
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
     let mut of: HashMap<&RowKey, usize> = HashMap::new();

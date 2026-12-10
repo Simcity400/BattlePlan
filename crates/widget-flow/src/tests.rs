@@ -1194,6 +1194,37 @@ fn real_key_cannot_hide_others() {
 }
 
 #[test]
+fn a_top_gives_no_place_to_a_node_known_to_be_nothing_and_holds_an_unread_one_apart() {
+    let gaps = || Value::partial(Fixed::ZERO, reason("Hours missed"), Bound::AtLeast);
+    let unread = || Value::NotRecorded(reason("Deal not read"));
+    let flow = |c_second: Value| {
+        let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+        b.top(10);
+        for (key, name) in [("A", "Alpha"), ("B", "Beta"), ("C", "Gamma"), ("D", "Delta")] {
+            b.node(key, Side::Left, Who::named(name));
+        }
+        b.node("R", Side::Right, Who::named("Receiver"));
+        b.node("S", Side::Right, Who::named("Sender"));
+        b.edge("A", "R", known(10));
+        b.edge("B", "R", Value::Zero);
+        b.edge("C", "R", Value::Zero);
+        b.edge("C", "S", c_second);
+        b.edge("D", "R", gaps());
+        b.build().unwrap().into_model()
+    };
+    let kit = Kit::new();
+    let left = |m: &FlowModel| {
+        let d = draw(&kit, m, 640.0, 400.0);
+        d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| match &e.end {
+            End::Node(k) => k.as_str().to_owned(),
+            End::Others(_) => format!("others{:?}", e.members.iter().map(RowKey::as_str).collect::<Vec<_>>()),
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(left(&flow(Value::Zero)), ["A", "others[\"B\", \"C\", \"D\"]"], "a zero and a lower bound of zero hold no place in a top; they fold into Others");
+    assert_eq!(left(&flow(unread())), ["A", "B", "D", "C"], "an unread deal beside nothing read is no zero: the node is held apart as unread, and an unread contender lifts the top as before");
+}
+
+#[test]
 fn partial_contender_makes_membership_unknown() {
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
     b.top(1);

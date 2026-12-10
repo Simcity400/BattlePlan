@@ -4,7 +4,8 @@ use std::sync::Arc;
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
 use widget_data::model::{Cell, RowKey, Valid};
-use widget_data::{Format, TextValue, Value};
+use widget_data::value::{Bound, Direction, holds_place, ranks_zero};
+use widget_data::{Fixed, Format, TextValue, Value};
 use widget_models::heat::{Category, Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP};
@@ -112,7 +113,7 @@ fn meta(look: &MatrixLook, beside: &Beside<'_>) -> HashMap<u64, (String, Option<
         .collect()
 }
 
-fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, f64>, String> {
+fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, Value>, String> {
     let state = match beside.of(rank.by) {
         Some(Side::Read(state)) => state,
         Some(Side::Without(why)) => return Err(why.to_string()),
@@ -122,25 +123,56 @@ fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, f64>, String> 
         return Err(format!("Top countries cannot be ranked at this hour: {why}"));
     }
     let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
-    let mut out: HashMap<u64, f64> = HashMap::with_capacity(state.table.len());
+    let mut out: HashMap<u64, Value> = HashMap::with_capacity(state.table.len());
     for (at, row) in state.table.rows().iter().enumerate() {
         let Some(slot) = slot_of(&row.key) else { continue };
-        if let Some(v) = state.table.cell(at, column).value().and_then(Value::measured) {
-            let held = out.entry(slot).or_insert(0.0);
-            *held = held.max(v.approx_f64());
+        if let Some(v) = state.table.cell(at, column).value() {
+            out.entry(slot).and_modify(|held| *held = most(held, v)).or_insert_with(|| v.clone());
         }
     }
     Ok(out)
 }
 
-fn traffic(state: &State, read: &Pairs, at: usize, unread: &str) -> HashMap<u64, f64> {
-    let mut out: HashMap<u64, f64> = HashMap::new();
+/// The larger of a slot's figures; a read figure outranks an unread one.
+fn most(held: &Value, v: &Value) -> Value {
+    if v.compare(held, Direction::Descending).is_lt() { v.clone() } else { held.clone() }
+}
+
+fn traffic(state: &State, read: &Pairs, at: usize, unread: &str) -> HashMap<u64, Value> {
+    let mut each: HashMap<u64, Vec<Value>> = HashMap::new();
     for (&(from, to), &row) in &read.pairs {
-        let amount = pairs::value(state, row, at, unread).measured().map_or(0.0, |v| v.approx_f64().max(0.0));
-        *out.entry(from).or_insert(0.0) += amount;
-        *out.entry(to).or_insert(0.0) += amount;
+        let amount = pairs::value(state, row, at, unread);
+        each.entry(from).or_default().push(amount.clone());
+        each.entry(to).or_default().push(amount);
     }
-    out
+    each.into_iter().map(|(slot, amounts)| (slot, traffic_of(&amounts, unread))).collect()
+}
+
+/// A country's trade both ways, each pair at no less than zero. An unread pair is no zero: with something read it leaves the sum a lower bound, and with nothing else read the traffic is not recorded.
+pub fn traffic_of(amounts: &[Value], unread: &str) -> Value {
+    let read: Vec<Value> = amounts.iter().filter(|v| v.measured().is_some()).map(|v| if v.is_below_zero() { Value::Zero } else { v.clone() }).collect();
+    let sum = Value::sum(&read).unwrap_or_else(|_| Value::NotRecorded(reason(unread)));
+    let missing = amounts.iter().find_map(|v| match v {
+        Value::NotRecorded(why) | Value::Pending(why) => Some(why),
+        _ => None,
+    });
+    match (missing, sum.measured()) {
+        (None, _) | (Some(_), None) => sum,
+        (Some(why), Some(known)) if known > Fixed::ZERO => Value::partial(known, why.clone(), Bound::AtLeast),
+        (Some(why), Some(_)) => Value::NotRecorded(why.clone()),
+    }
+}
+
+/// The top count's rule (ADR 1397) on a matrix's countries: one with nothing known or known to be nothing holds no place, an unread one keeps its place after those that were read, and ties go to the lower slot.
+pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>) -> Vec<u64> {
+    let Some(limit) = limit else { return candidates };
+    let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
+    if !ranks_zero(Direction::Descending, candidates.iter().map(of)) {
+        candidates.retain(|slot| holds_place([of(slot)]));
+    }
+    candidates.sort_by(|a, b| of(a).compare(of(b), Direction::Descending).then_with(|| a.cmp(b)));
+    candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    candidates
 }
 
 fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
@@ -174,7 +206,7 @@ pub fn arranged<T>(ends: Vec<T>, key: impl Fn(&T) -> &str, manual: &[Arc<str>]) 
     out
 }
 
-fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap<u64, Value>, meta: &HashMap<u64, (String, Option<String>)>, score: &HashMap<u64, f64>) -> Vec<End> {
+fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap<u64, Value>, meta: &HashMap<u64, (String, Option<String>)>, score: &HashMap<u64, Value>) -> Vec<End> {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -184,14 +216,9 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
         }
         held => slots.extend(held),
     };
-    let of = |slot: &u64| score.get(slot).copied().unwrap_or(0.0);
+    let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
     if chosen.is_empty() {
-        let mut candidates: Vec<u64> = owners.keys().copied().collect();
-        if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| of(b).total_cmp(&of(a)).then_with(|| a.cmp(b)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        slots.extend(candidates);
+        slots.extend(topped(owners.keys().copied().collect(), score, options.count(TOP.name)));
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
@@ -200,10 +227,14 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
     }
     let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, labels, meta)).collect();
     let rank = |e: &End| match e.axis {
-        Axis::Held(slot) => of(&slot),
-        Axis::Unheld(_) => f64::NEG_INFINITY,
+        Axis::Held(slot) => Some(of(&slot)),
+        Axis::Unheld(_) => None,
     };
-    ends.sort_by(|a, b| rank(b).total_cmp(&rank(a)).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
+    let ranked = |a: &End, b: &End| match (rank(a), rank(b)) {
+        (Some(x), Some(y)) => x.compare(y, Direction::Descending),
+        (x, y) => y.is_some().cmp(&x.is_some()),
+    };
+    ends.sort_by(|a, b| ranked(a, b).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
     ends.extend(tags.iter().map(|tag| unheld(look, tag)));
     arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name))
 }
@@ -316,7 +347,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
     }
     let manual = !options.rows(ORDER.name).is_empty();
     let tied = ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => Some(score.get(&slot).copied().unwrap_or(0.0)),
+        Axis::Held(slot) if !manual => score.get(&slot).unwrap_or(&Value::Zero).measured().map(Fixed::approx_f64),
         _ => None,
     });
     for (from, tie) in ends.iter().zip(tied) {
@@ -376,8 +407,28 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
 
 #[cfg(test)]
 mod tests {
-    use super::arranged;
+    use super::{arranged, topped, traffic_of};
+    use std::collections::HashMap;
     use std::sync::Arc;
+    use widget_data::value::Bound;
+    use widget_data::{Fixed, Reason, Value};
+
+    #[test]
+    fn an_unread_pair_is_carried_through_the_traffic_and_holds_its_place_in_a_top() {
+        let why = Reason::new("The deal's amount was not recorded").unwrap();
+        let unread = Value::NotRecorded(why.clone());
+        let n = |v: i64| Value::known(Fixed::integer(i128::from(v)));
+        assert_eq!(traffic_of(&[n(5), n(4)], "x"), n(9));
+        assert_eq!(traffic_of(&[n(5), n(-2)], "x"), n(5), "a pair counts no less than zero");
+        assert_eq!(traffic_of(&[Value::Zero, unread.clone()], "x"), unread, "an unread pair beside nothing read is not a zero");
+        assert_eq!(traffic_of(&[n(5), unread.clone()], "x"), Value::partial(Fixed::integer(5), why, Bound::AtLeast), "and beside a read one leaves the sum a lower bound");
+
+        let gaps = Value::partial(Fixed::ZERO, Reason::new("Hours missed").unwrap(), Bound::AtLeast);
+        let score: HashMap<u64, Value> = [(1, n(9)), (2, unread), (3, Value::Zero), (4, gaps), (6, n(9))].into_iter().collect();
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10)), [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1)), [1]);
+        assert_eq!(topped(vec![3, 1, 5], &score, None), [3, 1, 5], "without a top every country is listed");
+    }
 
     #[test]
     fn a_manual_order_keeps_its_countries_in_place_and_newcomers_follow_at_the_end() {
