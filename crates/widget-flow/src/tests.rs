@@ -370,6 +370,36 @@ fn a_known_ribbon_keeps_its_width_at_both_ends_and_the_scale_is_shared() {
 }
 
 #[test]
+fn a_lone_link_reads_as_one_row_and_each_node_more_takes_more_room_up_to_the_node_cap() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.flow;
+    let flow = |n: usize| {
+        let mut b = FlowBuilder::bipartite(10, "Divisions", Format::Integer);
+        b.headers("Senders", "Hosts");
+        for i in 0..n {
+            b.node(&format!("s{i}"), Side::Left, Who::named(&format!("Sender {i}")));
+            b.node(&format!("h{i}"), Side::Right, Who::named(&format!("Host {i}")));
+            b.edge(&format!("s{i}"), &format!("h{i}"), known(2));
+        }
+        b.build().unwrap().into_model()
+    };
+    let extent = |n: usize| {
+        let m = flow(n);
+        let d = draw(&kit, &m, 1600.0, 800.0);
+        let cols = Cols::of(&m);
+        let ix = Index::of(&m, &cols);
+        let r = crate::plan::read(&d.layout.plan, &m, &cols, &crate::plan::node_reads(&m, &cols, &ix));
+        crate::plan::geometry(&d.layout.plan, &r, d.layout.viewport, &crate::plan::Sizes::of(&cx, false)).extent
+    };
+    let one = extent(1);
+    assert!(one <= st.label_min + 0.5, "one link is one label row tall, not a slab: {one} for a {} row", st.label_min);
+    let (two, eight) = (extent(2), extent(8));
+    assert!(two > 2.0 * one && eight > 4.0 * two, "each node more takes more room: {one}, {two}, {eight}");
+    assert!(eight <= 8.0 * st.node_max_height + 7.0 * st.node_gap + 0.5, "never past the node cap: {eight}");
+}
+
+#[test]
 fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let one = |hol: Value, total: Option<Value>, name: TextValue| {
