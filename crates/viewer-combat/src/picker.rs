@@ -198,6 +198,20 @@ impl PickerDrawn {
         self.controls.extend(controls);
     }
 
+    pub fn put_under(&mut self, mut under: Drawn, controls: Vec<Placed>) {
+        under.batch.append(&self.drawn.batch);
+        self.drawn.batch = under.batch;
+        for (index, quad) in self.drawn.batch.quads.iter_mut().enumerate() {
+            quad.layer = super::window_layer(index);
+        }
+        under.tooltips.append(&mut self.drawn.tooltips);
+        self.drawn.tooltips = under.tooltips;
+        self.drawn.sounds.append(&mut under.sounds);
+        self.drawn.refused.append(&mut under.refused);
+        let above = std::mem::replace(&mut self.controls, controls);
+        self.controls.extend(above);
+    }
+
     pub fn control_at(&self, point: [f32; 2]) -> Option<&Control> {
         self.controls
             .iter()

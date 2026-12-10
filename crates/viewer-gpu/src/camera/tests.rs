@@ -147,24 +147,25 @@ fn the_centre_is_clamped_to_the_map_plus_the_outside_distance() {
 }
 
 #[test]
-fn fit_centres_the_map_and_saturates_at_the_engine_ceiling() {
-    let camera = Camera::fit(MapSize::TEST, MapDefines::test(), VIEWPORT);
-    assert_eq!(camera.center, [2816.0, 1024.0]);
-    assert_eq!(camera.height, MapDefines::test().heights[1]);
-    let camera = Camera::fit(
-        MapSize {
-            width: 400,
-            height: 200,
-        },
-        MapDefines::test(),
-        VIEWPORT,
-    );
-    assert!(
-        camera.height > MapDefines::test().heights[0]
-            && camera.height < MapDefines::test().heights[1]
-    );
-    let rect = camera.visible_ground(VIEWPORT, 0.0).unwrap();
-    assert!(rect[0] <= 0.0 && rect[1] <= 0.0 && rect[2] >= 400.0 && rect[3] >= 200.0);
+fn the_opening_view_shows_the_maps_whole_height_and_no_more_centred_east_to_west_on_the_place_given() {
+    let defines = MapDefines::test();
+    let map = MapSize::TEST;
+    for viewport in [VIEWPORT, [1688, 955], [1048, 675], [947, 277], [640, 328], [328, 640]] {
+        let camera = Camera::opening(map, defines, viewport, Some(2750.0));
+        assert_eq!(camera.center[0], 2750.0, "{viewport:?}");
+        assert!((defines.heights[0]..=defines.heights[1]).contains(&camera.height), "{viewport:?}");
+        let [_, south, _, north] = camera.visible_ground(viewport, 0.0).unwrap();
+        assert!(south > -1.0 && north < map.y() + 1.0, "nothing past the north or south edge at {viewport:?}: {south}..{north}");
+        assert!(
+            (south < 1.0 && north > map.y() - 1.0) || camera.height == defines.heights[1],
+            "the whole height unless the engine's ceiling stops it at {viewport:?}: {south}..{north}"
+        );
+    }
+    let middle = Camera::opening(map, defines, VIEWPORT, None);
+    assert_eq!(middle.center[0], map.x() * 0.5, "with no place, the middle of the map");
+    let small = MapSize { width: 100, height: 20 };
+    let camera = Camera::opening(small, defines, VIEWPORT, None);
+    assert_eq!(camera.height, defines.heights[0], "a map shorter than the lowest view opens at the engine's floor");
 }
 
 #[test]

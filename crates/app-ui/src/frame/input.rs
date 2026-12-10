@@ -253,6 +253,9 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
             }
+            if tool == Tool::FullScreen && bar.tools.as_ref().is_some_and(|tools| tools.pane_cut) {
+                n.description = Some(crate::map::PANE_CUT.to_owned());
+            }
         }),
         Ctl::Minimise => Named::button(MINIMISE),
         Ctl::Maximise => Named::button(if model.maximised { RESTORE } else { MAXIMISE }),
@@ -560,6 +563,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 Some(_) => app_state::speeds::NO_LEVELS.to_owned(),
                 None => t.steps.hovers[usize::from(k.clamp(1, super::STEPS) - 1)].clone(),
             }),
+            _ if super::cued(model, &laid, ctl) => Some(format!("{} · {}", name(&ctx, model, &laid, ctl, frame).label, crate::map::PANE_CUT)),
             _ => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
         }
         .filter(|_| !opened);

@@ -290,10 +290,11 @@ pub(crate) fn apply_camera(
     target: CameraTarget,
     viewport: [u32; 2],
     floor: Floor<'_>,
+    east: Option<f32>,
 ) -> bool {
     match target {
         CameraTarget::Reset => {
-            *camera = Camera::fit(camera.map, camera.defines, viewport);
+            *camera = Camera::opening(camera.map, camera.defines, viewport, east);
             false
         }
         CameraTarget::Place { center, height } => {
@@ -442,9 +443,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_camera_places_deterministically_clamps_modded_limits_and_resets_to_fit() {
+    fn apply_camera_places_deterministically_clamps_modded_limits_and_resets_to_the_opening_view() {
         let viewport = [1000, 500];
-        let mut camera = Camera::fit(MapSize::TEST, MapDefines::test(), viewport);
+        let mut camera = Camera::opening(MapSize::TEST, MapDefines::test(), viewport, None);
         let fit = camera;
         let floor = |_: f32, _: f32| 12.0;
 
@@ -453,6 +454,7 @@ mod tests {
             CameraTarget::Place { center: [2816.0, 1024.0], height: 180.0 },
             viewport,
             &floor,
+            None,
         ));
         assert_eq!(camera.center, [2816.0, 1024.0]);
         assert_eq!(camera.height, 180.0);
@@ -464,13 +466,14 @@ mod tests {
             CameraTarget::Place { center: [-10.0, 1024.0], height: 10.0 },
             viewport,
             &high_floor,
+            None,
         ));
         assert_eq!(camera.center[0], MapSize::TEST.x() - 10.0);
         assert_eq!(camera.height, 95.0);
 
         let mut modded_defines = MapDefines::test();
         modded_defines.heights = [250.0, 4000.0];
-        let mut modded = Camera::fit(MapSize::TEST, modded_defines, viewport);
+        let mut modded = Camera::opening(MapSize::TEST, modded_defines, viewport, None);
         let modded_center = modded.center;
         let modded_fit_height = modded.height;
         assert!(modded_fit_height > 250.0);
@@ -479,6 +482,7 @@ mod tests {
             CameraTarget::Place { center: modded_center, height: 180.0 },
             viewport,
             &floor,
+            None,
         ));
         assert_eq!(modded.height, 250.0);
         assert!(modded.height < modded_fit_height);
@@ -486,7 +490,7 @@ mod tests {
         let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded["height"].as_f64(), Some(250.0));
 
-        assert!(!apply_camera(&mut camera, CameraTarget::Reset, viewport, &floor));
+        assert!(!apply_camera(&mut camera, CameraTarget::Reset, viewport, &floor, None));
         assert_eq!(camera, fit);
     }
 }

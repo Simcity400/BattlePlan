@@ -271,7 +271,7 @@ impl EarlyState {
         }
         let time_gpu = viewer_gpu::gpu_frame_time::requested();
         let map_size = MapSize::of(&ready.map.map);
-        let mut camera = Camera::fit(map_size, ready.map.map_defines, pixels);
+        let mut camera = Camera::opening(map_size, ready.map.map_defines, pixels, None);
         if let Some(saved) = saved_camera {
             camera.center = saved.center;
             camera.height = saved.height;
@@ -569,7 +569,7 @@ fn build_early(
         let prev_classes = plans.as_ref().map(|(classes, _)| classes.clone());
         apply_snapshot(&regions, plans.as_ref(), device, queue, &mut scene)?;
         content_reader_layers::stop::check()?;
-        let warm_camera = Camera::fit(MapSize::of(&early.map), early.map_defines, [64, 64]);
+        let warm_camera = Camera::opening(MapSize::of(&early.map), early.map_defines, [64, 64], None);
         let mut warm_day_night = DayNight::at_hour(hour);
         if !graphics.day_night {
             warm_day_night.strength = 0.0;

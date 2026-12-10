@@ -1042,7 +1042,7 @@ mod tests {
                 notices: None,
                 actions_shown: 1.0,
                 actions_was: None,
-                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
+                tools: (location == Location::Map).then(|| crate::frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, true)), overlays: false, export: true, muted: Some(false), pane_cut: false }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, drawn: 500.0, gaps: Vec::new(), loads: vec![(4_000.0, "14 Apr 1939 · Loaded A Save".into())], enabled: true, playing: false, dim: 0.0, key: 1 }),
             maximised: false,

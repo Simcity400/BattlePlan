@@ -12,6 +12,7 @@ pub const IN_BATTLE: &str = "In The Battle Window";
 pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";
+pub const PANE_CUT: &str = "The open game window doesn’t fit here";
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
 pub const NEXT_MONITOR: &str = "Move To Next Monitor";
@@ -112,6 +113,7 @@ struct Held {
     camera: Camera,
     shown: Option<embed::Shown>,
     loading: Option<Vec<&'static str>>,
+    pane_cut: bool,
     followed: bool,
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
@@ -213,7 +215,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: false, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -333,6 +335,10 @@ impl MapView {
         self.held.as_ref().and_then(|held| held.loading.as_deref())
     }
 
+    pub fn pane_cut(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.pane_cut)
+    }
+
     pub fn input(&mut self, event: egui::Event) {
         if let Some(held) = &mut self.held {
             held.map.input(event);
@@ -357,6 +363,7 @@ impl MapView {
             held.shown = output.shown;
         }
         held.loading = output.loading;
+        held.pane_cut = output.pane_cut;
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }

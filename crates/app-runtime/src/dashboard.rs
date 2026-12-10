@@ -191,6 +191,7 @@ struct Inputs {
     countries: Option<Arc<[crate::header::Country]>>,
     editing: bool,
     expanded: Option<PlacementId>,
+    cut: Option<PlacementId>,
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
@@ -209,6 +210,7 @@ pub struct Shown<'a> {
     pub countries: Option<&'a Arc<[crate::header::Country]>>,
     pub editing: bool,
     pub expanded: Option<PlacementId>,
+    pub cut: Option<PlacementId>,
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
@@ -339,7 +341,7 @@ fn time_chip(time: app_state::layout::TimeMode) -> widget_core::TimeChip {
 }
 
 fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<EmptyFamily> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), ..FrameContent::default() };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(body);
@@ -635,6 +637,7 @@ impl Dashboard {
             && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
+            && inputs.cut == shown.cut
             && countries
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
@@ -672,6 +675,7 @@ impl Dashboard {
             countries: shown.countries.map(Arc::clone),
             editing: shown.editing,
             expanded: shown.expanded,
+            cut: shown.cut,
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),

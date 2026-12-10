@@ -239,6 +239,24 @@ fn victory_point_entries(
         .collect()
 }
 
+pub(crate) fn viewing_capital(frame: &DecodedFrame, ours: u32) -> Result<Option<u32>, String> {
+    let raw = frame
+        .complete::<tables::Countries>()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|row| row.canonical_slot == ours)
+        .map(|row| row.id);
+    Ok(match raw {
+        Some(raw) => frame
+            .complete::<tables::Politics>()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .find(|row| row.country == raw && row.capital > 0)
+            .map(|row| row.capital as u32),
+        None => None,
+    })
+}
+
 fn build(
     document: &Document,
     frame: &DecodedFrame,
@@ -258,21 +276,7 @@ fn build(
             refused.insert(why.to_owned(), 1);
         }
     }
-    let raw = frame
-        .complete::<tables::Countries>()
-        .map_err(|e| e.to_string())?
-        .iter()
-        .find(|row| row.canonical_slot == ours)
-        .map(|row| row.id);
-    let capital = match raw {
-        Some(raw) => frame
-            .complete::<tables::Politics>()
-            .map_err(|e| e.to_string())?
-            .iter()
-            .find(|row| row.country == raw && row.capital > 0)
-            .map(|row| row.capital as u32),
-        None => None,
-    };
+    let capital = viewing_capital(frame, ours)?;
     let table = match document.content.tables {
         Some(tables) => tables.folding.as_ref().map_err(ToString::to_string),
         None => Err("diacritic folding table withheld: the recording's executable tables are not loaded".to_owned()),

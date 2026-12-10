@@ -397,6 +397,7 @@ pub struct FrameContent {
     pub exported: Option<Exported>,
     pub expand: Option<Expand>,
     pub expand_key: Option<String>,
+    pub expand_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

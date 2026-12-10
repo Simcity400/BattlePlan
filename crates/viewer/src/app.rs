@@ -82,6 +82,7 @@ pub(crate) mod picker;
 mod visual_mods;
 pub(crate) mod find_view;
 mod minimap;
+pub(crate) mod opening;
 pub(crate) mod playback_cost;
 mod presentation;
 mod profile_playback;
@@ -807,6 +808,7 @@ pub struct Viewer {
     presented: MapPresented,
     last_view: Option<View>,
     opening_view: Option<View>,
+    opening_east: Option<Option<f32>>,
     known_pane_size: Option<(egui::Vec2, f32)>,
     uploaded: Uploaded,
     dropper: Option<Arc<Dropper>>,
@@ -862,6 +864,7 @@ pub struct Viewer {
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
+    pane_cut: bool,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -1484,6 +1487,7 @@ impl Viewer {
             presented: MapPresented::default(),
             last_view: None,
             opening_view: None,
+            opening_east: None,
             known_pane_size: None,
             uploaded: Uploaded::default(),
             dropper: None,
@@ -1541,6 +1545,7 @@ impl Viewer {
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
             combat_painted: Default::default(),
+            pane_cut: false,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -2761,6 +2766,10 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
+    pub(crate) fn pane_cut(&self) -> bool {
+        self.pane_cut
+    }
+
     pub(crate) fn map_loading(&self) -> bool {
         !self.shown_whole || self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
@@ -3440,6 +3449,7 @@ impl Viewer {
         self.seek_owed = false;
         self.last_view = None;
         self.opening_view = None;
+        self.opening_east = None;
         self.profile_frame = 0;
         self.scene_target.bound = None;
         self.full_rendered = None;
@@ -3598,9 +3608,10 @@ impl Viewer {
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
                     let base_vp = source_viewport.unwrap_or(self.options.size);
-                    let base = self
-                        .camera
-                        .unwrap_or_else(|| Camera::fit(map_size, document.map_defines, base_vp).placement());
+                    let base = match self.camera {
+                        Some(placement) => placement,
+                        None => self.opening_camera(&document, base_vp).placement(),
+                    };
                     let cropped = crate::video_export::apply_crop_to_placement(
                         base,
                         map_size,
@@ -3686,10 +3697,10 @@ impl Viewer {
         };
         let map_size = MapSize::of(&document.map);
         let defines = document.map_defines;
-        let camera = self.camera.map_or_else(
-            || Camera::fit(map_size, defines, pixels),
-            |placement| placement.on(map_size, defines),
-        );
+        let camera = match self.camera {
+            Some(placement) => placement.on(map_size, defines),
+            None => self.opening_camera(document, pixels),
+        };
         Some(View {
             camera,
             viewport: pixels,
@@ -5054,10 +5065,10 @@ impl Viewer {
             self.camera = None;
         }
         let defines = document.map_defines;
-        let mut camera = self.camera.map_or_else(
-            || Camera::fit(map_size, defines, pixels),
-            |placement| placement.on(map_size, defines),
-        );
+        let mut camera = match self.camera {
+            Some(placement) => placement.on(map_size, defines),
+            None => self.opening_camera(document, pixels),
+        };
         let camera = &mut camera;
         let held_pointer = self.input.captured();
         let placed_walk = pinned.is_some() && self.walk.placed();
@@ -5556,7 +5567,7 @@ impl Viewer {
         let pending_camera = crate::suite_input::take_camera(view_id).filter(|command| !command.is_cancelled());
         if let Some(command) = &pending_camera {
             self.zoom.reset();
-            self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor);
+            self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor, self.opening_east.flatten());
             ui.ctx().request_repaint();
         }
         let shift = viewer_gpu::province_admission::seam_shift(*camera, pixels);
@@ -5573,10 +5584,10 @@ impl Viewer {
         self.camera = Some(camera.placement());
         let (camera, overlay_camera) = match pinned.filter(|_| !placed_walk) {
             Some((size, camera)) => {
-                let camera = camera.map_or_else(
-                    || Camera::fit(map_size, defines, size),
-                    |placement| placement.on(map_size, defines),
-                );
+                let camera = match camera {
+                    Some(placement) => placement.on(map_size, defines),
+                    None => Camera::opening(map_size, defines, size, self.opening_east.flatten()),
+                };
                 match self.options.fly {
                     Some(scripted) if free_mode => {
                         let time = self.capture.as_ref().and_then(|capture| capture.time);
@@ -5898,19 +5909,24 @@ impl Viewer {
             }
             return Ok(());
         }
-        let hovered_name_province = point
-            .filter(|_| !document.content.game_strategic_names)
-            .and_then(|point| {
-                pick(
-                    &camera,
-                    point.map(|v| v * ui_scale),
-                    pixels,
-                    &document.map,
-                    document.assets.heightmap_texels(),
-                )
-                .ok()
-                .flatten()
-            });
+        let pointed_province = point.and_then(|point| {
+            pick(
+                &camera,
+                point.map(|v| v * ui_scale),
+                pixels,
+                &document.map,
+                document.assets.heightmap_texels(),
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(prepared) = self.prepared_overlay.as_mut()
+            && prepared.pointed_province() != pointed_province
+        {
+            prepared.set_pointed_province(pointed_province);
+            self.overlay_fraction = None;
+        }
+        let hovered_name_province = pointed_province.filter(|_| !document.content.game_strategic_names);
         let hovered_name_region = hovered_name_province
             .map(|province| document.content.counters.region(province).unwrap_or(0));
         let names_mode = self.shown_mode();
@@ -6510,6 +6526,7 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
+            self.pane_cut = drawn.as_ref().is_some_and(|drawn| drawn.rect[2] > extent[0] || drawn.rect[3] > extent[1]);
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn

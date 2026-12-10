@@ -316,6 +316,7 @@ pub fn presented<'f, 'g>(
                 exported: None,
                 expand: None,
                 expand_key: None,
+                expand_note: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
                 drill: Vec::new(),

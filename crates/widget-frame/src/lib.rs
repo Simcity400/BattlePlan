@@ -731,6 +731,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     _ => Icon::Settings,
                 };
                 icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink));
+                if p.control == FrameControl::Expand && content.expand_note.is_some() {
+                    let dot = Rect::new(p.rect.x1 - f.live_dot_size, p.rect.y0, p.rect.x1, p.rect.y0 + f.live_dot_size);
+                    out.b.rect(key.child("cue"), dot, &RectStyle::fill(cx.ink(f.live_mark)).radius(dot.width()));
+                }
             }
         }
         let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);

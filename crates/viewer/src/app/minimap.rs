@@ -26,6 +26,8 @@ pub struct MinimapState {
     image: Option<[i32; 4]>,
     pub(super) now: f32,
     dlc: Option<u32>,
+    rested_for: Option<[i32; 2]>,
+    chosen: bool,
     pub refused: BTreeMap<String, usize>,
 }
 
@@ -62,6 +64,7 @@ impl Viewer {
     pub(super) fn toggle_minimap(&mut self, document: &Document) {
         if let Ok(defines) = &document.minimap_defines {
             let state = &mut self.picker.minimap;
+            state.chosen = true;
             state.slide.toggle(state.now, defines.duration);
         }
     }
@@ -224,6 +227,19 @@ impl Viewer {
             )
         });
         let mut refused = BTreeMap::new();
+        let viewport = extent.map(|value| value as i32);
+        let state = &mut self.picker.minimap;
+        if !state.chosen && state.rested_for != Some(viewport) {
+            match minimap::footprint(&document.combat, extent) {
+                Ok(footprint) => {
+                    state.slide.rest(!minimap::crowds(footprint, viewport));
+                    state.rested_for = Some(viewport);
+                }
+                Err(why) => {
+                    refused.insert(format!("its footprint is unknown, so it rests open: {why}"), 1);
+                }
+            }
+        }
         let slide = match &document.minimap_defines {
             Ok(defines) => self.picker.minimap.slide.offset(time, *defines),
             Err(why) => {
@@ -250,6 +266,7 @@ impl Viewer {
             defensive_tooltip: defensive.each_ref().map(Option::as_deref),
             ping: self.picker.minimap.ping,
         };
+        let mut under = viewer_combat::Drawn::default();
         match self.picker.minimap.view.draw(
             &document.combat,
             &state,
@@ -258,12 +275,12 @@ impl Viewer {
             time,
             advance,
             input.clone(),
-            &mut out.drawn,
+            &mut under,
             &mut refused,
         ) {
             Ok(drawn) => {
                 self.picker.minimap.image = drawn.image;
-                out.controls.extend(drawn.controls);
+                out.put_under(under, drawn.controls);
                 out.clicked.extend(drawn.clicked);
             }
             Err(error) => {
