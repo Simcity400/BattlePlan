@@ -30,6 +30,7 @@ pub const READS: &[ViewRead] = &[
 const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
 const UNREASONED: &str = "The recording gives no reason.";
 const UNNAMED: &str = "\u{2014}";
+const ALLIES: &str = " and allies";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_SIDE: &str = "A war side enters at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
@@ -170,10 +171,9 @@ fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Cate
         named.entry(side).or_insert((name, paint));
     }
     let labels = Labels::of(beside);
-    sides
+    let found: Vec<(u64, u8, String, Option<Paint>)> = sides
         .iter()
-        .enumerate()
-        .map(|(at, &side)| {
+        .map(|&side| {
             let (_, kind, id) = split_series_key(side);
             let (label, paint) = named.get(&side).cloned().unwrap_or_else(|| match kind {
                 KIND_WAR | KIND_COUNTRY => {
@@ -183,7 +183,16 @@ fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Cate
                 KIND_FACTION => (recorded_faction_name(beside, id).unwrap_or_else(|| UNNAMED.to_owned()), None),
                 _ => (UNNAMED.to_owned(), None),
             });
-            Category::new(&category_key(side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))))
+            (side, kind, label, paint)
+        })
+        .collect();
+    let shared = |label: &str| found.iter().filter(|(.., l, _)| l == label).count() > 1;
+    found
+        .iter()
+        .enumerate()
+        .map(|(at, (side, kind, label, paint))| {
+            let label = if *kind == KIND_WAR && shared(label) { format!("{label}{ALLIES}") } else { label.clone() };
+            Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))))
         })
         .collect()
 }

@@ -870,4 +870,17 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     let dissolved = superiority_sides_timeline::project(&opts, &played.slice(20), &Beside::new(SIDES_TIMELINE.beside(), &named), 20).unwrap();
     let gone_side = superiority_sides::side_part(gone(0)).to_string();
     assert!(dissolved.spec.0.categories.iter().any(|c| *c.key == *gone_side && &*c.label == "Old Entente"), "a faction no longer at the hour is named from its recorded name, never its handle: {:?}", dissolved.spec.0.categories);
+
+    let war = |region: u32| series_key(region, superiority_sides::KIND_WAR, 6).unwrap();
+    let mut source = series_hours(0, 20, |_, out| {
+        out.lit();
+        out.set(war(7), Reading::Value(400_000));
+        out.set(lone(7), Reading::Value(600_000));
+    });
+    let both = vec![Side::Read(holders_table(&[("KQC", "Crestvale", 6, 0, None, Paint::Series(2))])), Side::Read(Arc::clone(&table)), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")]))))];
+    let played = Played::open(&mut source, 0, 20, 4);
+    let led = superiority_sides_timeline::project(&opts, &played.slice(20), &Beside::new(SIDES_TIMELINE.beside(), &both), 20).unwrap();
+    let mut labels: Vec<&str> = led.spec.0.categories.iter().map(|c| &*c.label).collect();
+    labels.sort_unstable();
+    assert_eq!(labels, ["Crestvale", "Crestvale and allies"], "a war side its leader names is told apart from the leader alone");
 }
