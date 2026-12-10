@@ -459,16 +459,18 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
-    fn every_drawn_fact_is_spoken_in_the_tooltip_and_in_the_copy(e in arb_every()) {
+    fn every_drawn_fact_is_spoken_and_copied_and_the_tooltip_gives_what_the_row_cannot_show(e in arb_every()) {
         let kit = Kit::new();
         let m = every_kind(&e);
         let d = draw(&kit, &m, None, &TableState::default(), body(6000.0, 300.0));
         let p = placed(&d, "r");
-        let tip = row_tip(&m, &d, "r");
+        let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap_or_else(|| Tooltip::new("", None, Vec::new(), d.layout.body));
         let read = reading(&m, &d);
         for c in 1..m.columns().len() {
             let key = m.columns()[c].key.clone();
-            let drew = p.outs.iter().find(|o| o.column == c).is_some_and(|o| o.marks.iter().any(|k| !k.is_shown()));
+            let out = p.outs.iter().find(|o| o.column == c);
+            let drew = out.is_some_and(|o| o.marks.iter().any(|k| !k.is_shown()));
+            let whole = out.is_some_and(|o| !o.partial);
             let decorative = m.look(c).kind.decorative();
             let spaced = format!("{key} ");
             let entries: Vec<_> = read.iter().filter(|x| &*x.subject == "r" && (x.fact == *key || x.fact.starts_with(&spaced))).collect();
@@ -490,6 +492,10 @@ proptest! {
                 let unread_whole = item.field == Field::Of && t.look.is_missing();
                 prop_assert!(unread_whole || speech.contains(&t.spoken), "{} ({:?}) is not spoken: {}", x.fact, t.spoken, speech);
                 prop_assert!(copied.contains(&t.spoken), "{} ({:?}) is not copied: {}", x.fact, t.spoken, copied);
+                if whole && t.reason.is_none() && !t.look.is_missing() {
+                    prop_assert!(!tip.rows.iter().any(|r| r.label == item.label && tip_says(r, t)), "{} ({:?}) is shown whole and repeated in the tooltip: {}", x.fact, t.drawn, rows_said(&tip));
+                    continue;
+                }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let tipped = tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));

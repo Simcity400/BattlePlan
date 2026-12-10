@@ -458,16 +458,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
-        let mut f = facts::compose(model, row, column, None);
-        match out(column) {
-            Some(o) if !o.partial => rows.extend(f.tips.iter().map(facts::tip_line)),
-            drawn => {
-                if let Some(o) = drawn {
-                    f.art = o.art.clone();
-                }
-                rows.extend(f.tip_rows(focus, &title));
-            }
-        }
+        let whole = out(column).is_some_and(|o| !o.partial);
+        rows.extend(facts::compose(model, row, column, None).tip_rows(focus, &title, whole));
     }
     rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();

@@ -478,38 +478,41 @@ impl CellFacts<'_> {
         }
     }
 
-    pub fn tip_rows(&self, focus: bool, title: &str) -> Vec<TipRow> {
+    pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
         let tone = |r: TipRow| if focus { r.tone(Tone::Positive) } else { r };
+        let said = |i: &Item<'_>| !whole || i.text().reason.is_some() || i.text().look.is_missing();
+        let row = |i: &Item<'_>| said(i).then(|| i.row());
         let mut rows = Vec::new();
         match &self.shape {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
-                rows.extend(f.prefix.as_ref().map(Item::row));
-                rows.push(tone(f.value.row()));
-                rows.extend(f.of.as_ref().map(Item::row));
-                rows.extend(f.note.as_ref().map(Item::row));
+                rows.extend(f.prefix.as_ref().and_then(row));
+                rows.extend(row(&f.value).map(tone));
+                rows.extend(f.of.as_ref().and_then(row));
+                rows.extend(f.note.as_ref().and_then(row));
                 rows.extend(self.tips.iter().map(tip_line));
             }
             Shape::Text { value, note, .. } => {
                 let t = value.text();
-                if !exact(t) || t.drawn != title {
+                if said(value) && (!exact(t) || t.drawn != title) {
                     rows.push(tone(value.row()));
                 }
-                rows.extend(note.as_ref().map(Item::row));
+                rows.extend(note.as_ref().and_then(row));
             }
             Shape::List(l) => {
-                for (k, i) in l.items.iter().enumerate() {
-                    let mut row = i.tip(if k == 0 { self.label } else { "" });
-                    row.indent = k > 0;
+                for i in l.items.iter().filter(|i| said(i)) {
+                    let first = rows.is_empty();
+                    let mut row = i.tip(if first { self.label } else { "" });
+                    row.indent = !first;
                     rows.push(row);
                 }
-                if l.items.is_empty() {
+                if l.items.is_empty() && !whole {
                     rows.push(TipRow::new(self.label, TipValue::Figure(l.list.text().exact.clone())));
                 }
             }
-            Shape::Absent(i) | Shape::Date(i, _) => rows.push(tone(i.row())),
-            Shape::WinRate { won, lost, rate } => rows.extend([won.row(), lost.row(), tone(rate.row())]),
-            Shape::Pair { a, b, .. } => rows.extend([a.row(), b.row()]),
+            Shape::Absent(i) | Shape::Date(i, _) => rows.extend(row(i).map(tone)),
+            Shape::WinRate { won, lost, rate } => rows.extend([row(won), row(lost), row(rate).map(tone)].into_iter().flatten()),
+            Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
         }
         rows
     }

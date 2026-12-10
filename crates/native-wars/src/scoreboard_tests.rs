@@ -194,7 +194,7 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let ranked = model.column("political-power").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(ranked).unwrap(), widget_data::Direction::Descending)), "ranked by political power");
     assert_eq!(model.columns()[ranked].format, widget_data::Format::Decimal1);
-    assert_eq!(model.columns()[model.column("stability").unwrap()].format, widget_data::Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS));
+    assert_eq!(model.columns()[model.column("stability").unwrap()].format, widget_data::Format::RecordedPercent(0), "stability shows the whole percent the game shows");
     assert_eq!(figure(&model, &key(5), "political-power"), Some(Value::known(Fixed::new(i128::from(power(5)), 5).unwrap())));
     assert_eq!(figure(&model, &key(5), "war-support"), Some(Value::known(Fixed::new(i128::from(stability(5) + 7), 3).unwrap())));
     assert_eq!(figure(&model, &key(5), "produced"), Some(Value::known(Fixed::from(produced(5, 10)))));

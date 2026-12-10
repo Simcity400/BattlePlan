@@ -667,9 +667,8 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let p = &d.layout.placed[0];
     assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
     assert_eq!(p.name, "Loading");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).is_none(), "a row that shows every column whole has no card");
-    let line = crate::facts::compose(&m, 0, name.index(), None).tip_rows(false, &p.name);
-    assert_eq!(line[0].value, TipValue::Pending("Identity loading".into()), "where the card lists the name, it lists it as loading");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).expect("the card gives the reason the row cannot show");
+    assert_eq!(tip.rows.iter().map(|r| &r.value).collect::<Vec<_>>(), [&TipValue::Pending("Identity loading".into())], "the name is listed as loading, and the value the row shows whole is not repeated");
 }
 
 #[test]
@@ -1481,12 +1480,12 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
     assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
-    let line = |column: usize| crate::facts::compose(&m, 0, column, None).tip_rows(false, "Arvenia");
-    assert!(line(army.index()).iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "a card line keeps the typed reason for the recording details");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
-    assert!(line(navy.index()).iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
+    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }), "{:?}", tip.rows);
     assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
 }
 
@@ -1521,8 +1520,8 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
-    let line = crate::facts::compose(&m, 0, allies.index(), None).tip_rows(false, "Arvenia");
-    assert!(line.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{line:?}");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -2082,12 +2081,8 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     p.key(&cx, Nav::Right, Mods::default(), 1);
     p.key(&cx, Nav::Right, Mods::default(), 2);
     p.rebuild(&cx, Fades::NONE);
-    let focused = p.state().cell.clone().expect("the keys focus a cell");
-    let column = p.model().and_then(|m| m.column(&focused)).expect("a known column");
-    let shown_whole = p.layout().unwrap().placed.iter().flat_map(|l| &l.outs).any(|o| o.column == column && !o.partial);
-    let tip = p.tooltip();
-    let marked = tip.as_ref().is_some_and(|tip| tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive));
-    assert_eq!(marked, !shown_whole, "a focused cell is marked in the card only when the row does not show it whole: {tip:?}");
+    let tip = p.tooltip().expect("the focused cell's figure is partial, and its card gives the reason");
+    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's line is marked: {:?}", tip.rows);
 }
 
 #[test]

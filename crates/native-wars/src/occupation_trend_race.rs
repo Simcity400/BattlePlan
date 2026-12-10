@@ -186,7 +186,7 @@ mod tests {
         let options = |given: &[(&str, OptionValue)]| RACE.options(given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();
         let choice = |value: &str| OptionValue::Choice(Arc::from(value));
         let defaults = options(&[]);
-        assert_eq!((defaults.choice("measure"), defaults.choice("rank"), defaults.count("digits")), ("resistance", "resistance", Some(2)), "the old defaults");
+        assert_eq!((defaults.choice("measure"), defaults.choice("rank"), defaults.count("digits")), ("resistance", "resistance", Some(1)), "resistance is the default measure and rank, and an average over states shows one decimal (ADR 1397)");
         let keys = |model: &BarsModel| model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
         let complied = project(&options(&[("measure", choice("compliance"))]), &labeled, &pop, &beside, 10).unwrap();
         assert_eq!(keys(&complied), ["Q00#0", "Q01#1"], "compliance ranks the occupiers by their average compliance");
