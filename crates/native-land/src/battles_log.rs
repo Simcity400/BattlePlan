@@ -14,6 +14,7 @@ use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
+use crate::combat_edges::{self, Count, Owners, Rosters};
 use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
 
@@ -32,6 +33,8 @@ pub const COUNTRY: usize = 11;
 pub const BATTLE_KEY: usize = 12;
 pub const NUMBER: usize = 13;
 pub const PROVINCE: usize = 14;
+pub const DIVISIONS_AT: usize = 15;
+pub const AT_START: &str = "At the battle's start";
 
 pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
     occurrence.cells.get(BATTLE_KEY)?.key().and_then(|key| LandBattleKey::parse(key.as_str()))
@@ -44,6 +47,9 @@ pub const LOSSES_SO_FAR: &str = "Losses counted so far; actual losses may be hig
 pub const IC_UNRECORDED: &str = "IC lost not recorded: a lost design has no recorded build cost, or the equipment lost was not read";
 const CASUALTIES_NOT_RECORDED: &str = "Casualties were not recorded for this battle";
 const DIVISIONS_NOT_RECORDED: &str = "Division count was not recorded for this battle";
+const BETWEEN_READS_DIVISIONS: &str = "This battle began and ended between two readings, so how many divisions fought in it is not known";
+const BETWEEN_READS_SIDE: &str = "This battle began and ended between two readings, so who fought on this side is not known";
+const START_UNSEEN: &str = "How many divisions this side had at once is not known, because the recording did not see the battle start";
 const RESULT_NOT_RECORDED: &str = "Battle result not recorded";
 const ENDED_WITHOUT_RESULT: &str = "Battle ended without a recorded result";
 const SIDES_NOT_RECORDED: &str = "Participants on this side were not recorded";
@@ -54,10 +60,10 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 2,
+    version: 3,
     title: "Land battles",
     shape: Shape::Log,
-    key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive",
+    key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive; a battle seen only by its result takes its sides and division counts from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the battle started").label("Date"),
         ColumnSpec::new("place", CellKind::Text, "The province or state where the battle was fought, from recorded place tables and definitions").label("Place"),
@@ -67,18 +73,19 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender-casualties", CellKind::Value, "Defender manpower casualties; a lower bound while the battle is ongoing").label("Defender Casualties"),
         ColumnSpec::new("attacker-ic", CellKind::Value, "Attacker industrial capacity lost in equipment, five decimals; a lower bound while ongoing").label("Attacker IC").decimals(5),
         ColumnSpec::new("defender-ic", CellKind::Value, "Defender industrial capacity lost in equipment, five decimals; a lower bound while ongoing").label("Defender IC").decimals(5),
-        ColumnSpec::new("attacker-divisions", CellKind::Value, "Attacker divisions in the battle").label("Attacker Divisions"),
-        ColumnSpec::new("defender-divisions", CellKind::Value, "Defender divisions in the battle").label("Defender Divisions"),
+        ColumnSpec::new("attacker-divisions", CellKind::Value, "The most attacker divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it").label("Attacker Divisions"),
+        ColumnSpec::new("defender-divisions", CellKind::Value, "The most defender divisions in the battle at once; for a battle seen only by its result, those at its start when divisions may have joined after it").label("Defender Divisions"),
         ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason").label("Result"),
         ColumnSpec::new("country", CellKind::Value, "Every participating country's holder slot known at birth: the column a view filters on").indexed(),
         ColumnSpec::new("battle-key", CellKind::Text, "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)"),
         ColumnSpec::new("number", CellKind::Value, "How many battles on this line of history had been named at this battle's place when it was named, this one included (1 for the first); a place is the same when its name reads the same; fixed once named").label("Number"),
         ColumnSpec::new("province", CellKind::Text, "The name of the state holding the battle's province, from recorded place tables and definitions; fixed once the battle is numbered").label("Province"),
+        ColumnSpec::new("divisions-at", CellKind::Text, "\"At the battle's start\" when the division counts are those at the battle's start and divisions may have joined after it, which only a battle seen only by its result can be; empty otherwise").label("Divisions Counted"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where TagHolders, LandBattles or LandBattleEnds is not complete, or that no session recorded, is dark and placed as a gap; live casualties and IC lost are lower bounds until LandBattleEnds records terminal losses; a battle open when a session ends keeps its last reading beside the placed gap and is taken up again when the next session on the line records it; a battle is numbered at the first hour its place has a name, and its place, province and number do not change after",
+    missing: "An hour where TagHolders, LandBattles or LandBattleEnds is not complete, or that no session recorded, is dark and placed as a gap; a battle seen only by its result names no side and no division count when the opening and exits of its combat were not read whole since the line was last dark, and no division count when its opening was not read; live casualties and IC lost are lower bounds until LandBattleEnds records terminal losses; a battle open when a session ends keeps its last reading beside the placed gap and is taken up again when the next session on the line records it; a battle is numbered at the first hour its place has a name, and its place, province and number do not change after",
 };
 
 const END_FIELDS: [&str; 17] = [
@@ -103,7 +110,7 @@ const END_FIELDS: [&str; 17] = [
 
 const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
-const INPUTS: [Input; 12] = [
+const INPUTS: [Input; 14] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
@@ -120,6 +127,8 @@ const INPUTS: [Input; 12] = [
         columns: &["attacker_manpower_loss", "defender_manpower_loss", "attacker_equipment_losses", "defender_equipment_losses"],
         keyed: true,
     },
+    combat_edges::EDGES,
+    combat_edges::OWNERS,
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -151,6 +160,13 @@ fn slots_cell(slots: &[u32], unknown: bool) -> Cell {
     } else {
         Cell::Text(TextValue::Known(text))
     }
+}
+
+fn side_cell(slots: &[u32], unknown: bool, between_reads: bool) -> Cell {
+    if slots.is_empty() && between_reads {
+        return Cell::Text(TextValue::NotRecorded(reason(BETWEEN_READS_SIDE)));
+    }
+    slots_cell(slots, unknown)
 }
 
 fn casualties_cell(value: Option<i64>, so_far: bool) -> Cell {
@@ -348,6 +364,7 @@ const LIVE_KEYS: u8 = handover::OWN + 2;
 const SEEN_ENDS: u8 = handover::OWN + 3;
 const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
 const COUNTS: u8 = handover::OWN + 5;
+const ROSTERS: u8 = handover::OWN + 6;
 
 fn put_tracked(held: &Tracked, w: &mut Writer) {
     w.i64(i64::from(held.born));
@@ -422,6 +439,8 @@ pub struct BattlesLog {
     seen_ends: Kept<(u64, i32), ()>,
     active_result_only: Kept<(u64, i32), ()>,
     counts: Kept<u128, (Arc<str>, u32)>,
+    rosters: Rosters,
+    edge_columns: combat_edges::Columns,
     told: handover::Scalars,
     keyed: Keyed,
     ends_stale: bool,
@@ -449,6 +468,8 @@ impl BattlesLog {
             seen_ends: Kept::new(),
             active_result_only: Kept::new(),
             counts: Kept::new(),
+            rosters: Rosters::default(),
+            edge_columns: combat_edges::Columns::new(),
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
             ends_stale: true,
@@ -465,6 +486,7 @@ impl BattlesLog {
         self.seen_ends.settle();
         self.active_result_only.settle();
         self.counts.settle();
+        self.rosters.settle();
     }
 
     fn next_number(&mut self, place: &str) -> u32 {
@@ -535,19 +557,24 @@ impl Stream for BattlesLog {
         let combats = at.input(9);
         let sides = at.input(10);
         let progress = at.input(11);
+        let edges = at.input(12);
+        let divisions = at.input(13);
 
         if let Some(why) = self.holding.refused() {
             self.ends_stale = true;
+            self.rosters.clear();
             self.out.dark(Dark::Blind(Arc::from(why)));
             return;
         }
         if !battles.complete() {
             self.ends_stale = true;
+            self.rosters.clear();
             self.out.dark(Dark::Blind(Arc::from(battles.refusal())));
             return;
         }
         if !ends.complete() {
             self.ends_stale = true;
+            self.rosters.clear();
             self.out.dark(Dark::Blind(Arc::from(ends.refusal())));
             return;
         }
@@ -558,6 +585,14 @@ impl Stream for BattlesLog {
             let combat = key as u64;
             let start = battles.number(self.fields.battle_start, row).and_then(|v| i32::try_from(v).ok()).unwrap_or(at.hour);
             current_live.insert((combat, start), row);
+        }
+        if at.fresh {
+            self.rosters.clear();
+        }
+        let owners = Owners { divisions: &divisions, links: &links, link: self.fields.link };
+        self.rosters.read(at.hour, &edges, &owners, &self.edge_columns);
+        for &(combat, _) in current_live.keys() {
+            self.rosters.drop(combat);
         }
 
         let stale = std::mem::take(&mut self.ends_stale);
@@ -735,6 +770,7 @@ impl Stream for BattlesLog {
                 Cell::Key(RowKey::new(battle_key.encode())),
                 naming.number,
                 naming.province,
+                Cell::Empty,
             ];
             let (named, fixed) = (naming.key, naming.fixed);
 
@@ -761,10 +797,19 @@ impl Stream for BattlesLog {
             }
         }
 
+        let ended_by_result: HashSet<u64> = new_ends.keys().filter(|&&(_, result_only, _)| result_only).map(|&(combat, _, _)| combat).collect();
         for ((combat, result_only, start), row) in new_ends {
             if !result_only && !self.seen_ends.contains_key(&(combat, start)) {
                 self.seen_ends.insert((combat, start), ());
             }
+            let roster = if result_only {
+                self.rosters.ended(combat, at.hour)
+            } else {
+                if !ended_by_result.contains(&combat) {
+                    self.rosters.drop(combat);
+                }
+                None
+            };
             let province = ends.number(self.fields.end_province, row).and_then(|v| u32::try_from(v).ok());
             let place_tables = PlaceTables {
                 holding: &self.holding,
@@ -821,8 +866,40 @@ impl Stream for BattlesLog {
             let eq_d = ends.opaque::<Vec<LandEquipmentLoss>>(self.fields.end_eq_d, row).and_then(Result::ok);
             let ic_a = ic_cost(eq_a.as_deref(), &stats, self.fields.build_cost);
             let ic_d = ic_cost(eq_d.as_deref(), &stats, self.fields.build_cost);
-            let div_a = ends.number(self.fields.end_peak_a, row).and_then(|v| u32::try_from(v).ok());
-            let div_d = ends.number(self.fields.end_peak_d, row).and_then(|v| u32::try_from(v).ok());
+            let peaks = [self.fields.end_peak_a, self.fields.end_peak_d].map(|column| ends.number(column, row).and_then(|v| u32::try_from(v).ok()));
+            let mut divisions = peaks.map(divisions_cell);
+            let mut at_start = false;
+            if result_only {
+                let sides = [(&mut att_slots, &mut att_unk), (&mut def_slots, &mut def_unk)];
+                for (side, (slots, unknown)) in sides.into_iter().enumerate() {
+                    let Some(roster) = &roster else {
+                        if peaks[side].is_none() {
+                            divisions[side] = Cell::Value(Value::NotRecorded(reason(BETWEEN_READS_DIVISIONS)));
+                        }
+                        continue;
+                    };
+                    let seen = roster.side(side);
+                    if !seen.countries.is_empty() {
+                        for &country in seen.countries {
+                            if !slots.contains(&country) {
+                                slots.push(country);
+                            }
+                        }
+                        *unknown = seen.unknown;
+                    }
+                    if peaks[side].is_none() {
+                        divisions[side] = match seen.divisions {
+                            Count::MostAtOnce(n) => divisions_cell(Some(n)),
+                            Count::AtStart(n) => {
+                                at_start = true;
+                                divisions_cell(Some(n))
+                            }
+                            Count::StartUnseen => Cell::Value(Value::NotRecorded(reason(START_UNSEEN))),
+                        };
+                    }
+                }
+            }
+            let [div_a, div_d] = divisions;
 
             let battle_key = LandBattleKey {
                 combat,
@@ -834,19 +911,20 @@ impl Stream for BattlesLog {
             let cells = vec![
                 Cell::Int(i64::from(start)),
                 naming.place,
-                slots_cell(&att_slots, att_unk),
-                slots_cell(&def_slots, def_unk),
+                side_cell(&att_slots, att_unk, result_only),
+                side_cell(&def_slots, def_unk, result_only),
                 casualties_cell(cas_a, cas_a_so_far),
                 casualties_cell(cas_d, cas_d_so_far),
                 ic_cell(ic_a, false),
                 ic_cell(ic_d, false),
-                divisions_cell(div_a),
-                divisions_cell(div_d),
+                div_a,
+                div_d,
                 Cell::Text(result_text),
                 Cell::Empty,
                 Cell::Key(RowKey::new(battle_key.encode())),
                 naming.number,
                 naming.province,
+                if at_start { Cell::Text(template::known(AT_START)) } else { Cell::Empty },
             ];
             let (named, _fixed) = (naming.key, naming.fixed);
 
@@ -901,6 +979,7 @@ impl Stream for BattlesLog {
 
     fn gap(&mut self, hour: i32, why: &str) {
         self.ends_stale = true;
+        self.rosters.clear();
         self.out.begin(hour);
         self.holding = Holding::default();
         self.out.dark(Dark::Gap(Arc::from(why)));
@@ -923,10 +1002,11 @@ impl Stream for BattlesLog {
             && self.seen_ends.export(SEEN_ENDS, out, put_unit)
             && self.active_result_only.export(ACTIVE_RESULT_ONLY, out, put_unit)
             && self.counts.export(COUNTS, out, put_count)
+            && self.rosters.export(ROSTERS, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, COUNTS])?;
+        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY, COUNTS, ROSTERS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the land battles log's loose fields are not one record".to_owned());
@@ -939,6 +1019,7 @@ impl Stream for BattlesLog {
         self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
         self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)?;
         self.counts.import(COUNTS, records, count_of)?;
+        self.rosters.import(ROSTERS, records)?;
         self.ends_stale = true;
         Ok(())
     }
@@ -951,7 +1032,8 @@ impl Stream for BattlesLog {
         let seen_ends = self.seen_ends.changed(SEEN_ENDS, out, put_unit);
         let active_result_only = self.active_result_only.changed(ACTIVE_RESULT_ONLY, out, put_unit);
         let counts = self.counts.changed(COUNTS, out, put_count);
-        scalars && log && tracked && live_keys && seen_ends && active_result_only && counts
+        let rosters = self.rosters.changed(ROSTERS, out);
+        scalars && log && tracked && live_keys && seen_ends && active_result_only && counts && rosters
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {

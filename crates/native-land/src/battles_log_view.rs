@@ -88,6 +88,8 @@ pub fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
 
 pub const ATTACKERS: &str = "Attackers";
 pub const DEFENDERS: &str = "Defenders";
+pub const DIVISIONS: &str = "Divisions";
+pub const AT_START: &str = "At The Battle's Start";
 const NO_NAME: &str = "Country not recorded";
 
 fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
@@ -115,6 +117,17 @@ fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
         (Ok(text), Some(reason)) => TextValue::Partial { text, reason, bound: Bound::Partial },
         (Err(_), why) => TextValue::NotRecorded(why.unwrap_or_else(|| reason(NO_NAME))),
     }
+}
+
+fn tips(labels: &Labels, cells: &[Cell], hour: i32) -> Vec<TipLine> {
+    let mut tips = vec![
+        TipLine::text(ATTACKERS, participants(labels, &cells[battles_log::ATTACKERS], hour)).divider(),
+        TipLine::text(DEFENDERS, participants(labels, &cells[battles_log::DEFENDERS], hour)),
+    ];
+    if cells.get(battles_log::DIVISIONS_AT).and_then(Cell::text).and_then(TextValue::text).is_some() {
+        tips.push(TipLine::text(DIVISIONS, TextValue::Known(Text::new(AT_START).expect("a label"))));
+    }
+    tips
 }
 
 fn status(cell: &Cell) -> (Status, bool) {
@@ -166,10 +179,7 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
             .pair(divisions, value(&cells[battles_log::ATTACKER_DIVISIONS]), value(&cells[battles_log::DEFENDER_DIVISIONS]), Vec::new())
             .status(result, st)
-            .tips(vec![
-                TipLine::text(ATTACKERS, participants(&labels, &cells[battles_log::ATTACKERS], o.born)).divider(),
-                TipLine::text(DEFENDERS, participants(&labels, &cells[battles_log::DEFENDERS], o.born)),
-            ]);
+            .tips(tips(&labels, cells, o.born));
         let r = match battles_log::battle_key(o) {
             Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,

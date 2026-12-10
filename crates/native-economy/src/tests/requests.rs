@@ -7,7 +7,7 @@ use widget_data::Direction;
 use widget_data::model::Cell;
 
 use super::*;
-use crate::requests::{DATASET, NO_LEVEL};
+use crate::requests::DATASET;
 use crate::requests_view::REQUESTS_VIEW;
 
 const TERMS_GONE: u32 = 10;
@@ -77,7 +77,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert_eq!(cell(h0, &lancer, "amount"), &value(100_000, 5));
     assert_eq!(cell(h0, &lancer, "level"), &known("Normal"));
     assert_eq!(cell(h0, &origin, "amount"), &value(200_000, 5));
-    assert!(says(cell(h0, &origin, "level"), NO_LEVEL));
+    assert_eq!(cell(h0, &origin, "level"), &known("Normal"), "a design the request lists no level for is priced at Normal, as the game prices it");
 
     let empty = terms_key(KRR, 0x12, 0);
     assert!(says(cell(h0, &empty, "name"), "This country is not known"));
@@ -88,7 +88,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert!(filled.table.position(&widget_data::model::RowKey::from(one.as_str())).is_none(), "a request that leaves the market leaves the table");
     let new = terms_key(MNN, 0x14, 0);
     assert_eq!(cell(filled, &new, "equipment"), &known("Korr pattern rifle"));
-    assert!(says(cell(filled, &new, "level"), NO_LEVEL));
+    assert_eq!(cell(filled, &new, "level"), &known("Normal"), "a request with an empty level list is priced at Normal");
     assert_eq!(cell(filled, &new, "seller"), &known("Menn Directorate"));
 
     let gone = at(&states, TERMS_GONE);
