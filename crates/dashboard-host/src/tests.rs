@@ -1272,6 +1272,21 @@ fn stamped_at(page: &mut Page, kit: &Kit, hour: i32, army: &Arc<State>, side: &A
     ((stats.projections, stats.rows_visited(), page.hosted(0).body().clone(), shown), (stats.rebuilt, stats.placements_touched, patch))
 }
 
+fn lower_bound(state: Arc<State>) -> Arc<State> {
+    let mut table = Table::new(state.table.columns().to_vec());
+    let battalions = state.table.column("battalions").unwrap();
+    for (at, row) in state.table.rows().iter().enumerate() {
+        let cells: Vec<Cell> = (0..table.columns().len())
+            .map(|column| match state.table.cell(at, column) {
+                Cell::Value(value) if column == battalions => Cell::Value(Value::partial(value.measured().unwrap(), Reason::new("Part of the army was not read").unwrap(), widget_core::Bound::AtLeast)),
+                cell => cell.clone(),
+            })
+            .collect();
+        table.push(row.key.clone(), cells).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
 fn stamped_page() -> Page {
     Page::new(vec![Placement { key: 1, view: &STAMPED, options: STAMPED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], timeline::Span::new(0, 5_000).unwrap()).unwrap()
 }
@@ -1301,7 +1316,7 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     use dashboard_engine::page::Input;
     let kit = Kit::new();
     let mut page = stamped_page();
-    let (first, second) = (army_parts(100), army_parts(172));
+    let (first, second) = (lower_bound(army_parts(100)), army_parts(172));
     let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
     let ((_, _, body, _), (rebuilt, touched, _)) = stamped_at(&mut page, &kit, 100, &first, &alpha);
     assert_eq!((body, rebuilt, touched), (Body::Picture, 1, 1));
@@ -1318,7 +1333,7 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     for p in [&mut page, &mut direct] {
         p.input(0, &kit.cx(), Input::Move(row));
     }
-    let tip = page.hosted(0).tooltip().expect("a row tooltip");
+    let tip = page.hosted(0).tooltip().expect("a row whose figure is a lower bound has a card that says why");
     assert_eq!(Some(&tip), direct.hosted(0).tooltip().as_ref(), "the tooltip after a stamp is the tooltip of a full rebuild at that hour");
     assert_eq!(tip.hour, Some(124));
     let (_, moved) = stamped_at(&mut page, &kit, 148, &first, &renamed);
