@@ -252,7 +252,7 @@ fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_bet
     assert!(narrow.heads.iter().all(|h| h.head != Some(Head::Ratio)));
 
     let two = Format::Number(NumberFormat::new(2));
-    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", two.clone());
+    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", two);
     b.name_header("Country").ratio(RatioTone::Neutral, 2);
     let hundredths = |v: i64| Value::known(Fixed::new(i128::from(v), 2).unwrap());
     b.sides_row("DEI", who("Dutch East Indies", 0), hundredths(8_000), hundredths(157_009));
