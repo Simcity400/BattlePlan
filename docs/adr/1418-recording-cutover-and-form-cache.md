@@ -77,6 +77,8 @@ Rebuilding a set of stale form groups `S` uses four complementary techniques:
 ### 7. Automatic refresh on open
 
 - **Automatic refresh on open**: When opening a finished recording (`open.is_empty()`) with stale forms, `Recorded::open_with` refreshes stale form groups automatically. When the recording path is writable, the refreshed file is written to a sibling temporary file and atomically renamed into place so subsequent opens pay zero rebuild cost; when read-only or locked, the rebuilt temporary file backs the open reader (`TempReadFile`, removed on drop) without mutating the source path.
+- **Every ordinary open, and never a failed one**: the library, a path on the command line, a file association or a second instance handing its path on, a dropped file and the file picker all open through the same saved-revision open, so all of them refresh. A file still listed as open for recording is never rewritten on open, since the recorder may take it up again; a rebuild that fails (other than by the user's cancel) leaves the source untouched. Neither stops the recording opening: it opens with the forms it holds, and the open reports how its forms stand (`Recorded::views`: current, updated for this session only, kept because the file is still open for recording, or not updated), which Recording Details names in plain words under Analytics.
+- **Only binaries built with `replay`'s `recording` feature refresh.** `battleplan.exe` and `battleplan-cli` have it through the recorder; the dev binary `battleplan-dev` does not link the recorder's derive crates, so it reads a recording's stored forms as they are.
 
 ## Measured results on Spain after changes
 

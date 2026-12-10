@@ -64,6 +64,7 @@ pub enum Notice {
     ArtMissing { detail: String },
     MapOnly { omits: String },
     EventLoss { after: i32, hour: i32 },
+    Analytics { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

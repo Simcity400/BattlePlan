@@ -162,7 +162,22 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
         replay_recording::control::ControlRecord::EventLoss { after_hour, hour, .. } => Some(Notice::EventLoss { after: after_hour, hour }),
         _ => None,
     }));
+    notices.extend(analytics(&recorded.views).map(|detail| Notice::Analytics { detail: detail.to_owned() }));
     notices
+}
+
+pub const ANALYTICS_THIS_SESSION: &str = "This recording is read-only, so BattlePlan updates its analytics each time it opens. Make the file writable to keep the update.";
+pub const ANALYTICS_STILL_RECORDING: &str = "This recording is still open for recording, so its analytics are as an earlier version of BattlePlan prepared them. They update when it is opened after the recorder has finished it.";
+pub const ANALYTICS_NOT_UPDATED: &str = "BattlePlan could not update this recording's analytics, so they are as an earlier version prepared them. Opening it again tries once more.";
+
+fn analytics(views: &replay::campaign::recorded::Views) -> Option<&'static str> {
+    use replay::campaign::recorded::Views;
+    match views {
+        Views::Current => None,
+        Views::ThisSession => Some(ANALYTICS_THIS_SESSION),
+        Views::StillRecording => Some(ANALYTICS_STILL_RECORDING),
+        Views::NotUpdated(_) => Some(ANALYTICS_NOT_UPDATED),
+    }
 }
 
 static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);

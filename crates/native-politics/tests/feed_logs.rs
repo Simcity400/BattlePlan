@@ -361,8 +361,8 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert_eq!(why(&flood.cells[choice::NAME]), None);
     assert_eq!(words(&flood.cells[choice::DESCRIPTION]).as_deref(), Some("Waters rise across the basin."));
     assert!(matches!(&flood.cells[choice::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_flood"));
-    assert_eq!(why(&flood.cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING));
-    assert!(matches!(&flood.cells[choice::LETTER], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::AWAITING), "no letter while awaiting");
+    assert_eq!(why(&flood.cells[choice::OPTION]).as_deref(), Some(feed_logs::NO_CHOICE));
+    assert!(matches!(&flood.cells[choice::LETTER], Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NO_CHOICE), "no letter while awaiting");
     assert_eq!(words(&flood.cells[choice::TOKEN]).as_deref(), Some("synth_event_flood"), "the event's recorded token");
 
     let chosen = baked.page(3, all());
@@ -617,6 +617,18 @@ fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside
     (*project(&options, page, &beside, page.hour).unwrap()).clone()
 }
 
+fn shown(view: &'static views::View, page: &Page, labels: State, hour: i32) -> widget_models::table::TableModel {
+    let sides = [Side::Read(Arc::new(labels))];
+    let beside = Beside::new(view.beside(), &sides);
+    let options = view.options(Vec::new()).unwrap();
+    let model = match view.program {
+        views::Program::Log(program) => (program.project)(&options, page, &beside, hour),
+        views::Program::Stamped(views::Stamped::Log(program)) => views::log::stamped(program.project, &options, page, &beside, hour),
+        _ => panic!("{} is a log view", view.kind),
+    };
+    (*model.unwrap()).clone()
+}
+
 #[test]
 fn decisions_and_event_choices_views_list_occurrences_with_countries_children_gaps_and_counts() {
     assert_eq!(DECISIONS_VIEW.hosted(), Ok(()));
@@ -686,6 +698,15 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
         "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
     );
+    let page = choices.page(13, all());
+    let comet = |model: &widget_models::table::TableModel| (0..model.len()).find(|&row| widget_models::table::exact_text(model, row, model.column("event").unwrap()) == "Comet Sighted").expect("the news event's row");
+    for (hour, since) in [(13, "Under a day"), (5 + 41 * 24, "41 days")] {
+        let model = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), hour);
+        let row = comet(&model);
+        assert_eq!(tip(&model, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some(since), "an event with no recorded choice is aged to the hour shown, {hour}");
+        assert_eq!(tip(&model, row, "Status"), None, "it is never said to be awaiting a choice the recording may simply not hold");
+    }
+    assert_eq!(why(&page.rows.iter().find(|row| row.occurrence.born == 5).unwrap().occurrence.cells[choice::OPTION]).as_deref(), Some(feed_logs::NO_CHOICE));
     assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_models::table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
     assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_models::table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
 

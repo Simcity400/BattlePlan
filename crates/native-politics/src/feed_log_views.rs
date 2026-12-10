@@ -18,6 +18,8 @@ pub const NO_CHOICES: &str = "No Matching Events";
 pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";
+pub const SINCE_FIRED: &str = "Since Fired";
+const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
@@ -104,14 +106,26 @@ fn status(cell: &Cell) -> Status {
     Status { word, mark, tone }
 }
 
-pub fn subject(row: &dataset::log_read::Row) -> String {
-    format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position)
+pub fn subject(row: &dataset::log_read::Row, read: Option<&Filter>) -> String {
+    let at = format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position);
+    match read {
+        Some(filter) => format!("{at}~{}:{}", filter.column, filter.values().iter().map(u64::to_string).collect::<Vec<_>>().join(",")),
+        None => at,
+    }
 }
 
 pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
-    let (occurrence, position) = subject.split_once('@')?;
+    let at = subject.split_once('~').map_or(subject, |(at, _)| at);
+    let (occurrence, position) = at.split_once('@')?;
     let (born, id) = occurrence.rsplit_once('-')?;
     Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
+}
+
+pub fn subject_filter(subject: &str) -> Option<Option<Filter>> {
+    let Some((_, read)) = subject.split_once('~') else { return Some(None) };
+    let (column, values) = read.split_once(':')?;
+    let values = values.split(',').map(str::parse).collect::<Result<Vec<u64>, _>>().ok()?;
+    Some(Some(Filter::new(column.parse().ok()?, values)))
 }
 
 fn timer_share(row: &[Cell], hour: i32) -> Option<Value> {
@@ -147,6 +161,13 @@ fn day_of(hour: i32) -> i64 {
 
 fn days_text(days: i64) -> String {
     if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
+}
+
+fn since(from: i32, hour: i32) -> String {
+    match (i64::from(hour) - i64::from(from)).div_euclid(HOURS_PER_DAY) {
+        days if days < 1 => UNDER_A_DAY.to_owned(),
+        days => days_text(days),
+    }
 }
 
 fn known(words: &str) -> TextValue {
@@ -314,7 +335,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .figure(left, Figure { bar, ..Figure::of(left_value) })
             .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
             .action(view, VIEW)
-            .detail(DECISION_DETAIL, &subject(row))
+            .detail(DECISION_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
@@ -351,7 +372,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
+    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
     let description = t.text("description", "Description").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
@@ -377,7 +398,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
                 vec![TipLine::text("Timing", known(&format!("{} \u{2192} chosen {} \u{b7} {after}", format_day(when), format_day(at))))]
             }
-            (None, TextValue::NotApplicable(_)) => vec![TipLine::text("Status", known(&format!("Awaiting choice \u{b7} {} open", days_text((day_of(hour) - day_of(when)).max(0)))))],
+            (None, TextValue::NotApplicable(_)) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
             (None, _) => Vec::new(),
         };
         tips.extend(token_tip(&cells[choice::TOKEN]));
@@ -391,7 +412,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .text(option, lettered(&cells[choice::LETTER], picked.clone()))
             .text(description, text(&cells[choice::DESCRIPTION]))
             .action(view, VIEW)
-            .detail(EVENT_DETAIL, &subject(row))
+            .detail(EVENT_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(tips);
         let r = match (chosen, &picked) {
             (Some(at), _) => r.at(resolved, at),
@@ -444,5 +465,5 @@ pub static CHOICES_VIEW: View = View {
     reads: CHOICE_READS,
     options: &[CHOSEN, ARTWORK],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: choices_table, filter: choice_filter })),
+    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter }),
 };

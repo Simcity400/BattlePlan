@@ -18,15 +18,21 @@ fn arguments<'a>(args: &[(&'a str, Arg<'a>)]) -> Vec<(&'a str, Argument<'a>)> {
         .collect()
 }
 
+impl Recorded {
+    fn unlocalised_script<'k>(&self, key: &'k str) -> Option<&'k str> {
+        (self.0.get(key).is_none() && localisation::scripted(key, View::Scripted, false).is_err()).then_some(key)
+    }
+}
+
 impl NameSource for Recorded {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-        if self.0.get(key).is_none() {
-            return Ok(None);
-        }
-        localisation::localised(&self.0, key, View::Scripted).map(Some)
+        self.format(key, &[])
     }
 
     fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        if let Some(text) = self.unlocalised_script(key) {
+            return localisation::scripted(text, View::Scripted, false).map(|(shown, _)| Some(shown)).map_err(|why| format!("the text {text:?} holds {why}"));
+        }
         if self.0.get(key).is_none() {
             return Ok(None);
         }
@@ -34,17 +40,26 @@ impl NameSource for Recorded {
     }
 
     fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        if let Some(text) = self.unlocalised_script(key) {
+            return localisation::elide_scripted(text);
+        }
         let text = localisation::localised_with(&self.0, key, &arguments(args), View::Plain).ok()?;
         localisation::elide_scripted(&text)
     }
 
     fn scripted(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<String> {
+        if let Some(text) = self.unlocalised_script(key) {
+            return Some(text.to_owned());
+        }
         self.0.get(key)?;
         let text = self.0.localise_with_fallbacks(key.as_bytes(), &arguments(args)).0.ok()?;
         localisation::scripted(&text, View::Scripted, false).is_err().then_some(text)
     }
 
     fn look_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Looked {
+        if let Some(text) = self.unlocalised_script(key) {
+            return Looked::Scripted(text.to_owned());
+        }
         if self.0.get(key).is_none() {
             return Looked::Plain(None);
         }
@@ -112,6 +127,14 @@ mod tests {
         assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
         assert_eq!(names.text("zz_focus_without_entry"), TextValue::Known(Text::new("zz_focus_without_entry").unwrap()), "no entry shows the key, as the game does");
         assert!(matches!(names.text(""), TextValue::NotRecorded(_)), "a key that is not recorded is not known");
+        let literal = " [From.Getname] cored [?EVENT_marked_states] states to [From.From.Owner.Getname]";
+        assert!(names.is_scripted(literal), "a key with no entry is shown as the game shows it: the key's own text, expanded in the scope it is shown in");
+        assert!(
+            matches!(names.text(literal), TextValue::Partial { text, .. } if text.as_str() == "\u{2026} cored \u{2026} states to \u{2026}"),
+            "outside a scope its expressions are shortened as an entry's are, never shown raw: {:?}",
+            names.text(literal)
+        );
+        assert_eq!(names.text("zz plain words"), TextValue::Known(Text::new("zz plain words").unwrap()), "a key without an expression still shows as itself");
         let none = super::recorded(Arc::new(Localisation::default()));
         assert!(matches!(none.text("zz_carbine"), TextValue::Partial { text, .. } if text.as_str() == "zz_carbine"), "a recording holding no localisation shows the key, as the game does, saying why");
     }
