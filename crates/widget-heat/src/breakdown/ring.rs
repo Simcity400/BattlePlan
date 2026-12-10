@@ -93,7 +93,9 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
             let arc_len = (a1 - a0) * rr;
             if arc_len >= t.width + st.segment_label_pad + st.segment_label_pad && r1 - r0 >= t.ascent + t.descent {
                 let at = Point::new(centre.x + rr * mid.cos(), centre.y + rr * mid.sin());
-                marks.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - f32::midpoint(t.width, 0.0)).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
+                let x = (at.x - f32::midpoint(t.width, 0.0)).clamp(centre.x - r_outer_ring, (centre.x + r_outer_ring - t.width).max(centre.x - r_outer_ring));
+                let y = (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).clamp(centre.y - r_outer_ring + t.ascent, (centre.y + r_outer_ring - t.descent).max(centre.y - r_outer_ring + t.ascent));
+                marks.push(Mark::Text { key: key("arc label", p), origin: Point::new(x.round(), y.round()), ink: dimmed(on_fill(fill, cx), c.dim(p) && !lifted, cx), text: t });
             }
         }
         if s.own.is_empty() {
