@@ -8,7 +8,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_data::value::{Direction, compare_rows, ranks_zero};
+use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
@@ -94,6 +94,12 @@ fn with_label(original: &TextValue, shown: String) -> TextValue {
 
 fn incomplete(n: usize, why: &str) -> String {
     if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+}
+
+impl Entry {
+    fn shown(&self, butterfly: bool) -> impl Iterator<Item = &Value> {
+        std::iter::once(&self.rank).chain(butterfly.then_some(&self.taken))
+    }
 }
 
 fn open_lower_bounds(entries: &[Entry]) -> usize {
@@ -235,12 +241,12 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     selected.sort_by(|a, b| {
         let name_a = base_name_str(&a.base_name, &a.key);
         let name_b = base_name_str(&b.base_name, &b.key);
-        compare_rows((&a.rank, &name_a, &a.key), (&b.rank, &name_b, &b.key), Direction::Descending)
+        compare_shown((a.shown(butterfly), &name_a, &a.key), (b.shown(butterfly), &name_b, &b.key), Direction::Descending)
     });
 
-    let any_ranked = selected.iter().any(|e| !e.rank.is_zero());
-    if chosen.is_empty() && options.count(TOP.name).is_some() && any_ranked && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
-        selected.retain(|e| followed_key.as_ref() == Some(&e.key) || !e.rank.is_zero());
+    let everyone_zero = selected.iter().all(|e| e.shown(butterfly).all(Value::is_zero));
+    if chosen.is_empty() && options.count(TOP.name).is_some() && !everyone_zero && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
+        selected.retain(|e| followed_key.as_ref() == Some(&e.key) || holds_place(e.shown(butterfly)));
     }
 
     if chosen.is_empty()

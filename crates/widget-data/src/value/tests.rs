@@ -123,6 +123,15 @@ fn sorting_puts_absent_values_last_in_both_directions_and_breaks_ties_by_name_th
     let below = known(-1.0);
     assert!(ranks_zero(Direction::Descending, values.iter().copied().chain([&below])), "a zero above a value below zero is a place");
     assert!(Value::<Fixed>::Zero.is_zero() && !known(0.5).is_zero() && !at_least(0.0, "Gaps").is_zero());
+    assert!(at_least(0.0, "Gaps").is_nothing() && partial(0.0, "Gaps").is_nothing() && Value::<Fixed>::Zero.is_nothing(), "a lower bound of zero is not known to be anything");
+    assert!(!known(0.5).is_nothing() && !at_least(0.5, "Gaps").is_nothing() && !Value::<Fixed>::NotRecorded(reason("Missing")).is_nothing());
+    assert!(!holds_place([&Value::Zero, &at_least(0.0, "Gaps")]), "a row whose every drawn measure is nothing holds no place in a top");
+    assert!(holds_place([&at_least(0.0, "Gaps"), &at_least(0.84, "Gaps")]), "a row ranked at nothing keeps its place while its other side holds something");
+    assert!(holds_place([&Value::<Fixed>::NotRecorded(reason("Missing"))]), "an unread measure is not known to be nothing");
+    let side = |ranked: f64, other: f64, name: &'static str| ([at_least(ranked, "Gaps"), at_least(other, "Gaps")], name, name);
+    let mut paired = [side(0.0, 0.0, "Abkhazia"), side(0.0, 0.84, "United Kingdom"), side(0.84, 0.0, "Protektorat")];
+    paired.sort_by(|a, b| compare_shown((&a.0, a.1, &a.2), (&b.0, b.1, &b.2), Direction::Descending));
+    assert_eq!(paired.map(|row| row.1), ["Protektorat", "United Kingdom", "Abkhazia"], "rows tied on the ranked measure break on the other measure they draw before the name");
     assert!(below.is_below_zero() && !Value::<Fixed>::Zero.is_below_zero());
     let huge = Value::known(Fixed::integer(1 << 80));
     let huger = Value::known(Fixed::integer((1 << 80) + 1));

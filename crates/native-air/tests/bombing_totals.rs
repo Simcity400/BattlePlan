@@ -215,6 +215,38 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
     assert_eq!(bar_keys(&m0_absent), vec!["PQQ#2"]);
     assert_eq!(bar_cell(&m0_absent, "PQQ#2", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(0, 7).unwrap())), "a country with no bombing is a recorded zero, not absent");
 
+    let bounded = {
+        let at_least = |raw: i128| Cell::Value(Value::partial(Fixed::new(raw, 7).unwrap(), dataset::rows::reason(native_air::bombing::MISSED_HOURS), Bound::AtLeast));
+        let t = &h0.table;
+        let (taken, dealt, name) = (t.column(TAKEN_COL.key).unwrap(), t.column(DEALT_COL.key).unwrap(), t.column(dataset::NAME.key).unwrap());
+        let pqq = t.row(&RowKey::from("PQQ#2")).unwrap().cells.to_vec();
+        let qorrland = pqq.iter().enumerate().map(|(c, cell)| if c == name { Cell::Text(TextValue::Known(Text::new("Qorrland").unwrap())) } else { cell.clone() }).collect();
+        let rows = t.rows().iter().map(|row| (row.key.clone(), row.cells.to_vec())).chain([(RowKey::from("QRR#3"), qorrland)]);
+        let totals = |key: &str| match key {
+            "KRR#0" => (5_000_000, 0),
+            "MNN#1" => (0, 60_000_000),
+            "QRR#3" => (35_000_000, 0),
+            _ => (0, 0),
+        };
+        let mut table = widget_data::model::Table::new(t.columns().to_vec());
+        for (key, mut cells) in rows {
+            let (suffered, inflicted) = totals(key.as_str());
+            (cells[taken], cells[dealt]) = (at_least(suffered), at_least(inflicted));
+            table.push(key, cells).unwrap();
+        }
+        State::new(table)
+    };
+    let pop_bounded = dataset::rows::population(&bounded);
+    let ranked = |options: &views::Options| bar_keys(&project(options, &bounded, &pop_bounded, &Beside::NONE, 0).unwrap()).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(ranked(&opts), ["MNN#1", "QRR#3", "KRR#0"], "after missed hours every total is a lower bound: a country known only to have done at least nothing holds no place in the top, one that suffered damage keeps its place, and ties on damage inflicted break on damage suffered before the name");
+    assert_eq!(ranked(&by_suffered), ["QRR#3", "KRR#0", "MNN#1"]);
+    let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("PQQ"))))]).unwrap();
+    assert_eq!(ranked(&followed), ["MNN#1", "QRR#3", "KRR#0", "PQQ#2"], "the followed country is pinned whatever it holds");
+    let every = view.options([("top".to_owned(), OptionValue::Count(None))]).unwrap();
+    assert_eq!(ranked(&every), ["MNN#1", "QRR#3", "KRR#0", "PQQ#2"], "without a top every country is listed, the one with neither side last");
+    let pinned = project(&followed, &bounded, &pop_bounded, &Beside::NONE, 0).unwrap();
+    assert!(matches!(bar_cell(&pinned, "PQQ#2", bars_col::LEFT), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "the pinned row keeps its lower bound, never an exact zero");
+
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);
     let m3 = project(&opts, h3, &pop3, &Beside::NONE, 3).unwrap();

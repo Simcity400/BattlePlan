@@ -8,7 +8,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Options, Population};
 use widget_models::bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_data::model::{Cell, RowKey, Table, Valid};
-use widget_data::value::{Direction, compare_rows, ranks_zero};
+use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
 
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
@@ -155,19 +155,17 @@ fn name_of<'a>(table: &'a Table, name: Option<usize>, pick: &'a Pick) -> &'a str
     }
 }
 
-fn order(options: &Options, table: &Table, rank_col: usize, name: Option<usize>, chosen: Chosen) -> Vec<Pick> {
+fn sides<'a>(table: &'a Table, cols: [usize; 2], fallback: &'a Value, pick: &'a Pick) -> [&'a Value; 2] {
+    cols.map(|col| measure_of(table, col, fallback, pick))
+}
+
+fn order(options: &Options, table: &Table, cols @ [rank_col, _]: [usize; 2], name: Option<usize>, chosen: Chosen) -> Vec<Pick> {
     let fallback = Value::NotApplicable(reason(NOT_A_VALUE));
-    let cmp = |a: &Pick, b: &Pick| {
-        compare_rows(
-            (measure_of(table, rank_col, &fallback, a), name_of(table, name, a), key_of(table, a)),
-            (measure_of(table, rank_col, &fallback, b), name_of(table, name, b), key_of(table, b)),
-            Direction::Descending,
-        )
-    };
+    let cmp = |a: &Pick, b: &Pick| compare_shown((sides(table, cols, &fallback, a), name_of(table, name, a), key_of(table, a)), (sides(table, cols, &fallback, b), name_of(table, name, b), key_of(table, b)), Direction::Descending);
     let Chosen { mut picks, followed } = chosen;
     let top = if options.countries(COUNTRIES.name).is_empty() { options.count(TOP.name) } else { None };
     if top.is_some() && !ranks_zero(Direction::Descending, picks.iter().map(|p| measure_of(table, rank_col, &fallback, p))) {
-        picks.retain(|p| followed.as_ref() == Some(key_of(table, p)) || !measure_of(table, rank_col, &fallback, p).is_zero());
+        picks.retain(|p| followed.as_ref() == Some(key_of(table, p)) || holds_place(sides(table, cols, &fallback, p)));
     }
     let Some(top) = top.map(|t| t as usize).filter(|&t| t > 0 && t < picks.len()) else {
         picks.sort_by(cmp);
@@ -246,7 +244,8 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         }
     }
 
-    let picks = order(options, table, rank, name, chosen);
+    let other = if rank == l { r } else { l };
+    let picks = order(options, table, [rank, other], name, chosen);
 
     let mut builder = BarsBuilder::butterfly(hour, spec.left_label, spec.right_label, spec.format.clone());
     builder.name_header(COUNTRY_HEAD);

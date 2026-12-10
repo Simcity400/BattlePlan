@@ -1014,7 +1014,7 @@ impl BarsBuilder {
             if self.spec.top.is_some() && !ranks_zero(direction, self.table.rows().iter().filter(|&r| data(r)).filter_map(|r| r.cells[v].value())) {
                 let mut kept = Table::new(self.table.columns().to_vec());
                 for r in self.table.rows() {
-                    if data(r) && self.spec.followed.as_ref() != Some(&r.key) && r.cells[v].value().is_some_and(Value::is_zero) {
+                    if data(r) && self.spec.followed.as_ref() != Some(&r.key) && r.cells[v].value().is_some_and(Value::is_nothing) {
                         continue;
                     }
                     kept.push(r.key.clone(), r.cells.clone()).map_err(|_| BuildError::DuplicateKey(r.key.clone()))?;
