@@ -178,7 +178,11 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
         let margin = spec.margin.as_ref()?;
         base(name).value().map(|v| Fact::new(&margin.header, Cow::Borrowed(v), &margin.format))
     };
-    let margin = spec.margin.as_ref().map(|mg| fact(col::MARGIN).unwrap_or_else(|| Fact::new(&mg.header, Cow::Owned(Value::NotRecorded(widget_data::value::Reason::new(super::matrix_model::NO_ENTRY).expect("a fixed reason"))), &mg.format)));
+    let margin = match (fact(col::MARGIN), &trailing) {
+        (Some(margin), _) => Some(margin),
+        (None, Some(_)) => None,
+        (None, None) => spec.margin.as_ref().map(|mg| Fact::new(&mg.header, Cow::Owned(Value::NotRecorded(widget_data::value::Reason::new(super::matrix_model::NO_ENTRY).expect("a fixed reason"))), &mg.format)),
+    };
     RowFacts { head: row_head(m, i), trailing, margin, cap: fact(col::CAP), art: None }
 }
 
