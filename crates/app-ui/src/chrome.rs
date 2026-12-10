@@ -1674,7 +1674,7 @@ fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
     use crate::frame::PageActions;
     match (app.page() == Location::Analytics && app.campaigns().shown().is_some(), crate::arrange::editing(app)) {
         (false, _) => PageActions::None,
-        (true, None) => PageActions::View { narrow: app.narrow() },
+        (true, None) => PageActions::View,
         (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice(), dirty: draft != app.pages().placements() },
     }
 }
@@ -2400,7 +2400,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         })
         .0
     }
@@ -2465,7 +2465,7 @@ mod tests {
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
             paths: app_state::settings::PathSyntax::Unix,
-            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0, least: 300.0 },
         });
         let token = effects.iter().find_map(|effect| match effect {
             app_state::app::AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),

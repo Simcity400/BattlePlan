@@ -253,15 +253,17 @@ class FrameCostTest(unittest.TestCase):
             with_map.write_text(json.dumps(doc), encoding="utf-8")
             self.assertEqual(frame_cost.compact_pages_file(with_map, include_map=True), 5)
             packed = json.loads(with_map.read_text(encoding="utf-8"))["document"]["pages"][0]["layouts"][0]["placements"]
+            self.assertEqual(json.loads(with_map.read_text(encoding="utf-8"))["version"], 2, "the cells are written as shares of the page")
             self.assertEqual(packed[0]["view"]["kind"], "map")
-            self.assertEqual(packed[0]["cell"], {"x": 0, "y": 0, "w": 3, "h": 8})
+            self.assertEqual(packed[0]["cell"], {"x": "0", "y": 0, "w": "1/4", "h": 8})
             for pl in packed[1:]:
-                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), (3, 6))
+                self.assertEqual((pl["cell"]["w"], pl["cell"]["h"]), ("1/4", 6))
             for i, a in enumerate(packed):
                 ca = a["cell"]
                 for b in packed[i + 1:]:
                     cb = b["cell"]
-                    overlap = ca["x"] < cb["x"] + cb["w"] and cb["x"] < ca["x"] + ca["w"] and ca["y"] < cb["y"] + cb["h"] and cb["y"] < ca["y"] + ca["h"]
+                    share = lambda text: __import__("fractions").Fraction(text)
+                    overlap = share(ca["x"]) < share(cb["x"]) + share(cb["w"]) and share(cb["x"]) < share(ca["x"]) + share(ca["w"]) and ca["y"] < cb["y"] + cb["h"] and cb["y"] < ca["y"] + ca["h"]
                     self.assertFalse(overlap, f"cells overlap: {ca} vs {cb}")
 
             no_map = Path(base) / "no_map.json"

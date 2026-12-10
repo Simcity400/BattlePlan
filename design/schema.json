@@ -2670,6 +2670,7 @@
   "grid": {
    "row": "number",
    "gap": "number",
+   "least": "number",
    "use?": "text"
   },
   "controlDensity": {

@@ -112,33 +112,34 @@ pub struct Preview {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
-    pub columns: u16,
-    pub width: f32,
-    pub metrics: app_state::layout::GridMetrics,
+    pub page: app_state::layout::Room,
     pub origin: egui::Pos2,
 }
 
 impl Grid {
-    pub fn at(&self, point: egui::Pos2) -> (u16, u16) {
-        app_state::layout::cell_at((point.x - self.origin.x, point.y - self.origin.y), self.columns, self.width, self.metrics)
-    }
-
-    pub fn span(&self, size: egui::Vec2) -> (u16, u16) {
-        app_state::layout::span_at((size.x, size.y), self.columns, self.width, self.metrics)
-    }
-
     pub fn rect(&self, cell: Cell) -> egui::Rect {
-        let r = app_state::layout::cell_rect(cell, self.columns, self.width, self.metrics);
+        let r = self.page.rect(cell);
         egui::Rect::from_min_size(self.origin + egui::Vec2::new(r.x, r.y), egui::Vec2::new(r.w, r.h))
     }
 
-    pub fn half_cell(&self) -> egui::Vec2 {
-        let one = self.rect(Cell { x: 0, y: 0, w: 1, h: 1 });
-        one.center() - one.min
+    pub fn share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x)
+    }
+
+    pub fn right_share_at(&self, x: f32) -> f32 {
+        self.page.share_at(x - self.origin.x + self.page.metrics.gap)
+    }
+
+    pub fn row_at(&self, y: f32) -> u16 {
+        self.page.row_at(y - self.origin.y + self.page.metrics.row / 2.0)
+    }
+
+    pub fn rows_in(&self, h: f32) -> u16 {
+        self.page.rows_in(h)
     }
 
     pub fn content_origin(&self) -> egui::Pos2 {
-        self.origin - egui::Vec2::splat(self.metrics.gap)
+        self.origin - egui::Vec2::splat(self.page.metrics.gap)
     }
 
     pub fn relative(&self, rect: egui::Rect) -> Rect {

@@ -55,7 +55,7 @@ fn ready_map_app() -> (App, Token, u64) {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Unix,
-        grid: GridMetrics { row: 48.0, gap: 8.0 },
+        grid: GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (mut app, _) = App::new(start);
     let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha.battleplan"))).effects();
@@ -701,7 +701,7 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Unix,
-        grid: GridMetrics { row: 48.0, gap: 8.0 },
+        grid: GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (mut app, started) = App::new(start);
     let listing = started

@@ -124,25 +124,25 @@ pub enum Step {
 }
 
 pub fn placed_at(cell: Cell) -> String {
-    format!("column {}, row {}, {} by {}", cell.x + 1, cell.y + 1, cell.w, cell.h)
+    format!("{} across, row {}, {} wide by {} rows", cell.x, cell.y + 1, cell.w, cell.h)
 }
 
 pub fn moved_to(cell: Cell) -> String {
-    format!("Moved to column {}, row {}", cell.x + 1, cell.y + 1)
+    format!("Moved to {} across, row {}", cell.x, cell.y + 1)
 }
 
 pub fn now_sized(cell: Cell) -> String {
-    format!("Now {} by {}", cell.w, cell.h)
+    format!("Now {} wide by {} rows", cell.w, cell.h)
 }
 
-pub fn refused(title: &str, step: Step, min: app_state::layout::Size) -> String {
+pub fn refused(title: &str, step: Step, least_rows: u16) -> String {
     match step {
         Step::Move(Way::Left) | Step::Start => format!("“{title}” is at the left edge"),
         Step::Move(Way::Right) | Step::End => format!("“{title}” is at the right edge"),
         Step::Move(Way::Up) => format!("“{title}” is at the top"),
         Step::Move(Way::Down) => format!("“{title}” is at the bottom"),
-        Step::Resize(Way::Left) => format!("“{title}” is at its narrowest, {} columns", min.w),
-        Step::Resize(Way::Up) => format!("“{title}” is at its shortest, {} rows", min.h),
+        Step::Resize(Way::Left) => format!("“{title}” is at its narrowest"),
+        Step::Resize(Way::Up) => format!("“{title}” is at its shortest, {least_rows} rows"),
         Step::Resize(Way::Right) => format!("“{title}” already reaches the right edge"),
         Step::Resize(Way::Down) => format!("“{title}” can’t get taller"),
     }
@@ -161,31 +161,39 @@ fn step_of(key: egui::Key, shift: bool) -> Option<Step> {
     Some(if shift { Step::Resize(way) } else { Step::Move(way) })
 }
 
-fn step_to(app: &App, placement: &Placement, step: Step) -> Option<(Cell, Vec<Placement>)> {
+fn others(draft: &[Placement], id: PlacementId) -> Vec<Cell> {
+    draft.iter().filter(|placed| placed.id != id).map(|placed| placed.cell).collect()
+}
+
+fn step_to(app: &App, grid: &Grid, placement: &Placement, step: Step) -> Option<(Cell, Vec<Placement>)> {
+    use app_state::layout::Share;
     let (draft, _) = editing(app)?;
     let (id, cell) = (placement.id, placement.cell);
-    let columns = app_state::layout::COLUMNS;
     let changed = |target: Cell| app.pages().arranged_with(id, target).filter(|next| next != draft).map(|next| (target, next));
+    let stops = grid.page.stops(&others(draft, id));
+    let last = Share::WHOLE.minus(cell.w);
+    let lefts = || stops.iter().copied().filter(|x| *x <= last).chain([last]);
+    let right = cell.right();
     match step {
-        Step::Move(Way::Left) => cell.x.checked_sub(1).and_then(|x| changed(Cell { x, ..cell })),
-        Step::Move(Way::Right) => (cell.x + cell.w < columns).then(|| Cell { x: cell.x + 1, ..cell }).and_then(changed),
+        Step::Move(Way::Left) => lefts().filter(|x| *x < cell.x).max().and_then(|x| changed(Cell { x, ..cell })),
+        Step::Move(Way::Right) => lefts().filter(|x| *x > cell.x).min().and_then(|x| changed(Cell { x, ..cell })),
         Step::Move(Way::Up) => cell.y.checked_sub(1).and_then(|y| changed(Cell { y, ..cell })),
         Step::Move(Way::Down) => {
             let floor = draft.iter().map(|placed| placed.cell.y.saturating_add(placed.cell.h)).max().unwrap_or(0);
             (cell.y.saturating_add(1)..=floor).find_map(|y| changed(Cell { y, ..cell }))
         }
-        Step::Resize(Way::Left) => cell.w.checked_sub(1).filter(|w| *w > 0).and_then(|w| changed(Cell { w, ..cell })),
-        Step::Resize(Way::Right) => (cell.x + cell.w < columns).then(|| Cell { w: cell.w + 1, ..cell }).and_then(changed),
+        Step::Resize(Way::Left) => stops.iter().copied().filter(|edge| *edge > cell.x && *edge < right).map(|edge| edge.minus(cell.x)).filter(|w| grid.page.holds(*w)).max().and_then(|w| changed(Cell { w, ..cell })),
+        Step::Resize(Way::Right) => stops.iter().copied().find(|edge| *edge > right && *edge <= Share::WHOLE).and_then(|edge| changed(Cell { w: edge.minus(cell.x), ..cell })),
         Step::Resize(Way::Up) => cell.h.checked_sub(1).filter(|h| *h > 0).and_then(|h| changed(Cell { h, ..cell })),
         Step::Resize(Way::Down) => cell.h.checked_add(1).and_then(|h| changed(Cell { h, ..cell })),
-        Step::Start => (cell.x > 0).then_some(Cell { x: 0, ..cell }).and_then(changed),
-        Step::End => (cell.x + cell.w < columns).then(|| Cell { x: columns - cell.w, ..cell }).and_then(changed),
+        Step::Start => (cell.x > Share::ZERO).then_some(Cell { x: Share::ZERO, ..cell }).and_then(changed),
+        Step::End => (cell.x < last).then_some(Cell { x: last, ..cell }).and_then(changed),
     }
 }
 
-fn keyed(app: &App, title: &str, placement: &Placement, step: Step, acts: &mut Vec<Act>) {
+fn keyed(app: &App, grid: &Grid, title: &str, placement: &Placement, step: Step, acts: &mut Vec<Act>) {
     let id = placement.id;
-    match step_to(app, placement, step) {
+    match step_to(app, grid, placement, step) {
         Some((target, next)) => {
             let now = next.iter().find(|placed| placed.id == id).map_or(target, |placed| placed.cell);
             let (event, said) = match step {
@@ -195,7 +203,7 @@ fn keyed(app: &App, title: &str, placement: &Placement, step: Step, acts: &mut V
             acts.push(pages(event));
             acts.push(Act::Announce(said));
         }
-        None => acts.push(Act::Announce(refused(title, step, app.pages().catalogue().minimum(&placement.view)))),
+        None => acts.push(Act::Announce(refused(title, step, app.pages().catalogue().least_rows(&placement.view)))),
     }
 }
 
@@ -270,18 +278,18 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
                     ui.data_mut(|data| data.insert_temp(Id::new(TRASH), id));
                 }
                 _ => {
-                    if let Some(step) = step_of(key, shift) {
-                        keyed(app, title, placement, step, acts);
+                    if let (Some(step), Some(grid)) = (step_of(key, shift), grid) {
+                        keyed(app, grid, title, placement, step, acts);
                     }
                 }
             }
         }
     }
-    if let Some(by) = grip.as_ref().and_then(|grip| crate::access::stepped(ui, grip.id)) {
-        keyed(app, title, placement, Step::Move(if by > 0 { Way::Right } else { Way::Left }), acts);
+    if let (Some(by), Some(grid)) = (grip.as_ref().and_then(|grip| crate::access::stepped(ui, grip.id)), grid) {
+        keyed(app, grid, title, placement, Step::Move(if by > 0 { Way::Right } else { Way::Left }), acts);
     }
-    if let Some(by) = crate::access::stepped(ui, corner.id) {
-        keyed(app, title, placement, Step::Resize(if by > 0 { Way::Right } else { Way::Left }), acts);
+    if let (Some(by), Some(grid)) = (crate::access::stepped(ui, corner.id), grid) {
+        keyed(app, grid, title, placement, Step::Resize(if by > 0 { Way::Right } else { Way::Left }), acts);
     }
     if grip.as_ref().is_some_and(|grip| grip.drag_started()) {
         response.request_focus();
@@ -341,19 +349,18 @@ fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, place
     let at = if response.drag_stopped() { release.or(pointer) } else { pointer };
     let travel = at? - held.from;
     let cell = held.cell;
-    let columns = app_state::layout::COLUMNS;
     let base = grid.rect(cell);
+    let others = editing(app).map(|(draft, _)| others(draft, placement.id)).unwrap_or_default();
     let (rect, target) = if resizing {
-        let min = app.pages().catalogue().minimum(&placement.view);
-        let least = grid.rect(Cell { x: 0, y: 0, w: min.w, h: min.h }).size();
+        let rows = app.pages().catalogue().least_rows(&placement.view);
+        let least = Vec2::new(grid.page.metrics.least.min(grid.page.width), grid.page.rect(Cell { h: rows, ..cell }).h);
         let size = (base.size() + travel).max(least);
-        let size = Vec2::new(size.x.min(grid.origin.x + grid.width - base.min.x).max(least.x), size.y);
-        let (w, h) = grid.span(size);
-        (egui::Rect::from_min_size(base.min, size), Cell { w: w.min(columns - cell.x).max(min.w), h: h.max(min.h), ..cell })
+        let size = Vec2::new(size.x.min(grid.origin.x + grid.page.width - base.min.x).max(least.x), size.y);
+        let w = grid.page.reach(&others, cell.x, grid.right_share_at(base.min.x + size.x));
+        (egui::Rect::from_min_size(base.min, size), Cell { w, h: grid.rows_in(size.y).max(rows), ..cell })
     } else {
         let rect = base.translate(travel);
-        let (x, y) = grid.at(rect.min + grid.half_cell());
-        (rect, Cell { x: x.min(columns - cell.w), y, ..cell })
+        (rect, Cell { x: grid.page.landing(&others, cell.w, grid.share_at(rect.min.x)), y: grid.row_at(rect.min.y), ..cell })
     };
     if response.drag_stopped() {
         if released && target != cell {

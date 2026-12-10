@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::document::Stored;
-use crate::layout::{Catalogue, Cell, Change, Layout, LayoutId, OptionEntry, OptionKind, OptionValue, Page, PageId, PagesDocument, Placement, PlacementId, Size, TimeKind, ViewEntry, ViewRef};
+use crate::layout::{Catalogue, Cell, Change, Layout, LayoutId, OptionEntry, OptionKind, OptionValue, Page, PageId, PagesDocument, Placement, PlacementId, Share, Size, TimeKind, ViewEntry, ViewRef};
 use crate::machine::Machine;
 use crate::pages::{Pages, PagesEvent};
 use crate::settings::Settings;
@@ -29,7 +29,7 @@ fn top(default: u32) -> OptionEntry {
 }
 
 fn catalogue() -> Catalogue {
-    let entry = |kind: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: view(kind), title: kind.to_uppercase(), category: "Army".into(), min: Size { w: 2, h: 4 }, size: Size { w: 4, h: 8 }, options, times: vec![TimeKind::Follow], map: false };
+    let entry = |kind: &str, options: Vec<OptionEntry>| ViewEntry { totals: None, view: view(kind), title: kind.to_uppercase(), category: "Army".into(), least_rows: 4, size: Size { w: Share::new(4, 12), h: 8 }, options, times: vec![TimeKind::Follow], map: false };
     Catalogue {
         views: vec![
             entry("race", vec![choice("measure", &["men", "divisions"]), top(10), option("follow", OptionKind::Country), toggle("highlight"), toggle("rankChanges"), choice("legend", &["top", "bottom", "side"]), toggle("log")]),
@@ -43,7 +43,7 @@ fn catalogue() -> Catalogue {
 }
 
 fn placed(catalogue: &Catalogue, kind: &str, id: u32) -> Placement {
-    catalogue.placement(&view(kind), PlacementId(id), Some(Cell { x: 0, y: id as u16 * 8, w: 4, h: 8 })).expect("a catalogued view places")
+    catalogue.placement(&view(kind), PlacementId(id), Some(Cell { x: Share::ZERO, y: id as u16 * 8, w: Share::new(1, 3), h: 8 })).expect("a catalogued view places")
 }
 
 fn entry_option<'c>(catalogue: &'c Catalogue, kind: &str, name: &str) -> &'c OptionEntry {

@@ -29,7 +29,7 @@ fn test_app(updates_off: Option<String>) -> App {
         content_ready: true,
         launch: None,
         paths: PathSyntax::Windows,
-        grid: app_state::layout::GridMetrics { row: 48.0, gap: 8.0 },
+        grid: app_state::layout::GridMetrics { row: 48.0, gap: 8.0, least: 300.0 },
     };
     let (app, _) = App::new(start);
     app

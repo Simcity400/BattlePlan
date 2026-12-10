@@ -110,7 +110,7 @@ def _scale_hover(size: str) -> list[list[int]]:
 
 
 def compact_pages_file(pages_path: Path, *, include_map: bool) -> int:
-    """Pack every placement on the shown page to its minimum grid size (3x6; map 3x8)."""
+    """Pack every placement on the shown page four across, each a quarter of the page by 6 rows (map 8)."""
     data = json.loads(pages_path.read_text(encoding="utf-8"))
     doc = data["document"]
     shown_id = doc.get("shown")
@@ -128,11 +128,12 @@ def compact_pages_file(pages_path: Path, *, include_map: bool) -> int:
     col_y = [0, 0, 0, 0]
     for pl in placements:
         is_map = pl.get("view", {}).get("kind") == "map"
-        w, h = (3, 8) if is_map else (3, 6)
+        h = 8 if is_map else 6
         col = min(range(4), key=lambda c: (col_y[c], c))
-        pl["cell"] = {"x": col * 3, "y": col_y[col], "w": w, "h": h}
+        pl["cell"] = {"x": f"{col}/4" if col else "0", "y": col_y[col], "w": "1/4", "h": h}
         col_y[col] += h
     layout["placements"] = placements
+    data["version"] = 2
     pages_path.write_text(json.dumps(data), encoding="utf-8")
     return len(placements)
 

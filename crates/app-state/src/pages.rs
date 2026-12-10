@@ -60,8 +60,8 @@ pub enum PagesEvent {
     Query(String),
     Pick(ViewRef),
     Add(ViewRef),
-    Move(PlacementId, u16, u16),
-    Resize(PlacementId, u16, u16),
+    Move(PlacementId, crate::layout::Share, u16),
+    Resize(PlacementId, crate::layout::Share, u16),
     Remove(PlacementId),
     Name(String),
     Save(SaveAs),
@@ -128,8 +128,8 @@ pub const NAME_A_PAGE: &str = "Enter a page name.";
 
 fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
     let placement = draft.iter().find(|placement| placement.id == id)?;
-    let (cell, min) = (target(placement.cell), catalogue.minimum(&placement.view));
-    layout::arrange(draft, id, cell, min)
+    let (cell, rows) = (target(placement.cell), catalogue.least_rows(&placement.view));
+    layout::arrange(draft, id, cell, rows)
 }
 
 #[derive(Clone, Debug, PartialEq)]
