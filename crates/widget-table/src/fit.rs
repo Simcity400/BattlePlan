@@ -151,6 +151,18 @@ fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ct
     (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
+fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    if !model.spec().head {
+        return 0.0;
+    }
+    let (look, label) = (model.look(column), &model.columns()[column].label);
+    let label_w = cx.text.width(label, &cx.ty(st.head_font));
+    let unit_w = crate::layout::head_unit(label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
+    let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
+    label_w.max(unit_w) + arrow + st.cell_pad_x + st.cell_pad_x
+}
+
 fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named: bool, lanes: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let names = sampled_text_width(model, column, placed.iter().copied(), cx);
@@ -160,7 +172,7 @@ fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named:
         Kind::Status if names > 0.0 => st.status_dot + st.status_gap + names,
         _ => names,
     };
-    (content + lanes + st.cell_pad_x + st.cell_pad_x).max(st.slim_width).ceil()
+    (content + lanes + st.cell_pad_x + st.cell_pad_x).max(st.slim_width).max(whole_head(model, column, cx)).ceil()
 }
 
 fn icons_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
@@ -312,16 +324,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     let col = &model.columns()[column];
     let pad2 = st.cell_pad_x + st.cell_pad_x;
     let figure = cx.ty(st.figure_font);
-    let head = if measure == Measure::Least {
-        least_head(model, column, sorted, cx)
-    } else if model.spec().head {
-        let label_w = cx.text.width(&col.label, &cx.ty(st.head_font));
-        let unit_w = crate::layout::head_unit(&col.label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
-        let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
-        label_w.max(unit_w) + arrow + pad2
-    } else {
-        0.0
-    };
+    let head = if measure == Measure::Least { least_head(model, column, sorted, cx) } else { whole_head(model, column, cx) };
     let widest = |fallback: &str| -> f32 {
         if look.widest.is_empty() {
             cx.text.width(fallback, &figure)
@@ -555,6 +558,16 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let mut sized: Vec<(usize, f32)> = shown;
     let mut flags_only = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
+        let names_least: Vec<Option<f32>> = sized
+            .iter()
+            .map(|&(c, _)| {
+                let named = names(c) || model.look(c).kind != Kind::Who;
+                let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
+                shrinks(c).then_some(st.slim_width.max(name))
+            })
+            .collect();
+        let over = total(&sized) - width;
+        squeezed |= give_way(&mut sized, &names_least, over);
         let heads_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
@@ -569,16 +582,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             .collect();
         let over = total(&sized) - width;
         squeezed |= give_way(&mut sized, &heads_least, over);
-        let names_least: Vec<Option<f32>> = sized
-            .iter()
-            .map(|&(c, _)| {
-                let named = names(c) || model.look(c).kind != Kind::Who;
-                let name = if named { least_name_width(model, c, placed, cx) + lane(c) } else { 0.0 };
-                shrinks(c).then_some(st.slim_width.max(name))
-            })
-            .collect();
-        let over = total(&sized) - width;
-        squeezed |= give_way(&mut sized, &names_least, over);
         let country = crate::choices::country_column(model);
         if total(&sized) > width {
             for (c, w) in &mut sized {

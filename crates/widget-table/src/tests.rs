@@ -812,6 +812,34 @@ fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps
         let topped = draw(&kit, &scoreboard(1, &every), None, &top, body(w, 220.0)).layout;
         assert_eq!(topped.fit.hidden, shown.fit.hidden, "at {w} px a long name in a row outside the top 3 hides a column the shown rows leave room for");
     }
+    let mut t = TableBuilder::new(1);
+    let country = t.who("country", "Country").pinned().id();
+    let agency = t.text("agency", "Agency").id();
+    let level = t.figure("level-key", "Level key", Format::Integer).hidden().keep().id();
+    let defence = t.text("defence", "Counter Intelligence").sort_by(level).id();
+    let other = t.figure("other", "Operatives", Format::Integer).id();
+    t.sort(defence, Direction::Descending);
+    for (key, name, said) in [("USA", "United States", "6.88"), ("SPA", "Nationalist Spain", "0.05")] {
+        t.row(key).who(country, Who::named(name)).label(agency, "Office of Strategic Services").label(defence, said).value(level, known(1)).value(other, known(3));
+    }
+    let agencies = t.build().unwrap().into_model();
+    for w in [420.0, 520.0, 640.0] {
+        let l = draw(&kit, &agencies, None, &TableState::default(), body(w, 220.0)).layout;
+        let head = l.heads.iter().find(|h| h.column == defence.index()).expect("the sorted column is shown");
+        assert_eq!(glyphs(&head.text), "Counter Intelligence", "at {w} px a sorted column folds to its short figures and loses its heading");
+    }
+    let mut t = TableBuilder::new(1);
+    let seller = t.who("seller", "Seller").pinned().id();
+    let equipment = t.text("equipment", "Equipment").keep().id();
+    let amount = t.figure("amount", "On Market", Format::Integer).id();
+    t.sort(amount, Direction::Descending);
+    t.row("FRA").who(seller, Who::named("Federative Republic of the Antilles")).label(equipment, "Basic Infantry Equipment").value(amount, known(27_800));
+    let market = t.build().unwrap().into_model();
+    for w in [380.0, 420.0, 460.0] {
+        let l = draw(&kit, &market, None, &TableState::default(), body(w, 220.0)).layout;
+        let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
+        assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
+    }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
     assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
 }
