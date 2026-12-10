@@ -436,11 +436,29 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
     {
         return;
     }
-    let app_state::input::Surface::Widget(focused) = app.input().focus() else { return };
-    if !kit_ui::keyboard_led(ctx) {
+    let arrived = Id::new("focus reading arrived");
+    let keyed = match app.input().focus() {
+        app_state::input::Surface::Widget(focused) if kit_ui::keyboard_led(ctx) => spots.iter().find(|spot| spot.placement == focused),
+        _ => None,
+    };
+    let Some(spot) = keyed else {
+        ctx.data_mut(|data| data.remove::<(u32, f64)>(arrived));
+        return;
+    };
+    let focused = spot.placement;
+    let now = ctx.input(|input| input.time);
+    let since = ctx.data_mut(|data| match data.get_temp::<(u32, f64)>(arrived) {
+        Some((held, at)) if held == focused.0 => at,
+        _ => {
+            data.insert_temp(arrived, (focused.0, now));
+            now
+        }
+    });
+    let left = f64::from(kit.c.toast_ms) / 1000.0 - (now - since);
+    if left <= 0.0 {
         return;
     }
-    let Some(spot) = spots.iter().find(|spot| spot.placement == focused) else { return };
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
     let timed = app.pages().placement(focused).and_then(|placement| crate::catalogue::find(&placement.view)).is_some_and(|view| !crate::catalogue::time_kinds(view).is_empty());
     if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed)) {
         kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
