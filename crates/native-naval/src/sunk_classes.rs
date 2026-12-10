@@ -660,7 +660,7 @@ impl SunkClasses {
         let slots: BTreeSet<u32> = self.tracker.slots();
         let mut active_tokens: BTreeSet<u32> = BTreeSet::new();
         for slot in slots {
-            let Some((id, _)) = self.tracker.active(holders, slot) else { continue };
+            let Some((id, _)) = self.tracker.recorded(holders, slot) else { continue };
             if holders.country(slot).is_none() {
                 continue;
             }
@@ -696,7 +696,7 @@ impl SunkClasses {
         let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
         let groups = self.parts.len();
         for slot in slots {
-            let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
+            let row = self.tracker.recorded(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 self.incomplete.remove(&slot);

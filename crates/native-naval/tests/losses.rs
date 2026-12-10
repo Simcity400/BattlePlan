@@ -701,6 +701,38 @@ fn naval_sunk_classes_withholds_unreconciled_ship_breakdown_while_keeping_totals
     assert_eq!(not_recorded(cell(h1, "KRR#0", "part:ship:zz_skiff")), Some(NOT_RECONCILED));
 }
 
+#[test]
+fn naval_sunk_classes_has_a_row_only_while_its_country_has_loss_totals_where_naval_losses_keeps_every_held_country() {
+    let recorded = recording(1, |s, h| {
+        if h > 3 {
+            return;
+        }
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"ZRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("ZRR", 1, 1, ZRR)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: ZRR, canonical_slot: 1 }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zz_skiff".to_vec() }]);
+        let mut totals = vec![run(SHIPS, true, 0, None), run(CONVOYS, true, 0, None), total(0, KRR, LOST, SHIPS, 1, 0)];
+        if h < 2 {
+            totals.push(total(1, ZRR, LOST, SHIPS, 0, 0));
+        }
+        snapshot(s, TableId::NavalLossTotals, &totals);
+        snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries: vec![sunk_entry(b"OnlyOne", KRR, ZRR, 0, 10, 0)] }]);
+    });
+    let stretches = vec![(0, 0, 3)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    let camp = Campaign { facts: Facts { tenures, ..class_facts() }, recording: recorded, stretches, span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&sunk_classes::DATASET);
+    let instance = SUNK_CLASSES.instance(SUNK_CLASSES.defaults());
+    let by_hour = states(&camp, reg, &instance);
+    assert!(by_hour[&1].table.position(&RowKey::from("ZRR#1")).is_some(), "a country with loss totals has a class row");
+    for hour in [2, 3] {
+        assert_eq!(by_hour[&hour].table.position(&RowKey::from("ZRR#1")), None, "hour {hour}: once its loss totals are gone it has none, as a fold begun there has none");
+    }
+    dataset_fixtures::shapes::property(&camp, reg, &instance, 16).unwrap();
+    let losses = states(&camp, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
+    assert_eq!(cell(&losses[&3], "ZRR#1", "lost:ships"), &Cell::Value(Value::Zero), "naval losses keeps the held country as a recorded zero");
+}
+
 fn loaded_campaign(missed: bool) -> Campaign {
     let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |s, run, ordinal| {
         let o = i64::from(ordinal);
