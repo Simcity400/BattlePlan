@@ -12,7 +12,7 @@ const READS: &[Read] = &[Read { dataset: &INVENTORY, params: &[] }];
 const LOOK: TableLook = TableLook {
     who: "Seller",
     countries: false,
-    shown: &[Shown::Who { name: "equipment", art: "equipment-art" }, Shown::Figure("amount"), Shown::Text("level")],
+    shown: &[Shown::Identity(&Shown::Who { name: "equipment", art: "equipment-art" }), Shown::Figure("amount"), Shown::Text("level")],
     sort: Some(("amount", Direction::Descending)),
     ranked: false,
     absent: "This listing was not recorded at this hour",

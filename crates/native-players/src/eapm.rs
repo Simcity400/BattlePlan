@@ -151,7 +151,7 @@ pub static TABLE: View = View {
 const PLAYER_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Text(PLAYER.key), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
+    shown: &[Shown::Identity(&Shown::Text(PLAYER.key)), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
     sort: Some((EAPM.key, Direction::Descending)),
     ranked: false,
     absent: "This player was not observed since the stretch's first hour.",
