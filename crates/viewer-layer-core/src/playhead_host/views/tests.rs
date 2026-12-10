@@ -1019,3 +1019,27 @@ fn an_exact_selection_carries_changed_values_even_when_the_selected_keys_expand(
     assert_eq!(rows.iter().map(|row| row.value_raw).collect::<Vec<_>>(), vec![-19, 4]);
     assert_eq!(told.get(&table), Some(&None));
 }
+
+#[test]
+fn a_stepped_reader_that_meets_a_held_ring_waits_for_it_and_stands_at_the_hour_it_asked() {
+    let entry = open(record("stepped behind a held ring", 8), hourly_steps()).unwrap();
+    let mut stepped = super::Stepped::new(&entry, &[COUNTRIES]).unwrap();
+    let driver = entry.playhead().declare(vec![playhead::Declared { table: COUNTRIES.index(), columns: vec![0], keyed: true, passing: false, hourly: false }], None).unwrap();
+    let driver = entry.playhead().consumer(driver);
+    entry.playhead().seek(0);
+    driver.advance_blocking(3);
+    entry.playhead().wait_newest(3).unwrap();
+    let epoch = stepped.epoch();
+    let held = entry.playhead().hold_ring();
+    let (sent, taken) = std::sync::mpsc::channel();
+    let taking = std::thread::spawn(move || {
+        sent.send(stepped.take_through(3, epoch)).unwrap();
+        stepped
+    });
+    let early = taken.recv_timeout(Duration::from_millis(200));
+    drop(held);
+    let reached = early.or_else(|_| taken.recv_timeout(LIMIT)).unwrap();
+    let mut stepped = taking.join().unwrap();
+    assert_eq!(reached, Some(3), "a slow reader's take waits for the ring and stands at the hour it asked, never short of it");
+    assert!(stepped.frame(RECORDING.branch, 3).is_some(), "a frame of that hour");
+}
