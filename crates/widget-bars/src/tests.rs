@@ -421,6 +421,17 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
     assert!(!narrow.layout.geo.show_readout, "the count column drops to the tooltip at minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "reg:poland", "readout"), None);
     assert_eq!(wide.layout.legend.as_ref().map(|(_, e)| e.len()), Some(2));
+
+    let parts = [PartSpec::new("allies", "Allies", Paint::Series(0)), PartSpec::new("enemies", "Enemies", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(9, "Air superiority score", Format::Integer, &parts);
+    b.readout_header("State");
+    b.share_row("reg:england", who("Southern England", 1), known(100), [(Arc::from("allies"), known(100)), (Arc::from("enemies"), Value::Zero)]).readout(Readout::of(tv("Allies: Air Superiority")));
+    let long = b.build().unwrap();
+    for width in [520.0, 680.0] {
+        let d = draw(&kit, &long, None, &BarsState::default(), canvas(&kit, width, 220.0));
+        let said = texts(&d.layout, "reg:england");
+        assert!(said.contains(&"Allies: Air Superiority".to_owned()), "at {width} px the bar gives up length before the state is cut: {said:?}");
+    }
 }
 
 #[test]

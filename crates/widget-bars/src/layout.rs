@@ -1690,14 +1690,15 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
+            let min = if narrow { st.share_name_narrow } else { st.share_name_min };
+            let name_max = st.share_name_max.min(ratio(st.ordered_name_room_ratio).max(min));
+            let readout_room = (right - name_x - min.min(name_max) - st.name_gap - st.name_gap - st.min_plot).floor();
             let readout_w = match (narrow && any_readout, any_readout) {
                 (true, _) => None,
-                (false, true) => Some(st.share_readout),
+                (false, true) => Some(readout_width(t, cols, shown, cx).ceil().min(readout_room).max(st.share_readout)),
                 (false, false) => Some(sample_total_width(t, cols.whole, shown, sample, narrow, &forms, cx).ceil().clamp(st.share_total_min, st.share_readout)),
             };
             let widest = sample_name_width(t, cols.name, shown, sample, st.name_font, cx, name_widths);
-            let min = if narrow { st.share_name_narrow } else { st.share_name_min };
-            let name_max = st.share_name_max.min(ratio(st.ordered_name_room_ratio).max(min));
             let desired = if widest > 0.0 { (widest + st.ordered_name_pad).ceil() } else { ratio(st.share_name_ratio) };
             let fit = |readout_w: Option<f32>| {
                 let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
