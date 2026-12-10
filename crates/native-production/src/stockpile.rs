@@ -35,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 1,
+    version: 2,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -43,7 +43,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows and show the AI refusal for Need and Balance. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -375,9 +375,9 @@ impl Stockpile {
                 let (need_val, balance_val) = if let Some(why) = logistics_refusal.as_deref() {
                     (Value::NotRecorded(reason(why)), Value::NotRecorded(reason(why)))
                 } else if !is_player {
-                    (Value::NotRecorded(reason(AI_NEED)), Value::NotRecorded(reason(AI_NEED)))
+                    (Value::NotApplicable(reason(AI_NEED)), Value::NotApplicable(reason(AI_NEED)))
                 } else if acc.logistics.is_empty() {
-                    (Value::NotRecorded(reason(NO_LOGISTICS)), Value::NotRecorded(reason(NO_LOGISTICS)))
+                    (Value::NotApplicable(reason(NO_LOGISTICS)), Value::NotApplicable(reason(NO_LOGISTICS)))
                 } else {
                     let (mut bal_sum, mut need_sum, mut need_why) = (0_i128, 0_i128, None);
                     for &(bal, stk, avail) in &acc.logistics {

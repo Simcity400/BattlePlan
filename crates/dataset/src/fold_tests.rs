@@ -281,6 +281,8 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     assert!(matches!(cell(state, "AAA#7", "battalions"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")), "line battalions are told apart only through the recorded mix: {:?}", cell(state, "AAA#7", "battalions"));
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
     assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
+    let partless = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("parts", "none")], 2)[1];
+    assert!(matches!(cell(partless, "AAA#7", "composition"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == crate::army::NO_PARTS), "a measure the game keeps per division has no parts: that is not applicable, never missing: {:?}", cell(partless, "AAA#7", "composition"));
 }
 
 #[test]

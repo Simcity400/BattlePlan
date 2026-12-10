@@ -45,7 +45,7 @@ pub const PARTS_OF: &[(&str, &str)] = &[("battalions", "line"), ("support", "sup
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 1,
+    version: 2,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)",
@@ -66,7 +66,7 @@ pub static ARMY: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[COUNT, PARTS],
-    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell",
+    missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; for a measure the game keeps per division (fielded manpower, divisions and strength) the composition cell is not applicable, saying so",
 };
 
 const TOTAL_COLUMNS: [&str; 8] = [
@@ -659,7 +659,8 @@ impl Army {
                 }
             }
         };
-        cells.push(missing.as_ref().map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
+        let partless = matches!(self.measure, Split::Without(_));
+        cells.push(missing.as_ref().map_or(Cell::Empty, |why| Cell::Text(if partless { TextValue::NotApplicable(reason(why)) } else { TextValue::NotRecorded(reason(why)) })));
         for value in values {
             let cell = match value {
                 Some(raw) => Fixed::new(raw, decimals).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
