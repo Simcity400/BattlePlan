@@ -283,18 +283,17 @@ def sync_file(source, destination):
 
 
 def stage_dev_libs(exe, folder, sysroot_libs):
-    """Copy the dev dylibs and Rust's shared std library beside the copied binary, skipping unchanged files."""
-    deps = exe.parent / "deps"
+    """Copy the dev dylibs (which Cargo places beside the built binary) and Rust's shared std library beside the copied binary, skipping unchanged files."""
     if os.name == "nt":
         for stem in DEV_DYLIBS:
-            lib = deps / f"{stem}.dll"
+            lib = exe.parent / f"{stem}.dll"
             if lib.is_file():
                 sync_file(lib, folder / lib.name)
         for std_dll in sysroot_libs.glob("std-*.dll"):
             sync_file(std_dll, folder / std_dll.name)
     else:
         for stem in DEV_DYLIBS:
-            lib = deps / f"lib{stem}.so"
+            lib = exe.parent / f"lib{stem}.so"
             if lib.is_file():
                 sync_file(lib, folder / lib.name)
         for std_so in sysroot_libs.glob("libstd-*.so"):

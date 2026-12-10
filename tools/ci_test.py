@@ -716,22 +716,31 @@ class RestoredTarget(unittest.TestCase):
 
     def test_pruning_keeps_the_units_the_build_used_and_no_executables(self):
         import tempfile
-        used, unused = "0123456789abcdef", "fedcba9876543210"
+        used, unused, script, ran, test = "0123456789abcdef", "fedcba9876543210", "1111222233334444", "5555666677778888", "9999aaaabbbbcccc"
         messages = "\n".join([
-            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\deps\\liba-{used}.rlib"]}),
-            ci.json.dumps({"reason": "build-script-executed", "out_dir": "D:\\t\\debug\\build\\a-1111222233334444\\out"}),
+            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{used}\\out\\liba-{used}.rlib"]}),
+            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{script}\\out\\build_script_build.exe"]}),
+            ci.json.dumps({"reason": "build-script-executed", "out_dir": f"D:\\t\\debug\\build\\a\\{ran}\\out"}),
+            ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"D:\\t\\debug\\build\\a\\{test}\\out\\a-{test}.exe"]}),
+            ci.json.dumps({"reason": "compiler-artifact", "filenames": ["D:\\t\\debug\\a.exe"]}),
             "not json"])
         live = ci.live_units(messages)
-        self.assertEqual(live, {used, "1111222233334444"})
+        self.assertEqual(live, {used, script, ran, test})
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
-            for path in (f"deps/liba-{used}.rlib", f"deps/liba-{unused}.rlib", f"deps/a-{used}.exe", f".fingerprint/a-{unused}/lib-a",
-                         f".fingerprint/a-{used}/lib-a", "build/a-1111222233334444/out/x", "a.exe", "deps/kept.txt"):
+            for path in (f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{unused}/out/liba-{unused}.rlib",
+                         f"build/a/{script}/out/build_script_build.exe", f"build/a/{script}/out/build_script_build.pdb",
+                         f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe", f"build/a/{test}/out/a-{test}.exe", f"build/a/{test}/out/a-{test}.pdb",
+                         f"build/gone/{unused}/out/libgone-{unused}.rlib", f"build/old-{used}/out/x", f"deps/liba-{used}.rlib", f".fingerprint/a-{used}/lib-a", "a.exe"):
                 Path(profile, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(profile, path).write_text("x", encoding="utf-8")
             ci.prune(profile, live)
             left = sorted(path.relative_to(profile).as_posix() for path in profile.rglob("*") if path.is_file())
-        self.assertEqual(left, sorted(["build/a-1111222233334444/out/x", f".fingerprint/a-{used}/lib-a", "deps/kept.txt", f"deps/liba-{used}.rlib"]))
+            packages = [path.name for path in profile.iterdir()], [path.name for path in (profile / "build").iterdir()]
+        self.assertEqual(left, sorted([
+            f"build/a/{used}/out/liba-{used}.rlib", f"build/a/{used}/fingerprint/lib-a", f"build/a/{script}/out/build_script_build.exe",
+            f"build/a/{script}/out/build_script_build.pdb", f"build/a/{ran}/run/output", f"build/a/{ran}/out/generated.exe"]))
+        self.assertEqual(packages, (["build"], ["a"]), "the folders of Cargo before 1.97 and emptied packages go")
 
     def test_a_changed_job_definition_warms_again_though_no_rust_input_changed(self):
         import tempfile
@@ -785,7 +794,7 @@ class RestoredTarget(unittest.TestCase):
         original = ci.PIPELINE
         with tempfile.TemporaryDirectory() as folder:
             def build(unit, code=0):
-                message = ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"t/debug/deps/lib{unit}-{unit * 16}.rlib"]})
+                message = ci.json.dumps({"reason": "compiler-artifact", "filenames": [f"t/debug/build/{unit}/{unit * 16}/out/lib{unit}-{unit * 16}.rlib"]})
                 return ci.json.dumps([sys.executable, "-c", f"import sys; print({message!r}); sys.exit({code})"])
 
             def run(second):
@@ -799,15 +808,13 @@ class RestoredTarget(unittest.TestCase):
                 return output.read_text(encoding="utf-8")
 
             try:
-                deps = Path(folder, "target", "debug", "deps")
-                deps.mkdir(parents=True)
-                Path(folder, "target", "debug", ".fingerprint").mkdir()
-                for name in (f"liba-{'a' * 16}.rlib", f"libb-{'b' * 16}.rlib", f"libc-{stale}.rlib"):
-                    Path(deps, name).write_text("x", encoding="utf-8")
+                units = Path(folder, "target", "debug", "build")
+                for package, unit in (("a", "a" * 16), ("b", "b" * 16), ("c", stale)):
+                    Path(units, package, unit).mkdir(parents=True)
                 self.assertEqual(run(build("b", code=1)), "save=false\n")
-                self.assertEqual(len(list(deps.iterdir())), 3)
+                self.assertEqual(len(list(units.iterdir())), 3)
                 self.assertEqual(run(build("b")), "save=true\n")
-                self.assertEqual(sorted(path.name for path in deps.iterdir()), [f"liba-{'a' * 16}.rlib", f"libb-{'b' * 16}.rlib"])
+                self.assertEqual(sorted(path.relative_to(units).as_posix() for path in units.glob("*/*")), [f"a/{'a' * 16}", f"b/{'b' * 16}"])
             finally:
                 ci.PIPELINE = original
 

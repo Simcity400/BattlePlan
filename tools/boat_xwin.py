@@ -18,7 +18,7 @@ def windows_outputs(event, target):
     if event.get('reason') == 'compiler-artifact':
         for name in event['filenames']:
             path = Path(name)
-            if not path.is_relative_to(target) or 'deps' in path.relative_to(target).parts:
+            if not path.is_relative_to(target) or path.relative_to(target).parts[1:2] == ('build',):
                 continue
             if path.suffix.lower() in {'.exe', '.dll', '.pdb'}:
                 yield path

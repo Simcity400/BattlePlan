@@ -1309,12 +1309,13 @@ def set_times(target):
     return 0
 
 
-UNIT = re.compile(r"-([0-9a-f]{16})(?=[./\\]|$)")
+UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/|$)")
+UNIT_NAME = re.compile(r"[0-9a-f]{16}")
 
 
 def live_units(messages):
-    """The unit hashes a Cargo build used, built or fresh, from its JSON messages: every artifact's
-    file names and every build script's output folder."""
+    """The unit hashes a Cargo build used, built or fresh, from its JSON messages: the unit folder
+    (`build/<package>/<hash>/`) holding each artifact and each build script's output."""
     live = set()
     for line in messages.splitlines():
         try:
@@ -1328,20 +1329,38 @@ def live_units(messages):
     return live
 
 
+def compiled_outputs(unit):
+    """The files rustc wrote into a unit folder's `out`; none for a build script, whose `out`
+    holds the script itself or, once it has run, the OUT_DIR it writes."""
+    if (unit / "run").exists():
+        return []
+    return [entry for entry in (unit / "out").glob("*") if entry.is_file() and not entry.name.startswith("build_script_")]
+
+
 def prune(profile, live):
     """Removes from a profile folder (such as `target/debug`) every unit the last build did not
     use, so a unit that comes back later (a feature or profile setting changed and changed back)
     is built again rather than found fresh against files it never saw; then the executables,
-    which no runner reuses and which would fill the cache."""
-    removed = 0
-    for folder in (".fingerprint", "build", "deps"):
-        for entry in (Path(profile) / folder).glob("*"):
-            found = UNIT.search(entry.name)
-            if found and found.group(1) not in live:
-                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+    which no runner reuses and which would fill the cache. The `.fingerprint` and `deps` folders
+    of Cargo before 1.97 hold nothing it reads now and go whole."""
+    profile, removed = Path(profile), 0
+    for legacy in (".fingerprint", "deps"):
+        if (profile / legacy).is_dir():
+            shutil.rmtree(profile / legacy)
+            removed += 1
+    for package in (profile / "build").glob("*"):
+        for unit in package.glob("*"):
+            if UNIT_NAME.fullmatch(unit.name) and unit.name in live:
+                for entry in compiled_outputs(unit):
+                    if entry.suffix in {".exe", ".pdb"}:
+                        entry.unlink()
+            else:
+                shutil.rmtree(unit) if unit.is_dir() else unit.unlink()
                 removed += 1
-    for pattern in ("*.exe", "*.pdb", "deps/*.exe", "deps/*.pdb"):
-        for entry in Path(profile).glob(pattern):
+        if package.is_dir() and not any(package.iterdir()):
+            package.rmdir()
+    for pattern in ("*.exe", "*.pdb"):
+        for entry in profile.glob(pattern):
             entry.unlink()
     return removed
 
@@ -1383,7 +1402,7 @@ def warm(name, target, github_output=None):
                 break
         print(f"warmed {name} in {time.monotonic() - started:.0f}s, exit {code}, {len(live)} units", flush=True)
         if code == 0:
-            profiles = [folder for folder in Path(target).iterdir() if (folder / ".fingerprint").is_dir()]
+            profiles = [folder for folder in Path(target).iterdir() if (folder / "build").is_dir()]
             print(f"pruned {sum(prune(folder, live) for folder in profiles)} units the build did not use", flush=True)
             (Path(target) / BUILT_FROM).write_text(git("rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
         else:
