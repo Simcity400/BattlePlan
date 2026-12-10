@@ -108,6 +108,14 @@ struct Laid<F: Family> {
     inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
 }
 
+struct Origin<F: Family> {
+    layout: Option<F::Layout>,
+    state: F::State,
+    body: Rect,
+    inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
+    factor: f32,
+}
+
 struct Press<T> {
     target: Option<Target<T>>,
     lost: bool,
@@ -343,7 +351,6 @@ impl<F: Family> Panel<F> {
         }
         self.fit = fit;
         self.solves += 1;
-        self.relaid();
         self.ensure_zoom(cx);
         true
     }
@@ -674,8 +681,10 @@ impl<F: Family> Panel<F> {
             None if fitting => self.fit,
             None => 1.0,
         };
+        let factor = self.factor();
+        let mut origin = self.laid.take().map(|Laid { layout, state, body, inputs }| Origin { layout: Some(layout), state, body, inputs, factor });
         self.refit(eased, cx);
-        let mut laid = self.lay(shows, body, cx);
+        let mut laid = self.lay(shows, body, cx, origin.as_mut());
         self.natural = self.natural_of(laid.as_ref());
         for _ in 0..rules.kept {
             let solved = match self.natural {
@@ -685,27 +694,31 @@ impl<F: Family> Panel<F> {
             if laid.is_none() || !self.refit(solved, cx) {
                 break;
             }
-            laid = self.lay(shows, body, cx);
+            laid = self.lay(shows, body, cx, origin.as_mut());
             self.natural = self.natural_of(laid.as_ref());
+        }
+        if let Some(origin) = origin {
+            self.retire(origin.inputs);
         }
         laid
     }
 
-    fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
+    fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
-        let body_cx = bodied(&self.zoomed, self.zoom * self.fit, cx);
-        let layout = match self.laid.take() {
-            Some(Laid { layout, state, body: laid_body, inputs }) => {
-                let (m, n) = match &inputs {
+        let factor = self.factor();
+        let body_cx = bodied(&self.zoomed, factor, cx);
+        let layout = match origin {
+            Some(origin) => {
+                let (m, n) = match &origin.inputs {
                     Some((m, n)) => (&**m, n.as_deref()),
                     None => (model, self.next.as_deref()),
                 };
-                let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
-                let layout = F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous);
-                if let Some((m, _)) = inputs {
-                    self.retired.push_back(m);
-                }
-                layout
+                let at = match origin.layout.take() {
+                    Some(layout) if origin.factor == factor => layout,
+                    _ => F::layout(m, n, &origin.state, origin.body, &body_cx),
+                };
+                let previous = Previous { model: m, next: n, state: &origin.state, body: origin.body, layout: at };
+                F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
             }
             None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
         };
