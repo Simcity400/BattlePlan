@@ -136,6 +136,9 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     assert!(at("1-1") > at("2-2"), "an older settlement is drawn below a newer one: {drawn:?}");
     let sides = widget_table::exact_text(&model, first, model.column("sides").unwrap());
     assert!(sides.contains("Qarn Union") && sides.contains("Bexmark"), "both sides named: {sides}");
+    let (kind, terms) = (model.column("kind").unwrap(), model.column("terms").unwrap());
+    let white = (0..model.rows().len()).find(|&r| widget_table::exact_text(&model, r, kind) == crate::peace_log::WHITE_PEACE).expect("a white peace");
+    assert_eq!(widget_table::exact_text(&model, white, terms), "No Terms", "a white peace says it hands nothing over, never the dash of a reading not recorded");
     assert_eq!(model.spec().gaps.len(), 2);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Peace Deals"), "{:?}", model.spec().end_note);
     let chosen = DEFAULT.options([("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("KQC#3"), Arc::from("KQA#1")]))]).unwrap();
