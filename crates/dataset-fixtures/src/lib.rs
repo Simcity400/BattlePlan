@@ -290,17 +290,16 @@ pub fn command_session(id: u64, frequency: u64) -> SessionStart {
 }
 
 pub fn command_span(from_qpc: u64, to_qpc: u64, hour: i32, paused: bool) -> command_packet::Span {
-    command_packet::Span { from_qpc, to_qpc, hour, paused, complete: true }
+    command_packet::Span { from_qpc, to_qpc, hour, paused, speed: Some(0), complete: true }
 }
 
-pub fn command_actor(id: u64, country: u32, tag: &str, name: &str, user: &[u8], at_qpc: u64) -> command_packet::Actor {
+pub fn command_actor(id: u64, country: u32, tag: &str, name: &str, at_qpc: u64) -> command_packet::Actor {
     command_packet::Actor {
         id,
         player: i32::try_from(id).unwrap_or(i32::MAX),
         country,
         since_qpc: at_qpc,
         at_qpc,
-        user: user.to_vec(),
         name: name.as_bytes().to_vec(),
         tag: tag.as_bytes().to_vec(),
     }

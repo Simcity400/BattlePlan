@@ -18,6 +18,7 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no open request for this row at this hour.",
     missing: "The dataset holds no market requests",
     empty: "No Open Market Requests",
+    hints: &[],
     noun: Some(("Request", "Requests")),
 };
 

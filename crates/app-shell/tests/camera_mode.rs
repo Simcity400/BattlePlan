@@ -794,6 +794,38 @@ fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_w
     assert!(playhead[0].shaped <= 2 && playhead[0].tessellated * 10 < full[0].tessellated, "{playhead:?} against a full pass {full:?}");
 }
 
+struct Arriving(u64);
+
+impl widget_core::art::ArtAtlas for Arriving {
+    fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        None
+    }
+
+    fn revision(&self) -> u64 {
+        self.0
+    }
+}
+
+#[test]
+fn the_sidebar_and_top_bar_draw_again_as_soon_as_art_arrives_and_not_otherwise() {
+    app_shell::install();
+    use app_base::chrome_host::{ChromeHost, FramePlane};
+    let mut chrome = offscreen_chrome();
+    let app = playing_page(5, 0);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let scale = Scale::new(1.0).unwrap();
+    let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), scale), FamilyStyles::at(scale), scene_text::TextSystem::bundled_only());
+    let mut built = |art: u64| {
+        let atlas = Arriving(art);
+        let cx = widget_core::Ctx::new(&tokens, &styles, &text, 1).with_art(&atlas);
+        let frame = ChromeHost::build_frame(&mut chrome, &cx, 0.0, true, 1.0, scene_style::GlassTier::Flat).expect("a laid frame");
+        frame.planes.iter().map(|(plane, ..)| *plane).filter(|plane| matches!(plane, FramePlane::Side | FramePlane::Top)).collect::<Vec<_>>()
+    };
+    assert_eq!(built(1), [FramePlane::Side, FramePlane::Top], "the first frame draws the sidebar and the top bar");
+    assert!(built(1).is_empty(), "with nothing changed both are kept");
+    assert_eq!(built(2), [FramePlane::Side, FramePlane::Top], "art that arrives, such as the campaign flag, draws both again in the same frame");
+}
+
 #[test]
 fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_edge_with_exit() {
     app_shell::install();

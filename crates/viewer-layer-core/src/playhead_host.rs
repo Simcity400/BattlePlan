@@ -1229,8 +1229,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         let kinds: Arc<Vec<Vec<Kind>>> = Arc::new(tables.kinds().to_vec());
         let shared: Arc<dyn MapClock> = Arc::clone(&clock) as Arc<dyn MapClock>;
         let mut side = Self::assembled(views, &kinds, layers, view, orders_policy, shared, |declared| {
-            let mut feed = feed::ReaderFeed::new(clock, tables, branch, engaged);
+            let mut tables = tables;
             let mut mirrors = Arc::default();
+            tables.lend(&mut mirrors);
+            let mut feed = feed::ReaderFeed::new(clock, tables, branch, engaged);
             feed.declare(&mut mirrors, declared);
             Ok((Feed::Reader(Box::new(feed)), mirrors))
         })?;

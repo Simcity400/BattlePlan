@@ -148,7 +148,7 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
         while let Some(next) = self.after(reach) {
             rows += 1;
             if above(next - from, room) {
-                let trim = (next - from - room) / rows as f32;
+                let trim = ((next - from - room) / rows as f32).ceil();
                 return if trim <= most { trim } else { 0.0 };
             }
             reach = next;
@@ -236,7 +236,28 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
     }
 }
 
-pub fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
+pub fn whole(v: f32) -> f32 {
+    v.round()
+}
+
+pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32, spread: Option<(crate::natural::Rules, f32)>) -> (f32, f32) {
+    let Some(&(origin, _)) = tops.first() else { return (extent, 0.0) };
+    let (mut was, mut now) = (origin, origin);
+    for (top, h) in tops.iter_mut() {
+        now += whole(*top - was);
+        was = *top;
+        (*top, *h) = (now, whole(*h));
+    }
+    let extent = now + whole(extent - was);
+    let trim = spans(tops, extent, viewport).tighten(origin, most);
+    let trim = match spread {
+        Some((rules, row)) if trim == 0.0 => -rules.grow(row, extent - origin, tops.iter().filter(|(_, h)| *h > 0.0).count(), viewport - origin),
+        _ => trim,
+    };
+    (extent - tightened(tops, trim), trim)
+}
+
+pub(crate) fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
     if trim == 0.0 || !trim.is_finite() {
         return 0.0;
     }
@@ -768,16 +789,17 @@ mod tests {
     fn rows_tighten_to_show_one_more_only_within_the_tolerance_and_never_stretch() {
         let tops = even(30);
         let just = spans(&tops, 600.0, 198.0);
-        assert_eq!(just.tighten(0.0, 1.0), 0.2, "ten rows overflow 2 px, a fifth of a pixel each");
+        assert_eq!(just.tighten(0.0, 1.0), 1.0, "ten rows overflow 2 px and each gives up a whole pixel, so rows placed on whole pixels never overlap");
         let short = spans(&tops, 600.0, 185.0);
         assert_eq!(short.tighten(0.0, 1.0), 0.0, "ten rows would need 1.5 px each, past the tolerance, so nine stay whole");
+        assert_eq!(short.tighten(0.0, 1.5), 0.0, "a share of 1.5 px rounds up to 2 px, past the tolerance");
         let roomy = spans(&tops, 600.0, 210.0);
-        assert_eq!(roomy.tighten(0.0, 1.0), 10.0 / 11.0, "an eleventh row fits by trimming each of eleven under a pixel");
+        assert_eq!(roomy.tighten(0.0, 1.0), 1.0, "an eleventh row fits by trimming each of eleven a whole pixel");
         assert_eq!((roomy.tighten(0.0, 0.5), roomy.window(0.0)), (0.0, 200.0), "past a smaller tolerance ten rows stay whole and the room is not stretched into");
         let fits = spans(&tops[..4], 80.0, 210.0);
         assert_eq!(fits.tighten(0.0, 1.0), 0.0, "a list that fits keeps its rows");
         let headed = spans(&tops, 600.0, 238.0);
-        assert_eq!(headed.tighten(40.0, 1.0), 0.2, "rows below a head count from where they start");
+        assert_eq!(headed.tighten(40.0, 1.0), 1.0, "rows below a head count from where they start");
         assert_eq!(just.tighten(0.0, 0.0), 0.0);
         let mut chips = vec![(0.0, 20.0), (0.0, 20.0), (20.0, 0.0), (20.0, 20.0), (40.0, 30.0)];
         assert_eq!(tightened(&mut chips, 0.5), 1.5);
@@ -796,6 +818,29 @@ mod tests {
         let t = spans(&tops, extent, 202.0);
         assert_eq!(t.window(0.0).round(), 202.0, "six trimmed rows fill the room though their summed edges drift");
         assert_eq!(t.step(0.0, 3).round(), 101.0);
+    }
+
+    #[test]
+    fn rows_stack_on_whole_pixels_at_a_fractional_scale() {
+        let mut tops = vec![(12.25, 37.5), (49.75, 25.0), (74.75, 37.5), (74.75, 37.5), (112.25, 0.0), (112.25, 37.5)];
+        assert_eq!(stack(&mut tops, 154.75, 1_000.0, 1.0, None), (156.25, 0.0));
+        assert_eq!(tops, vec![(12.25, 38.0), (50.25, 25.0), (75.25, 38.0), (75.25, 38.0), (113.25, 0.0), (113.25, 38.0)], "heights and the steps between tops round alike, so rows that touched still touch and rows on one line stay on it");
+        let pitch = 25.0f32 * 1.1;
+        let mut drifting: Vec<(f32, f32)> = (0..400).scan(0.0f32, |y, _| {
+            let span = (*y, pitch);
+            *y += pitch;
+            Some(span)
+        }).collect();
+        let end = drifting.last().map_or(0.0, |(t, h)| t + h);
+        let (extent, _) = stack(&mut drifting, end, 300.0, 1.0, None);
+        assert!(drifting.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0 && w[0].1.fract() == 0.0), "a float step at a half pixel never splits a row from the next");
+        assert_eq!(extent, drifting.last().map_or(0.0, |(t, h)| t + h));
+        let rules = crate::natural::Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5 };
+        let mut spread = vec![(0.0, 27.5), (27.5, 27.5), (55.0, 0.0), (55.0, 27.5), (82.5, 27.5)];
+        assert_eq!(stack(&mut spread, 110.0, 200.0, 1.0, Some((rules, 27.5))), (164.0, -13.0), "rows a fit factor left short spread into the spare height by whole pixels");
+        assert_eq!(spread, vec![(0.0, 41.0), (41.0, 41.0), (82.0, 0.0), (82.0, 41.0), (123.0, 41.0)], "spread rows stay on whole pixels and a folded row stays shut");
+        let mut scrolling = vec![(0.0, 27.5), (27.5, 27.5)];
+        assert_eq!(stack(&mut scrolling, 55.0, 40.0, 1.0, Some((rules, 27.5))).1, 0.0, "a list that scrolls never spreads");
     }
 
     #[test]

@@ -451,7 +451,7 @@ pub struct TableLayout {
     pub next_scales: Vec<Option<Scale>>,
     pub next_shown: Option<Vec<bool>>,
     pub fit: Fit,
-    pub drawn: Vec<usize>,
+    pub measured: Vec<usize>,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -616,7 +616,7 @@ fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
 fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick: Option<&[u32]>, st: &TableStyle, (full, trim): (f32, f32), feed: &[f32]) -> Geometry {
     let lines = &o.lines[..range.end];
     let base = full - trim;
-    let height = |s: usize| feed.get(s).copied().unwrap_or_else(|| line_height(model, &lines[s], st, full)) - trim;
+    let height = |s: usize| widget_core::list::whole(feed.get(s).copied().unwrap_or_else(|| line_height(model, &lines[s], st, full))) - trim;
     let mut list: Vec<(u32, f32)> = match pick {
         None if !feed.is_empty() => range.clone().filter(|&s| (height(s) - base).abs() > f32::EPSILON).map(|s| ((s - range.start) as u32, height(s))).collect(),
         None => o.specials.iter().map(|&s| s as usize).filter(|s| range.contains(s)).map(|s| ((s - range.start) as u32, height(s))).collect(),
@@ -629,8 +629,8 @@ fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick
             if live_end(model, lines, i) {
                 let local = local as u32;
                 match list.binary_search_by_key(&local, |s| s.0) {
-                    Ok(k) => list[k].1 += st.live_end_gap,
-                    Err(k) => list.insert(k, (local, base + st.live_end_gap)),
+                    Ok(k) => list[k].1 += widget_core::list::whole(st.live_end_gap),
+                    Err(k) => list.insert(k, (local, base + widget_core::list::whole(st.live_end_gap))),
                 }
             }
         }
@@ -780,7 +780,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     });
     let rows_top = y;
     let viewport = (body.y1 - rows_top).max(1.0);
-    let base = row_height(model, &state.choices, st);
+    let base = widget_core::list::whole(row_height(model, &state.choices, st));
     let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
@@ -827,16 +827,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             covered.filter(|&(at, _)| focused != Some(p.line(at))).map(|(at, top)| (at, f, top))
         })
         .collect();
-    let drawn: Vec<usize> = panes
-        .iter()
-        .zip(&kept)
-        .flat_map(|(p, &kept)| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + whole).map(move |i| p.line(kept.filter(|&(at, ..)| at == i).map_or(i, |(_, f, _)| f))))
-        .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
-        .collect();
-    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.drawn == drawn);
+    let measured: Vec<usize> = panes.iter().flat_map(|p| (0..p.geo.count).map(|i| p.line(i))).filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize)).collect();
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
     let fit = match old.as_mut() {
         Some(o) if fit_reused => std::mem::take(&mut o.fit),
-        _ => fit::fit(model, (pane_w, more_room(model, &state.choices, cx)), sorted, Some(&drawn), &state.choices, cx),
+        _ => fit::fit(model, (pane_w, more_room(model, &state.choices, cx)), sorted, &measured, &state.choices, cx),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
@@ -995,7 +990,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_scales,
         next_shown,
         fit,
-        drawn,
+        measured,
         panes,
         head,
         heads,

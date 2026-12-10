@@ -1,4 +1,4 @@
-use super::{Actor, Batch, Category, Event, Kind, Origin, Span};
+use super::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, Span};
 
 pub fn actor(id: u64, key: i32, since: u64) -> Actor {
     Actor {
@@ -8,7 +8,6 @@ pub fn actor(id: u64, key: i32, since: u64) -> Actor {
         player: key,
         country: 3,
         since_qpc: since,
-        user: b"same".to_vec(),
         name: b"same".to_vec(),
     }
 }
@@ -49,6 +48,21 @@ pub fn batch() -> Batch {
             from_qpc: 100,
             to_qpc: 220,
             complete: true,
+            speed: Some(2),
         }],
+        clock: vec![ClockAction { qpc: 150, control: Control::Speed, actor: 2, player: 20, kind: 1 }],
     }
+}
+
+pub const EARLIER_CONTROL: &str = "0907000000000000000401020064780000005f5f010000000109011200000073796e746865746963206d6f76656d656e740100000001140364640000000005000000566578696c0300000047455200000000010000000a00c80100010012000100040001000202000000324600000101030000";
+
+pub fn earlier_bytes() -> Vec<u8> {
+    (0..EARLIER_CONTROL.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&EARLIER_CONTROL[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+pub fn earlier_control() -> crate::control::ControlRecord {
+    crate::control::ControlRecord::decode(&mut replay_data::codec::Decoder::new(&earlier_bytes())).unwrap()
 }

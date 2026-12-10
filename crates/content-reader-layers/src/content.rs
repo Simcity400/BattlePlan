@@ -1,6 +1,6 @@
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -603,12 +603,14 @@ struct EffectiveList {
 }
 
 impl EffectiveList {
-    fn from_map(effective: BTreeMap<LayerPath, EffectiveFile>) -> Self {
-        let total: usize = effective.values().map(|f| f.path.len()).sum();
+    fn from_map(effective: HashMap<LayerPath, EffectiveFile>) -> Self {
+        let mut entries: Vec<(LayerPath, EffectiveFile)> = effective.into_iter().collect();
+        entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        let total: usize = entries.iter().map(|(_, f)| f.path.len()).sum();
         let mut bytes = Vec::with_capacity(total);
-        let mut ends = Vec::with_capacity(effective.len());
-        let mut layers = Vec::with_capacity(effective.len());
-        for file in effective.into_values() {
+        let mut ends = Vec::with_capacity(entries.len());
+        let mut layers = Vec::with_capacity(entries.len());
+        for (_, file) in entries {
             bytes.extend_from_slice(&file.path);
             ends.push(u32::try_from(bytes.len()).expect("effective list fits in u32"));
             layers.push(u32::try_from(file.layer).expect("layer index fits in u32"));
@@ -3324,7 +3326,7 @@ impl ResolvedLayers {
         context.update(b"content-generation-stack/v3");
         context.update(&self.coverage.0.to_le_bytes());
         context.update(&[u8::from(self.defines_visible)]);
-        for layer in &mut self.layers {
+        let digests = crate::parallel::map(&self.layers, |layer| {
             let mut hash = blake3::Hasher::new();
             hash.update(b"resolved-layer-content/v3");
             field(&mut hash, layer.id.as_bytes());
@@ -3360,7 +3362,10 @@ impl ResolvedLayers {
                     hash.update(&stamp.modified_nanos.to_le_bytes());
                 }
             }
-            layer.content_digest = *hash.finalize().as_bytes();
+            *hash.finalize().as_bytes()
+        });
+        for (layer, digest) in self.layers.iter_mut().zip(digests) {
+            layer.content_digest = digest;
             context.update(&[layer.role.byte()]);
             context.update(&layer.content_digest);
             for path in &layer.replace_paths {
@@ -3373,24 +3378,30 @@ impl ResolvedLayers {
             self.recorded_projection = Default::default();
         }
         self.context = context;
-        let mut effective = BTreeMap::new();
+        let defines_visible = self.defines_visible;
+        let pack = self
+            .layers
+            .iter()
+            .find_map(|layer| layer.facts.as_ref())
+            .map(|facts| Arc::clone(&facts.pack));
+        let sees = |lower: &[u8]| {
+            overlay_sees(defines_visible, lower)
+                && pack
+                    .as_ref()
+                    .is_none_or(|pack| !fact_class(lower) || pack.is_art(lower))
+        };
+        let all = |_: &[u8]| true;
+        let est: usize = self
+            .layers
+            .iter()
+            .map(|l| l.inventory_paths.as_ref().map_or(l.files.len(), |p| p.ends.len()))
+            .max()
+            .unwrap_or(0);
+        let mut effective = HashMap::with_capacity(est);
         for (index, layer) in self.layers.iter().enumerate() {
             if layer.coverage != self.coverage {
                 return Err(invalid("content layers use different coverage policies"));
             }
-            let defines_visible = self.defines_visible;
-            let pack = self
-                .layers
-                .iter()
-                .find_map(|layer| layer.facts.as_ref())
-                .map(|facts| Arc::clone(&facts.pack));
-            let sees = |lower: &[u8]| {
-                overlay_sees(defines_visible, lower)
-                    && pack
-                        .as_ref()
-                        .is_none_or(|pack| !fact_class(lower) || pack.is_art(lower))
-            };
-            let all = |_: &[u8]| true;
             apply_overlay(
                 &mut effective,
                 index,
@@ -5194,7 +5205,7 @@ fn listed_files(
 type Sees<'a> = &'a dyn Fn(&[u8]) -> bool;
 
 fn apply_overlay<'a>(
-    effective: &mut BTreeMap<LayerPath, EffectiveFile>,
+    effective: &mut HashMap<LayerPath, EffectiveFile>,
     index: usize,
     archive: bool,
     paths: impl Iterator<Item = &'a [u8]>,
@@ -5208,27 +5219,33 @@ fn apply_overlay<'a>(
         effective.retain(|path, _| !(below(path, &replaced) && shows(path)));
     }
     for path in paths {
-        if !shows(&path.to_ascii_lowercase()) {
+        let lower = path.to_ascii_lowercase();
+        if !shows(&lower) {
             continue;
         }
-        if !overlay
-            && effective
-                .get(&path.to_ascii_lowercase())
-                .is_some_and(|old| old.path != path && (old.archive || archive))
-        {
-            return Err(invalid(format!(
-                "folder and archive layers have case-dependent path precedence: {}",
-                display(path)
-            )));
+        match effective.entry(lower) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let old = slot.get();
+                if !overlay && old.path != path && (old.archive || archive) {
+                    return Err(invalid(format!(
+                        "folder and archive layers have case-dependent path precedence: {}",
+                        display(path)
+                    )));
+                }
+                slot.insert(EffectiveFile {
+                    layer: index,
+                    path: path.to_vec(),
+                    archive,
+                });
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(EffectiveFile {
+                    layer: index,
+                    path: path.to_vec(),
+                    archive,
+                });
+            }
         }
-        effective.insert(
-            path.to_ascii_lowercase(),
-            EffectiveFile {
-                layer: index,
-                path: path.to_vec(),
-                archive,
-            },
-        );
     }
     Ok(())
 }
@@ -6712,13 +6729,76 @@ fn publish_hash_cache(path: &Path, mut cache: HashCache) -> io::Result<()> {
     published
 }
 
-const FOLDER_INVENTORY_VERSION: u32 = 1;
+const FOLDER_INVENTORY_VERSION: u32 = 2;
 
-#[derive(serde::Serialize, serde::Deserialize)]
 struct CachedFolderInventory {
     files: Vec<(Vec<u8>, u64)>,
     extra_paths: Vec<Vec<u8>>,
     dirs: Vec<(PathBuf, Option<generation::Stamp>)>,
+}
+
+impl CachedFolderInventory {
+    fn encode_binary(&self) -> Option<Vec<u8>> {
+        let dirs_bytes = rmp_serde::to_vec(&self.dirs).ok()?;
+        let cap: usize = 12
+            + self.files.iter().map(|(p, _)| 12 + p.len()).sum::<usize>()
+            + self.extra_paths.iter().map(|p| 4 + p.len()).sum::<usize>()
+            + dirs_bytes.len();
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&u32::try_from(self.files.len()).ok()?.to_le_bytes());
+        for (path, size) in &self.files {
+            out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
+            out.extend_from_slice(path);
+            out.extend_from_slice(&size.to_le_bytes());
+        }
+        out.extend_from_slice(&u32::try_from(self.extra_paths.len()).ok()?.to_le_bytes());
+        for path in &self.extra_paths {
+            out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
+            out.extend_from_slice(path);
+        }
+        out.extend_from_slice(&u32::try_from(dirs_bytes.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(&dirs_bytes);
+        Some(out)
+    }
+
+    fn decode_binary(mut bytes: &[u8]) -> Option<Self> {
+        let take_u32 = |buf: &mut &[u8]| -> Option<u32> {
+            let (head, tail) = buf.split_at_checked(4)?;
+            *buf = tail;
+            Some(u32::from_le_bytes(head.try_into().ok()?))
+        };
+        let take_u64 = |buf: &mut &[u8]| -> Option<u64> {
+            let (head, tail) = buf.split_at_checked(8)?;
+            *buf = tail;
+            Some(u64::from_le_bytes(head.try_into().ok()?))
+        };
+        let take_slice = |buf: &mut &[u8], len: usize| -> Option<Vec<u8>> {
+            let (head, tail) = buf.split_at_checked(len)?;
+            *buf = tail;
+            Some(head.to_vec())
+        };
+        let file_count = take_u32(&mut bytes)? as usize;
+        let mut files = Vec::with_capacity(file_count.min(bytes.len() / 12));
+        for _ in 0..file_count {
+            let len = take_u32(&mut bytes)? as usize;
+            let path = take_slice(&mut bytes, len)?;
+            let size = take_u64(&mut bytes)?;
+            files.push((path, size));
+        }
+        let extra_count = take_u32(&mut bytes)? as usize;
+        let mut extra_paths = Vec::with_capacity(extra_count.min(bytes.len() / 4));
+        for _ in 0..extra_count {
+            let len = take_u32(&mut bytes)? as usize;
+            extra_paths.push(take_slice(&mut bytes, len)?);
+        }
+        let dirs_len = take_u32(&mut bytes)? as usize;
+        let (dirs_slice, tail) = bytes.split_at_checked(dirs_len)?;
+        if !tail.is_empty() {
+            return None;
+        }
+        let dirs = rmp_serde::from_slice(dirs_slice).ok()?;
+        Some(Self { files, extra_paths, dirs })
+    }
 }
 
 fn folder_inventory_key(
@@ -6729,7 +6809,7 @@ fn folder_inventory_key(
 ) -> Option<crate::disk_cache::Digest> {
     let root_str = root.to_str()?;
     let mut hasher = crate::disk_cache::KeyHasher::new();
-    hasher.update_str("folder-inventory/v1");
+    hasher.update_str("folder-inventory/v2");
     hasher.update_u32(coverage);
     hasher.update_bool(listed_as_game);
     hasher.update_bool(art_only);
@@ -6749,7 +6829,7 @@ fn load_cached_folder_inventory(
     let path = crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
     let cached: CachedFolderInventory =
         crate::disk_cache::read_verified_with(&path, FOLDER_INVENTORY_VERSION, key, |payload| {
-            rmp_serde::from_slice(payload).ok()
+            CachedFolderInventory::decode_binary(payload)
         })?;
     if cached.dirs.is_empty() {
         return None;
@@ -6779,7 +6859,7 @@ fn save_cached_folder_inventory(
             .collect(),
         dirs,
     };
-    if let Ok(payload) = rmp_serde::to_vec(&cached) {
+    if let Some(payload) = cached.encode_binary() {
         let path =
             crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
         let frame = crate::disk_cache::encode_frame(FOLDER_INVENTORY_VERSION, key, &payload);

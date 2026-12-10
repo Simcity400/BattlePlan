@@ -809,3 +809,40 @@ fn multi_hour_hourly_step_and_moves_from_events_match_hour_by_hour_walk() {
         hour = next;
     }
 }
+
+#[test]
+fn keep_preloaded_defers_shrink_until_finish_preloaded() {
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|t| t.schema().len() >= 3).take(3).collect();
+    let campaign = campaign(91, &tables, 4);
+    let generation = Generation::new(0);
+    let (t0, t1, t2) = (tables[0], tables[1], tables[2]);
+
+    let mut host = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut full = BTreeMap::new();
+    for t in [t0, t1, t2] {
+        let cols: Vec<usize> = (0..campaign.kinds[t.index()].len()).collect();
+        full.insert(t.index(), Read { columns: cols, watched: Vec::new(), keyed: true, hourly: false });
+    }
+    host.declare(&full);
+    host.advance(0, &generation, None, &mut ()).expect("prebuild hour 0");
+    host.keep_preloaded = true;
+
+    let mut narrow = BTreeMap::new();
+    narrow.insert(t0.index(), Read { columns: vec![0], watched: Vec::new(), keyed: false, hourly: false });
+    host.declare(&narrow);
+
+    let mut wider = BTreeMap::new();
+    wider.insert(t0.index(), Read { columns: vec![0, 1, 2], watched: Vec::new(), keyed: true, hourly: false });
+    wider.insert(t1.index(), Read { columns: vec![0, 1], watched: Vec::new(), keyed: true, hourly: false });
+    host.declare(&wider);
+
+    host.finish_preloaded();
+    let mirrors = host.mirrors();
+    assert!(mirrors.get(t2).is_none(), "unused preloaded table must be dropped");
+    assert_eq!(mirrors.get(t0).unwrap().held_columns().collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert_eq!(mirrors.get(t1).unwrap().held_columns().collect::<Vec<_>>(), vec![0, 1]);
+    assert!(mirrors.get(t0).unwrap().keyed());
+
+    let moved = host.advance(0, &generation, None, &mut ()).expect("advance hour 0");
+    assert!(matches!(moved, super::Moved::Same), "widened preloaded tables must not re-read hour 0");
+}

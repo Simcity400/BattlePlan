@@ -543,7 +543,7 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
+                            let (rect, offset) = grid(ui, app.pages().shown(), shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
@@ -2180,14 +2180,14 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
     crate::menu::toast::hold_lane(ctx, card.response.rect.height() + c.notice_gap);
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
         data.remove::<egui::Rect>(id);
         held
     });
-    let area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    let area = egui::ScrollArea::vertical().id_salt(("grid", page)).auto_shrink([false, false]);
     let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
     let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {
@@ -2613,12 +2613,36 @@ mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None, false).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, &app_state::layout::PageId("overview".into()), 1600.0, 0.0, None, false).1);
                 }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));
             assert!(shown.top() >= top && shown.bottom() <= 1000.0 + 0.5, "with the grid from {top} the widget and its margin come fully into view: {shown:?} at offset {offset}");
         }
+    }
+
+    #[test]
+    fn each_analytics_page_keeps_its_own_scroll_and_a_page_never_scrolled_opens_at_the_top() {
+        let ctx = egui::Context::default();
+        let view = egui::Rect::from_min_max(egui::pos2(232.0, 126.0), egui::pos2(1600.0, 1000.0));
+        let (first, second) = (app_state::layout::PageId("first".into()), app_state::layout::PageId("second".into()));
+        let mut frame = 0.0;
+        let mut show = |page: &app_state::layout::PageId, scroll_to: Option<f32>| {
+            let mut offset = f32::NAN;
+            frame += 0.1;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(frame), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, page, 3000.0, 0.0, scroll_to, false).1);
+            })
+            .textures_delta
+            .clear();
+            offset
+        };
+        show(&first, None);
+        show(&first, Some(400.0));
+        assert_eq!(show(&first, None), 400.0, "the first page scrolled");
+        assert_eq!(show(&second, None), 0.0, "a page never scrolled opens at the top, whatever the last page was scrolled to");
+        assert_eq!(show(&first, None), 400.0, "the first page comes back where it was left");
     }
 
     #[test]

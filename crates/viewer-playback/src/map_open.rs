@@ -70,6 +70,7 @@ pub struct ForMap {
     at: Option<At>,
     view: View,
     weather: Box<dyn Layer>,
+    preloaded_tables: Option<HourTables>,
 }
 
 impl ForMap {
@@ -78,21 +79,25 @@ impl ForMap {
     }
 
     pub fn of_view(document: &crate::document::Document, at: Option<At>, view: View) -> Self {
+        let branch = at.map_or_else(|| document.playback.branch(), |at| at.branch);
+        let hour = at.map_or_else(|| document.playback.hour(), |at| at.hour);
+        let preloaded_tables = document.take_preloaded_tables(branch, hour);
         Self {
             content: Arc::clone(&document.content),
             source: Arc::clone(document.playback.recording()),
-            branch: at.map_or_else(|| document.playback.branch(), |at| at.branch),
-            hour: at.map_or_else(|| document.playback.hour(), |at| at.hour),
+            branch,
+            hour,
             at,
             view,
             weather: crate::layer_sources::weather(document),
+            preloaded_tables,
         }
     }
 
     fn made(self, policy: OrdersPolicy) -> io::Result<MapSide> {
-        let Self { content: document, source, branch: recording, hour, at, view, weather } = self;
+        let Self { content: document, source, branch: recording, hour, at, view, weather, preloaded_tables } = self;
         engine_executable::executable_tables::scope(document.tables, || {
-            on_reader(&document, &source, weather, recording, hour, at, view, policy)
+            on_reader(&document, &source, weather, recording, hour, at, view, policy, preloaded_tables)
         })
     }
 }
@@ -103,11 +108,14 @@ pub fn reading_of(on: &crate::on_reader::OnReader, branch: replay_data::BranchId
     Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode)))
 }
 
-fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy) -> io::Result<MapSide> {
+fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy, preloaded_tables: Option<HourTables>) -> io::Result<MapSide> {
     let _stage = viewer_runtime::load_record::stage("playhead.open");
     let tables: HourTables = {
         let _stage = viewer_runtime::load_record::stage("playhead.tables");
-        reading_of(on, branch)?.tables()
+        match preloaded_tables {
+            Some(tables) if tables.reader().revision() == on.reader().revision() => tables,
+            _ => reading_of(on, branch)?.tables(),
+        }
     };
     let engaged = {
         let _stage = viewer_runtime::load_record::stage("playhead.engaged");

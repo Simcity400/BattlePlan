@@ -18,6 +18,7 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no market listing for this item at this hour.",
     missing: "The dataset holds no market inventory",
     empty: "No Equipment On The Market",
+    hints: &[],
     noun: Some(("Listing", "Listings")),
 };
 

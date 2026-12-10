@@ -282,6 +282,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
+            Action::HoldPreviews => shell.hold_previews(),
             Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
             Action::Rename([from, to]) => shell.rename(&from, &to)?,
             Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
@@ -335,8 +336,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     driver.install_gpu(&mut shell, gpu, cache.as_deref())?;
                 }
                 shell.wait_gpu_retire();
-                recording::broadcast_workers(engine_heap::return_freed);
-                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                content_reader_layers::disk_cache::flush_async();
+                recording::release_scratch();
+                recording::broadcast_workers(|| {
+                    recording::release_scratch();
+                    engine_heap::return_freed();
+                });
+                dashboard_engine::broadcast_workers(|| {
+                    recording::release_scratch();
+                    engine_heap::return_freed();
+                });
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }

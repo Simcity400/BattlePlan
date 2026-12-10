@@ -71,8 +71,12 @@ struct Kit {
 
 impl Kit {
     fn new() -> Self {
+        Self::at(Scale::ONE)
+    }
+
+    fn at(scale: Scale) -> Self {
         widget_frame::install();
-        Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+        Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), scale), styles: FamilyStyles::at(scale), text: MonoMeasure { em: 0.55 } }
     }
 
     fn cx(&self) -> Ctx<'_> {
@@ -402,6 +406,26 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
     assert!(!listed.contains(&"V0") && listed.len() == said.iter().filter(|t| *t == "9.99M").count(), "the hover lists only the figures the row abbreviates, never one it shows whole: {listed:?}");
+    let mut t = TableBuilder::new(1);
+    let name = t.who("item", "Equipment").pinned().id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
+    t.sort(cols[0], Direction::Descending);
+    for i in 0..40 {
+        let mut r = t.row(&format!("r{i}")).who(name, Who::named("Light Tank")).value(cols[0], known(1_000 - i));
+        for c in &cols[1..] {
+            r = r.value(*c, known(if i < 30 { 1 } else { 9_999_999 }));
+        }
+    }
+    let long = t.build().unwrap().into_model();
+    let widths = |l: &TableLayout| l.fit.cols.iter().map(|c| (c.column, c.x, c.width)).collect::<Vec<_>>();
+    let top = draw(&kit, &long, None, &TableState::default(), body(at_rest * 0.9, 200.0)).layout;
+    assert!(top.fit.cols.iter().any(|c| c.compact), "the long table compacts too");
+    let mut bottom = TableState::default();
+    bottom.list.scroll = widget_core::Scroll::new(1_000_000.0);
+    let bottom = draw(&kit, &long, None, &bottom, body(at_rest * 0.9, 200.0)).layout;
+    assert!(bottom.scroll > 0.0);
+    assert_eq!(widths(&top), widths(&bottom), "compact figures far down the table give the column its room before they scroll into view");
+
     let tight = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.45, 200.0));
     assert!(!tight.layout.fit.hidden.is_empty(), "when compact figures are not enough, a column gives way");
     let said = texts(tight.layout.placed(&RowKey::from("A")).unwrap());
@@ -445,6 +469,23 @@ fn tree() -> TableModel {
     t.row("arm/a").label(name, "Panzer").value(n, known(12)).parent("arm");
     t.row("mar").label(name, "Marines").value(n, known(3));
     t.build().unwrap().into_model()
+}
+
+#[test]
+fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").pinned().id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("a").label(name, "Mountaineers").value(n, known(3));
+    t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
+    t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
+    let m = t.build().unwrap().into_model();
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, &crate::choices::Choices::default(), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let lane = cx.styles.table.tree_indent;
+    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "two collapsed levels below the only placed row hold no room in a crowded table");
 }
 
 #[test]
@@ -632,15 +673,31 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
-fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+fn a_narrow_table_cuts_names_after_a_whole_word_then_shows_flags_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
-    let m = scoreboard(1, &[("SOV", names[0], known(30), known(1)), ("GER", names[1], known(20), known(2)), ("YUG", names[2], known(10), known(3))]);
-    let mut cut = 0;
-    for w in [420.0, 300.0, 240.0, 200.0, 170.0] {
+    let rows = [("SOV", names[0], known(30_000_000), known(1)), ("GER", names[1], known(20_000_000), known(2)), ("YUG", names[2], known(10_000_000), known(3))];
+    let m = scoreboard(1, &rows);
+    let unplaced: Vec<String> = (0..20).map(|i| format!("R{i:02}")).collect();
+    let mut every = rows.to_vec();
+    every.extend(unplaced.iter().map(|tag| (tag.as_str(), "Reichskommissariatsverwaltungsgebiet Ost", known(1), known(1))));
+    let topped = scoreboard(1, &every);
+    let top = TableState { top: Some(3), ..TableState::default() };
+    let (mut cut, mut flags) = (0, 0);
+    for w in [420.0, 300.0, 240.0, 200.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        let country = d.layout.fit.cols.iter().find(|c| c.column == 1).unwrap();
+        let factories = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+        assert!(factories.x + factories.width <= w + 0.5, "at {w} px the sorted figures run past the edge ({} + {}) while the names keep their room", factories.x, factories.width);
+        flags += usize::from(!country.names);
         for p in &d.layout.placed {
-            for t in texts(p).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
+            let named: Vec<String> = texts(p).into_iter().filter(|t| t.chars().any(char::is_lowercase)).collect();
+            if !country.names {
+                assert!(named.is_empty(), "at {w} px a flag-only row still draws a name: {named:?}");
+                continue;
+            }
+            assert!(!named.is_empty(), "at {w} px a row draws its flag without its name: {:?}", texts(p));
+            for t in named {
                 match t.strip_suffix('\u{2026}') {
                     Some(kept) => {
                         cut += 1;
@@ -650,8 +707,14 @@ fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_
                 }
             }
         }
+        let t = draw(&kit, &topped, None, &top, body(w, 220.0));
+        let named = t.layout.fit.cols.iter().find(|c| c.column == 1).unwrap().names;
+        let factories = t.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+        assert_eq!(named, country.names, "at {w} px rows outside the top 3 change whether names are shown");
+        assert!(factories.x + factories.width <= w + 0.5, "at {w} px a long first word in a row outside the top 3 pushes the figures past the edge");
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
+    assert!(flags > 0, "some width is too narrow for any whole word, so the names give way to the figures");
 }
 
 #[test]
@@ -2657,7 +2720,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
         }
         p.rebuild(&cx, Fades::NONE);
         for (i, poke) in step.pokes.iter().enumerate() {
-            let before = p.layout().zip(p.model()).map(|(l, m)| (l.scroll, widget_core::list::track(&l.rows(m)).end(), l.scroll_x, l.max_scroll_x));
+            let before = p.layout().zip(p.model()).map(|(l, m)| (l.scroll, widget_core::list::track(&l.rows(m)).end(), l.scroll_x, l.max_scroll_x, l.fit.clone()));
             match poke {
                 Poke::Key(nav) => {
                     p.key(&cx, *nav, Mods::default(), (k + i) as u64);
@@ -2683,7 +2746,10 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
                 }
             }
             p.rebuild(&cx, Fades::NONE);
-            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
+            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x, fit)), Some(l)) = (poke, before, p.layout()) {
+                if l.fit != fit {
+                    return Err(format!("step {k}: a wheel changed the columns from {:?} to {:?}", fit.cols, l.fit.cols));
+                }
                 let want = (scroll + d.y).clamp(0.0, room);
                 if l.scroll != want {
                     return Err(format!("step {k}: a wheel of {} from the shown {scroll} reached {} not {want}", d.y, l.scroll));
@@ -2806,6 +2872,60 @@ fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
         (KStep::Flip, vec![KPoke::Wheel(0.0, 1.0e6)]),
     ];
     kept_case(spec, &changes, false, (866.4529, 300.5839), 12653678487387617808).unwrap();
+}
+
+#[test]
+fn a_wheel_up_and_across_keeps_the_room_across_it_started_with() {
+    let spec = KSpec {
+        rows: vec![
+            KRow { id: 0, a: Value::NotRecorded(reason("Not recorded here")), b: Value::Zero, t: Value::Zero, name: " Aaaaa ".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 1, a: Value::Zero, b: known(9), t: Value::Pending(reason("Reading")), name: "sOpLQRv A  ".into(), parent: None, group: Some(0), total: false, reveal: Some(1026), open: true, hour: None, alias: 0, pane: 0, bar: Some(81) },
+        ],
+        hour: 1000, gaps: vec![(1034, 1051)], sorted: Some(false), grouped: false, ranks: 2, top: None, shape: 1, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![
+        (KStep::DropColumn, vec![]),
+        (KStep::Shrink, vec![]),
+        (KStep::Grow, vec![]),
+        (KStep::Open(9149656959236422994), vec![]),
+        (KStep::Flip, vec![]),
+        (KStep::Bar(663781062603774271, Some(96)), vec![KPoke::Wheel(234.46721, -48.73456)]),
+        (KStep::Shrink, vec![]),
+        (KStep::Cells(vec![(6079832187406724583, Value::Pending(reason("Reading"))), (10211230855957508786, known(3942020)), (16030336884009234365, known(-2028511)), (16906008223622274527, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Theme, vec![KPoke::Move(0.98441464, 0.41076398)]),
+        (KStep::Cells(vec![(11139898082206205811, known(-4022337)), (13943264565825833629, known(-3959142)), (5748078260612775999, Value::NotApplicable(reason("No navy"))), (9135975685519298063, known(-2420030))]), vec![KPoke::Key(3)]),
+    ];
+    kept_case(spec, &changes, true, (306.58963, 438.46863), 6353418026581028934).unwrap();
+}
+
+#[test]
+fn a_rest_after_a_wheel_to_the_end_leaves_nothing_to_rebuild() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: Some(false), grouped: false, ranks: 1, top: Some(8), shape: 5, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'] };
+    let changes = vec![
+        (KStep::Cells(vec![(758, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Name(4416187345313248568, "LTzvZdVa".into()), vec![]),
+        (KStep::Grow, vec![KPoke::Move(0.2487701, 0.72619164)]),
+        (KStep::Remove(9409280095849169429), vec![]),
+        (KStep::Track(14211353024129662335, Value::NotRecorded(reason("Not recorded here"))), vec![]),
+        (KStep::Track(7094344093897789662, Value::NotApplicable(reason("No navy"))), vec![]),
+        (KStep::Grow, vec![KPoke::Wheel(0.0, 1.0e6)]),
+    ];
+    kept_case(spec, &changes, false, (547.77527, 354.05402), 8461020793577417696).unwrap();
+}
+
+#[test]
+fn rows_tile_on_whole_pixels_at_a_fractional_scale() {
+    let kit = Kit::at(Scale::new(1.25).unwrap());
+    let names: Vec<(String, String)> = (0..12).map(|i| (format!("T{i:02}"), format!("Country {i}"))).collect();
+    let rows: Vec<_> = names.iter().enumerate().map(|(i, (tag, name))| (tag.as_str(), name.as_str(), known(100 - i as i64), known(1))).collect();
+    let d = draw(&kit, &scoreboard(10, &rows), None, &TableState::default(), body(900.0, 900.0));
+    let mut slots: Vec<(f32, f32)> = d.layout.placed.iter().filter(|p| !p.ghost).map(|p| (d.scene.transform(scene_marks::Key::of(("table", "line", &p.id))).expect("a placed row has a slot").translate.y, p.height)).collect();
+    slots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(slots.len(), 12);
+    for pair in slots.windows(2) {
+        assert_eq!(pair[0].0 + pair[0].1, pair[1].0, "a row placed on a whole pixel ends where the next begins, so a pointer on the seam picks one row: {slots:?}");
+    }
 }
 
 fn tv(s: &str) -> TextValue {

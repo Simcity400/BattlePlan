@@ -712,7 +712,7 @@ fn coverage_policy_four_verifies_archive_event_tooltip_font_effect_and_volume_ro
 
 #[test]
 fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
-    let mut effective = BTreeMap::new();
+    let mut effective = HashMap::new();
     let base = ["map/a", "map/sub/b", "maps/c", "common/a"].map(|path| path.as_bytes().to_vec());
     apply_overlay(&mut effective, 0, false, base.iter().map(Vec::as_slice), &[], None).unwrap();
     let additions = [b"map/new".to_vec(), b"common/a".to_vec()];
@@ -740,7 +740,7 @@ fn overlay_replacement_removes_subdirectories_without_prefix_collisions() {
 
 #[test]
 fn overlay_refuses_to_guess_folder_and_archive_case_precedence() {
-    let mut effective = BTreeMap::new();
+    let mut effective = HashMap::new();
     apply_overlay(
         &mut effective,
         0,

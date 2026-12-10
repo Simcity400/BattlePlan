@@ -122,7 +122,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "game-score"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "clock-changes", "game-score"]),
     (
         "Politics",
         &[
@@ -237,7 +237,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
-    ("eapm", &["graph", "table"]),
+    ("eapm", &["graph", "table", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines", "mix", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
@@ -289,6 +289,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("game-score", Icon::Grid),
     ("eapm", Icon::ChartLine),
     ("campaign-clock", Icon::Clock),
+    ("clock-changes", Icon::Clock),
     ("national-focus", Icon::Target),
     ("ruling-party", Icon::Palette),
     ("stability", Icon::ChartLine),
@@ -412,7 +413,7 @@ pub fn kind_icon(kind: &str) -> Icon {
 }
 
 pub fn icon(view: &ViewRef) -> Icon {
-    if view.kind == "eapm" && view.view == "table" {
+    if view.kind == "eapm" && matches!(view.view.as_str(), "table" | "players") {
         return Icon::Table;
     }
     kind_icon(&view.kind)

@@ -454,18 +454,19 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let sections = model.lanes.len() - lanes;
     let room = if lanes > 0 { ((viewport - sections as f32 * st.section_height - st.add_height) / lanes as f32).floor() - st.row_gap - label_h } else { st.row_height };
     let track_row = if stacked { st.row_min } else { room.clamp(st.row_min, st.row_max) };
-    let full = label_h + track_row;
+    let full = widget_core::list::whole(label_h + track_row);
+    let section = widget_core::list::whole(st.section_height);
     let spans: Vec<(f32, f32)> = (0..model.lanes.len())
         .scan(0.0, |y, i| {
-            let (h, gap) = if facts::is_section(model, i) { (st.section_height, 0.0) } else { (full, st.row_gap) };
+            let (h, gap) = if facts::is_section(model, i) { (section, 0.0) } else { (full, st.row_gap) };
             let span = (*y, h);
             *y += h + gap;
             Some(span)
         })
         .collect();
     let extent = |row: f32, section: f32| fits(lanes as f32 * (row + st.row_gap) + sections as f32 * section - st.row_gap);
-    let trim = widget_core::list::spans(&spans, extent(full, st.section_height), viewport).tighten(0.0, cx.styles.frame.row_tighten);
-    let (row_h, section_h) = (full - trim, st.section_height - trim);
+    let trim = widget_core::list::spans(&spans, extent(full, section), viewport).tighten(0.0, cx.styles.frame.row_tighten);
+    let (row_h, section_h) = (full - trim, section - trim);
     let lanes_extent = extent(row_h, section_h);
     let whole = lanes_extent + st.row_gap + st.add_height;
     let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + extent(label_h + st.row_min, st.section_height) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);

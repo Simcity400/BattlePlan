@@ -30,6 +30,14 @@ impl FactSlice {
         self.len() == 0
     }
 
+    pub fn identity_key(&self) -> (usize, u64, u64) {
+        match self {
+            FactSlice::Bytes(bytes) => (Arc::as_ptr(bytes) as usize, 0, bytes.len() as u64),
+            FactSlice::File { read, offset, length } => (Arc::as_ptr(read).cast::<()>() as usize, *offset, *length),
+            FactSlice::Deferred { cached, length, .. } => (Arc::as_ptr(cached) as usize, 0, *length),
+        }
+    }
+
     pub fn release(&self) {
         if let FactSlice::Deferred { cached, .. } = self {
             *cached.lock().unwrap_or_else(PoisonError::into_inner) = None;

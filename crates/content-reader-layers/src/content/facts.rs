@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use replay_identity::Identity;
@@ -88,7 +88,7 @@ fn is_art_under(_policy: u32, path: &[u8]) -> bool {
 pub enum LayerFacts {
     Carried {
         files: BTreeMap<LayerPath, u32>,
-        folded: BTreeMap<LayerPath, LayerPath>,
+        folded: HashMap<LayerPath, LayerPath>,
     },
     Withheld(String),
 }
@@ -268,6 +268,30 @@ impl Pack {
         hasher.finalize().into()
     }
 
+    pub fn open_shared(
+        key: (usize, u64, u64),
+        source: Arc<dyn PackSource>,
+        offset: u64,
+        length: u64,
+    ) -> io::Result<Arc<Self>> {
+        static CACHE: OnceLock<Mutex<HashMap<(usize, u64, u64), Weak<Pack>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Mutex::default);
+        {
+            let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+            map.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                return Ok(existing);
+            }
+        }
+        let opened = Arc::new(Self::open(source, offset, length)?);
+        let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        map.insert(key, Arc::downgrade(&opened));
+        Ok(opened)
+    }
+
     pub fn open(source: Arc<dyn PackSource>, offset: u64, length: u64) -> io::Result<Self> {
         let mut prefix = [0; 14];
         source.read_at(offset, &mut prefix)?;
@@ -310,9 +334,14 @@ impl Pack {
             }
             let dlc_name = (input.u8()? != 0).then(|| input.string()).transpose()?;
             let facts = if input.u8()? == 0 {
+                let count = input.u32()? as usize;
                 let mut files = BTreeMap::new();
-                let mut folded = BTreeMap::new();
-                for _ in 0..input.u32()? {
+                let mut folded = if archive {
+                    HashMap::new()
+                } else {
+                    HashMap::with_capacity(count)
+                };
+                for _ in 0..count {
                     let path = input.bytes()?.to_vec();
                     let file = input.u32()?;
                     if !archive {
@@ -1545,6 +1574,50 @@ mod tests {
         assert_eq!(playback.layers.listed_paths("common"), expected_listed);
         assert_eq!(playback.layers.read("common/foo.txt").unwrap(), b"mod payload");
         assert_eq!(playback.layers.read("common/Foo.txt").unwrap(), b"mod payload");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_shared_reuses_live_pack_and_evicts_after_drop() {
+        let root = std::env::temp_dir().join(format!(
+            "facts-open-shared-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vanilla_dir = root.join("vanilla");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut vanilla = super::super::fixtures::folder_of("vanilla", &vanilla_dir, &[("common/a.txt", b"hello")]);
+        vanilla.role = LayerRole::Vanilla;
+        let vanilla_hash = super::super::layer_hash(&vanilla.hashes).unwrap();
+        let layers = ResolvedLayers::from_test_layers(vec![vanilla]).unwrap();
+        let identity = Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [2; 32],
+            exe_size: 1,
+            vanilla_hash,
+            dlc: Vec::new(),
+            mods: Vec::new(),
+            coverage_policy: replay_identity::COVERAGE_POLICY_VERSION,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [0; 32],
+            verification: replay_identity::Verification::Unchecked,
+        };
+        let source = Source { layers: &layers, withheld: BTreeMap::new() };
+        let (bytes, stats) = write(&source, &identity, Err("none".to_owned()), &cache, &|| false, |_| Err("none".to_owned())).unwrap();
+        let shared_bytes: Arc<dyn PackSource> = Arc::new(bytes);
+        let key = (0x51A2_ED01usize, 0u64, stats.pack_bytes);
+        let first = Pack::open_shared(key, Arc::clone(&shared_bytes), 0, stats.pack_bytes).unwrap();
+        let second = Pack::open_shared(key, Arc::clone(&shared_bytes), 0, stats.pack_bytes).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "live Pack::open_shared call must reuse the existing Arc<Pack>");
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        drop(second);
+        assert!(weak.upgrade().is_none(), "Pack::open_shared must hold only a Weak reference");
+        let third = Pack::open_shared(key, shared_bytes, 0, stats.pack_bytes).unwrap();
+        assert_eq!(third.layers.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

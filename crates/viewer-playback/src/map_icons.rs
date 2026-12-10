@@ -101,8 +101,12 @@ impl MapIcons {
                 .as_ref()
                 .ok()
                 .and_then(|land| land.count.font.clone());
-            let (mut counters, (fonts, font_warnings)) = {
+            let combat_windows = windows.clone();
+            let (mut counters, ((fonts, font_warnings), combat_loaded)) = {
                 let _stage = viewer_runtime::load_record::stage("icons.counters");
+                let interface_ref = &interface;
+                let shared_ref = &shared;
+                let lazy_ref = &lazy;
                 CounterAssets::load_alongside(
                     &shared,
                     (layouts, windows, window_cache),
@@ -111,21 +115,57 @@ impl MapIcons {
                     (language, map_size, decode),
                     &mut images,
                     &lazy,
-                    |images| {
-                        let _stage = viewer_runtime::load_record::stage("icons.fonts");
-                        let mut warnings = Vec::new();
-                        let fonts = text::Fonts::load(
-                            layers,
-                            &interface,
-                            language,
-                            &text::DeclaredFonts {
-                                counter: counter_font.as_deref(),
-                                arrow: arrow_font.as_deref(),
-                            },
-                            images,
-                            &mut warnings,
-                        )?;
-                        Ok((fonts, warnings))
+                    move |images, large_flags_rx| {
+                        std::thread::scope(|s| -> io::Result<_> {
+                            let h_fonts = content_reader_layers::parallel::spawn(s, move || -> io::Result<_> {
+                                let _stage = viewer_runtime::load_record::stage("icons.fonts");
+                                let mut warnings = Vec::new();
+                                let fonts = text::Fonts::load(
+                                    layers,
+                                    interface_ref,
+                                    language,
+                                    &text::DeclaredFonts {
+                                        counter: counter_font.as_deref(),
+                                        arrow: arrow_font.as_deref(),
+                                    },
+                                    images,
+                                    &mut warnings,
+                                )?;
+                                Ok((fonts, warnings))
+                            });
+                            let combat = {
+                                let _stage = viewer_runtime::load_record::stage("icons.combat");
+                                let mut combat_images = Vec::new();
+                                let mut flags_cancelled = false;
+                                let result = combat::Assets::load_with_products_and_preloaded_fn(
+                                    products,
+                                    shared_ref,
+                                    graphics,
+                                    interface_ref,
+                                    || match large_flags_rx.recv() {
+                                        Ok(flags) => Ok(flags),
+                                        Err(_) => {
+                                            flags_cancelled = true;
+                                            Err(io::Error::new(
+                                                io::ErrorKind::Interrupted,
+                                                "counter flags loading failed",
+                                            ))
+                                        }
+                                    },
+                                    (language, map_size, &combat_windows),
+                                    &mut combat_images,
+                                    lazy_ref,
+                                    || content_reader_layers::parallel::join(h_combat_pre),
+                                );
+                                match result {
+                                    Ok(combat) => Some((combat, combat_images)),
+                                    Err(_) if flags_cancelled => None,
+                                    Err(error) => return Err(error),
+                                }
+                            };
+                            let fonts_bundle = content_reader_layers::parallel::join(h_fonts)?;
+                            Ok((fonts_bundle, combat))
+                        })
                     },
                 )?
             };
@@ -152,22 +192,13 @@ impl MapIcons {
                     refused.join("; ")
                 ));
             }
-            let combat = {
-                let _stage = viewer_runtime::load_record::stage("icons.combat");
-                let preloaded = content_reader_layers::parallel::join(h_combat_pre)?;
-                combat::Assets::load_with_products_and_preloaded(
-                    products,
-                    &shared,
-                    regions,
-                    graphics,
-                    &interface,
-                    &counters.large_flags,
-                    (language, map_size, &counters.windows),
-                    &mut images,
-                    &lazy,
-                    Some(preloaded),
-                )?
-            };
+            let (mut combat, combat_images) =
+                combat_loaded.expect("combat flags arrived when CounterAssets::load_alongside succeeded");
+            {
+                let combat_offset = images.len();
+                images.extend(combat_images);
+                combat.gui.shift_texture_ids(combat_offset);
+            }
             let animated_text = viewer_map_text::animated_map_text::Assets::load_from_registry(
                 layers,
                 (defines, graphics),

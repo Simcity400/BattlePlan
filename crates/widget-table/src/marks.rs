@@ -239,14 +239,21 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
             out.b.set_clip(clip);
             let key = Key::of(("table", "head", pane, head.column));
+            let top_h = cx.ty(st.head_font).line_height;
+            let block = |sub_h: f32| (h.y0 + f32::midpoint(h.height(), -(top_h + sub_h))).round().max(h.y0);
+            let parts_h = cx.ty(TypeRole::Micro).line_height;
+            let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
                 subject_head(model, head, h, subject, key, cx, out);
             } else if let Some((ux, ut)) = &head.unit {
-                let top_h = cx.ty(st.head_font).line_height;
                 let sub_h = cx.ty(TypeRole::Label).line_height;
-                let block_y = (h.y0 + f32::midpoint(h.height(), -(top_h + sub_h))).round().max(h.y0);
+                let block_y = block(sub_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
                 out.b.text(key.child("unit"), Point::new(*ux, baseline(block_y + top_h, sub_h, ut)), ut, cx.ink(st.secondary_ink));
+            } else if !head.parts.is_empty() {
+                let block_y = block(parts_h);
+                out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
+                parts_y = Some(block_y + top_h);
             } else {
                 out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             }
@@ -255,7 +262,8 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 widget_core::paint::sort_arrow(out, key, Point::new(ax, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
-                out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
+                let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));
+                out.b.text(key.child(("part", k)), Point::new(*x, y), t, cx.ink(st.tertiary_ink));
             }
             out.area(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let look = model.look(head.column);

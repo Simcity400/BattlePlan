@@ -86,9 +86,40 @@ pub struct Actor {
     pub country: u32,
     pub since_qpc: u64,
     pub at_qpc: u64,
-    pub user: Vec<u8>,
     pub name: Vec<u8>,
     pub tag: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerName {
+    Set(String),
+    NotSet,
+    Unreadable,
+}
+
+impl PlayerName {
+    pub fn of(recorded: &[u8]) -> Self {
+        match std::str::from_utf8(recorded) {
+            Ok(name) if !name.trim().is_empty() => Self::Set(name.to_owned()),
+            Ok(_) => Self::NotSet,
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    pub fn label(&self, player: i32) -> String {
+        match self {
+            Self::Set(name) => name.clone(),
+            Self::NotSet => format!("Player {player} (name not set)"),
+            Self::Unreadable => format!("Player {player} (name unreadable)"),
+        }
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Set(name) => name.capacity(),
+            Self::NotSet | Self::Unreadable => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +144,8 @@ pub struct Event {
     pub paused: bool,
 }
 
+pub const SPEEDS: std::ops::RangeInclusive<i32> = 0..=4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub from_qpc: u64,
@@ -120,6 +153,29 @@ pub struct Span {
     pub complete: bool,
     pub hour: i32,
     pub paused: bool,
+    pub speed: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Earlier,
+    Clock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Control {
+    Pause,
+    Speed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockAction {
+    pub qpc: u64,
+    pub control: Control,
+    pub actor: u64,
+    pub player: i32,
+    pub kind: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -130,6 +186,8 @@ pub struct Batch {
     pub events: Vec<Event>,
     #[serde(alias = "coverage")]
     pub spans: Vec<Span>,
+    #[serde(default)]
+    pub clock: Vec<ClockAction>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +232,7 @@ pub struct Packet {
     pub phase: Option<Phase>,
     raw_length: u32,
     compressed: bool,
+    layout: Layout,
     data: Vec<u8>,
 }
 
@@ -194,7 +253,25 @@ impl Packet {
         if from_qpc > to_qpc || world == 0 || capture == 0 {
             return Err(invalid("invalid command packet interval"));
         }
-        let raw = encode_batch(batch, from_qpc, to_qpc)?;
+        let raw = encode_batch(batch, from_qpc, to_qpc, Layout::Clock)?;
+        let (raw_length, compressed, data) = Self::store(&raw)?;
+        Ok(Self {
+            branch,
+            capture,
+            world,
+            ordinal,
+            from_qpc,
+            to_qpc,
+            lost,
+            phase: None,
+            raw_length,
+            compressed,
+            layout: Layout::Clock,
+            data,
+        })
+    }
+
+    fn store(raw: &[u8]) -> io::Result<(u32, bool, Vec<u8>)> {
         let raw_length =
             u32::try_from(raw.len()).map_err(|_| invalid("command packet too large"))?;
         if raw.len() > replay_frame::envelope::MAX_RECORD_BYTES {
@@ -207,35 +284,44 @@ impl Packet {
         };
         let (data, compressed) = match compressed {
             Some(data) if data.len() < raw.len() => (data, true),
-            _ => (engine_allocation::copy_vec(&raw)?, false),
+            _ => (engine_allocation::copy_vec(raw)?, false),
         };
-        Ok(Self {
-            branch,
-            capture,
-            world,
-            ordinal,
-            from_qpc,
-            to_qpc,
-            lost,
-            phase: None,
-            raw_length,
-            compressed,
-            data,
-        })
+        Ok((raw_length, compressed, data))
     }
 
-    pub fn unpack(&self) -> io::Result<Batch> {
+    fn raw(&self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
         if !self.compressed {
             if self.data.len() != self.raw_length as usize {
                 return Err(invalid("command packet length mismatch"));
             }
-            return decode_batch(&self.data, self.from_qpc, self.to_qpc);
+            return Ok(std::borrow::Cow::Borrowed(&self.data));
         }
         let raw = zstd::bulk::decompress(&self.data, self.raw_length as usize)?;
         if raw.len() != self.raw_length as usize {
             return Err(invalid("command packet length mismatch"));
         }
-        decode_batch(&raw, self.from_qpc, self.to_qpc)
+        Ok(std::borrow::Cow::Owned(raw))
+    }
+
+    fn canonical(mut self) -> io::Result<Self> {
+        if self.layout != Layout::Earlier {
+            return Ok(self);
+        }
+        let raw = self.raw()?;
+        let batch = decode_batch(&raw, self.from_qpc, self.to_qpc, self.layout)?;
+        let rewritten = encode_batch(&batch, self.from_qpc, self.to_qpc, self.layout)?;
+        if rewritten != *raw {
+            (self.raw_length, self.compressed, self.data) = Self::store(&rewritten)?;
+        }
+        Ok(self)
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    pub fn unpack(&self) -> io::Result<Batch> {
+        decode_batch(&self.raw()?, self.from_qpc, self.to_qpc, self.layout)
     }
 
     pub(crate) fn encoded_bytes(&self) -> io::Result<usize> {
@@ -294,7 +380,7 @@ impl Packet {
         Ok(())
     }
 
-    pub(crate) fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+    pub(crate) fn decode(input: &mut Decoder<'_>, layout: Layout) -> io::Result<Self> {
         let branch = narrow(input.varint()?)?;
         let capture = narrow(input.varint()?)?;
         let world = narrow(input.varint()?)?;
@@ -333,6 +419,7 @@ impl Packet {
                 _ => return Err(invalid("invalid command phase option")),
             },
             compressed: input.bool()?,
+            layout,
             raw_length: narrow(input.varint()?)?,
             data: {
                 let length = narrow::<usize>(input.varint()?)?;
@@ -354,7 +441,7 @@ impl Packet {
         {
             return Err(invalid("invalid command packet header"));
         }
-        Ok(value)
+        value.canonical()
     }
 }
 

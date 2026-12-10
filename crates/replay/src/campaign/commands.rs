@@ -85,6 +85,7 @@ fn branches_share_capture_metadata_without_importing_future_updates_or_other_lif
                     from_qpc: 220,
                     to_qpc: 260,
                     complete: true,
+                    speed: Some(0),
                 }],
                 ..Default::default()
             },
@@ -112,6 +113,7 @@ fn branches_share_capture_metadata_without_importing_future_updates_or_other_lif
                     from_qpc: 260,
                     to_qpc: 280,
                     complete: true,
+                    speed: Some(0),
                 }],
                 ..Default::default()
             },
@@ -228,39 +230,38 @@ fn paused_commands_before_native_load_marker_resume_into_the_first_hour() {
 
 #[test]
 fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
-    use replay_capture_spool::commands::{index_line, player_id, player_name};
+    use replay_capture_spool::commands::{index_line, player_id};
     use replay_capture_spool::commands::LinePiece;
     use replay_recording::command_packet::{Actor, Category, Kind};
 
-    let make_actor = |id: u64, at_qpc: u64, user: &[u8], name: &[u8]| Actor {
+    let make_actor = |id: u64, at_qpc: u64, name: &[u8]| Actor {
         id,
         player: id as i32,
         country: 100,
         since_qpc: 0,
         at_qpc,
-        user: user.to_vec(),
         name: name.to_vec(),
         tag: b"KRR".to_vec(),
     };
     let batch_a = Batch {
         kinds: vec![Kind { id: 1, token: 1, name: "synthetic order".into(), category: Category::Army }],
         actors: vec![
-            make_actor(1, 0, b"vex", b"Vexil"),
-            make_actor(1, 130, b"vex", b"Vexil Later"),
-            make_actor(2, 0, b"", b"   "),
+            make_actor(1, 0, b"Vexil"),
+            make_actor(1, 130, b"Vexil Later"),
+            make_actor(2, 0, b"   "),
         ],
         spans: vec![
-            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 100, paused: false },
-            Span { from_qpc: 60, to_qpc: 120, complete: true, hour: 101, paused: false },
-            Span { from_qpc: 120, to_qpc: 180, complete: true, hour: 102, paused: false },
+            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 100, paused: false, speed: Some(0) },
+            Span { from_qpc: 60, to_qpc: 120, complete: true, hour: 101, paused: false, speed: Some(0) },
+            Span { from_qpc: 120, to_qpc: 180, complete: true, hour: 102, paused: false, speed: Some(0) },
         ],
         ..Default::default()
     };
     let batch_b = Batch {
         kinds: vec![Kind { id: 1, token: 1, name: "synthetic order".into(), category: Category::Army }],
-        actors: vec![make_actor(3, 0, b"tor", &[0xff, 0xfe])],
+        actors: vec![make_actor(3, 0, &[0xff, 0xfe]), make_actor(4, 0, b"Twin"), make_actor(5, 0, b"Twin")],
         spans: vec![
-            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 102, paused: false },
+            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 102, paused: false, speed: Some(0) },
         ],
         ..Default::default()
     };
@@ -283,12 +284,14 @@ fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
     assert_eq!(idx.timelines.len(), 2);
     assert_eq!(idx.timelines[0].hours, (100, 101));
     assert_eq!(idx.timelines[0].actors[&1].len(), 1);
-    assert_eq!(player_id(&idx.timelines[0], 1, &idx.timelines[0].actors[&1]), "user:766578");
-    assert_eq!(player_name(&idx.timelines[0].actors[&1][0]).as_deref(), Ok("Vexil"));
+    assert_eq!(player_id(&idx.timelines[0], 1, &idx.timelines[0].actors[&1]), "name:566578696c");
+    assert_eq!(idx.timelines[0].actors[&1][0].name, b"Vexil");
     assert_eq!(player_id(&idx.timelines[0], 2, &idx.timelines[0].actors[&2]), "lifetime:7:1:1:2");
-    assert_eq!(player_name(&idx.timelines[0].actors[&2][0]).unwrap_err(), "Player name was not recorded.");
     assert_eq!(idx.timelines[1].hours, (102, 102));
-    assert_eq!(player_name(&idx.timelines[1].actors[&3][0]).unwrap_err(), "Player name is not valid UTF-8.");
+    assert_eq!(player_id(&idx.timelines[1], 3, &idx.timelines[1].actors[&3]), "name:fffe");
+    for twin in [4, 5] {
+        assert!(player_id(&idx.timelines[1], twin, &idx.timelines[1].actors[&twin]).starts_with("lifetime:"));
+    }
 
     let fallback = index_line(&[session()], &controls, &[], 11, || Ok(())).unwrap();
     assert_eq!(fallback.timelines.len(), 1);

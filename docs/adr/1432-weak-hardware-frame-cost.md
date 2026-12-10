@@ -46,7 +46,7 @@ A widget slot can ride another slot's transform (`SceneBuilder::ride`, `Out::rid
 Run the repeatable headless check against a pre-built release `battleplan` binary (built on Boat or locally; the command itself never invokes Cargo):
 
 ```
-python tools/dev.py frame-cost --exe <path-to-battleplan.exe> --recording <name-or-file> [--data <all-widgets-template>] [--size 1920x1080] [--scheme dark|light|both] [--igpu] [--cpu] [--hover] [--one-core]
+python tools/dev.py frame-cost --exe <path-to-battleplan.exe> --recording <name-or-file> [--data <all-widgets-template>] [--size 1920x1080] [--scheme dark|light|both] [--igpu] [--cpu] [--hover] [--one-core] [--affinity <hex>...]
 ```
 
 Run the worst-case dense drawing matrix (all 188/187 widgets packed to minimum grid size `3×6` analytics / `3×8` map at `2560×1440` and `3840×2160`, with and without the Campaign Map tile, at `s3` and `s7`, in dark and light themes, reporting visible widget counts per run):

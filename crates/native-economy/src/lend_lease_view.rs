@@ -26,6 +26,7 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no lend-lease agreement for this row at this hour.",
     missing: "The dataset holds no lend-lease agreements",
     empty: "No Active Lend-Lease Agreements",
+    hints: &[],
     noun: Some(("Agreement", "Agreements")),
 };
 

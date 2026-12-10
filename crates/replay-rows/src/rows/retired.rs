@@ -185,6 +185,53 @@ retired_fixed!(
     OptionalI64
 );
 
+#[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct RetiredAccount(Option<Vec<u8>>);
+
+impl RetiredAccount {
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        self.0.take()
+    }
+}
+
+impl PartialEq for RetiredAccount {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RetiredAccount {}
+
+impl std::hash::Hash for RetiredAccount {
+    fn hash<H: std::hash::Hasher>(&self, _state: &mut H) {}
+}
+
+impl std::fmt::Debug for RetiredAccount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RetiredAccount")
+    }
+}
+
+impl NativeValue for RetiredAccount {
+    fn heap_bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, Vec::capacity)
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self(None))
+    }
+    fn field(&self) -> Field<'_> {
+        Field::Bytes(&[])
+    }
+    fn from_field(field: Field<'_>) -> io::Result<Self> {
+        match field {
+            Field::Bytes([]) => Ok(Self(None)),
+            Field::Bytes(account) => allocation::copy_vec(account).map(|account| Self(Some(account))),
+            _ => Err(invalid("field type differs from schema")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RetiredU32List(pub Vec<u32>);

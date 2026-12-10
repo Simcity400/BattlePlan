@@ -494,10 +494,10 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let room_x1 = (plot.x1 - margin_w).max(grid_x0);
     let row_min = if tiny { st.row_min_tiny } else { st.row_min };
     let (cw, ch) = if roomy {
-        (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), fitted.min(st.row_grow_height.max(st.row_height)))
+        (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), widget_core::list::whole(fitted.min(st.row_grow_height.max(st.row_height))))
     } else {
         let cw = clamp(across(gutter, margin_w), row_min_tiny(cx), st.cell_max);
-        (cw, clamp(cw.min(fitted), row_min, st.row_height.max(row_min)))
+        (cw, widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min))))
     };
     let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);

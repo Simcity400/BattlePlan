@@ -25,6 +25,7 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no market contract for this row at this hour.",
     missing: "The dataset holds no market contracts",
     empty: "No Active Market Contracts",
+    hints: &[],
     noun: Some(("Contract", "Contracts")),
 };
 

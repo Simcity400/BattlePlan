@@ -71,6 +71,10 @@ impl Font {
         self.projection_id
     }
 
+    pub fn texture_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pages.iter().filter_map(|page| page.map(|(index, _)| index))
+    }
+
     fn empty(name: &str) -> Self {
         Self {
             projection_id: next_font_id(),

@@ -272,10 +272,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let rows_top = body.y0 + st.pad_y;
     let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
     let frame = &cx.styles.frame;
-    let trim = widget_core::list::spans(&tops, extent, viewport).tighten(0.0, frame.row_tighten);
-    let lines = tops.iter().filter(|(_, h)| *h > 0.0).count();
-    let trim = if trim > 0.0 { trim } else { -widget_core::natural::Rules::of(frame).grow(base.height, extent, lines, viewport) };
-    let extent = extent - widget_core::list::tightened(&mut tops, trim);
+    let (extent, _) = widget_core::list::stack(&mut tops, extent, viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), base.height)));
     let (scroll, window) = {
         let track = widget_core::list::spans(&tops, extent, viewport);
         let scroll = track.clamp(state.list.scroll.at());

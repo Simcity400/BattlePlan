@@ -223,7 +223,6 @@ fn append(
     file: usize,
     bytes: &[u8],
     source: &str,
-    categories: &BTreeSet<Vec<u8>>,
     names: &KeyNames,
 ) {
     let mut positions = Vec::new();
@@ -357,17 +356,17 @@ fn append(
             if partial.is_some() && at + 1 == read.items.len() && place + 1 == items.len() {
                 continue;
             }
-            if !categories.contains(&category_key) {
+            let Some(spelled) = database.categories.get(&category_key) else {
                 database.notes.push(format!(
                     "{source}: decision {} ignored: category {} is not registered",
                     String::from_utf8_lossy(&id),
                     String::from_utf8_lossy(&category_key)
                 ));
                 continue;
-            }
+            };
             let mut decision = Decision {
                 name: id.clone(),
-                category: category_key.clone(),
+                category: spelled.clone(),
                 seed_component: seed_component(&id),
                 id: id.clone(),
                 source,
@@ -560,7 +559,6 @@ pub fn check_sources(layers: &ResolvedLayers) -> io::Result<()> {
 
 fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     let names = layers.key_names()?;
-    let mut categories = BTreeSet::new();
     let mut database = Database::default();
     for path in layers.directory_files("common/decisions/categories", ".txt")? {
         let bytes = path.read(layers)?;
@@ -591,9 +589,6 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
         if let Some(why) = read.unsettled {
             database.unread = Some(format!("{path}: unread decision categories: {why}"));
         }
-        categories.extend(read.items.iter().map(|item| {
-            parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-        }));
         for item in &read.items {
             let id = parser::c_string(item.key.as_deref().unwrap_or_default());
             database
@@ -652,7 +647,7 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
     for (file, path) in layers.directory_files("common/decisions", ".txt")?.into_iter().enumerate() {
         let bytes = path.read(layers)?;
         if parse {
-            append(&mut database, file, &bytes, &path.text(), &categories, &names);
+            append(&mut database, file, &bytes, &path.text(), &names);
         }
     }
     Ok(database)

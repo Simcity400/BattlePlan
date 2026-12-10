@@ -104,7 +104,9 @@ fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
         diagnostics.enter(|| {
             let _cpu = cpu.enter("content helper");
             caller.enter();
-            work()
+            let out = work();
+            engine_allocation::collect();
+            out
         })
     })))
 }

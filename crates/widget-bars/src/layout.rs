@@ -1100,9 +1100,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let natural_rows: f32 = (0..shown).map(|i| if is_section(t, &cols, i) { st.section_height } else { natural_row }).sum();
     let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + natural_rows + st.pad_bottom + axis_h + if on_top { 0.0 } else { legend_h } + info_h);
-    let trim = widget_core::list::spans(&tops, y, viewport).tighten(0.0, cx.styles.frame.row_tighten);
-    let extent = y - widget_core::list::tightened(&mut tops, trim);
-    let row_h = row_h - trim;
+    let (extent, trim) = widget_core::list::stack(&mut tops, y, viewport, cx.styles.frame.row_tighten, None);
+    let row_h = widget_core::list::whole(row_h) - trim;
     let (scroll, window) = {
         let track = widget_core::list::spans(&tops, extent, viewport);
         let scroll = track.clamp(state.list.scroll.at());
@@ -1222,7 +1221,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             AxisTicks { top: rows_end, height: axis_h, ticks: list, every }
         })
     });
-    let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
+    let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let band_rect = Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h);
     let legend_note = (side && legend_h > 0.0).then_some(band_rect);
     let legend = match legend_at {
@@ -1232,7 +1231,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_end + axis_h, geo.right, rows_end + axis_h + legend_h), legend_entries)),
     };
     let below = if on_top { 0.0 } else { legend_h };
-    let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
+    let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
     let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_end + axis_h + below, geo.right, rows_end + axis_h + below + info_h));
     let info_kept = prior.as_mut().and_then(|p| p.info.take()).filter(|(r, _)| Some(*r) == info_rect);

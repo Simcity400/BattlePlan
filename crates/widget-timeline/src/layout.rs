@@ -643,14 +643,11 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let natural = widget_core::natural::Natural::size(body.width() - plot_w + frame.fit_tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
-        let trim = widget_core::list::spans(&tops, extent, geo.viewport).tighten(0.0, frame.row_tighten);
-        let lanes = tops.iter().filter(|(_, h)| *h > 0.0).count();
-        let trim = if trim > 0.0 { trim } else { -widget_core::natural::Rules::of(frame).grow(cx.styles.timeline.lane_height_compact, extent, lanes, geo.viewport) };
-        let shrunk = widget_core::list::tightened(&mut tops, trim);
+        let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), cx.styles.timeline.lane_height_compact)));
         for (line, (top, height)) in lines.iter_mut().zip(tops) {
             (line.top, line.height) = (top, height);
         }
-        extent - shrunk
+        extent
     };
     let geo = geo.fitted(extent, cx);
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });

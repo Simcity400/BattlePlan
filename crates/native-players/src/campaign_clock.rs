@@ -4,7 +4,7 @@ use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_data::model::Valid;
 use widget_models::table::TableModel;
 
-use crate::clock::{CLOCK, COVERAGE, PAUSED, PLAYING, RECORDED};
+use crate::clock::{CLOCK, COVERAGE, PAUSED, PAUSES, PLAYING, RECORDED, SPEED_CHANGES};
 
 const READS: &[Read] = &[Read { dataset: &CLOCK, params: &[] }];
 
@@ -15,6 +15,8 @@ const LOOK: TableLook = TableLook {
         Shown::Figure(RECORDED.key),
         Shown::Figure(PLAYING.key),
         Shown::Figure(PAUSED.key),
+        Shown::Figure(PAUSES.key),
+        Shown::Figure(SPEED_CHANGES.key),
         Shown::Text(COVERAGE.key),
     ],
     sort: None,
@@ -22,6 +24,7 @@ const LOOK: TableLook = TableLook {
     absent: "No campaign clock figure was recorded for this stretch.",
     missing: "The dataset holds no campaign clock",
     empty: "No Player Clock Entries",
+    hints: &[],
     noun: Some(("Stretch", "Stretches")),
 };
 

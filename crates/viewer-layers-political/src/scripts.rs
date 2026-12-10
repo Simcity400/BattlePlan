@@ -61,12 +61,6 @@ impl Clock {
     }
 }
 
-static PRIMED: std::sync::OnceLock<Vec<Need>> = std::sync::OnceLock::new();
-
-pub fn prime(needs: Vec<Need>) {
-    let _ = PRIMED.set(needs);
-}
-
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
     for (table, fields) in missed {
         match needs.iter_mut().find(|need| need.table == table) {
@@ -520,8 +514,11 @@ impl Scripts {
     }
 
     pub fn new(held: Held) -> Self {
-        use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
-        let mut needs = PRIMED.get().cloned().unwrap_or_default();
+        use replay_data::rows::{
+            BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
+            ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
+        };
+        let mut needs = Vec::new();
         joined(&mut needs, [
             (TableId::Countries, u64::MAX),
             (TableId::CountryLinks, u64::MAX),
@@ -530,10 +527,12 @@ impl Scripts {
             (TableId::LocalPlayer, u64::MAX),
             (TableId::RaidPathDistances, u64::MAX),
             (TableId::RaidCountries, u64::MAX),
+            (TableId::RaidCountryInputs, u64::MAX),
             (TableId::RaidTargetStatuses, u64::MAX),
             (TableId::Raids, u64::MAX),
             (TableId::RaidPlayerAllowedTypes, u64::MAX),
             (TableId::RaidTargets, u64::MAX),
+            (TableId::RaidAirSites, u64::MAX),
             (TableId::ScriptVariables, u64::MAX),
             (TableId::ScriptVariableNames, u64::MAX),
             (TableId::ScriptFlags, u64::MAX),
@@ -570,6 +569,12 @@ impl Scripts {
             (TableId::Projects, mask::<ProjectRow>(&["definition_id", "completed"])),
             (TableId::Nukes, u64::MAX),
             (TableId::RaidCooldowns, u64::MAX),
+            (TableId::Divisions, u64::MAX),
+            (TableId::AirBases, u64::MAX),
+            (TableId::AirWings, u64::MAX),
+            (TableId::VariantDefinitions, u64::MAX),
+            (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
+            (TableId::ResearchTechnologies, mask::<ResearchTechnologyRow>(&["classifier"])),
         ]);
         Self::with(held, needs)
     }
@@ -970,7 +975,7 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(false);
+        self.offer(!self.policy.may_lag() && self.product.is_none());
         self.ask_rows();
         Ok(true)
     }
