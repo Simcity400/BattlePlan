@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+fn registered() -> Database {
+    Database { categories: [(b"category".to_vec(), b"category".to_vec())].into(), ..Database::default() }
+}
+
 #[test]
 fn tooltip_projection_retains_effects_modifiers_and_real_balance_category_binding() {
     content_reader_script::test_game::enter();
@@ -36,7 +40,7 @@ fn tooltip_projection_retains_effects_modifiers_and_real_balance_category_bindin
     );
     let decision = database.decision(b"SYN_DECISION").unwrap().unwrap();
     assert!(decision.power_balance);
-    assert_eq!(decision.category, b"syn_category");
+    assert_eq!(decision.category, b"SYN_CATEGORY");
     assert_eq!(decision.cost, b"var:cost");
     for field in ["visible", "cancel_trigger"] {
         assert!(database.notes.iter().any(|note| {
@@ -68,7 +72,7 @@ fn tooltip_projection_retains_effects_modifiers_and_real_balance_category_bindin
 #[test]
 fn decision_projection_preserves_names_seed_and_highlight_inputs() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
+    let mut database = registered();
     append(
         &mut database,
         0,
@@ -86,7 +90,6 @@ fn decision_projection_preserves_names_seed_and_highlight_inputs() {
         sample = { name = DUPLICATE }
     }"#,
         "synthetic/decisions.txt",
-        &[b"category".to_vec()].into(),
         &KeyNames::default(),
     );
     let sample = database.decision(b"SAMPLE").unwrap().unwrap();
@@ -127,9 +130,9 @@ fn decision_projection_preserves_names_seed_and_highlight_inputs() {
 #[test]
 fn tooltip_projection_preserves_targeted_modifier_boundaries_and_order() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
+    let mut database = registered();
     append(&mut database, 0, b"category={sample={targeted_modifier={tag=BBB political_power_gain=0.1} targeted_modifier={tag=ROOT political_power_gain=0.2}}}",
-        "synthetic/decisions.txt", &[b"category".to_vec()].into(), &KeyNames::default());
+        "synthetic/decisions.txt", &KeyNames::default());
     let decision = database.decision(b"sample").unwrap().unwrap();
     assert_eq!(decision.targeted_modifier.len(), 2);
     assert_eq!(
@@ -159,12 +162,12 @@ fn tooltip_projection_preserves_targeted_modifier_boundaries_and_order() {
 #[test]
 fn empty_highlight_target_retains_presence_without_refusing_membership_lookup() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
+    let mut database = registered();
     append(&mut database, 0, br#"category = {
         empty = { highlight_states = { highlight_state_targets = {} } }
         trigger = { highlight_states = { highlight_states_trigger = {} } }
         unported = { highlight_states = { highlight_state_targets = { country = ROOT state_target = FROM } } }
-    }"#, "synthetic/decisions.txt", &[b"category".to_vec()].into(), &KeyNames::default());
+    }"#, "synthetic/decisions.txt", &KeyNames::default());
     assert!(
         database
             .decision(b"empty")
@@ -188,7 +191,7 @@ fn empty_highlight_target_retains_presence_without_refusing_membership_lookup() 
 #[test]
 fn decision_icons_use_triggered_text_occurrence_and_unknown_rules() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
+    let mut database = registered();
     append(
         &mut database,
         0,
@@ -197,7 +200,6 @@ fn decision_icons_use_triggered_text_occurrence_and_unknown_rules() {
         many={icon={text=FIRST trigger={always=no}} icon={text=SECOND trigger={always=yes}}}
     }"#,
         "synthetic/icons.txt",
-        &[b"category".to_vec()].into(),
         &KeyNames::default(),
     );
     let one = database.decision(b"single").unwrap().unwrap();
@@ -248,9 +250,9 @@ fn unread_content_never_certifies_a_complete_decision_roster() {
 #[test]
 fn roster_target_markers_use_native_case_insensitive_keyword_comparison() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
+    let mut database = registered();
     append(&mut database, 0, br#"category={plain={cost=0} country={TaRgEt_TrIgGeR={always=yes}} state={StAtE_TaRgEt=yes}}"#,
-        "synthetic/target-markers.txt",&[b"category".to_vec()].into(),&KeyNames::default());
+        "synthetic/target-markers.txt",&KeyNames::default());
     assert!(!database.decision(b"plain").unwrap().unwrap().targeted);
     assert!(database.decision(b"country").unwrap().unwrap().targeted);
     assert!(database.decision(b"state").unwrap().unwrap().targeted);
@@ -259,13 +261,12 @@ fn roster_target_markers_use_native_case_insensitive_keyword_comparison() {
 #[test]
 fn an_unsettled_field_withholds_its_decision_and_the_rest_of_its_file_only() {
     content_reader_script::test_game::enter();
-    let mut database = Database::default();
-    let categories = [b"category".to_vec()].into();
+    let mut database = registered();
     let names = KeyNames::unknown();
-    append(&mut database, 0, b"category={early={cost=5}}", "a.txt", &categories, &names);
+    append(&mut database, 0, b"category={early={cost=5}}", "a.txt", &names);
     let cut = b"category={before={cost=1}\ncut={available={always=yes}\ncomplete_effect={if={limit={unported_block={always=yes}}}}}\nlater={cost=2}}";
-    append(&mut database, 1, cut, "b.txt", &categories, &names);
-    append(&mut database, 2, b"category={elsewhere={cost=3} LATER={cost=4} early={cost=6}}", "c.txt", &categories, &names);
+    append(&mut database, 1, cut, "b.txt", &names);
+    append(&mut database, 2, b"category={elsewhere={cost=3} LATER={cost=4} early={cost=6}}", "c.txt", &names);
     assert_eq!(database.decision(b"before").unwrap().unwrap().cost, b"1", "what the file read before the cut stands");
     assert_eq!(database.decision(b"elsewhere").unwrap().unwrap().cost, b"3", "another file reads in full");
     assert_eq!(database.decision(b"early").unwrap().unwrap().cost, b"5", "an earlier definition still wins");
