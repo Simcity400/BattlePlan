@@ -49,6 +49,10 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_st
     Some((tokens, styles))
 }
 
+fn fit_rules(cx: &Ctx<'_>) -> crate::natural::Rules {
+    crate::natural::Rules::of(&cx.styles.frame)
+}
+
 fn within<'a>(zoomed: &'a Option<(scene_style::Tokens, scene_style::FamilyStyles)>, cx: &Ctx<'a>) -> Ctx<'a> {
     match zoomed {
         Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
@@ -75,7 +79,7 @@ impl<F: Family> Measure<F> {
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = frame::foot_height(&content, cx);
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let rules = crate::natural::Rules::of(&cx.styles.frame);
+        let rules = fit_rules(cx);
         let room = (body.width(), body.height());
         let mut fit = self.natural.map_or(self.fit, |natural| rules.next(self.fit, rules.ideal(natural, room)));
         let mut zoomed = at(fit);
@@ -672,7 +676,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
-        let rules = crate::natural::Rules::of(&cx.styles.frame);
+        let rules = fit_rules(cx);
         self.kept = rules.kept;
         let room = (body.width(), body.height());
         let fitting = shows && self.model.is_some();
