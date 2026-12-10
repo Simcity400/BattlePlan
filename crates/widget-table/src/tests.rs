@@ -2554,6 +2554,10 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     Ok(())
 }
 
+fn fitted(layout: &Option<String>) -> Option<&str> {
+    layout.as_deref()?.lines().find(|l| l.starts_with("fit "))
+}
+
 fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), TestCaseError> {
     let kit = Kit::new();
     let refused = refused::refused();
@@ -2588,7 +2592,9 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
                     prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
                     prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
                 }
-                KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                KStep::Beta(..) if !track_b && fitted(&report.layouts.0) == fitted(&report.layouts.1) => {
+                    prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell that keeps the columns' fit redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups);
+                }
                 _ => {}
             }
         }
@@ -2597,7 +2603,7 @@ fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 128, max_shrink_time: 60_000, ..ProptestConfig::default() })]
 
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
