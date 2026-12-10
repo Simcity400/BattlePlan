@@ -891,7 +891,7 @@ mod tests {
         let shown = values(&facts);
         assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::NO_CHOICE.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
         assert!(shown.contains(&(DESCRIPTION.to_owned(), "Waters rise.".to_owned())));
-        let mut chosen = awaiting_page.clone();
+        let mut chosen = awaiting_page;
         chosen.ask.filter = Some(dataset::log::Filter::one(choice::COUNTRY as u8, 7));
         let row = &chosen.rows[0];
         let subject = native_politics::feed_log_views::subject(row, chosen.ask.filter.as_ref());
