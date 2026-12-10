@@ -510,11 +510,10 @@ fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_pict
         scripts.ensure_open();
         scripts.ask_rows();
         fixture.posted();
-        scripts.offer(true);
-        let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
-        scripts.take(done);
+        asked(&mut scripts, Settling::Whole).unwrap();
         let first = fixture.hour;
         assert!(scripts.made_at(first));
+        assert_eq!(scripts.stats().evaluations.values().sum::<u64>(), 1, "with nothing to show, the first picture is one whole evaluation");
 
         let (send, done) = viewer_runtime::landed::channel();
         let (jobs, receive) = mpsc::channel();
