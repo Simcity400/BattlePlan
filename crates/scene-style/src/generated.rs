@@ -5293,7 +5293,7 @@ impl BreakdownStyle {
             ring_compressed: scale.px(d.ring_compressed),
             ring_grow_max: scale.px(d.ring_grow_max),
             ring_height_ratio: d.ring_height_ratio,
-            ring_thickness: scale.px(d.ring_thickness),
+            ring_thickness: d.ring_thickness,
             outer_width: scale.px(d.outer_width),
             outer_gap: scale.px(d.outer_gap),
             ring_list_gap: scale.px(d.ring_list_gap),

@@ -61,6 +61,7 @@
    "list": "ratio",
    "length": 7
   },
+  "breakdown.ringThickness": "ratio",
   "frame.panelRadius": "radius",
   "frame.panelBlur": "ratio",
   "frame.chipRadius": "radius",
