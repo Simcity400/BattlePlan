@@ -779,17 +779,26 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
 
 pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
     let armed = response.id.with("hover tip armed");
+    let pressed = response.id.with("hover tip pressed");
     if !response.hovered() {
-        response.ctx.data_mut(|data| data.remove::<bool>(armed));
+        response.ctx.data_mut(|data| {
+            data.remove::<bool>(armed);
+            data.remove::<bool>(pressed);
+        });
         return response;
     }
     let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
-    let ready = response.ctx.data_mut(|data| {
-        let held = data.get_temp_mut_or(armed, moved);
-        *held |= moved;
-        *held
+    let press = response.clicked() || response.is_pointer_button_down_on();
+    let (ready, pressed) = response.ctx.data_mut(|data| {
+        let mut latch = |key: egui::Id, now: bool| {
+            let held = data.get_temp_mut_or(key, now);
+            *held |= now;
+            *held
+        };
+        (latch(armed, moved), latch(pressed, press))
     });
-    if ready && !text.is_empty() {
+    let opened = managed_map(&response.ctx).into_iter().any(|(_, state)| state.open && state.opener == Some(response.id));
+    if ready && !pressed && !opened && !text.is_empty() {
         let surface = popover_surface(&response.ctx, response.layer_id);
         text_tooltip_in(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, surface, compact);
     }

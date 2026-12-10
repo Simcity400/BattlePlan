@@ -483,7 +483,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
-        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying) || (ctl == Ctl::Notices && kit_ui::popover_is_open(&ctx, notices_id()));
+        let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
