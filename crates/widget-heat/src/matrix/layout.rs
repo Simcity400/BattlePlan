@@ -480,7 +480,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let cw = clamp((fits(grid_x1 - grid_x0) / cols).floor(), row_min_tiny(cx), st.cell_max);
     let lines = model.rows.len() as f32 + 1.0;
     let fitted = (fits(grid_y1 - grid_y0) / lines).floor();
-    let ch = clamp(cw.min(fitted), row_min, st.row_height.max(row_min));
+    let ch = widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min)));
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
     let shown = (fits(grid_y1 - grid_y0) / ch).floor();
     let grid_y1 = if shown < lines { (grid_y0 + shown * ch).min(grid_y1) } else { grid_y1 };

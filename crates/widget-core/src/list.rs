@@ -236,7 +236,24 @@ impl<B: Fn(f32) -> (f32, f32)> Track<B> {
     }
 }
 
-pub fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
+pub fn whole(v: f32) -> f32 {
+    ((v * 64.0).round() / 64.0).round()
+}
+
+pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32) -> (f32, f32) {
+    let Some(&(origin, _)) = tops.first() else { return (extent, 0.0) };
+    let (mut was, mut now) = (origin, origin);
+    for (top, h) in tops.iter_mut() {
+        now += whole(*top - was);
+        was = *top;
+        (*top, *h) = (now, whole(*h));
+    }
+    let extent = now + whole(extent - was);
+    let trim = spans(tops, extent, viewport).tighten(origin, most);
+    (extent - tightened(tops, trim), trim)
+}
+
+fn tightened(tops: &mut [(f32, f32)], trim: f32) -> f32 {
     if !(trim > 0.0) {
         return 0.0;
     }
@@ -785,6 +802,23 @@ mod tests {
         let t = spans(&tops, extent, 202.0);
         assert_eq!(t.window(0.0).round(), 202.0, "six trimmed rows fill the room though their summed edges drift");
         assert_eq!(t.step(0.0, 3).round(), 101.0);
+    }
+
+    #[test]
+    fn rows_stack_on_whole_pixels_at_a_fractional_scale() {
+        let mut tops = vec![(12.25, 37.5), (49.75, 25.0), (74.75, 37.5), (74.75, 37.5), (112.25, 0.0), (112.25, 37.5)];
+        assert_eq!(stack(&mut tops, 154.75, 1_000.0, 1.0), (156.25, 0.0));
+        assert_eq!(tops, vec![(12.25, 38.0), (50.25, 25.0), (75.25, 38.0), (75.25, 38.0), (113.25, 0.0), (113.25, 38.0)], "heights and the steps between tops round alike, so rows that touched still touch and rows on one line stay on it");
+        let pitch = 25.0f32 * 1.1;
+        let mut drifting: Vec<(f32, f32)> = (0..400).scan(0.0f32, |y, _| {
+            let span = (*y, pitch);
+            *y += pitch;
+            Some(span)
+        }).collect();
+        let end = drifting.last().map_or(0.0, |(t, h)| t + h);
+        let (extent, _) = stack(&mut drifting, end, 300.0, 1.0);
+        assert!(drifting.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0 && w[0].1.fract() == 0.0), "a float step at a half pixel never splits a row from the next");
+        assert_eq!(extent, drifting.last().map_or(0.0, |(t, h)| t + h));
     }
 
     #[test]
