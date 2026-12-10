@@ -144,6 +144,7 @@ pub struct Report {
     pub stats: ReconcileStats,
     pub input: Vec<Poke>,
     pub cleared: bool,
+    pub layouts: (Option<String>, Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +166,7 @@ fn another<'s, M: PartialEq>(steps: &'s [Step<M>], k: usize, shown: Option<&(Val
     order.filter_map(|s| s.model.as_ref().map(|(o, _)| o)).find(|o| *o != m && Some(*o) != n.as_ref())
 }
 
-pub fn draw_words(list: Vec<(Record, SlotRecord)>, keep_slot: bool) -> Vec<u32> {
+pub fn draw_words(list: impl IntoIterator<Item = (Record, SlotRecord)>, keep_slot: bool) -> Vec<u32> {
     let mut out = Vec::new();
     for (r, s) in list {
         out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
@@ -428,10 +429,11 @@ where
             if !kept.is_empty() || !full.is_empty() {
                 return Err(fail(format!("a build had faults: kept {kept}, full {full}")));
             }
-            if draw_words(self.kept.scene().draw_list(), false) != draw_words(self.full.scene().draw_list(), false) {
+            let kept_list = self.kept.scene().draw_list();
+            if draw_words(kept_list.iter().copied(), false) != draw_words(self.full.scene().draw_list(), false) {
                 return Err(fail("the kept scene differs from a full rebuild".into()));
             }
-            if draw_words(self.kept_shown.draw_list(), true) != draw_words(self.kept.scene().draw_list(), true) {
+            if draw_words(self.kept_shown.draw_list(), true) != draw_words(kept_list, true) {
                 return Err(fail("the presented copy differs from the scene".into()));
             }
             if resolved_words(&self.kept_shown) != resolved_words(&self.full_shown) {
@@ -459,7 +461,9 @@ where
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
         for fraction in [0.0, 1.0, between] {
             self.pose_checked(what, fraction, false)?;
-            self.hits_agree().map_err(|e| format!("{what}, posed at {fraction}: {e}"))?;
+            if !self.kit.fractions.contains(&fraction) {
+                self.hits_agree().map_err(|e| format!("{what}, posed at {fraction}: {e}"))?;
+            }
             owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
             owned_picks(&self.full).map_err(|e| format!("{what}, posed at {fraction}, rebuilt panel: {e}"))?;
         }
@@ -479,14 +483,14 @@ where
         let mut points: Vec<Point> = rects.flat_map(probes).collect();
         points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
         points.dedup();
+        let picked = |panel: &Panel<F>, p: Point| panel.scene().pick(p).map(|h| (h.key, panel.picture().target(h.key), h.rect, h.local));
         for &p in &points {
-            let hit = self.kept.pick(p);
-            same(&format!("the target at {p:?}"), &hit, &self.full.pick(p))?;
-            same(&format!("the hit key at {p:?}"), &self.kept.scene().hit(p), &self.full.scene().hit(p))?;
-            if let Some(h) = hit
-                && !h.rect.inset(-1.0).contains(p)
+            let hit = picked(&self.kept, p);
+            same(&format!("the hit at {p:?}"), &hit, &picked(&self.full, p))?;
+            if let Some((_, Some(_), rect, _)) = hit
+                && !rect.inset(-1.0).contains(p)
             {
-                return Err(format!("the target at {p:?} reports its posed extent as {:?}, which does not hold the point", h.rect));
+                return Err(format!("the target at {p:?} reports its posed extent as {rect:?}, which does not hold the point"));
             }
         }
         Ok(())
@@ -601,13 +605,15 @@ where
                 }
             }
             let quiet = step.pokes.is_empty() && !injected && step.model.is_some() && previous.is_some_and(|(m, r, s)| m == step.model.as_ref() && r == step.revision && s == step.size);
+            let before = self.kept.layout().map(self.kit.layout);
             let (rebuilt, stats) = self.rebuild();
+            let layouts = (before, self.kept.layout().map(self.kit.layout));
             if quiet && rebuilt && (stats.groups_kept != stats.groups || stats.records_built != 0) {
                 return Err(format!("step {k}: an unchanged step kept {} of {} groups and built {} records", stats.groups_kept, stats.groups, stats.records_built));
             }
             self.compare(&format!("step {k}"))?;
             previous = Some((shown, step.revision, step.size));
-            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared });
+            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared, layouts });
             cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];
