@@ -86,3 +86,15 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
         assert_eq!(packet.unpack().unwrap(), batch);
     }
 }
+
+#[test]
+fn an_actor_recorded_with_a_platform_account_name_decodes_without_it() {
+    let mut batch = Batch { actors: vec![super::test_support::actor(1, 10, 100)], ..Batch::default() };
+    batch.actors[0].name = b"Alpha".to_vec();
+    let current = super::encode_batch(&batch, 0, 0).unwrap();
+    let slot = [&[0, 0, 0, 0, 5, 0, 0, 0][..], b"Alpha"].concat();
+    let at = current.windows(slot.len()).position(|window| window == slot).unwrap();
+    let older = [&current[..at], &16_u32.to_le_bytes(), b"platform-account", &current[at + 4..]].concat();
+    assert_eq!(super::decode_batch(&older, 0, 0).unwrap(), batch);
+    assert_eq!(super::decode_batch(&current, 0, 0).unwrap(), batch);
+}

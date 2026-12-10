@@ -54,8 +54,8 @@ fn clock_fixture() -> (
             ],
             |batch| {
                 batch.actors = vec![
-                    command_actor(1, 300, "KRR", "Vexil", b"vex", 0),
-                    command_actor(2, 300, "KRR", "Toren", b"tor", 0),
+                    command_actor(1, 300, "KRR", "Vexil", 0),
+                    command_actor(2, 300, "KRR", "Toren", 0),
                 ];
             },
         ),

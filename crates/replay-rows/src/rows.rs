@@ -1862,8 +1862,8 @@ native_list!(u64, 8);
 #[path = "rows/retired.rs"]
 mod retired;
 pub use retired::{
-    Retired, RetiredBool, RetiredI32, RetiredI64, RetiredKept, RetiredNested, RetiredOptionalI64,
-    RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
+    Retired, RetiredBool, RetiredBytes, RetiredI32, RetiredI64, RetiredKept, RetiredNested,
+    RetiredOptionalI64, RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
 };
 #[path = "extended_rows.rs"]
 mod extended_rows;

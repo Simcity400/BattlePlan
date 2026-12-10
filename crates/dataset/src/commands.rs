@@ -837,7 +837,7 @@ mod tests {
             actors: vec![
                 ActorTimeline {
                     actor: 1,
-                    player_id: "user:766578".into(),
+                    player_id: "name:566578".into(),
                     observations: vec![Observation {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
@@ -871,7 +871,7 @@ mod tests {
                 },
                 ActorTimeline {
                     actor: 3,
-                    player_id: "user:6d6972".into(),
+                    player_id: "name:4d6972".into(),
                     observations: vec![Observation {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
@@ -884,7 +884,7 @@ mod tests {
                 },
                 ActorTimeline {
                     actor: 4,
-                    player_id: "user:736162".into(),
+                    player_id: "name:536162".into(),
                     observations: vec![Observation {
                         at_qpc: 0,
                         end_qpc: u64::MAX,

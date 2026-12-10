@@ -67,11 +67,11 @@ fn fixture() -> (Vec<SessionStart>, Vec<ControlRecord>) {
         ],
         |batch| {
             batch.actors = vec![
-                command_actor(1, 300, "KRR", "Vexil", b"vex", 0),
-                command_actor(2, 300, "KRR", "Toren", b"tor", 0),
-                command_actor(3, 301, "QRL", "Mirel", b"mir", 0),
-                command_actor(4, 9999, "ZZX", "Ghost", b"gho", 0),
-                command_actor(5, 0, "", "Watcher", b"obs", 0),
+                command_actor(1, 300, "KRR", "Vexil", 0),
+                command_actor(2, 300, "KRR", "Toren", 0),
+                command_actor(3, 301, "QRL", "Mirel", 0),
+                command_actor(4, 9999, "ZZX", "Ghost", 0),
+                command_actor(5, 0, "", "Watcher", 0),
             ];
             batch.events = vec![
                 played(10, 10, 1),
@@ -96,7 +96,7 @@ fn fixture() -> (Vec<SessionStart>, Vec<ControlRecord>) {
         0,
         vec![command_span(5000, 5300, 18, false), command_span(5300, 5600, 19, false), command_span(5600, 5900, 20, false)],
         |batch| {
-            batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", b"vex", 5000), command_actor(3, 301, "QRL", "Mirel", b"mir", 5000)];
+            batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", 5000), command_actor(3, 301, "QRL", "Mirel", 5000)];
             batch.events = vec![played(5100, 18, 1), played(5400, 19, 3), played(5450, 19, 3), order(5700, 20, 3, Origin::Unresolved, false, 1)];
         },
     );
@@ -193,7 +193,7 @@ fn players_apm_withholds_without_commands_and_names_tiny_rates_as_bounds() {
     assert!(lines.dark(1).is_some_and(|dark| dark.reason().as_ref() == NOT_RECORDED));
 
     let slow = vec![command_packet(4, 7, 1, 1, 0, vec![command_span(0, 3_000_000_000, 0, false)], |batch| {
-        batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", b"vex", 0)];
+        batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", 0)];
         batch.events = vec![played(10, 0, 1)];
     })];
     let tiny = command_campaign(&[(0, 0)], |_| Some(vec![(300, 5)]), &[command_session(7, 1)], &slow, 4);

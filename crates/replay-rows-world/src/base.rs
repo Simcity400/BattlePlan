@@ -149,7 +149,7 @@ pub struct PlayerRow {
     pub id: i32,
     pub country: u32,
     pub flags: u8,
-    pub user: Vec<u8>,
+    pub user: RetiredBytes,
     pub name: Vec<u8>,
 }
 

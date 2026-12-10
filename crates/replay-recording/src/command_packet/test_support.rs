@@ -8,7 +8,6 @@ pub fn actor(id: u64, key: i32, since: u64) -> Actor {
         player: key,
         country: 3,
         since_qpc: since,
-        user: b"same".to_vec(),
         name: b"same".to_vec(),
     }
 }

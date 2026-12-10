@@ -41,8 +41,9 @@ pub static RETIRED_TABLES: [TableId; 19] = [
     TableId::TransportRiskShips,
 ];
 
-pub static RETIRED_FIELDS: [RetiredField; 51] = [
+pub static RETIRED_FIELDS: [RetiredField; 52] = [
     retired(TableId::Provinces, 8, "selected_areas"),
+    retired(TableId::Players, 2, "user"),
     retired(TableId::DivisionLandInputs, 1, "received_supply"),
     retired(TableId::DivisionLandInputs, 2, "maximum_grace"),
     retired(TableId::DivisionLandInputs, 3, "remaining_grace"),
