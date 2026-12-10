@@ -130,16 +130,35 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert!(!folder.exists(), "a stopped session removes its folder");
 }
 
+#[cfg(windows)]
+fn crash(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: the handle is opened for this pid only, used once and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return Err(format!("opening it: {}", std::io::Error::last_os_error()));
+        }
+        let ended = TerminateProcess(handle, 1);
+        let why = std::io::Error::last_os_error();
+        CloseHandle(handle);
+        if ended == 0 { Err(format!("terminating it: {why}")) } else { Ok(()) }
+    }
+}
+
+#[cfg(not(windows))]
+fn crash(pid: u32) -> Result<(), String> {
+    let ended = Command::new("kill").args(["-9", &pid.to_string()]).output().map_err(|error| error.to_string())?;
+    if ended.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&ended.stderr).into_owned()) }
+}
+
 #[test]
 fn a_crashed_session_is_listed_gone_and_cleaned_by_stop() {
     let root = dir("crash");
     let started = ok(&root, &["session", "start", "crash-1"]);
-    let pid = started["pid"].as_u64().unwrap();
-    #[cfg(windows)]
-    let ended = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap();
-    #[cfg(not(windows))]
-    let ended = Command::new("kill").args(["-9", &pid.to_string()]).output().unwrap();
-    assert!(ended.status.success());
+    let pid = u32::try_from(started["pid"].as_u64().unwrap()).unwrap();
+    crash(pid).unwrap_or_else(|why| panic!("the session host {pid} is killed: {why}"));
     let gone = (0..200).any(|_| ok(&root, &["session", "list", "crash-1"])["sessions"][0]["state"] == "gone");
     assert!(gone, "a killed session host is listed gone");
     let cleaned = ok(&root, &["session", "stop", "crash-1"]);
