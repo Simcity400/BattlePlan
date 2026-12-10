@@ -75,6 +75,44 @@ pub struct Foot {
     pub scope: Option<Scope>,
     pub total: Option<Total>,
     pub share: Option<String>,
+    pub part: Option<std::sync::Arc<str>>,
+}
+
+/// ADR 1422: the note a foot carries when a figure the widget shows is a lower bound or read in part, each distinct reason once in the order met. `None` when every shown figure is whole.
+pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
+    let mut reasons: Vec<&crate::Reason> = Vec::new();
+    for value in shown {
+        if let crate::Value::Partial { reason, .. } = value
+            && !reasons.contains(&reason)
+        {
+            reasons.push(reason);
+        }
+    }
+    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
+}
+
+/// The scope's own words when `text` ends by saying Part Not Recorded, so a slot too narrow for both can keep the scope and mark the rest.
+pub fn unsaid_part(text: &str) -> Option<&str> {
+    if text == PART_NOT_RECORDED {
+        return Some("");
+    }
+    text.strip_suffix(PART_NOT_RECORDED).and_then(|t| t.strip_suffix(" \u{b7} "))
+}
+
+/// The foot's left slot as said: the scope, then Part Not Recorded once when a shown figure is a lower bound or read in part and the shown Total does not already say it, with the reason on the slot's note.
+pub fn said_scope(scope: Option<&Scope>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
+    let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
+    match (scope, part) {
+        (scope, None) => scope.cloned(),
+        (None, Some(why)) => Some(Scope { text: PART_NOT_RECORDED.to_owned(), note: Some(why.to_owned()) }),
+        (Some(scope), Some(why)) => {
+            let note = match &scope.note {
+                Some(own) => std::iter::once(own.as_str()).chain(why.lines().filter(|line| !own.lines().any(|o| o == *line))).collect::<Vec<_>>().join("\n"),
+                None => why.to_owned(),
+            };
+            Some(Scope { text: format!("{} \u{b7} {PART_NOT_RECORDED}", scope.text), note: Some(note) })
+        }
+    }
 }
 
 impl Foot {
@@ -95,7 +133,7 @@ impl Foot {
     }
 
     pub fn rows(&self) -> usize {
-        usize::from(self.scope.is_some() || self.total.is_some())
+        usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some())
     }
 }
 
@@ -424,6 +462,33 @@ mod tests {
         assert_eq!(said(false), ["Total", "\u{2265} 0", "Building Levels", "\u{b7}", "Part Not Recorded"], "a lower bound keeps its exact figure and says beside it in plain words that part was not recorded");
         assert_eq!(said(true), ["Total", "\u{2265} 0", "Building Levels"], "a narrow foot keeps the bound and its marker, and the words stay in its spoken text");
         assert_eq!(bounded.said(), "Total \u{2265} 0 Building Levels \u{b7} Part Not Recorded");
+    }
+
+    #[test]
+    fn a_foot_says_once_that_part_of_what_it_shows_was_not_recorded() {
+        use super::{Scope, part_not_recorded, said_scope};
+        let why = |text: &str| crate::Reason::new(text).unwrap();
+        let gaps = "Bombing in hours the recording missed is not counted";
+        let bound = crate::Value::partial(crate::Fixed::ZERO, why(gaps), crate::Bound::AtLeast);
+        let part = crate::Value::partial(crate::Fixed::integer(4), why("Two days unread"), crate::Bound::Partial);
+        let whole = [crate::Value::known(crate::Fixed::integer(3)), crate::Value::Zero, crate::Value::NotRecorded(why("Not read")), crate::Value::NotApplicable(why("No war"))];
+        assert_eq!(part_not_recorded(&whole), None, "whole figures, zeros and readings that say their own state are no part");
+        let note = part_not_recorded([&whole[0], &bound, &part, &bound]);
+        assert_eq!(note.as_deref(), Some(format!("{gaps}\nTwo days unread").as_str()), "each reason once, in the order met");
+
+        let scope = Scope { text: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown".into(), note: None };
+        let said = said_scope(Some(&scope), note.as_deref(), None).unwrap();
+        assert_eq!(said.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
+        assert_eq!(said.note.as_deref(), note.as_deref(), "with the reason on the foot's note");
+        assert_eq!(said_scope(None, Some(gaps), None), Some(Scope { text: "Part Not Recorded".into(), note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
+        assert_eq!(said_scope(Some(&scope), None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
+
+        let total = |value| Total { value, format: crate::Format::Integer, unit: None, out: None };
+        assert_eq!(said_scope(Some(&scope), Some(gaps), Some(&total(bound))), Some(scope.clone()), "a Total that already says it is not repeated");
+        assert!(said_scope(Some(&scope), Some(gaps), Some(&total(crate::Value::known(crate::Fixed::integer(9))))).is_some_and(|s| s.text.ends_with("Part Not Recorded")), "a whole Total does not say it for the rows");
+
+        let noted = Scope { text: "Since 1 Jan 1936".into(), note: Some(format!("Counted from the first save\n{gaps}")) };
+        assert_eq!(said_scope(Some(&noted), Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
     }
 
     #[test]

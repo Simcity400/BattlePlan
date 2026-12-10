@@ -293,6 +293,40 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
 }
 
 #[test]
+fn a_shown_lower_bound_is_said_once_in_the_foot_and_never_on_a_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let gaps = "Bombing in hours the recording missed is not counted";
+    let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason(gaps), Bound::AtLeast);
+    let butterfly = |second: Value, top: Option<u32>| {
+        let mut b = BarsBuilder::butterfly(1, "Damage Suffered", "Damage Inflicted", Format::Integer);
+        b.name_header("Country").ordered_by(Head::Right).foot("Top 10 By Damage Inflicted");
+        if let Some(n) = top {
+            b.top(n);
+        }
+        b.sides_row("CZE", who("Protektorat", 0), known(3), known(84));
+        b.sides_row("ENG", who("United Kingdom", 1), second, known(2));
+        b.build().unwrap()
+    };
+    let drawn = |m: Valid<BarsModel>, size: (f32, f32)| {
+        let mut p = panel(&kit, size);
+        p.set_model(m, None);
+        p.rebuild(&cx, Fades::NONE);
+        p
+    };
+    let foot = |p: &widget_core::Panel<Bars>| p.semantics().into_iter().find(|n| n.key == scene_marks::Key::of(("frame", "scope", "said"))).map(|n| (n.name, n.value.map(|v| v.printed)));
+    let bounded = drawn(butterfly(bound(84), None), (700.0, 240.0));
+    assert_eq!(foot(&bounded), Some(("Top 10 By Damage Inflicted \u{b7} Part Not Recorded".to_owned(), Some(gaps.to_owned()))), "a shown lower bound is said once in the foot, with its reason on the foot's note");
+    assert!(bounded.semantics().iter().all(|n| !n.name.contains('\u{2265}') && !n.name.contains("Part Not Recorded") || n.key == scene_marks::Key::of(("frame", "scope", "said"))), "the rows stay clean");
+    assert_eq!(foot(&drawn(butterfly(known(84), None), (700.0, 240.0))), Some(("Top 10 By Damage Inflicted".to_owned(), None)), "a foot whose figures are all whole says nothing more");
+    assert_eq!(foot(&drawn(butterfly(bound(84), Some(1)), (700.0, 240.0))).map(|(name, _)| name), Some("Top 10 By Damage Inflicted".to_owned()), "a lower bound the top leaves out is not shown, so not said");
+    let narrow = drawn(butterfly(bound(84), None), (180.0, 240.0));
+    assert_eq!(foot(&narrow).map(|(name, _)| name), Some("Top 10 By Damage Inflicted \u{b7} Part Not Recorded".to_owned()), "a narrow foot still speaks the words");
+    let dot = narrow.scene().painted().iter().any(|m| m.key == scene_marks::Key::of(("frame", "scope", "dot")));
+    assert!(dot, "and marks them with the Total's dot where they do not fit");
+}
+
+#[test]
 fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_tell_them_apart() {
     let kit = Kit::new();
     let st = &kit.styles.bars;

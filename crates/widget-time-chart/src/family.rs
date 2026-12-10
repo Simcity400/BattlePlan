@@ -145,6 +145,10 @@ impl Family for TimeChart {
         state.pinned.as_ref().is_some_and(|p| p.target() == *target)
     }
 
+    fn part_not_recorded(model: &TimeChartModel) -> Option<std::sync::Arc<str>> {
+        layout::part_not_recorded(model)
+    }
+
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
         marks::drawn(model, layout)
     }

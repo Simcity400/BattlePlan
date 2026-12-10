@@ -490,7 +490,7 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None }
+    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None, part: None }
 }
 
 pub fn in_view(model: &BarsModel, l: &BarsLayout) -> Option<widget_core::frame::InView> {
@@ -515,15 +515,15 @@ pub fn in_view(model: &BarsModel, l: &BarsLayout) -> Option<widget_core::frame::
     seen.filter(|&(a, b)| b + 1 - a < all).map(|(first, last)| widget_core::frame::InView { first, last })
 }
 
-pub fn foot_in_view(model: &BarsModel, view: widget_core::frame::InView) -> Option<widget_core::frame::Foot> {
+/// The panel keeps these words only where they join a row the foot already has.
+pub fn foot_in_view(model: &BarsModel, view: widget_core::frame::InView) -> widget_core::frame::Foot {
     let mut foot = foot(model);
     let words = view.words();
     foot.scope = Some(match foot.scope.take() {
         Some(scope) => widget_core::frame::Scope { text: format!("{} \u{b7} {words}", scope.text), note: scope.note },
-        None if foot.total.is_some() => widget_core::frame::Scope { text: words, note: None },
-        None => return None,
+        None => widget_core::frame::Scope { text: words, note: None },
     });
-    Some(foot)
+    foot
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -682,6 +682,29 @@ impl Rows<BarTarget> for RowsOf<'_> {
 
 fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
     v.max(lo).min(hi)
+}
+
+fn shown_rows(t: &Table, cols: &Cols, top: Option<u32>) -> usize {
+    let Some(top) = top else { return t.len() };
+    let (mut data, mut n) = (0usize, 0usize);
+    for i in 0..t.len() {
+        if !is_section(t, cols, i) {
+            data += 1;
+            if data > top as usize {
+                break;
+            }
+            n = i + 1;
+        }
+    }
+    n
+}
+
+/// The rows a top keeps, and the followed row held from outside it, are the figures the bars show (ADR 1422).
+pub fn part_not_recorded(model: &BarsModel) -> Option<Arc<str>> {
+    let t = &model.rows;
+    let shown = shown_rows(t, &Cols::of(t), model.spec.0.top);
+    let held = model.spec.0.followed.as_ref().and_then(|key| t.position(key)).filter(|&at| at >= shown);
+    widget_core::frame::part_not_recorded((0..shown).chain(held).flat_map(|i| t.rows()[i].cells.iter().filter_map(Cell::value)))
 }
 
 fn is_section(t: &Table, cols: &Cols, row: usize) -> bool {
@@ -983,22 +1006,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let w = body.width() + pad2;
     let h = body.height();
 
-    let shown = match spec.top {
-        Some(top) => {
-            let (mut data, mut n) = (0usize, 0usize);
-            for i in 0..t.len() {
-                if !is_section(t, &cols, i) {
-                    data += 1;
-                    if data > top as usize {
-                        break;
-                    }
-                    n = i + 1;
-                }
-            }
-            n
-        }
-        None => t.len(),
-    };
+    let shown = shown_rows(t, &cols, spec.top);
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
     let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
     let keyed = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;

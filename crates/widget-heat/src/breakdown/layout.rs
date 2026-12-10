@@ -441,7 +441,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
         spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
     };
     let share = drilled.then(|| drilled_share(model, &level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), share }
+    Foot { scope, total: Some(total), share, part: None }
 }
 
 pub const SINCE: &str = "Since";

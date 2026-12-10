@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, SHOWN, Scope, TOTAL, Total, count_words};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, SHOWN, Scope, TOTAL, Total, count_words, part_not_recorded, said_scope};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -18,12 +18,18 @@ pub struct FootContent<'a> {
     pub share: Option<&'a str>,
     pub scope: Option<&'a Scope>,
     pub total: Option<&'a Total>,
+    pub part: Option<&'a str>,
 }
 
 impl FootContent<'_> {
     fn rows(&self) -> usize {
-        let last = self.path.is_some() || self.scope.is_some() || self.total.is_some();
-        usize::from(last) + usize::from(self.path.is_some() && self.scope.is_some())
+        let left = self.scope.is_some() || self.part.is_some();
+        let last = self.path.is_some() || left || self.total.is_some();
+        usize::from(last) + usize::from(self.path.is_some() && left)
+    }
+
+    pub fn left(&self) -> Option<Scope> {
+        said_scope(self.scope, self.part, self.total)
     }
 }
 
@@ -63,15 +69,15 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
         None => last.x1,
     };
     let left_slot = Rect::new(last.x0, last.y0, left.max(last.x0), last.y1);
-    match (content.path, content.scope) {
+    match (content.path, content.left()) {
         (Some(drill), scope) => {
             placed.collapsed = crumbs(out, drill, content.title, content.share, left_slot, hover, cx);
             if let Some(scope) = scope {
                 let above = Rect::new(band.x0, (last.y0 - row_h).max(band.y0), band.x1, last.y0);
-                placed.scope = scoped(out, scope, above, cx);
+                placed.scope = scoped(out, &scope, above, cx);
             }
         }
-        (None, Some(scope)) => placed.scope = scoped(out, scope, left_slot, cx),
+        (None, Some(scope)) => placed.scope = scoped(out, &scope, left_slot, cx),
         (None, None) => {}
     }
     (rest, placed)
@@ -79,11 +85,23 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
 
 fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
     let f = &cx.styles.frame;
-    let t = cx.fit_label(&scope.text, f.foot_font, rect.width().max(0.0));
-    if t.width <= 0.0 {
+    let room = rect.width().max(0.0);
+    let full = cx.fit_label(&scope.text, f.foot_font, room);
+    let marked = full.truncated.then(|| widget_data::frame::unsaid_part(&scope.text)).flatten();
+    let (t, dot) = match marked {
+        Some(own) => (cx.fit_label(own, f.foot_font, (room - f.foot_dot_size - f.foot_word_gap).max(0.0)), room >= f.foot_dot_size),
+        None => (full, false),
+    };
+    if t.width <= 0.0 && !dot {
         return None;
     }
-    let area = Rect::new(rect.x0, rect.y0, rect.x0 + t.width, rect.y1);
+    let mut end = rect.x0 + t.width;
+    if dot {
+        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
+        end = x + f.foot_dot_size;
+    }
+    let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
     out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
     let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text.clone());
     match &scope.note {
@@ -215,14 +233,18 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
     if total.lower().is_some() {
-        let d = f.foot_dot_size;
-        let r = Rect::from_size((rect.x1 - d).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
-        out.b.rect(Key::of(("frame", "total", "dot")), r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
+        warning_dot(out, Key::of(("frame", "total", "dot")), rect.x1 - f.foot_dot_size, rect, f, cx);
     }
     out.hit_frame(FrameControl::Total, area);
     let said = total.said();
     out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(said.clone(), said));
     area
+}
+
+fn warning_dot<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) {
+    let d = f.foot_dot_size;
+    let r = Rect::from_size(x.round(), (row.y0 + f32::midpoint(row.height(), -d)).round(), d, d);
+    out.b.rect(key, r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
 }
 
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {

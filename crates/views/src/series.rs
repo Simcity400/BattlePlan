@@ -998,16 +998,16 @@ impl Lines {
 
     fn top_keys(&self, values: Option<&BTreeMap<u64, i64>>) -> BTreeSet<u64> {
         let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
-        let mut ranked: Vec<(i64, u64)> = values
+        let mut ranked: Vec<(Value, u64)> = values
             .into_iter()
             .flatten()
             .filter(|(key, _)| **key != RECORDED && !self.is_overlay_key(**key) && self.admits(**key) && self.ranking(**key) == **key && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
-            .map(|(&key, &value)| (value, key))
+            .map(|(&key, &value)| (Value::known(Fixed::integer(i128::from(value))), key))
             .collect();
-        if !ranked.iter().any(|&(value, _)| value < 0) {
-            ranked.retain(|&(value, _)| value != 0);
+        if !widget_data::value::ranks_zero(Direction::Descending, ranked.iter().map(|(value, _)| value)) {
+            ranked.retain(|(value, _)| widget_data::value::holds_place([value]));
         }
-        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ranked.sort_unstable_by(|a, b| a.0.compare(&b.0, Direction::Descending).then(a.1.cmp(&b.1)));
         ranked.into_iter().take(top).map(|(_, key)| key).collect()
     }
 

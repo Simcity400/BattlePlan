@@ -112,6 +112,11 @@ impl Family for Card {
         (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
     }
 
+    fn part_not_recorded(model: &CardModel) -> Option<std::sync::Arc<str>> {
+        let head = model.head.entries().filter_map(|(_, cell)| cell.value());
+        widget_core::frame::part_not_recorded(head.chain(model.rows.values()).chain(model.meters.rows.values()))
+    }
+
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
         let mut all = Vec::new();
         if layout.head.flag.is_some() {

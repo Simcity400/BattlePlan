@@ -967,7 +967,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
         let plot = if strip.0 > 0.0 || strip.1 > 0.0 { split.plot } else { body };
         let viewport = (plot.y1 - (plot.y0 + header_h + st.body_gap) - sizes.top).max(0.0);
-        let plan = fold(model, &cols, &reads, slots(viewport, cx), top);
+        let plan = fold(model, &cols, &ix, &reads, slots(viewport, cx), top);
         let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
@@ -976,7 +976,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let nc = Cols::of(n);
             let nix = Index::of(n, &nc);
             let nreads = node_reads(n, &nc, &nix);
-            let nplan = fold(n, &nc, &nreads, slots(viewport, cx), top);
+            let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top);
             let nread = read(&nplan, n, &nc, &nreads);
             let ngeo = geometry(&nplan, &nread, viewport, &sizes);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);

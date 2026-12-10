@@ -307,6 +307,23 @@ impl Family for HeatMatrix {
         }
     }
 
+    fn part_not_recorded(model: &MatrixModel) -> Option<std::sync::Arc<str>> {
+        use crate::matrix::model::Entry;
+        fn entry(e: &Entry) -> Option<&widget_core::Value> {
+            match e {
+                Entry::Value(v) => Some(v),
+                Entry::Word(_) | Entry::Category(_) => None,
+            }
+        }
+        let shown = model.rows.rows().iter().flat_map(|r| r.cells.iter()).flat_map(|c| match c {
+            MCell::Base(cell) => cell.value().into_iter().collect::<Vec<_>>(),
+            MCell::Entry(e) => entry(e).into_iter().collect(),
+            MCell::Entries(list) => list.iter().filter_map(|(_, e)| entry(e)).collect(),
+            MCell::Facts(_) | MCell::Parts(_) => Vec::new(),
+        });
+        widget_core::frame::part_not_recorded(shown)
+    }
+
     fn drawn(model: &MatrixModel, layout: &MatrixLayout) -> Vec<Drawn> {
         if let Some(d) = &layout.drilled {
             return <Breakdown as Family>::drawn(&d.model, &d.layout);

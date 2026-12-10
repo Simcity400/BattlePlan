@@ -11,6 +11,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population,
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::value::{Direction, compare_shown, holds_place, ranks_zero};
 use widget_data::{Art, Bound, Format, Text, TextValue, Value};
 use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
@@ -184,6 +185,20 @@ fn totals_by_entity(pairs: &BTreeMap<(u64, u64), Value>) -> (HashMap<u64, Value>
     (dealt, taken)
 }
 
+/// The top count's rule (ADR 1397), ranked by casualties dealt: a country keeps its place while it dealt or took something, as in the casualty butterfly, and an unread total is no zero.
+fn topped(mut candidates: Vec<u64>, owners: &BTreeMap<u64, Owner>, (dealt, taken): (&HashMap<u64, Value>, &HashMap<u64, Value>), limit: Option<u32>) -> Vec<u64> {
+    let Some(limit) = limit else { return candidates };
+    let side = |totals: &HashMap<u64, Value>, entity: &u64| totals.get(entity).cloned().unwrap_or(Value::Zero);
+    let both = |entity: &u64| [side(dealt, entity), side(taken, entity)];
+    let ranked: Vec<Value> = candidates.iter().map(|e| side(dealt, e)).collect();
+    if !ranks_zero(Direction::Descending, &ranked) {
+        candidates.retain(|e| holds_place(&both(e)));
+    }
+    candidates.sort_by(|a, b| compare_shown((&both(a), owners[a].tag.as_str(), &owners[a].key), (&both(b), owners[b].tag.as_str(), &owners[b].key), Direction::Descending));
+    candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    candidates
+}
+
 #[derive(Clone)]
 enum Axis {
     Entity(u64),
@@ -202,11 +217,10 @@ struct AxisEnd {
 
 fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
     let read = read_pairs(state)?;
-    let (dealt_totals, _) = totals_by_entity(&read.pairs);
+    let (dealt_totals, taken_totals) = totals_by_entity(&read.pairs);
     let everyone: BTreeSet<u64> = read.pairs.keys().flat_map(|&(a, b)| [a, b]).filter(|id| read.owners.contains_key(id)).collect();
     let chosen_tags = options.countries(COUNTRIES.name);
     let between_only = options.choice(BETWEEN.name) == "between";
-    let dealt = |entity: u64| dealt_totals.get(&entity).map_or(0, size);
 
     let mut shown: BTreeSet<u64> = BTreeSet::new();
     let mut unheld_tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -222,12 +236,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         if everyone.is_empty() {
             return Err(NONE_YET.to_owned());
         }
-        let mut candidates: Vec<u64> = everyone.iter().copied().collect();
-        if let Some(limit) = options.count(TOP.name) {
-            candidates.sort_by(|a, b| dealt(*b).cmp(&dealt(*a)).then_with(|| read.owners[a].tag.cmp(&read.owners[b].tag)).then_with(|| read.owners[a].key.cmp(&read.owners[b].key)));
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        shown.extend(candidates);
+        shown.extend(topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name)));
     } else {
         for tag in chosen_tags {
             resolve_tag(tag, &mut shown, &mut unheld_tags);
@@ -248,7 +257,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         };
         ends.push(AxisEnd { key: owner.key.as_str().to_owned(), axis: Axis::Entity(entity), tag: owner.tag.clone(), base_name: owner.name.clone(), art: owner.art.clone(), last_hour: owner.last_hour, dealt: total });
     }
-    ends.sort_by(|a, b| size(&b.dealt).cmp(&size(&a.dealt)).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
+    ends.sort_by(|a, b| a.dealt.compare(&b.dealt, Direction::Descending).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
     for tag in unheld_tags {
         ends.push(AxisEnd { key: format!("unheld:{tag}"), axis: Axis::Unheld, tag: tag.to_string(), base_name: TextValue::from_option(Some(&*tag), reason(UNHELD)), art: None, last_hour: None, dealt: Value::NotRecorded(reason(UNHELD)) });
     }
@@ -274,7 +283,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
 
     let manual = !options.rows(ORDER.name).is_empty();
     let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Entity(_) if !manual => Some(size(&e.dealt) as f64),
+        Axis::Entity(_) if !manual => e.dealt.measured().map(|v| v.trunc() as f64),
         _ => None,
     });
     let mut b = MatrixBuilder::new(hour, scale());
