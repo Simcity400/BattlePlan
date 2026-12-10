@@ -106,14 +106,26 @@ fn status(cell: &Cell) -> Status {
     Status { word, mark, tone }
 }
 
-pub fn subject(row: &dataset::log_read::Row) -> String {
-    format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position)
+pub fn subject(row: &dataset::log_read::Row, read: Option<&Filter>) -> String {
+    let at = format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position);
+    match read {
+        Some(filter) => format!("{at}~{}:{}", filter.column, filter.values().iter().map(u64::to_string).collect::<Vec<_>>().join(",")),
+        None => at,
+    }
 }
 
 pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
-    let (occurrence, position) = subject.split_once('@')?;
+    let at = subject.split_once('~').map_or(subject, |(at, _)| at);
+    let (occurrence, position) = at.split_once('@')?;
     let (born, id) = occurrence.rsplit_once('-')?;
     Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
+}
+
+pub fn subject_filter(subject: &str) -> Option<Option<Filter>> {
+    let Some((_, read)) = subject.split_once('~') else { return Some(None) };
+    let (column, values) = read.split_once(':')?;
+    let values = values.split(',').map(str::parse).collect::<Result<Vec<u64>, _>>().ok()?;
+    Some(Some(Filter::new(column.parse().ok()?, values)))
 }
 
 fn timer_share(row: &[Cell], hour: i32) -> Option<Value> {
@@ -323,7 +335,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .figure(left, Figure { bar, ..Figure::of(left_value) })
             .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
             .action(view, VIEW)
-            .detail(DECISION_DETAIL, &subject(row))
+            .detail(DECISION_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
@@ -400,7 +412,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .text(option, lettered(&cells[choice::LETTER], picked.clone()))
             .text(description, text(&cells[choice::DESCRIPTION]))
             .action(view, VIEW)
-            .detail(EVENT_DETAIL, &subject(row))
+            .detail(EVENT_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(tips);
         let r = match (chosen, &picked) {
             (Some(at), _) => r.at(resolved, at),
