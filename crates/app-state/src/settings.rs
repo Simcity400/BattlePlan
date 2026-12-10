@@ -490,10 +490,16 @@ pub type Range = std::ops::RangeInclusive<f32>;
 pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
-pub const SMALLEST_LAYOUT: [u32; 2] = [800, 600];
+pub type Room = [u32; 2];
+
+pub const SMALLEST_LAYOUT: Room = [800, 600];
 
 pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
     scale <= 100 || room.iter().zip(SMALLEST_LAYOUT).all(|(have, least)| u64::from(*have) * 100 >= u64::from(least) * u64::from(scale))
+}
+
+pub fn interface_needs(scale: u16) -> Room {
+    SMALLEST_LAYOUT.map(|least| u32::try_from((u64::from(least) * u64::from(scale)).div_ceil(100)).unwrap_or(u32::MAX))
 }
 
 pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {

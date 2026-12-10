@@ -539,6 +539,9 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
     let counted = view.options([("count".to_owned(), OptionValue::Choice(Arc::from("units")))]).unwrap();
     let units_root = (stepping.project)(&counted, &sl, &beside, 3).unwrap();
     assert_eq!((units_root.keys().len(), units_root.spec().empty.as_ref().map(|e| e.label())), (0, Some(produced_view::ONE_TYPE)), "units of different types are never added, so units still ask for one type");
+    let offered = units_root.spec().empty.as_ref().expect("units at the root are refused");
+    assert_eq!(offered.why.as_deref(), Some(produced_view::UNITS_APART), "the refusal says why in the game's terms");
+    assert_eq!(offered.pick, Some(widget_data::body::Pick::new("count", "ic", produced_view::COUNT_IC)), "and offers the one move that draws here: count IC");
     let mut older = series_source(0, 3, |h, out| {
         out.set(produced::key_of(0, produced::WHOLE), Reading::Value(1_000 * i64::from(h)));
         out.set(produced::key_of(0, 44), Reading::Value(1_000 * i64::from(h)));

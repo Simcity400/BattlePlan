@@ -38,6 +38,9 @@ pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars", k
 
 pub const ONE_TYPE: &str = "One Equipment Type At A Time";
 pub const ONE_SHIP_TYPE: &str = "One Ship Type At A Time";
+pub const UNITS_APART: &str = "Units of different types aren’t added together.";
+pub const SHIPS_APART: &str = "Ships of different types aren’t added together.";
+pub const COUNT_IC: &str = "Count IC";
 pub const NEW_ONLY: &str = "New Production Only";
 pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
 pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
@@ -58,12 +61,13 @@ pub struct Widget {
     pub count: OptionSpec,
     pub purpose: OptionSpec,
     pub one_type: &'static str,
+    pub apart: &'static str,
     pub new_only: &'static str,
     pub series_only: &'static str,
 }
 
-pub static EQUIPMENT: Widget = Widget { kind: "equipment-produced", title: "Equipment Produced", factory: Factory::Military, unit: "Units", count: COUNT, purpose: CONVERSIONS, one_type: ONE_TYPE, new_only: NEW_ONLY, series_only: IC_WITH_CONVERSIONS };
-pub static SHIPS: Widget = Widget { kind: "ships-produced", title: "Ships Produced", factory: Factory::Dockyards, unit: "Ships", count: SHIPS_COUNT, purpose: REFITS, one_type: ONE_SHIP_TYPE, new_only: NEW_SHIPS_ONLY, series_only: IC_WITH_REFITS };
+pub static EQUIPMENT: Widget = Widget { kind: "equipment-produced", title: "Equipment Produced", factory: Factory::Military, unit: "Units", count: COUNT, purpose: CONVERSIONS, one_type: ONE_TYPE, apart: UNITS_APART, new_only: NEW_ONLY, series_only: IC_WITH_CONVERSIONS };
+pub static SHIPS: Widget = Widget { kind: "ships-produced", title: "Ships Produced", factory: Factory::Dockyards, unit: "Ships", count: SHIPS_COUNT, purpose: REFITS, one_type: ONE_SHIP_TYPE, apart: SHIPS_APART, new_only: NEW_SHIPS_ONLY, series_only: IC_WITH_REFITS };
 
 pub fn widget(kind: &str) -> Option<&'static Widget> {
     [&EQUIPMENT, &SHIPS].into_iter().find(|w| w.kind == kind)
@@ -586,14 +590,24 @@ fn totals_kept(w: &Widget, options: &Options, slice: &Slice, hour: i32) -> Resul
 
 fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, String> {
     let held = |why: &str| Ok(Lines::part(options, beside, NO_LINE).nothing(why));
+    let units = options.choice("count") == UNITS;
+    let counted = |label: &str, why: Option<&str>| {
+        let lines = Lines::part(options, beside, NO_LINE);
+        let lines = match why {
+            Some(why) => lines.nothing_because(label, why),
+            None => lines.nothing(label),
+        };
+        Ok(lines.offering(widget_data::body::Pick::new(w.count.name, IC, COUNT_IC)))
+    };
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
     let token = match path.last().map(|id| &**id) {
         None if root_total(w, options).is_some() => root_total(w, options),
-        None if options.choice("count") == UNITS => return held(w.one_type),
+        None if units => return counted(w.one_type, Some(w.apart)),
         None => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
-        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && (options.choice("count") == UNITS || !options.toggle_or(w.purpose.name, true)) => return held(w.series_only),
+        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && units => return counted(w.series_only, None),
+        Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && !options.toggle_or(w.purpose.name, true) => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
         Some(id) if id.starts_with(produced_tree::TYPE) => {
             let key = id.strip_prefix(produced_tree::TYPE).unwrap_or_default();
@@ -604,6 +618,7 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
                 None => type_token(types, key, if w.factory == Factory::Dockyards { Category::CapitalShips } else { Category::Land }),
             }
         }
+        _ if units => return counted(w.one_type, Some(w.apart)),
         _ => return held(w.one_type),
     };
     let label = options.drill().and_then(|d| d.label.clone()).map_or_else(String::new, |l| l.to_string());

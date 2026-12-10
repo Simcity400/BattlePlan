@@ -265,6 +265,15 @@ impl Painter<'_> {
         }
         match &placed.kind {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Span => {}
+            Kind::Rail { scroll, extent } => {
+                let rows = self.r(placed.rect);
+                let f = &self.cx.styles.frame;
+                if let Some((track, thumb)) = widget_core::list::rail(rows, (scroll * self.s, rows.height(), extent * self.s), f) {
+                    let radius = half(f.rail_width);
+                    out.b.rect(key.child("track"), track, &RectStyle::fill(self.colour(f.rail_track)).radius(radius));
+                    out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(self.colour(f.rail_mark)).radius(radius));
+                }
+            }
             Kind::Step(k) => {
                 if let Some(steps) = self.model.bar.transport.as_ref().map(|transport| &transport.steps) {
                     self.step(&mut out.b, key, placed.rect, *k, steps);

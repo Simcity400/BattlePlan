@@ -732,6 +732,10 @@ impl Lines {
         Lines { empty: Some(widget_data::body::Empty::new(label)), ..self }
     }
 
+    pub fn offering(self, pick: widget_data::body::Pick) -> Lines {
+        Lines { empty: self.empty.map(|empty| empty.offering(Some(pick))), ..self }
+    }
+
     pub fn nothing_because(self, label: &str, why: &str) -> Lines {
         Lines { empty: Some(widget_data::body::Empty::because(label, why)), ..self }
     }

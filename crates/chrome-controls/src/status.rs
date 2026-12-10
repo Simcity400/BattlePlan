@@ -97,6 +97,25 @@ pub fn short_reason(technical: &str) -> Option<&str> {
     first.split_once(": ").map(|(head, _)| head.trim()).filter(|head| plain(head))
 }
 
+pub fn io_cause(error: &std::io::Error) -> Option<&'static str> {
+    use std::io::ErrorKind;
+    match (error.kind(), error.raw_os_error()) {
+        (_, Some(32 | 33)) => Some("Another program is using the file."),
+        (ErrorKind::PermissionDenied, _) => Some("Windows denied access to the file."),
+        (ErrorKind::NotFound, _) => Some("The file or its folder isn’t there."),
+        (ErrorKind::StorageFull, _) | (_, Some(39 | 112)) => Some("The drive is full."),
+        (ErrorKind::ReadOnlyFilesystem, _) | (_, Some(19)) => Some("The drive is read-only."),
+        _ => None,
+    }
+}
+
+pub fn explained(error: &std::io::Error) -> String {
+    match io_cause(error) {
+        Some(cause) => format!("{cause}\n{error}"),
+        None => error.to_string(),
+    }
+}
+
 pub fn failure<'a>(title: &'a str, action: &'a str, technical: &'a str) -> Status<'a> {
     let reason = short_reason(technical);
     let shown = Status::failed(title).action(action);
@@ -229,11 +248,32 @@ fn spinner(ui: &Ui, look: &Look<'_>, rect: Rect, reduced: bool) {
     }
 }
 
+fn label(ui: &mut Ui, text: RichText, sense: Sense, wrap: bool) -> Response {
+    let label = egui::Label::new(text).sense(sense);
+    ui.add(if wrap { label.wrap() } else { label.extend() })
+}
+
+pub fn reason_on_face<'a>(status: &Status<'a>) -> Option<&'a str> {
+    status.reason.filter(|_| status.tone == Tone::Error)
+}
+
+fn reason_line(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>) {
+    if let Some(reason) = reason_on_face(status) {
+        let text = look.text(ui, reason, TypeRole::Label, look.ink(look.c.quiet_ink));
+        let line = label(ui, text, Sense::hover(), true);
+        line.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, reason));
+        ui.ctx().accesskit_node_builder(line.id, |node| {
+            node.set_role(egui::accesskit::Role::Label);
+            node.set_label(reason);
+        });
+    }
+}
+
 fn title(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, role: TypeRole, wrap: bool, hooks: &Hooks<'_>) {
     let ink = look.ink(look.c.overlay_ink);
     let sense = if status.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
-    let label = egui::Label::new(look.text(ui, status.title, role, ink)).sense(sense);
-    let response = ui.add(if wrap { label.wrap() } else { label.extend() });
+    let text = look.text(ui, status.title, role, ink);
+    let response = label(ui, text, sense, wrap);
     let spoken = status.spoken();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
     let role = match status.tone {
@@ -248,7 +288,7 @@ fn title(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, role: TypeRole, wrap
             node.set_description(reason);
         }
     });
-    if let Some(reason) = status.reason {
+    if let Some(reason) = status.reason.filter(|_| reason_on_face(status).is_none()) {
         let _ = (hooks.tip)(response, reason);
     }
 }
@@ -310,6 +350,10 @@ fn column(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
         ui.scope(|ui| {
             ui.set_max_width(width);
             title(ui, look, status, c.empty_title_font, true, hooks);
+            if reason_on_face(status).is_some() {
+                ui.add_space(c.popover_gap);
+                reason_line(ui, look, status);
+            }
         });
         if let Some(quantity) = status.quantity {
             ui.add_space(c.popover_gap);
@@ -367,6 +411,7 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
                     ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
                 }
             });
+            reason_line(ui, look, status);
             if status.action.is_some() || status.details.is_some() {
                 ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, hooks, &mut out));
             }
@@ -414,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_leads_with_its_title_and_action_keeps_its_reason_off_the_face_and_discloses_details_on_demand() {
+    fn a_failure_leads_with_its_title_says_its_cause_on_one_quiet_line_and_discloses_details_on_demand() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let shown = Status::failed("Map Couldn’t Open").action("Try Again").reason("The graphics device was lost").details("wgpu: device lost (os error 87)");
@@ -423,7 +468,9 @@ mod tests {
             run(&ctx, Vec::new(), &shown, layout, &hooks);
             let (_, nodes) = run(&ctx, Vec::new(), &shown, layout, &hooks);
             let title = find(&nodes, "Map Couldn’t Open").expect("the title is the status name");
-            assert_eq!(title.1.as_deref(), Some("The graphics device was lost"), "{layout:?}: the reason is the title's description, read on hover or focus");
+            assert_eq!(title.1.as_deref(), Some("The graphics device was lost"), "{layout:?}: the reason is the title's description for speech");
+            let cause = find(&nodes, "The graphics device was lost").unwrap_or_else(|| panic!("{layout:?}: a failure says its cause on its face: {nodes:?}"));
+            assert!(cause.2.y0 >= title.2.y1, "{layout:?}: the cause is its own line under the title");
             assert!(find(&nodes, "wgpu: device lost (os error 87)").is_none(), "{layout:?}: technical details stay behind Details");
             let action = find(&nodes, "Try Again").expect("the recovery action is offered").2;
             assert_eq!(run(&ctx, click(action), &shown, layout, &hooks).0, Some(Press::Action));
@@ -435,6 +482,12 @@ mod tests {
             assert_eq!(run(&ctx, click(copy), &shown, layout, &hooks).0, Some(Press::Copy));
             let hide = find(&run(&ctx, Vec::new(), &shown, layout, &hooks).1, HIDE_DETAILS).expect("Hide Details stays").2;
             run(&ctx, click(hide), &shown, layout, &hooks);
+        }
+        let busy = Status::new(Tone::Busy, "Updating Recording").reason("BattlePlan is reading the recording again.");
+        for layout in [Layout::Plate, Layout::Card, Layout::Inline] {
+            run(&ctx, Vec::new(), &busy, layout, &Hooks::plain());
+            let (_, nodes) = run(&ctx, Vec::new(), &busy, layout, &Hooks::plain());
+            assert!(find(&nodes, "BattlePlan is reading the recording again.").is_none(), "{layout:?}: a state that is not a failure keeps its reason for hover");
         }
         let host = Hooks { disclosure: Disclosure::Host, ..Hooks::plain() };
         run(&ctx, Vec::new(), &shown, Layout::Inline, &host);

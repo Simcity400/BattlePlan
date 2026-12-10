@@ -249,13 +249,36 @@ pub fn card_size(snapshot: &Snapshot) -> Option<u64> {
     }
 }
 
-pub fn card(snapshot: &Snapshot, held: Option<u64>) -> Option<Card> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answering {
+    Saving,
+    Discarding,
+    Cancelling,
+}
+
+pub fn save_label(quitting: bool, answering: Option<Answering>) -> &'static str {
+    match (answering, quitting) {
+        (Some(Answering::Saving), _) => "Saving\u{2026}",
+        (_, true) => "Save And Quit",
+        (_, false) => "Save",
+    }
+}
+
+pub fn discard_label(answering: Option<Answering>) -> &'static str {
+    if answering == Some(Answering::Discarding) { "Discarding\u{2026}" } else { "Discard" }
+}
+
+pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>) -> Option<Card> {
     let name = snapshot.name.clone().filter(|name| !name.is_empty())?;
     let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.title == STOPPED_EARLY);
     let (dot, state, when, action) = match snapshot.phase {
         Phase::Waiting => return None,
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
-        Phase::Recording => (Dot::Red, "Recording", game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop)),
+        Phase::Recording => match answering {
+            Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
+            Some(Answering::Discarding) => (Dot::Spin, "Discarding", game_clock_text(snapshot.hour), None),
+            Some(Answering::Cancelling) | None => (Dot::Red, "Recording", game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop)),
+        },
         Phase::Saving => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
         Phase::Saved => (Dot::Green, "Saved", span_text(snapshot.first_hour, snapshot.hour), snapshot.recording.is_some().then_some(CardAction::Open)),
         Phase::Discarded => (Dot::Grey, "Session Discarded", None, Some(CardAction::Record)),
@@ -653,28 +676,28 @@ pub(crate) mod tests {
     #[test]
     fn the_card_names_the_state_in_title_case_and_a_problem_never_takes_its_place() {
         let problem = trouble(Trouble::AnotherRecorder, "claimed");
-        assert_eq!(card(&Snapshot { problem: Some(problem.clone()), automatic: true, ..Snapshot::default() }, None), None, "with no campaign a status row replaces the card");
+        assert_eq!(card(&Snapshot { problem: Some(problem.clone()), automatic: true, ..Snapshot::default() }, None, None), None, "with no campaign a status row replaces the card");
         for phase in [Phase::NotRecording, Phase::Recording, Phase::Saving, Phase::Saved, Phase::Discarded, Phase::Unsaved] {
-            let shown = card(&Snapshot { phase, problem: Some(problem.clone()), ..recording() }, None).unwrap();
+            let shown = card(&Snapshot { phase, problem: Some(problem.clone()), ..recording() }, None, None).unwrap();
             assert_eq!(shown.name, "Kestrel Union 1936\u{2013}1943", "{phase:?}");
             assert!(title_case(shown.state), "{phase:?}: {}", shown.state);
             assert!(title_case(phase_name(phase)), "{phase:?}");
         }
-        let actions: Vec<_> = [Phase::NotRecording, Phase::Recording, Phase::Saving, Phase::Saved, Phase::Discarded].into_iter().map(|phase| card(&Snapshot { phase, ..recording() }, None).unwrap().action).collect();
+        let actions: Vec<_> = [Phase::NotRecording, Phase::Recording, Phase::Saving, Phase::Saved, Phase::Discarded].into_iter().map(|phase| card(&Snapshot { phase, ..recording() }, None, None).unwrap().action).collect();
         assert_eq!(actions, [Some(CardAction::Record), Some(CardAction::Stop), None, Some(CardAction::Open), Some(CardAction::Record)]);
-        let early = card(&Snapshot { phase: Phase::Unsaved, problem: Some(stopped_early("collector crashed")), ..recording() }, None).unwrap();
+        let early = card(&Snapshot { phase: Phase::Unsaved, problem: Some(stopped_early("collector crashed")), ..recording() }, None, None).unwrap();
         assert_eq!((early.state, early.dot), ("Stopped Early", Dot::Red));
     }
 
     #[test]
     fn the_live_size_is_one_number_for_the_recording_the_card_names_and_unknown_is_never_zero() {
-        assert_eq!(card(&Snapshot { size_bytes: Some(1443 * MB), ..recording() }, None).unwrap().size, Some(1443 * MB), "one true size: the recording file and its spool");
-        assert_eq!(card(&Snapshot { size_bytes: None, ..recording() }, None).unwrap().size, None, "an unread size is left out, never a part of it");
-        assert_eq!(card(&recording(), None).unwrap().when.as_deref(), Some("12 Jun 1943 \u{b7} 01:00"), "the game\u{2019}s own clock, to the hour");
-        assert_eq!(card(&Snapshot { phase: Phase::Saving, ..recording() }, Some(1500 * MB)).unwrap().size, Some(1500 * MB), "saving holds the last live value");
-        assert_eq!(card(&Snapshot { phase: Phase::Saved, saved_bytes: Some(1300 * MB), ..recording() }, Some(1500 * MB)).unwrap().size, Some(1300 * MB), "the published size replaces it, smaller after finalising");
-        assert_eq!(card(&Snapshot { phase: Phase::NotRecording, saved_bytes: Some(935 * MB), ..recording() }, None).unwrap().size, Some(935 * MB), "loaded but not recording: the file it would continue");
-        assert_eq!(card(&Snapshot { phase: Phase::Discarded, ..recording() }, None).unwrap().size, None);
+        assert_eq!(card(&Snapshot { size_bytes: Some(1443 * MB), ..recording() }, None, None).unwrap().size, Some(1443 * MB), "one true size: the recording file and its spool");
+        assert_eq!(card(&Snapshot { size_bytes: None, ..recording() }, None, None).unwrap().size, None, "an unread size is left out, never a part of it");
+        assert_eq!(card(&recording(), None, None).unwrap().when.as_deref(), Some("12 Jun 1943 \u{b7} 01:00"), "the game\u{2019}s own clock, to the hour");
+        assert_eq!(card(&Snapshot { phase: Phase::Saving, ..recording() }, Some(1500 * MB), None).unwrap().size, Some(1500 * MB), "saving holds the last live value");
+        assert_eq!(card(&Snapshot { phase: Phase::Saved, saved_bytes: Some(1300 * MB), ..recording() }, Some(1500 * MB), None).unwrap().size, Some(1300 * MB), "the published size replaces it, smaller after finalising");
+        assert_eq!(card(&Snapshot { phase: Phase::NotRecording, saved_bytes: Some(935 * MB), ..recording() }, None, None).unwrap().size, Some(935 * MB), "loaded but not recording: the file it would continue");
+        assert_eq!(card(&Snapshot { phase: Phase::Discarded, ..recording() }, None, None).unwrap().size, None);
     }
 
     #[test]
@@ -748,9 +771,9 @@ pub(crate) mod tests {
 
     #[test]
     fn unknown_parts_are_left_out_rather_than_guessed() {
-        let unknown = card(&Snapshot { hour: None, size_bytes: None, saved_bytes: None, ..recording() }, None).unwrap();
+        let unknown = card(&Snapshot { hour: None, size_bytes: None, saved_bytes: None, ..recording() }, None, None).unwrap();
         assert_eq!((unknown.when, unknown.size), (None, None));
-        assert_eq!(card(&Snapshot { stopping: true, ..recording() }, None).unwrap().action, None);
+        assert_eq!(card(&Snapshot { stopping: true, ..recording() }, None, None).unwrap().action, None);
         assert_eq!(span_text(None, Some(hour(1943, 6, 12))).as_deref(), Some("12 Jun 1943"));
         assert_eq!(span_text(Some(hour(1936, 1, 1)), Some(hour(1943, 6, 12))).as_deref(), Some("1936 \u{2013} Jun 1943"));
         assert_eq!(span_text(None, None), None);

@@ -71,8 +71,9 @@ pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
 
-pub fn interface_held(applied: u16) -> String {
-    format!("Held at {applied}% until the window is larger.")
+pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
+    let [w, h] = app_state::settings::interface_needs(chosen);
+    format!("Held at {applied}%: the window is {} × {} at 100%, and {chosen}% needs {w} × {h}. {chosen}% stays chosen and applies when the window is that large.", room[0], room[1])
 }
 
 pub use app_base::ui_types::Folder;
@@ -784,7 +785,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         });
         settings_row(m, "appearance.interface_scale", false, Height::Row, |m| {
             let (chosen, applied, room) = (settings.map.interface_scale, app.interface_scale(), app.room());
-            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(applied)) } else { INTERFACE_NOTE.to_owned() };
+            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(chosen, applied, room)) } else { INTERFACE_NOTE.to_owned() };
             m.labelled_noted(INTERFACE_SCALE, &note, |m| {
                 let steps = app_state::settings::INTERFACE_SCALES;
                 let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, format!("{step}%"))).collect();
@@ -1407,6 +1408,12 @@ mod tests {
     }
 
     #[test]
+    fn a_held_interface_scale_says_what_applies_and_the_window_size_that_holds_it() {
+        assert_eq!(interface_held(175, 100, [1024, 640]), "Held at 100%: the window is 1024 × 640 at 100%, and 175% needs 1400 × 1050. 175% stays chosen and applies when the window is that large.");
+        assert_eq!(interface_held(300, 175, [1920, 1080]), "Held at 175%: the window is 1920 × 1080 at 100%, and 300% needs 2400 × 1800. 300% stays chosen and applies when the window is that large.");
+    }
+
+    #[test]
     fn the_map_scale_inherited_from_the_game_reports_held_and_offers_no_adjustment() {
         let (styled, ctx) = crate::popovers::tests::kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);
@@ -1419,6 +1426,11 @@ mod tests {
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
         assert!(scale.disabled, "Match The Game holds the map scale, so its slider reports disabled");
         assert!(!scale.steps && !scale.clicks, "a held slider offers no step or click");
+        let drawn: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        assert!(drawn.iter().any(|text| text == crate::settings_map::MAP_SCALE_FOLLOWS), "and the row says on its face what governs it and how to take it back: {drawn:?}");
         app.step(AppEvent::Settings(Settings { map: app_state::settings::MapSettings { map_scale: Some(125), ..Settings::default().map }, ..Settings::default() }));
         let shown = settle(&ctx, &kit, &app, &mut time, Vec::new());
         let scale = named(&shown, &|label| label == crate::settings_map::MAP_SCALE);
