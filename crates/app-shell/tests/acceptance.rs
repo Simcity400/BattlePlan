@@ -4595,7 +4595,7 @@ fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "key": { "name": "Enter" } }), frames(3), json!({ "snapshot": run.path("empty.json") })],
-        vec![json!({ "press": ADD_WIDGET }), frames(3)],
+        vec![json!("hold-previews"), json!({ "press": ADD_WIDGET }), frames(3)],
     ]);
     let end = run.play(steps, &[]);
     let empty = run.snapshot("empty.json");

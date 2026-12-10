@@ -282,6 +282,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
+            Action::HoldPreviews => shell.hold_previews(),
             Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
             Action::Rename([from, to]) => shell.rename(&from, &to)?,
             Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
