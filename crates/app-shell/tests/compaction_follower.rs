@@ -36,7 +36,7 @@ fn app() -> App {
         session: Default::default(),
         set_aside: Default::default(),
         paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
-        grid: app_state::layout::GridMetrics { row: 26.0, gap: 6.0 },
+        grid: app_state::layout::GridMetrics { row: 26.0, gap: 6.0, least: 300.0 },
     });
     app
 }

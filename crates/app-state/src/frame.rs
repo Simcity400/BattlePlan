@@ -82,7 +82,7 @@ impl Kind for FramesEffect {
 }
 
 fn settings_of(placement: &Placement) -> Placement {
-    Placement { id: PlacementId(0), cell: crate::layout::Cell { x: 0, y: 0, w: 1, h: 1 }, ..placement.clone() }
+    Placement { id: PlacementId(0), cell: crate::layout::Cell { x: crate::layout::Share::ZERO, y: 0, w: crate::layout::Share::WHOLE, h: 1 }, ..placement.clone() }
 }
 
 impl Frames {

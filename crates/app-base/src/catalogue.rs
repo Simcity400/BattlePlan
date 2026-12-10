@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
-use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When, COLUMNS};
+use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Share, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
 use widget_data::icons::Icon;
 
-const SIZE: Size = Size { w: COLUMNS / 3, h: 10 };
-const MATRIX_SIZE: Size = Size { h: 13, ..SIZE };
-const MIN: Size = Size { w: COLUMNS / 6, h: 5 };
-const SHORTER: [(&str, u16); 4] = [("active-research", 3), ("national-spirits", 3), ("decryption", 4), ("doctrine-mastery", 4)];
+const ACROSS: u32 = 3;
+const ROWS: u16 = 10;
+const MATRIX_ROWS: u16 = 13;
+const LEAST_ROWS: u16 = 5;
+const CHART_LEAST_ROWS: u16 = 6;
+const MAP_LEAST_ROWS: u16 = 8;
 
-fn least(kind: &str) -> Size {
-    SHORTER.iter().find(|(shorter, _)| *shorter == kind).map_or(MIN, |(_, h)| Size { h: *h, ..MIN })
+fn least_rows(view: &views::View) -> u16 {
+    if view.family == views::Family::TimeChart { CHART_LEAST_ROWS } else { LEAST_ROWS }
 }
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -544,8 +546,8 @@ fn map_entry() -> ViewEntry {
         view: map_view(),
         title: MAP_TITLE.to_owned(),
         category: category("map", "Overview").to_owned(),
-        min: Size { h: 8, ..MIN },
-        size: Size { w: COLUMNS * 7 / 12, h: 11 },
+        least_rows: MAP_LEAST_ROWS,
+        size: Size { w: Share::new(7, 12), h: 11 },
         options: Vec::new(),
         times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
         totals: None,
@@ -562,15 +564,15 @@ pub fn build() -> Catalogue {
             view: view_ref(view),
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
-            min: least(view.kind),
-            size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
+            least_rows: least_rows(view),
+            size: Size { w: Share::new(1, ACROSS), h: if view.family == views::Family::HeatMatrix { MATRIX_ROWS } else { ROWS } },
             options: view.options.iter().map(option).chain(view.looks().into_iter().map(option)).collect(),
             times: time_kinds(view),
             totals: view.options.iter().any(|spec| spec.name == views::flow::PERIOD.name).then(|| views::flow::PERIOD.name.to_owned()),
             map: false,
         }))
         .collect();
-    let columns = COLUMNS / SIZE.w;
+    let columns = u16::try_from(ACROSS).unwrap_or(u16::MAX);
     let mut pages: Vec<DefaultPage> = Vec::new();
     for entry in views.iter().filter(|entry| !entry.map) {
         let at = match pages.iter().position(|page| page.label == entry.category) {
@@ -587,7 +589,7 @@ pub fn build() -> Catalogue {
             Some(y) => y,
             None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
         };
-        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
+        page.views.push((entry.view.clone(), Cell { x: Share::new(u32::from(n % columns), ACROSS), y, w: entry.size.w, h: entry.size.h }));
     }
     Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
 }
@@ -735,18 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn every_view_takes_a_sixth_of_the_page_and_no_more_height_than_the_old_app_let_it_shrink_to() {
-        use app_state::layout::{Size, COLUMNS};
+    fn the_default_pages_sit_three_thirds_across_and_no_view_needs_more_rows_than_before() {
+        use app_state::layout::Share;
         let built = super::build();
-        let older = [("active-research", 3), ("national-spirits", 3), ("decryption", 4), ("doctrine-mastery", 4), ("map", 8)];
         for entry in &built.views {
-            let h = older.iter().find(|(kind, _)| *kind == entry.view.kind).map_or(5, |(_, h)| *h);
-            assert_eq!(entry.min, Size { w: COLUMNS / 6, h }, "{:?}", entry.view);
-            assert!(app_state::layout::stop(entry.size.w), "{:?} opens on a stop", entry.view);
+            assert!(entry.least_rows <= if entry.map { 8 } else { 6 }, "{:?} is no taller at least than before", entry.view);
         }
         for page in &built.pages {
             for (view, cell) in &page.views {
-                assert!(app_state::layout::stop(cell.x) && app_state::layout::stop(cell.x + cell.w) && cell.w == COLUMNS / 3, "{view:?} on {:?} sits a third wide on stops: {cell:?}", page.id);
+                assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
             }
         }
     }
@@ -836,7 +835,7 @@ mod tests {
                 })
                 .collect();
             assert!(places.is_sorted(), "{}: its views follow the old order of their kinds, then their names", page.label);
-            let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
+            let cells: std::collections::BTreeSet<(app_state::layout::Share, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
         assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");

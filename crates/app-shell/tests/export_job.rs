@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
 use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Quality, Target, TOO_LARGE};
-use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, TimeMode, ViewRef};
+use app_state::layout::{Catalogue, Cell, Share, PageId, PagesDocument, PlacementId, TimeMode, ViewRef};
 use app_state::map::Place;
 use app_state::session::{Recording, Role};
 use app_state::settings::Settings;
@@ -84,7 +84,7 @@ impl Drop for Scratch {
 }
 
 fn placed(catalogue: &Catalogue, kind: &str, view: &str, id: u32, at: u16) -> app_state::layout::Placement {
-    catalogue.placement(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }, PlacementId(id), Some(Cell { x: at * 30, y: 0, w: 30, h: 8 })).unwrap()
+    catalogue.placement(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }, PlacementId(id), Some(Cell { x: Share::new(u32::from(at), 2), y: 0, w: Share::new(1, 2), h: 8 })).unwrap()
 }
 
 fn document() -> PagesDocument {

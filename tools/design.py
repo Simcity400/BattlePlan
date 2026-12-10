@@ -873,6 +873,7 @@ class Gen:
         self.w("pub struct Grid {")
         self.w("    pub row: f32,")
         self.w("    pub gap: f32,")
+        self.w("    pub least: f32,")
         self.w("}")
         self.w()
         self.w("impl Grid {")
@@ -881,11 +882,12 @@ class Gen:
         self.w("        Self {")
         self.w("            row: scale.px(d.row),")
         self.w("            gap: scale.px(d.gap),")
+        self.w("            least: scale.px(d.least),")
         self.w("        }")
         self.w("    }")
         self.w("}")
         self.w()
-        self.w(f"pub(crate) const GRID: Grid = Grid {{ row: {size(g['row'], 'grid.row')}, gap: {size(g['gap'], 'grid.gap', zero=True)} }};")
+        self.w(f"pub(crate) const GRID: Grid = Grid {{ row: {size(g['row'], 'grid.row')}, gap: {size(g['gap'], 'grid.gap', zero=True)}, least: {size(g['least'], 'grid.least')} }};")
         self.w()
 
     def control_density(self):

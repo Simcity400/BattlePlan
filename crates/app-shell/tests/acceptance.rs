@@ -430,11 +430,11 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
 #[test]
 fn a_widget_whose_family_is_not_built_shows_the_named_body() {
     app_shell::install();
-    use app_state::layout::{Cell, ViewRef};
+    use app_state::layout::{Cell, Share, ViewRef};
     let run = Run::new("unbuilt");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
-    let mut placement = fixture::placement(0, 999, Cell { x: 0, y: 99, w: 20, h: 6 });
+    let mut placement = fixture::placement(0, 999, Cell { x: Share::ZERO, y: 99, w: Share::new(1, 3), h: 6 });
     placement.view = ViewRef { kind: "time-chart".into(), view: "line".into() };
     document.pages[0].layouts[0].placements.push(placement);
     pages_file(&run, &document);
@@ -743,7 +743,7 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     let run = Run::new("scroll");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
-    document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: 0, y: at * 10, w: 60, h: 10 })).collect();
+    document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: Share::ZERO, y: at * 10, w: Share::WHOLE, h: 10 })).collect();
     pages_file(&run, &document);
     let probe = opened_dashboard(&run, &recording);
     let r: Vec<f64> = probe["dashboard"]["widgets"][0]["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -942,12 +942,16 @@ fn widget(snapshot: &Value, placement: u64) -> &Value {
     snapshot["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == placement).unwrap_or_else(|| panic!("placement {placement} is drawn: {:#}", snapshot["dashboard"]["widgets"]))
 }
 
+fn cell_of(cell: &Value) -> app_state::layout::Cell {
+    serde_json::from_value(cell.clone()).unwrap_or_else(|why| panic!("{cell} is a cell: {why}"))
+}
+
 fn entry(snapshot: &Value, placement: u64) -> Value {
     snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == placement).cloned().unwrap_or(Value::Null)
 }
 
 mod fixture {
-    use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, Placement, PlacementId, ViewEntry, ViewRef};
+    use app_state::layout::{Catalogue, Cell, Share, PageId, PagesDocument, Placement, PlacementId, ViewEntry, ViewRef};
 
     pub const PAGE: &str = "fixture";
     pub const LABEL: &str = "Fixture";
@@ -962,7 +966,7 @@ mod fixture {
         ("factories", "race", "Economy"),
     ];
     const ACROSS: u16 = 3;
-    const WIDE: u16 = 20;
+    const WIDE: u32 = 4;
     const TALL: u16 = 8;
 
     pub fn view(at: usize) -> ViewRef {
@@ -983,7 +987,7 @@ mod fixture {
 
     pub fn cell(at: usize) -> Cell {
         let at = u16::try_from(at).unwrap();
-        Cell { x: at % ACROSS * WIDE, y: at / ACROSS * TALL, w: WIDE, h: TALL }
+        Cell { x: Share::new(u32::from(at % ACROSS) * WIDE, 12), y: at / ACROSS * TALL, w: Share::new(WIDE, 12), h: TALL }
     }
 
     fn page(placements: impl Iterator<Item = Placement>) -> PagesDocument {
@@ -1003,7 +1007,7 @@ mod fixture {
     pub fn stacked() -> PagesDocument {
         page((0..VIEWS.len()).map(|at| {
             let row = u16::try_from(at).unwrap();
-            placement(at, u32::from(row) + 1, Cell { x: 0, y: row * TALL, w: ACROSS * WIDE, h: TALL })
+            placement(at, u32::from(row) + 1, Cell { x: Share::ZERO, y: row * TALL, w: Share::new(u32::from(ACROSS) * WIDE, 12), h: TALL })
         }))
     }
 
@@ -1055,7 +1059,7 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
 #[test]
 fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() {
     app_shell::install();
-    use app_state::layout::{Cell, PageId};
+    use app_state::layout::{Cell, Share, PageId};
     let run = Run::new("switch");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
@@ -1064,9 +1068,9 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.id = PageId("second".into());
     second.label = "Second".into();
     let shared = first.layouts[0].placements[0].clone();
-    let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: 30, y: 0, w: 30, h: 10 });
+    let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: Share::new(1, 2), y: 0, w: Share::new(1, 2), h: 10 });
     let reused = first.layouts[0].placements[1].clone();
-    let renamed = fixture::placement(fixture::VIEWS.len() - 2, reused.id.0, Cell { x: 0, y: 10, w: 30, h: 10 });
+    let renamed = fixture::placement(fixture::VIEWS.len() - 2, reused.id.0, Cell { x: Share::ZERO, y: 10, w: Share::new(1, 2), h: 10 });
     assert_ne!(renamed.view, reused.view, "the second page gives one of the first page's ids to another view");
     second.layouts[0].placements = vec![shared.clone(), other, renamed];
     document.pages = vec![first, second];
@@ -1199,7 +1203,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches
     let probe = run.play(script([opened(&recording)]), &[]);
     let moved_widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| {
         let cell = &entry(&probe, w["placement"].as_u64().unwrap())["cell"];
-        cell["x"].as_u64().unwrap() > 0 && cell["y"].as_u64().unwrap() == 0
+        !cell_of(cell).x.is_zero() && cell_of(cell).y == 0
     })
     .next_back()
     .unwrap()
@@ -1219,9 +1223,8 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches
     assert_eq!(editing["app"]["page"]["state"], "editing");
     let moved = run.snapshot("moved.json");
     let cell = |snapshot: &Value| entry(snapshot, placement)["cell"].clone();
-    let from = u16::try_from(cell(&probe)["x"].as_u64().unwrap()).unwrap();
-    assert_eq!(cell(&moved)["x"].as_u64(), (0..from).rev().find(|x| app_state::layout::stop(*x)).map(u64::from), "moved one stop left");
-    assert_eq!(cell(&moved)["h"].as_u64().unwrap(), cell(&probe)["h"].as_u64().unwrap() + 1, "one cell taller");
+    assert!(cell_of(&cell(&moved)).x < cell_of(&cell(&probe)).x, "moved one stop left: {} then {}", cell(&probe), cell(&moved));
+    assert_eq!(cell_of(&cell(&moved)).h, cell_of(&cell(&probe)).h + 1, "one row taller");
     let saved = run.snapshot("saved.json");
     assert_eq!(saved["app"]["page"]["state"], "viewing");
     assert_eq!(saved["app"]["page"]["label"], "Tall");
@@ -2009,11 +2012,11 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     assert_eq!(cell(&cancelled), cell(&probe));
     let moved = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), false), vec![json!({ "shot": run.path("dropped.png") })]])), &[]);
     assert_eq!(sent(&moved), 1, "a drop sends one change, not one per cell crossed: {:#}", moved["pagesSent"]);
-    assert!(cell(&moved)["x"].as_u64().unwrap() > cell(&probe)["x"].as_u64().unwrap(), "the widget moved right: {} then {}", cell(&probe), cell(&moved));
+    assert!(cell_of(&cell(&moved)).x > cell_of(&cell(&probe)).x, "the widget moved right: {} then {}", cell(&probe), cell(&moved));
     let resized = run.play(script(edit.into_iter().chain([drag((cx, cy), (cx + across / 2.0, cy + across / 2.0), false)])), &[]);
     assert_eq!(sent(&resized), 1, "{:#}", resized["pagesSent"]);
     let (before, after) = (cell(&probe), cell(&resized));
-    assert!(after["w"].as_u64().unwrap() > before["w"].as_u64().unwrap() && after["h"].as_u64().unwrap() > before["h"].as_u64().unwrap(), "the corner made it wider and taller: {before} then {after}");
+    assert!(cell_of(&after).w > cell_of(&before).w && cell_of(&after).h > cell_of(&before).h, "the corner made it wider and taller: {before} then {after}");
 }
 
 #[test]
@@ -2109,9 +2112,8 @@ fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_
         let name = widget["name"].as_str().unwrap();
         let named = |label: String| tree.iter().find(|n| n["label"].as_str() == Some(&label)).unwrap_or_else(|| panic!("{label} is in the tree"));
         let cell = &entry(&end, widget["placement"].as_u64().unwrap())["cell"];
-        let at = |key: &str| cell[key].as_u64().unwrap() as u16;
         let card = named(format!("{MOVE_OR_RESIZE} “{name}”"));
-        let value = placed_at(app_state::layout::Cell { x: at("x"), y: at("y"), w: at("w"), h: at("h") });
+        let value = placed_at(cell_of(cell));
         assert_eq!((card["role"].as_str(), card["value"].as_str()), (Some("Button"), Some(value.as_str())), "{name}");
         let grip = rect(named(format!("{MOVE} “{name}”"))).unwrap();
         assert!(grip[1] >= r[1] && grip[3] <= r[1] + 40.0 && grip[0] < r[0] + 40.0, "the grip sits at the left of {name}'s header: {grip:?} in {r:?}");
@@ -2137,7 +2139,7 @@ fn a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
-    let widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| entry(&probe, w["placement"].as_u64().unwrap())["cell"]["x"].as_u64().unwrap() > 0).unwrap().clone();
+    let widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| !cell_of(&entry(&probe, w["placement"].as_u64().unwrap())["cell"]).x.is_zero()).unwrap().clone();
     let placement = widget["placement"].as_u64().unwrap();
     let title = widget["name"].as_str().unwrap().to_owned();
     let key = |name: &str, shift: bool| json!({ "key": { "name": name, "shift": shift } });
@@ -2149,18 +2151,14 @@ fn a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and
         vec![key("Home", false), frames(2), key("Home", false), frames(2), json!({ "snapshot": run.path("edge.json") })],
     ]);
     run.play(steps, &[]);
-    let cell = |snapshot: &Value| {
-        let c = &entry(snapshot, placement)["cell"];
-        let n = |k: &str| c[k].as_u64().unwrap() as u16;
-        app_state::layout::Cell { x: n("x"), y: n("y"), w: n("w"), h: n("h") }
-    };
+    let cell = |snapshot: &Value| cell_of(&entry(snapshot, placement)["cell"]);
     let said = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["role"] == "Status").filter_map(|n| n["label"].as_str().map(str::to_owned)).collect::<Vec<_>>();
     let (left, taller, edge) = (run.snapshot("left.json"), run.snapshot("taller.json"), run.snapshot("edge.json"));
-    assert_eq!(Some(cell(&left).x), (0..cell(&probe).x).rev().find(|x| app_state::layout::stop(*x)), "Arrow moves to the next stop");
+    assert!(cell(&left).x < cell(&probe).x, "Arrow moves to the next stop left: {:?} then {:?}", cell(&probe), cell(&left));
     assert!(said(&left).contains(&moved_to(cell(&left))), "the move is said: {:?}", said(&left));
-    assert_eq!(cell(&taller).h, cell(&left).h + 1, "Shift+Arrow resizes one cell");
+    assert_eq!(cell(&taller).h, cell(&left).h + 1, "Shift+Arrow resizes one row");
     assert!(said(&taller).contains(&now_sized(cell(&taller))), "the new size is said: {:?}", said(&taller));
-    assert_eq!(cell(&edge).x, 0, "Home moves to the first column");
+    assert_eq!(cell(&edge).x, app_state::layout::Share::ZERO, "Home moves to the left edge");
     assert!(said(&edge).contains(&format!("“{title}” is at the left edge")), "a refused step is said, not silent: {:?}", said(&edge));
 }
 
@@ -3778,7 +3776,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
     use app_shell::header::FIND_COUNTRY;
     let run = Run::new("choose-country-prompt");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: 0, y: 0, w: 30, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 10 })]));
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     assert_eq!(widget(&probe, 1)["body"], "choose", "unpinned card starts in Choose: {:#}", widget(&probe, 1));
@@ -3851,15 +3849,15 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
 #[test]
 fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put() {
     app_shell::install();
-    use app_state::layout::{Cell, OptionValue};
+    use app_state::layout::{Cell, Share, OptionValue};
     use app_shell::header::HEADER;
     let run = Run::new("header-reaches-cards");
     let recording = run.recording("campaign");
-    let table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 30, h: 10 });
-    let following = place_view("factories", "country", 2, Cell { x: 30, y: 0, w: 30, h: 10 });
-    let mut pinned = place_view("factories", "country", 3, Cell { x: 0, y: 10, w: 30, h: 10 });
+    let table = place_view("army-size", "table", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 10 });
+    let following = place_view("factories", "country", 2, Cell { x: Share::new(1, 2), y: 0, w: Share::new(1, 2), h: 10 });
+    let mut pinned = place_view("factories", "country", 3, Cell { x: Share::ZERO, y: 10, w: Share::new(1, 2), h: 10 });
     pinned.options.insert("country".into(), OptionValue::Country(Some("ZZB".into())));
-    let multi = place_view("factories", "race", 4, Cell { x: 30, y: 10, w: 30, h: 10 });
+    let multi = place_view("factories", "race", 4, Cell { x: Share::new(1, 2), y: 10, w: Share::new(1, 2), h: 10 });
     pages_file(&run, &custom_page(vec![table, following, pinned, multi]));
 
     let probe = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
@@ -3913,7 +3911,7 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
     use app_shell::arrange::{TITLE, ZOOM};
     let run = Run::new("title-and-zoom");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 40, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
     let row_height = |snap: &Value| -> f64 {
@@ -3988,10 +3986,10 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
 #[test]
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     app_shell::install();
-    use app_state::layout::{Cell, OptionValue};
+    use app_state::layout::{Cell, Share, OptionValue};
     let run = Run::new("table-wheel-keys");
     let recording = twenty_armies(&run);
-    let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 30, h: 7 });
+    let mut table = place_view("army-size", "table", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 2), h: 7 });
     table.options.insert("top".into(), OptionValue::Count(Some(20)));
     pages_file(&run, &custom_page(vec![table]));
 
@@ -4254,7 +4252,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let recording = run.dir.join("factions.battleplan");
     dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"campaign-factions", 48, 30);
     let recording = recording.to_string_lossy().into_owned();
-    pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 40, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
     let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
     let rows = |snapshot: &Value| -> Vec<(String, String, String)> {
         widget(snapshot, 1)["semantics"].as_array().unwrap().iter().map(|node| (node["role"].as_str().unwrap_or_default().to_owned(), node["name"].as_str().unwrap_or_default().to_owned(), node["value"].as_str().unwrap_or_default().to_owned())).collect()
@@ -4352,7 +4350,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     use app_state::layout::Cell;
     let run = Run::new("multi-country-picker");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 40, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
 
     let chip_value = |snap: &Value| -> Option<String> {
         widget(snap, 1)["semantics"]

@@ -876,7 +876,7 @@ fn safe_detected(found: crate::detect::Detected, roots: &[PathBuf], session: &ap
 
 fn unit_grid() -> Result<app_state::layout::GridMetrics, String> {
     let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(1.0).map_err(|_| "no unit scale")?);
-    Ok(app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap })
+    Ok(app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap, least: unit.grid.least })
 }
 
 fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningProgress, replay::campaign::recorded::OpenControl) {
@@ -2316,9 +2316,7 @@ impl Shell {
             tooltips: &tooltips,
             row_choices: row_choices.as_ref(),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
-                columns: arrangement.columns,
-                width: crate::arrange::grid_width(self.central.width(), self.grid),
-                metrics: self.grid,
+                page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
                 origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
@@ -2873,7 +2871,7 @@ impl Shell {
             return (*version, Arc::clone(cached));
         }
         let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
-        let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged_at(&placements, self.app.columns(), width, self.grid)));
+        let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| self.app.arranged(&placements)));
         self.arrangement_version = self.arrangement_version.wrapping_add(1);
         let version = self.arrangement_version;
         self.arrangement_cache = Some((key.0, key.1, key.2, version, Arc::clone(&built)));

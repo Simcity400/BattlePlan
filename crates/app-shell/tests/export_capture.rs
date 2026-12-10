@@ -196,7 +196,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         session: Folders::default(),
         set_aside: Folders::default(),
         paths: if cfg!(windows) { PathSyntax::Windows } else { PathSyntax::Unix },
-        grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap },
+        grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap, least: styled.logical.grid.least },
     });
     let unavailable = BTreeMap::new();
     let draft_refused = app_shell::settings_page::DraftRefused::default();
