@@ -44,6 +44,8 @@ pub fn has_parts(options: &Options) -> bool {
     WITH_PARTS.contains(&options.choice(MEASURE.name))
 }
 
+pub const NO_BREAKDOWN: &str = "No Breakdown";
+
 pub fn no_breakdown(measure: &str) -> String {
     format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
 }
@@ -81,7 +83,7 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
+    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)));
     Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 

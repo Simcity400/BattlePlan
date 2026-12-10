@@ -1682,11 +1682,21 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
         let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
         let named = |empty: Option<&str>| (empty == Some(crate::game_score::NO_SCORE)) == zeroed;
-        let empty = bars.spec.0.empty.as_deref().map(str::to_owned);
+        let multiplier = match (by, raw[0]) {
+            ("total", 0) => "The total score multiplier is 0".to_owned(),
+            ("total", _) => "The army, navy and air score multipliers are 0".to_owned(),
+            (part, _) => format!("The {part} score multiplier is 0"),
+        };
+        let reasoned = |why: Option<&str>| why.is_some_and(|why| why.starts_with(&multiplier)) == zeroed;
+        let empty = bars.spec.0.empty.as_ref().map(|e| e.label().to_owned());
         assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} says there is no current score only when the multipliers zero it: {empty:?}");
+        let why = bars.spec.0.empty.as_ref().and_then(|e| e.why().map(str::to_owned));
+        assert!(reasoned(why.as_deref()), "and says which recorded multiplier is 0: {why:?}");
         assert!(!zeroed || bars.rows.len() == 0, "with no current score the race draws no bars at all, not a lone zero bar: {} rows", bars.rows.len());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
         let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
         assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");
+        let why = rows.spec().empty.as_ref().and_then(|e| e.why.as_deref().map(str::to_owned));
+        assert!(reasoned(why.as_deref()), "with the same reason: {why:?}");
     }
 }

@@ -386,7 +386,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         return;
     }
     if l.lines.is_empty() && l.gaps.is_empty() {
-        let said = Nothing { said: model.spec().empty.as_deref(), ranked: false };
+        let said = Nothing::of(model.spec().empty.as_ref(), false);
         nothing("time-chart", model.hour(), &said, l.body, cx, out);
         return;
     }

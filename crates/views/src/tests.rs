@@ -2325,7 +2325,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     assert!(!mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix shows shares with labels on its bars");
     assert!(counted.spec.0.counts && !counted.spec.0.segment_labels, "Show As Count and Labels On Bars reach the bars");
     let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
-    assert_eq!((manpower.rows.len(), manpower.spec.0.empty.as_deref()), (0, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())), "a measure without parts says so by name instead of drawing grey bars");
+    let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why()));
+    assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");
     assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
     let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");

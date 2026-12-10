@@ -56,7 +56,7 @@ pub struct Bind {
     pub hatched: Vec<Arc<str>>,
     pub counts: bool,
     pub segment_labels: bool,
-    pub nothing: Option<Arc<str>>,
+    pub nothing: Option<widget_data::body::Empty>,
     pub ratio: Option<(RatioTone, u8)>,
     pub name_header: Option<Arc<str>>,
     pub legend: LegendAt,
@@ -679,8 +679,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     if !bind.segment_labels {
         builder.unlabelled();
     }
-    if let Some(why) = &bind.nothing {
-        builder.empty(why);
+    if let Some(nothing) = &bind.nothing {
+        match nothing.why() {
+            Some(why) => builder.empty_because(nothing.label(), why),
+            None => builder.empty(nothing.label()),
+        };
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());

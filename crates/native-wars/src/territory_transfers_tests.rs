@@ -486,7 +486,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     let fixed_first = fixed.values().next().unwrap();
     let fixed_model = program(&options, fixed_first, &dataset::rows::population(fixed_first), &beside, 0).unwrap();
     assert_eq!(fixed_model.spec().empty.as_ref().map(|e| &*e.message), Some(EMPTY_PARTIAL));
-    assert_eq!(fixed_model.spec().empty.as_ref().and_then(|e| e.detail.as_deref()), Some(PARTIAL));
+    assert_eq!(fixed_model.spec().empty.as_ref().and_then(|e| e.why.as_deref()), Some(PARTIAL));
 }
 
 type Taken = Vec<(i32, Vec<u8>, Vec<(u128, Vec<u8>)>)>;

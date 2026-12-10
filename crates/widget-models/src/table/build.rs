@@ -727,13 +727,13 @@ impl TableBuilder {
         self
     }
 
-    pub fn empty(&mut self, message: &str, detail: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), detail: detail.map(Into::into), unavailable: false });
+    pub fn empty(&mut self, message: &str, why: Option<&str>) -> &mut Self {
+        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), detail: None, unavailable: true });
+        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true });
         self
     }
 

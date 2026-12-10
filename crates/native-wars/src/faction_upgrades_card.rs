@@ -408,6 +408,6 @@ mod tests {
 
         let alone = build(15, "U02").unwrap();
         assert!(alone.rows.is_empty(), "a country in no faction has no upgrades to list");
-        assert_eq!(alone.spec.0.empty.as_deref(), Some(crate::faction_goals_table::NO_FACTION), "the absence is said as a fact, not as missing data");
+        assert_eq!(alone.spec.0.empty.as_ref().map(|e| e.label()), Some(crate::faction_goals_table::NO_FACTION), "the absence is said as a fact, not as missing data");
     }
 }

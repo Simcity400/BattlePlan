@@ -73,7 +73,7 @@ pub struct BarsSpec {
     pub cues: bool,
     pub unranked: Option<Arc<str>>,
     pub unsplit: Option<Arc<str>>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub warnings: Arc<[Arc<str>]>,
     pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
@@ -917,7 +917,12 @@ impl BarsBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
         self
     }
 
@@ -1069,7 +1074,7 @@ impl Codec for BarsSpec {
         w.bool(self.cues);
         w.opt(&self.unranked, |w, s| w.str(s));
         w.opt(&self.unsplit, |w, s| w.str(s));
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
@@ -1126,7 +1131,7 @@ impl Codec for BarsSpec {
         let cues = r.bool()?;
         let unranked = r.opt(Reader::str)?;
         let unsplit = r.opt(Reader::str)?;
-        let empty = r.opt(Reader::str)?;
+        let empty = r.opt(widget_data::body::Empty::decode)?;
         let warnings = r.list(Reader::str)?.into();
         let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();

@@ -195,7 +195,7 @@ pub struct CardSpec {
     pub gutter: bool,
     pub strong: bool,
     pub plate: bool,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
 }
 
 impl Default for CardSpec {
@@ -977,7 +977,12 @@ impl CardBuilder {
     }
 
     pub fn empty(&mut self, sentence: &str) -> &mut Self {
-        self.spec.empty = Some(Arc::from(sentence));
+        self.spec.empty = Some(widget_data::body::Empty::new(sentence));
+        self
+    }
+
+    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
         self
     }
 
@@ -1204,7 +1209,7 @@ impl Codec for CardSpec {
         w.bool(self.gutter);
         w.bool(self.strong);
         w.bool(self.plate);
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1219,7 +1224,7 @@ impl Codec for CardSpec {
             gutter: r.bool()?,
             strong: r.bool()?,
             plate: r.bool()?,
-            empty: r.opt(Reader::str)?,
+            empty: r.opt(widget_data::body::Empty::decode)?,
         })
     }
 }

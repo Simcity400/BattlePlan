@@ -277,7 +277,7 @@ mod tests {
         let d1 = d10.rows.position(&RowKey::from(format!("{fk}/doctrine#1").as_str())).unwrap();
         assert_eq!(d10.rows.cell(d0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Lance Doctrine"));
         assert_eq!(d10.rows.cell(d1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("zz_doc_unknown"), "unlocalised doctrine spelling falls back to its raw key");
-        assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap().spec.0.empty.as_deref(), Some(NO_DOCTRINES), "a faction sharing no doctrines is an empty pool, not a missing reading");
+        assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some(NO_DOCTRINES), "a faction sharing no doctrines is an empty pool, not a missing reading");
         assert!(run(&DOCTRINE_VIEW, 21, "W00").unwrap_err().contains("doctrine"), "unread FactionDoctrine refuses doctrine view");
 
         let direct_run = |v: &'static View, h: i32, faction_id: u64| {

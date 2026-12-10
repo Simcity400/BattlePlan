@@ -519,7 +519,7 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     let mut panel: Panel<Bars> = Panel::new(frame(spec, state), subject, size);
     let built = bars_model(spec, cfg, state.missing, state.empty)?;
     let body = if state.empty {
-        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone(), partial: false } }
+        Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: cfg.empty_message.clone(), why: None } }
     } else {
         Body::Picture
     };

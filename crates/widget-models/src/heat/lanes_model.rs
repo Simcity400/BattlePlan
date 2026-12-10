@@ -101,7 +101,7 @@ pub struct LanesSpec {
     pub start: i32,
     pub end: i32,
     pub gaps: Vec<Gap>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub legend: LegendAt,
     pub ends: Option<(Arc<str>, Arc<str>)>,
     pub drill: Option<Drillable>,
@@ -436,7 +436,12 @@ impl LanesBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
         self
     }
 
@@ -584,7 +589,7 @@ impl Codec for LanesSpec {
             w.i64(i64::from(g.last));
             g.reason.encode(w);
         });
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         self.legend.encode(w);
         w.opt(&self.ends, |w, (low, high)| {
             w.str(low);
@@ -606,7 +611,7 @@ impl Codec for LanesSpec {
             start: i32_of(r.i64()?)?,
             end: i32_of(r.i64()?)?,
             gaps: r.list(|r| Ok(Gap { first: i32_of(r.i64()?)?, last: i32_of(r.i64()?)?, reason: Reason::decode(r)? }))?,
-            empty: r.opt(Reader::str)?,
+            empty: r.opt(widget_data::body::Empty::decode)?,
             legend: LegendAt::decode(r)?,
             ends: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             drill: r.opt(Drillable::decode)?,

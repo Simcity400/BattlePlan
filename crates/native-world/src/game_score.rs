@@ -8,6 +8,7 @@ use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, P
 use widget_models::bars::{BarsModel, Bind, Parts, Population as BarsPopulation};
 use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
 use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::body::Empty;
 use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
 use widget_models::table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
 use widget_models::time_chart::TimeChartModel;
@@ -18,14 +19,17 @@ use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
 pub const NO_SCORE: &str = "No Current Score";
 
-fn zeroed(beside: &Beside<'_>, by: &str) -> Option<String> {
+fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Empty> {
     let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
     let zero = |key: &str| score_multipliers::zero(state, key);
-    let zeroed = match by {
-        "total" => zero("total") || ["army", "navy", "air"].into_iter().all(zero),
-        part => zero(part),
+    let why = match by {
+        "total" if zero("total") => "The total score multiplier is 0 in this recording, so the game scores no country.".to_owned(),
+        "total" if ["army", "navy", "air"].into_iter().all(zero) => "The army, navy and air score multipliers are 0 in this recording, so the game scores no country.".to_owned(),
+        "total" => return None,
+        part if zero(part) => format!("The {part} score multiplier is 0 in this recording, so the game counts no {part} score."),
+        _ => return None,
     };
-    zeroed.then(|| NO_SCORE.to_owned())
+    Some(Empty::because(NO_SCORE, &why))
 }
 
 pub const RANK_BY: OptionSpec = OptionSpec {
@@ -95,7 +99,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 }
 
 fn unscored(model: &TimeChartModel) -> bool {
-    model.keys().len() == 0 && model.spec().empty.as_deref() == Some(NO_SCORE)
+    model.keys().len() == 0 && model.spec().empty.as_ref().map(Empty::label) == Some(NO_SCORE)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
@@ -158,7 +162,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         label: Some(Arc::from(label)),
         unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
-        nothing: zeroed(beside, by).map(Arc::from),
+        nothing: zeroed(beside, by),
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
@@ -367,8 +371,8 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         }
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
-    if let Some(why) = zeroed(beside, sort_key) {
-        b.empty(&why, None);
+    if let Some(nothing) = zeroed(beside, sort_key) {
+        b.empty(nothing.label(), nothing.why());
     } else if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries Scored", None);
     }
