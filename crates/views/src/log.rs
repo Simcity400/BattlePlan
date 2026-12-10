@@ -138,6 +138,18 @@ pub fn country(descriptor: &Descriptor, key: &str, options: &Options, option: &s
     Some(Filter::new(column, slots(options, options.country(option)?)))
 }
 
+/// What an empty log establishes, in the game's terms: `of` is said of the country it is filtered to, `all` when it is filtered to none.
+/// Nothing is claimed where an hour the log covers is dark, since events may have been missed there, or where the country has no recorded name.
+pub fn none(options: &Options, option: &str, beside: &Beside<'_>, page: &Page, of: impl Fn(&str) -> String, all: &str) -> Option<String> {
+    if !page.gaps.is_empty() {
+        return None;
+    }
+    match options.country(option) {
+        Some(tag) => crate::series::Labels::of(beside).tag_name(tag).map(|name| of(&name)),
+        None => Some(all.to_owned()),
+    }
+}
+
 pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: &str) -> Option<Filter> {
     let column = column(descriptor, key)?;
     let chosen = options.countries(option);

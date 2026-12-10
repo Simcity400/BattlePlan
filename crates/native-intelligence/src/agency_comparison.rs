@@ -36,9 +36,11 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Intelligence Agencies",
     hints: &[],
     noun: None,
+    words: &[],
+    why: None,
 };
 
-const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK };
+const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK  };
 const BY_MAXIMUM: TableLook = TableLook {
     shown: &[
         Shown::Text("agency"),

@@ -20,6 +20,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Open Market Requests",
     hints: &[],
     noun: Some(("Request", "Requests")),
+    words: &[],
+    why: Some("No country has an open request on the international market at this hour"),
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::REQUEST_SUBJECT))) };

@@ -30,6 +30,8 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Operatives",
     hints: &[],
     noun: Some(("Operative", "Operatives")),
+    words: &[],
+    why: Some("{country} has no operatives at this hour"),
 };
 
 pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {

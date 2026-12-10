@@ -24,7 +24,7 @@ pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No Manpower Lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No Manpower Lost", none: "{country} lost no manpower in these months", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
@@ -70,15 +70,15 @@ pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group")], default: "type" },
 };
 
-const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'static> {
-    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: None, nothing, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+const fn equipment(measure: &'static str, nothing: &'static str, none: &'static str) -> MonthTable<'static> {
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: None, nothing, none, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
-    ("combat", equipment("Lost In Combat", "Nothing Lost In Combat")),
-    ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition")),
-    ("recovered", equipment("Recovered", "Nothing Recovered")),
-    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.")),
+    ("combat", equipment("Lost In Combat", "Nothing Lost In Combat", "{country} lost no equipment in combat in these months")),
+    ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition", "{country} lost no equipment to attrition in these months")),
+    ("recovered", equipment("Recovered", "Nothing Recovered", "{country} recovered no equipment in these months")),
+    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.", "{country} destroyed no enemy equipment in these months")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

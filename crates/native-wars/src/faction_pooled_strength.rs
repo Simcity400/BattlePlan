@@ -32,9 +32,12 @@ pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<C
     })
 }
 
-pub(crate) fn no_pool(hour: i32, label: &str, why: &str) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn no_pool(hour: i32, label: &str, said: &str, why: Option<&str>) -> Result<Valid<BarsModel>, String> {
     let mut b = BarsBuilder::race(hour, label, Format::Integer);
-    b.empty(why);
+    match why {
+        Some(why) => b.empty_because(said, why),
+        None => b.empty(said),
+    };
     b.build().map_err(|e| e.to_string())
 }
 
@@ -157,7 +160,8 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         _ => {}
     }
     if rows.is_empty() {
-        return no_pool(hour, spec.label, spec.empty);
+        let why = (spec.wanted == MANPOWER_POOL).then(|| faction.name.text().map(|name| format!("No member shares manpower with {}", name.as_str()))).flatten();
+        return no_pool(hour, spec.label, spec.empty, why.as_deref());
     }
     let whole = header.as_ref().and_then(Value::measured);
     let summary = match spec.wanted {
@@ -193,7 +197,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
     };
     let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
     pool(state, &faction, &spec, hour)
@@ -202,7 +206,7 @@ fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return no_pool(hour, "Pooled", &why),
+        Followed::Absent(why) => return no_pool(hour, "Pooled", &why, None),
     };
     let spec = PoolSpec {
         wanted: RESOURCE_POOL,

@@ -631,6 +631,13 @@ pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
 }
 
+/// Why a country's parts chart holds no line: the recording, read in full, holds none of the measure for it.
+fn none_held(lines: &Lines, whole: bool, measure: &str) -> Option<String> {
+    let Keys::Parts { tag: Ok(tag), .. } = &lines.keys else { return None };
+    let name = lines.labels.tag_name(tag).filter(|_| whole)?;
+    Some(format!("{name} has no {}", measure.to_lowercase()))
+}
+
 pub fn nothing_of(measure: &str) -> String {
     format!("No {measure}")
 }
@@ -2312,7 +2319,11 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     } else if lines.top.is_some() {
         b.empty("No Country Above Zero");
     } else {
-        b.empty(&nothing_of(look.measure));
+        let nothing = nothing_of(look.measure);
+        match none_held(&lines, spans.is_empty(), look.measure) {
+            Some(why) => b.empty_because(&nothing, &why),
+            None => b.empty(&nothing),
+        };
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);

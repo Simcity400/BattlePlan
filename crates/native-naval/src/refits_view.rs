@@ -15,7 +15,7 @@ fn ic() -> Format {
 pub const CHOOSE: &str = "Choose a country to see its refits.";
 const MISSING: &str = "Refits were not recorded";
 
-pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let t = &state.table;
     let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING)?;
@@ -28,12 +28,14 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
     let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).id();
     b.sort(progress, Direction::Descending);
-    if let Some(why) = withheld(population, "refit line") {
-        b.warn(&why);
+    let held_back = withheld(population, "refit line");
+    if let Some(why) = &held_back {
+        b.warn(why);
     }
     let lines: Vec<usize> = rows.iter().filter(|(_, parent)| parent.is_none()).map(|&(row, _)| row).collect();
     if lines.is_empty() {
-        b.empty("No Refits", None);
+        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| held_back.is_none()).map(|name| format!("No ship of {name} is being refitted at this hour"));
+        b.empty("No Refits", why.as_deref());
     }
     let total = lines.iter().try_fold(0i128, |sum, &row| number(t, row, c[6]).map(|n| sum + n));
     if let Some(total) = total.filter(|_| !lines.is_empty()) {
@@ -60,8 +62,8 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     b.build().map_err(|e| e.to_string())
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(options, state, population, hour)
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(options, state, population, beside, hour)
 }
 
 pub static TABLE: View = View {

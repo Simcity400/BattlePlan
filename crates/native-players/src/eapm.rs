@@ -123,9 +123,11 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     hints: COUNTRY_HINTS,
     noun: None,
+    words: &[],
+    why: None,
 };
 
-const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK };
+const TABLE_LOOK_PAUSED: TableLook = TableLook { hints: COUNTRY_HINTS_PAUSED, ..TABLE_LOOK  };
 
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     if let Some(why) = &state.missing {
@@ -159,9 +161,11 @@ const PLAYER_LOOK: TableLook = TableLook {
     empty: "No Player Commands",
     hints: PLAYER_HINTS,
     noun: Some(("Player", "Players")),
+    words: &[],
+    why: None,
 };
 
-const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK };
+const PLAYER_LOOK_PAUSED: TableLook = TableLook { hints: PLAYER_HINTS_PAUSED, ..PLAYER_LOOK  };
 
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     if let Some(why) = &state.missing {

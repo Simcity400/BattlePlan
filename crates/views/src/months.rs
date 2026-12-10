@@ -29,6 +29,8 @@ pub struct MonthTable<'a> {
     pub measure: &'a str,
     pub unit: Option<&'a str>,
     pub nothing: &'a str,
+    /// What the recording establishes when every month shown was read and the chosen country has nothing in them, said under `nothing`; `{country}` is its recorded name.
+    pub none: &'a str,
     pub absent: &'a str,
     pub fixed: Option<&'a [&'a str]>,
     pub names: Option<&'a Descriptor>,
@@ -179,14 +181,19 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         return b.build().map_err(|e| e.to_string());
     };
     let (parts, months, unread) = parts_of(spec, state, slot, first, month_index(hour));
+    let mut read_whole = false;
     if let (true, None, Some(&a), Some(&z)) = (parts.is_empty(), &unread, months.first(), months.last())
         && usize::try_from(z - a).is_ok_and(|span| span + 1 == months.len())
     {
         b.quiet_months(a, z);
+        read_whole = true;
     }
     match unread.filter(|_| parts.is_empty()) {
         Some(why) => b.empty_because(widget_data::body::STATE_NOT_RECORDED, &why),
-        None => b.empty(spec.nothing),
+        None => match Some(slot).filter(|_| read_whole).and_then(|slot| Labels::of(beside).who(slot).0.text().map(|name| spec.none.replace("{country}", name.as_str()))) {
+            Some(why) => b.empty_because(spec.nothing, &why),
+            None => b.empty(spec.nothing),
+        },
     };
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());

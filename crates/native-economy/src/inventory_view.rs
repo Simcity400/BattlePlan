@@ -20,6 +20,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Equipment On The Market",
     hints: &[],
     noun: Some(("Listing", "Listings")),
+    words: &[],
+    why: None,
 };
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::INVENTORY_SUBJECT))) };

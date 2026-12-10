@@ -342,6 +342,8 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.build().map_err(|e| e.to_string())
 }
 
+const AWAITING_WORD: &str = "Awaiting";
+
 pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
@@ -350,8 +352,8 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let name = t.who("event", "Event").keep().id();
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
-    let option = t.text("choice", "Choice").id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
+    let option = t.text("choice", "Choice").inapplicable(AWAITING_WORD).id();
+    let resolved = t.date("resolved", "Resolved").absent_as(Value::NotApplicable(reason(feed_logs::AWAITING))).inapplicable(AWAITING_WORD).id();
     let description = t.text("description", "Description").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);

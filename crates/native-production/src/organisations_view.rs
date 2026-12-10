@@ -34,6 +34,8 @@ const LOOK: TableLook = TableLook {
     empty: "No Industrial Organisations",
     hints: &[],
     noun: Some(("Organisation", "Organisations")),
+    words: &[],
+    why: None,
 };
 
 fn organisations_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
