@@ -1716,25 +1716,21 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         let chart = (stepping.project)(&lines.options(rank.clone()).unwrap(), &s, &views::Beside::new(lines.beside(), &line_sides), 9).unwrap();
         said(chart.spec().empty.as_ref());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
-        assert_eq!(rows.spec().empty, None, "the table always lists the countries with the scores the game gives them");
-        assert_eq!(rows.rows().len(), 3, "every scored country is listed");
+        assert_eq!(rows.rows().len(), 3, "the table always lists every scored country with the scores the game gives it");
+        let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
         match zeroed {
-            None => assert_eq!(rows.spec().end_note, None, "a live score keeps the ordinary foot"),
+            None => {
+                assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref()), (None, None), "a live score keeps the ordinary state and foot");
+                assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
+            }
             Some((words, offer)) => {
                 assert_eq!(rows.spec().end_note.as_deref(), Some(words), "the foot states the fact");
-                let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
-                assert_eq!(sorted.as_deref(), Some(by), "the table keeps the chosen ranking");
-                let hint = rows.look(usize::from(rows.spec().sort.unwrap().0)).hint.as_deref().map(str::to_owned);
+                let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
+                assert_eq!(empty, Some((words.to_owned(), true)), "and so does the body if a top count leaves no row above 0");
+                assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
+                let hint = rows.look(rows.column(by).unwrap()).hint.as_deref().map(str::to_owned);
                 assert!(hint.is_some_and(|h| h.contains(&multiplier)), "the zeroed column's head says why it is 0");
                 assert_eq!(rows.spec().ranks, widget_models::table::Ranks::Off, "tied zeros are not ranked");
-                if let Some(offer) = offer.filter(|o| *o != "total") {
-                    let at = rows.column(offer).unwrap();
-                    let order: Vec<&str> = (0..rows.rows().len()).map(|i| rows.rows().key(i).as_str()).collect();
-                    let mut by_part = order.clone();
-                    by_part.sort_by_key(|k| std::cmp::Reverse(rows.rows().cell(rows.rows().position(&RowKey::from(*k)).unwrap(), at).value().and_then(widget_data::Value::measured)));
-                    assert_eq!(order, by_part, "tied zeros are listed by the part the game does score");
-                    assert_eq!(rows.spec().order, widget_models::table::Order::ProductTies, "and keep that order between ties");
-                }
             }
         }
     }

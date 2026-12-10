@@ -356,10 +356,11 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         let id = column.id();
         cols.push((at, key, id));
     }
-    let sort_col = cols.iter().find(|(_, k, _)| *k == sort_key).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
+    let shown_by = live.unwrap_or(sort_key);
+    let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
     b.sort(sort_col, Direction::Descending);
     match &zero {
-        Some(zero) => b.end_note(zero.empty.label()).product_ties(),
+        Some(zero) => b.end_note(zero.empty.label()).empty(zero.empty.label(), zero.empty.why()),
         None => b.foot_unit("Points"),
     };
     match withheld(population) {
@@ -380,10 +381,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         b.follow(follow);
     }
     b.emphasis(options.emphasis());
-    let mut found = contenders(options, t);
-    if let Some(at) = live.and_then(|key| t.column(key)) {
-        found.rows.sort_by_key(|&i| std::cmp::Reverse(t.cell(i, at).value().and_then(Value::exact)));
-    }
+    let found = contenders(options, t);
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
     for &i in &found.rows {
         let key = t.rows()[i].key.as_str();
@@ -412,7 +410,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         }
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
-    if found.rows.is_empty() && found.missing.is_empty() {
+    if zero.is_none() && found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No Countries Scored", None);
     }
     b.build().map_err(|e| e.to_string())
