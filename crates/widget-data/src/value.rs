@@ -341,6 +341,11 @@ impl<T: Scalar> Value<T> {
         self.exact().is_some_and(|value| value.is_zero())
     }
 
+    /// Known to be no more than nothing: zero exactly, or a lower bound or part of zero.
+    pub fn is_nothing(&self) -> bool {
+        self.measured().is_some_and(|value| value.is_zero())
+    }
+
     pub fn is_below_zero(&self) -> bool {
         self.measured().is_some_and(|value| value < T::ZERO)
     }
@@ -664,8 +669,14 @@ pub fn compare_tie<K: Ord>(name_a: &str, key_a: &K, name_b: &str, key_b: &K) -> 
     by_name.then_with(|| key_a.cmp(key_b))
 }
 
+/// The top count's rule (ADR 1397), with [`holds_place`]: a top shows what is known to be something. A zero ranks, and so holds a place, only in an ascending order or above a ranked value below zero.
 pub fn ranks_zero<'a, T: Scalar + 'a>(direction: Direction, values: impl IntoIterator<Item = &'a Value<T>>) -> bool {
     direction != Direction::Descending || values.into_iter().any(|value| value.is_below_zero())
+}
+
+/// Where zero does not rank, a row holds a place in a top count only while a measure it draws is more than nothing ([`Value::is_nothing`]): its ranked measure first, then, in a view of two sides, the other. The caller pins the followed row whatever it holds.
+pub fn holds_place<'a, T: Scalar + 'a>(shown: impl IntoIterator<Item = &'a Value<T>>) -> bool {
+    shown.into_iter().any(|value| !value.is_nothing())
 }
 
 pub fn compare_rows<T: Scalar, K: Ord>(
@@ -673,7 +684,20 @@ pub fn compare_rows<T: Scalar, K: Ord>(
     b: (&Value<T>, &str, &K),
     direction: Direction,
 ) -> Ordering {
-    a.0.compare(b.0, direction)
+    compare_shown((std::iter::once(a.0), a.1, a.2), (std::iter::once(b.0), b.1, b.2), direction)
+}
+
+/// Orders rows by their ranked measure, then by each other measure they draw in turn, then by name and key.
+pub fn compare_shown<'a, T: Scalar + 'a, K: Ord>(
+    a: (impl IntoIterator<Item = &'a Value<T>>, &str, &K),
+    b: (impl IntoIterator<Item = &'a Value<T>>, &str, &K),
+    direction: Direction,
+) -> Ordering {
+    a.0.into_iter()
+        .zip(b.0)
+        .map(|(x, y)| x.compare(y, direction))
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
         .then_with(|| compare_tie(a.1, a.2, b.1, b.2))
 }
 
