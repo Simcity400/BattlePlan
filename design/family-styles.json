@@ -589,6 +589,7 @@
   "endLabelInnerGap": 6,
   "endLabelPad": 6,
   "endLabelSample": 15,
+  "endLabelNamedWidth": 900,
   "padTopRatio": 0.08,
   "padBelowRatio": 0.12,
   "minGapWidth": 2,
