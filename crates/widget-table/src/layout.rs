@@ -369,7 +369,7 @@ pub struct TableLayout {
     pub next_scales: Vec<Option<Scale>>,
     pub next_shown: Option<Vec<bool>>,
     pub fit: Fit,
-    pub drawn: Vec<usize>,
+    pub measured: Vec<usize>,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -729,16 +729,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             covered.filter(|&(at, _)| focused != Some(p.line(at))).map(|(at, top)| (at, f, top))
         })
         .collect();
-    let drawn: Vec<usize> = panes
-        .iter()
-        .zip(&kept)
-        .flat_map(|(p, &kept)| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + whole).map(move |i| p.line(kept.filter(|&(at, ..)| at == i).map_or(i, |(_, f, _)| f))))
-        .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
-        .collect();
-    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.drawn == drawn);
+    let measured: Vec<usize> = panes.iter().flat_map(|p| (0..p.geo.count).map(|i| p.line(i))).filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize)).collect();
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
     let fit = match old.as_mut() {
         Some(o) if fit_reused => std::mem::take(&mut o.fit),
-        _ => fit::fit(model, pane_w, sorted, Some(&drawn), &state.choices, cx),
+        _ => fit::fit(model, pane_w, sorted, &measured, &state.choices, cx),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let max_scroll_x = (fit.content - pane_w).max(0.0);
@@ -892,7 +887,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_scales,
         next_shown,
         fit,
-        drawn,
+        measured,
         panes,
         head,
         heads,
