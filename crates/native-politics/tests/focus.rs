@@ -11,7 +11,7 @@ use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Side};
 use widget_models::card::col;
 use widget_data::model::{Cell, Paint, RowKey};
-use widget_data::{Text, TextValue};
+use widget_data::{Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -46,7 +46,7 @@ impl NameSource for Localised {
     fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
-struct Content;
+struct Content(Option<i32>);
 
 impl DefinitionSource for Content {
     fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
@@ -111,6 +111,10 @@ impl DefinitionSource for Content {
         Ok(None)
     }
 
+    fn game_start(&self) -> Result<i32, String> {
+        self.0.ok_or_else(|| "no game start in this fixture".to_owned())
+    }
+
     fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
@@ -156,7 +160,7 @@ fn campaign() -> Campaign {
                 ("synth_focus_bridge_title", "Bridge Plan"),
                 ("synth_focus_cont_title", "Continuous Industry"),
             ]))))),
-            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))),
             ..Facts::default()
         },
         witnessed: BTreeMap::new(),
@@ -249,6 +253,17 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(states[&10].missing, None, "the first recorded hour after a session gap is not refused");
     assert_eq!(number(cell(&states[&10], "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus completed before the session gap keeps the date it was seen by");
     assert_eq!(why(cell(&states[&10], "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "one first seen after hours not read stays undated");
+}
+
+#[test]
+fn a_focus_complete_when_the_game_began_says_so_and_gets_no_date() {
+    let mut began = campaign();
+    began.facts.definitions = Arc::new(Definitions::with_source(Arc::new(Content(Some(0)))));
+    let states = states(&began);
+    let at4 = &states[&4];
+    assert!(matches!(cell(at4, "KRR#0/done/0", focus::COMPLETED_AT), Cell::Value(Value::NotApplicable(why)) if why.as_str() == focus::BEFORE_THE_GAME), "a focus already complete at the game's first hour was completed before the game began: no date and no missing mark, {:?}", cell(at4, "KRR#0/done/0", focus::COMPLETED_AT));
+    assert_eq!(number(cell(at4, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus completed in play keeps its date");
+    assert_eq!(why(cell(&states[&6], "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "one completed while the list was not read is still undated");
 }
 
 #[test]
@@ -347,7 +362,7 @@ fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
         facts: Facts {
             identities: Arc::new(identities()),
             names: Arc::new(Names::with_source(Arc::new(Localised(BTreeMap::from([("synth_focus_bridge_title", "Bridge Plan")]))))),
-            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))),
             ..Facts::default()
         },
         witnessed: BTreeMap::new(),
@@ -376,7 +391,7 @@ fn a_focus_whose_progress_stands_still_through_a_day_gains_nothing_a_day() {
         snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress, paused: 0, completed_count: 0 }]);
         snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
     });
-    let camp = Campaign { recording: rec, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() }, witnessed: BTreeMap::new() };
+    let camp = Campaign { recording: rec, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))), ..Facts::default() }, witnessed: BTreeMap::new() };
     let by_hour = states(&camp);
     assert_eq!(number(cell(&by_hour[&3], "KRR#0/current", focus::GAIN_AT)), Some(1), "the step seen is the daily gain");
     assert_eq!(number(cell(&by_hour[&26], "KRR#0/current", focus::GAIN_AT)), Some(1), "a gain stands until the next daily step");
@@ -392,7 +407,7 @@ fn rec_still() -> BTreeMap<i32, State> {
         snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: 400_000, paused: 0, completed_count: 0 }]);
         snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
     });
-    states(&Campaign { recording: rec, stretches: vec![(0, 0, 30)], span: Span::new(0, 30).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() }, witnessed: BTreeMap::new() })
+    states(&Campaign { recording: rec, stretches: vec![(0, 0, 30)], span: Span::new(0, 30).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))), ..Facts::default() }, witnessed: BTreeMap::new() })
 }
 
 #[test]
