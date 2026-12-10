@@ -31,12 +31,16 @@ fn look(options: &Options) -> &'static Look {
     if included(options) { &LOOK_PAUSED } else { &LOOK }
 }
 
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::of(options, beside).unit(EAPM.unit.unwrap_or_default())
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(look(options), &Lines::of(options, beside), slice, hour)
+    series::chart(look(options), &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    series::step(look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static GRAPH: View = View {
