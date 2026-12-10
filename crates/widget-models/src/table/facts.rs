@@ -117,9 +117,8 @@ fn signed(mut f: Formatted) -> Formatted {
     f
 }
 
-/// A reading that does not apply, said in its column's own words; it keeps its state and its reason for the hover.
 fn said_as(f: &Formatted, word: &str) -> Formatted {
-    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone() }
+    Formatted { look: Look::NotApplicable, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: f.reason.clone(), at_least: false }
 }
 
 fn counted(mut f: Formatted, count: u32) -> Formatted {
@@ -148,7 +147,7 @@ impl<'a> Item<'a> {
     }
 
     fn word(field: Field, label: impl Into<Cow<'a, str>>, word: &str) -> Self {
-        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
+        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None, at_least: false })
     }
 
     pub fn value(&self) -> Option<&Value> {
@@ -283,7 +282,7 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -
     if let Some(r) = partial {
         widget_data::missing::met_reason(r, None);
     }
-    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
+    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None, at_least: false }
 }
 
 /// The words a reading that does not apply is said in: the column's own, or None, never the dash of a reading not recorded (ADR 1397).

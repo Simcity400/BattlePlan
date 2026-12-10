@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_data::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_data::value::{Direction, Reason, compare_shown, holds_place, ranks_zero};
+use widget_data::value::{Direction, Place, Reason, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use widget_data::legend_at::LegendAt;
@@ -345,14 +345,14 @@ fn shown<'a>(table: &'a Table, measure: usize, beside: &'a [usize], missing: &'a
     std::iter::once(measure).chain(beside.iter().copied()).map(move |column| measure_of(table, column, missing, pick))
 }
 
-fn order(bind: &Bind, table: &Table, measure: usize, beside: &[usize], name: Option<usize>, chosen: Chosen) -> (Vec<Pick>, Option<(RowKey, i64)>) {
+fn order(bind: &Bind, table: &Table, measure: usize, beside: &[usize], name: Option<usize>, chosen: Chosen, nothing: &mut Option<widget_data::body::Empty>) -> (Vec<Pick>, Option<(RowKey, i64)>) {
     let missing = Value::NotApplicable(Reason::new(NOT_A_VALUE).expect("fixed reason"));
     let cmp = |a: &Pick, b: &Pick| {
         compare_shown((shown(table, measure, beside, &missing, a), name_of(table, name, a), key_of(table, a)), (shown(table, measure, beside, &missing, b), name_of(table, name, b), key_of(table, b)), bind.direction)
     };
     let Chosen { picks: mut order, followed } = chosen;
     if bind.top.is_some() && bind.only.is_none() && !ranks_zero(bind.direction, order.iter().map(|p| measure_of(table, measure, &missing, p))) {
-        order.retain(|p| followed.as_ref() == Some(key_of(table, p)) || holds_place(shown(table, measure, beside, &missing, p)));
+        *nothing = keep_places(&mut order, widget_data::body::NOTHING_RANKED, |p| followed.as_ref() == Some(key_of(table, p)), |p| Place::of(shown(table, measure, beside, &missing, p)));
     }
     let Some(top) = bind.top.map(|t| t as usize).filter(|&t| t > 0 && t < order.len()) else {
         order.sort_by(cmp);
@@ -445,6 +445,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
+    let mut nothing: Option<widget_data::body::Empty> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
     let absent: std::collections::HashSet<RowKey> = chosen
@@ -495,7 +496,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if unranked.is_none() && open > 0 {
                 unranked = Some(super::model::incomplete(open, super::model::LOWER_BOUND));
             }
-            let (picks, beyond) = order(bind, table, v, need.as_slice(), name, chosen);
+            let (picks, beyond) = order(bind, table, v, need.as_slice(), name, chosen, &mut nothing);
             followed_rank = beyond.filter(|_| bind.ranks);
             for pick in picks {
                 match pick {
@@ -550,7 +551,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 }
                 (None, false) => {}
             }
-            for pick in order(bind, table, w, &[], name, chosen).0 {
+            for pick in order(bind, table, w, &[], name, chosen, &mut nothing).0 {
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
@@ -592,7 +593,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                     _ => b.foot(&chosen_by(left)),
                 };
             }
-            for pick in order(bind, table, l, &[r], name, chosen).0 {
+            for pick in order(bind, table, l, &[r], name, chosen, &mut nothing).0 {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
@@ -614,7 +615,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let pair = (&*table.columns()[inward].label, &*table.columns()[outward].label);
             let mut b = BarsBuilder::net(hour, &label, format, pair, table.columns()[inward].format.clone());
-            for pick in order(bind, table, v, &[inward, outward], name, chosen).0 {
+            for pick in order(bind, table, v, &[inward, outward], name, chosen, &mut nothing).0 {
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
@@ -636,7 +637,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
             let mut b = BarsBuilder::opponents(hour, &label, format);
-            for pick in order(bind, table, v, &[their_value], name, chosen).0 {
+            for pick in order(bind, table, v, &[their_value], name, chosen, &mut nothing).0 {
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
@@ -685,8 +686,8 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     if !bind.segment_labels {
         builder.unlabelled();
     }
-    if let Some(nothing) = &bind.nothing {
-        builder.empty_state(nothing.clone());
+    if let Some(empty) = nothing.or_else(|| bind.nothing.clone()) {
+        builder.empty_state(empty);
     }
     if let Some(followed) = &follow {
         builder.follow(followed.as_str());

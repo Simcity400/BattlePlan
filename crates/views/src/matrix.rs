@@ -4,7 +4,8 @@ use std::sync::Arc;
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
 use widget_data::model::{Cell, RowKey, Valid};
-use widget_data::value::{Bound, Direction, holds_place, ranks_zero};
+use widget_data::body::Empty;
+use widget_data::value::{Bound, Direction, Place, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value};
 use widget_models::heat::{Category, Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
@@ -163,16 +164,17 @@ pub fn traffic_of(amounts: &[Value], unread: &str) -> Value {
     }
 }
 
-/// The top count's rule (ADR 1397) on a matrix's countries: one with nothing known or known to be nothing holds no place, an unread one keeps its place after those that were read, and ties go to the lower slot.
-pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>) -> Vec<u64> {
-    let Some(limit) = limit else { return candidates };
+/// The top count's rule (ADR 1397) on a matrix's countries: one with nothing known or known to be nothing holds no place, an unread one keeps its place after those that were read, and ties go to the lower slot. When no country holds a place, the top's empty reading comes back instead, and the followed country is not pinned.
+pub fn topped(mut candidates: Vec<u64>, score: &HashMap<u64, Value>, limit: Option<u32>) -> (Vec<u64>, Option<Empty>) {
+    let Some(limit) = limit else { return (candidates, None) };
     let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
+    let mut nothing = None;
     if !ranks_zero(Direction::Descending, candidates.iter().map(of)) {
-        candidates.retain(|slot| holds_place([of(slot)]));
+        nothing = keep_places(&mut candidates, widget_data::body::NOTHING_RANKED, |_| false, |slot| Place::of([of(slot)]));
     }
     candidates.sort_by(|a, b| of(a).compare(of(b), Direction::Descending).then_with(|| a.cmp(b)));
     candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    candidates
+    (candidates, nothing)
 }
 
 fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
@@ -206,7 +208,7 @@ pub fn arranged<T>(ends: Vec<T>, key: impl Fn(&T) -> &str, manual: &[Arc<str>]) 
     out
 }
 
-fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap<u64, Value>, meta: &HashMap<u64, (String, Option<String>)>, score: &HashMap<u64, Value>) -> Vec<End> {
+fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap<u64, Value>, meta: &HashMap<u64, (String, Option<String>)>, score: &HashMap<u64, Value>) -> (Vec<End>, Option<Empty>) {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -217,12 +219,15 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
         held => slots.extend(held),
     };
     let of = |slot: &u64| score.get(slot).unwrap_or(&Value::Zero);
+    let mut nothing = None;
     if chosen.is_empty() {
-        slots.extend(topped(owners.keys().copied().collect(), score, options.count(TOP.name)));
+        let (kept, empty) = topped(owners.keys().copied().collect(), score, options.count(TOP.name));
+        slots.extend(kept);
+        nothing = empty;
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         add(tag, &mut slots, &mut tags);
     }
     let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, labels, meta)).collect();
@@ -236,7 +241,7 @@ fn axis(look: &MatrixLook, options: &Options, labels: &Labels, owners: &BTreeMap
     };
     ends.sort_by(|a, b| ranked(a, b).then_with(|| a.sort.cmp(&b.sort)).then_with(|| a.key.cmp(&b.key)));
     ends.extend(tags.iter().map(|tag| unheld(look, tag)));
-    arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name))
+    (arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name)), nothing)
 }
 
 pub fn followed<'a>(mut matching: impl Iterator<Item = &'a str>) -> Option<&'a str> {
@@ -277,7 +282,7 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         (_, _, Some(rank)) => ranks(rank, beside).unwrap_or_default(),
         _ => HashMap::new(),
     };
-    let ends = axis(look, options, &labels, owners, &meta, &score);
+    let (ends, nothing) = axis(look, options, &labels, owners, &meta, &score);
     let pair = |a: u64, z: u64| match (&read, &fast_owners) {
         (Some(read), _) => read.pairs.get(&(a, z)).copied(),
         (None, Some(fast)) => fast.pair(state, a, z),
@@ -318,6 +323,9 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
     };
     let mut b = MatrixBuilder::new(hour, (look.scale)());
     b.legend(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
+    if let Some(nothing) = nothing {
+        b.empty_state(nothing);
+    }
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = followed(ends.iter().filter(|e| match &e.axis {
@@ -425,9 +433,12 @@ mod tests {
 
         let gaps = Value::partial(Fixed::ZERO, Reason::new("Hours missed").unwrap(), Bound::AtLeast);
         let score: HashMap<u64, Value> = [(1, n(9)), (2, unread), (3, Value::Zero), (4, gaps), (6, n(9))].into_iter().collect();
-        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10)), [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
-        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1)), [1]);
-        assert_eq!(topped(vec![3, 1, 5], &score, None), [3, 1, 5], "without a top every country is listed");
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(10)).0, [1, 6, 2], "a zero, a lower bound of zero and a country with nothing read hold no place; the unread one follows those that were read; a tie goes to the lower slot");
+        assert_eq!(topped(vec![1, 2, 3, 4, 5, 6], &score, Some(1)).0, [1]);
+        assert_eq!(topped(vec![3, 1, 5], &score, None).0, [3, 1, 5], "without a top every country is listed");
+        let empty = |slots: Vec<u64>| topped(slots, &score, Some(10)).1.map(|e| (e.label().to_owned(), e.why().is_some()));
+        assert_eq!(empty(vec![3]), Some(("No Country Above Zero".to_owned(), false)), "a top in which no country holds a place says so, and pins no followed country");
+        assert_eq!(empty(vec![3, 4]), Some(("Nothing Seen".to_owned(), true)), "with a lower bound of zero among them it says what is known, with the reason");
     }
 
     #[test]

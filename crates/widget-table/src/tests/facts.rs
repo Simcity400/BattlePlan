@@ -92,7 +92,7 @@ fn a_lower_bound_is_drawn_as_a_plain_number_and_its_hover_adds_no_digits() {
 }
 
 #[test]
-fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
+fn a_lower_bound_reads_as_a_plain_number_in_the_row_and_says_at_least_in_its_hover() {
     let kit = Kit::new();
     let m = bounds();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
@@ -101,7 +101,7 @@ fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
     assert_eq!(copy(&m, "a", 2), "300");
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert_eq!(row.value, TipValue::Partial { figure: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the typed reason, shown as a plain number: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::Partial { figure: "At least 300".into(), reason: "2 days unread".into() }, "the body and speech show the plain number, and the tooltip says what is known in words with the typed reason: {}", rows_said(&t_a));
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let date = t.date("d", "Date").id();
@@ -489,7 +489,10 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     };
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
-        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => (exact(figure) || figure == "None") && f.reason.as_ref() == Some(reason),
+        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => {
+            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.clone() };
+            (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
+        }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
         _ => false,
     }

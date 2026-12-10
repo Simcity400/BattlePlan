@@ -92,7 +92,9 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         ),
         ("15", "15", "15")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "15".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "At least 15".into(), reason: "Gaps".into() }, "a lower bound's hover says what is known in words, its reason beneath; the body draws the bare figure and its foot says Part Not Recorded");
+    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Partial { figure: "At least 15 PP".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Partial { figure: "120".into(), reason: "Gaps excluded".into() }, "a figure read in part is not a lower bound and keeps its plain figure");
     assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
 }
 

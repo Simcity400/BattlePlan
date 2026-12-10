@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 3,
+    version: 4,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created",
@@ -100,6 +100,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
+const NO_AGENCY_YET: &str = "No intelligence agency yet";
 const UPGRADE_NOT_RECORDED: &str = "The upgrade in progress is not recorded: the recording predates this reading";
 const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";
@@ -400,6 +401,9 @@ impl Agencies {
                 Cell::Value(value),
             ]
         };
+        if !agency.created {
+            return all(TextValue::NotApplicable(reason(NO_AGENCY_YET)), Value::NotApplicable(reason(NO_AGENCY_YET)));
+        }
         let (token, branch, level, time, rate) = match &agency.upgrade {
             InProgress::NotRecorded => return all(TextValue::NotRecorded(reason(UPGRADE_NOT_RECORDED)), Value::NotRecorded(reason(UPGRADE_NOT_RECORDED))),
             InProgress::Refused(_) => {

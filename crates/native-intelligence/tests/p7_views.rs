@@ -189,7 +189,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
 
     assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
-    assert!(matches!(entry_at(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
+    assert_eq!(entry_at(&model, "PQQ#2", "KRR#0"), &Entry::Value(Value::Zero), "a spy whose every operative was read has none in a target it holds no operative in: a known zero, not a pair the reading does not apply to");
     assert!(matches!(entry_at(&model, "MNN#1", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "a spy with unknown-target operatives is not known to have none elsewhere");
     assert!(matches!(entry_at(&model, "MNN#1", "unknown"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "an operative whose target was not recorded is not counted");
 
@@ -199,7 +199,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     };
     assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
     assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
-    assert!(tip("PQQ#2", "KRR#0").is_empty() && tip("MNN#1", "KRR#0").is_empty(), "an empty pair carries no facts; its card says Nothing Recorded Between Them");
+    assert!(tip("PQQ#2", "KRR#0").is_empty() && tip("MNN#1", "KRR#0").is_empty(), "an empty pair carries no facts; its card says None Between Them");
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let top_model = project(&top2, &pair_states[&0], &Population::default(), &beside, 0).unwrap();

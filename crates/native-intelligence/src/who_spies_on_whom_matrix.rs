@@ -18,7 +18,6 @@ pub const UNHELD: &str = "This country was not held at this hour.";
 const UNKNOWN_COL: &str = "unknown";
 const UNKNOWN_LABEL: &str = "Target not known";
 const TARGET_MISSING: &str = "An operative's target country is not known at this hour";
-const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
 const NAMES: &str = "Names";
 
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
@@ -168,13 +167,16 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         }
         held => slots.extend(held),
     };
+    let mut nothing = None;
     if chosen.is_empty() {
         let candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
-        slots.extend(views::matrix::topped(candidates, &activity, options.count(TOP.name)));
+        let (kept, empty) = views::matrix::topped(candidates, &activity, options.count(TOP.name));
+        slots.extend(kept);
+        nothing = empty;
     } else {
         chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
     }
-    if let Some(tag) = options.country(FOLLOW.name) {
+    if let Some(tag) = options.country(FOLLOW.name).filter(|_| nothing.is_none()) {
         add(tag, &mut slots, &mut tags);
     }
 
@@ -201,7 +203,11 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
-    b.empty("No Active Espionage Networks").margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    match nothing {
+        Some(nothing) => b.empty_state(nothing),
+        None => b.empty("No Active Espionage Networks"),
+    };
+    b.margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
@@ -228,7 +234,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {
                 Some((_, why)) => Value::NotRecorded(reason(why)),
-                None => Value::NotApplicable(reason(NO_OPERATIVES)),
+                None => Value::Zero,
             },
             Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
         };
@@ -263,7 +269,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                         }
                     }
                     None => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::Zero));
                     }
                 },
                 Axis::Unheld(_) => {

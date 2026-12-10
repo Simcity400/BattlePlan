@@ -212,7 +212,7 @@ fn a_lower_bound_fills_its_recorded_part_and_draws_a_plain_figure() {
     assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
     assert!(!r.spoken.contains("at least") && !r.spoken.contains("3 days unread"), "and speaks a plain figure: {}", r.spoken);
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::Partial { figure, .. } if figure == "30")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::Partial { figure, .. } if figure == "At least 30")), "{:?}", tip.rows);
 }
 
 #[test]

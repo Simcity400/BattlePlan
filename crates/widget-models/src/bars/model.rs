@@ -1012,14 +1012,22 @@ impl BarsBuilder {
             }
             let data = |r: &Row| matches!(r.cells[section], Cell::Empty);
             if self.spec.top.is_some() && !ranks_zero(direction, self.table.rows().iter().filter(|&r| data(r)).filter_map(|r| r.cells[v].value())) {
+                let mut rows: Vec<&Row> = self.table.rows().iter().filter(|&r| data(r)).collect();
+                let followed = self.spec.followed.clone();
+                let missing = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
+                let nothing = widget_data::value::keep_places(&mut rows, widget_data::body::NOTHING_RANKED, |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
+                let kept_keys: HashSet<RowKey> = rows.iter().map(|r| r.key.clone()).collect();
                 let mut kept = Table::new(self.table.columns().to_vec());
                 for r in self.table.rows() {
-                    if data(r) && self.spec.followed.as_ref() != Some(&r.key) && r.cells[v].value().is_some_and(Value::is_nothing) {
+                    if nothing.is_some() || data(r) && !kept_keys.contains(&r.key) {
                         continue;
                     }
                     kept.push(r.key.clone(), r.cells.clone()).map_err(|_| BuildError::DuplicateKey(r.key.clone()))?;
                 }
                 self.table = kept;
+                if let Some(nothing) = nothing {
+                    self.spec.empty = Some(nothing);
+                }
             }
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
             if self.spec.unranked.is_none() && unread > 0 {

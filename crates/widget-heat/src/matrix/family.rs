@@ -394,7 +394,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             let rows = if cell.own {
                 vec![said(facts::OWN)]
             } else if cell.empty {
-                vec![said(facts::NOTHING)]
+                vec![said(facts::NONE_BETWEEN)]
             } else if matches!(cell.said, facts::Said::Category(_)) {
                 let tips = facts::cell_tips(model, i, c);
                 if tips.is_empty() { vec![cell.tip(VALUE)] } else { tips }
