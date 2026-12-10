@@ -71,8 +71,9 @@ pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
 
-pub fn interface_held(applied: u16) -> String {
-    format!("Held at {applied}% until the window is larger.")
+pub fn interface_held(chosen: u16, applied: u16, room: [u32; 2]) -> String {
+    let [w, h] = app_state::settings::SMALLEST_LAYOUT.map(|least| (u64::from(least) * u64::from(chosen)).div_ceil(100));
+    format!("Held at {applied}%: the window is {} × {} at 100%, and {chosen}% needs {w} × {h}. {chosen}% stays chosen and applies when the window is that large.", room[0], room[1])
 }
 
 pub use app_base::ui_types::Folder;
@@ -784,7 +785,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         });
         settings_row(m, "appearance.interface_scale", false, Height::Row, |m| {
             let (chosen, applied, room) = (settings.map.interface_scale, app.interface_scale(), app.room());
-            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(applied)) } else { INTERFACE_NOTE.to_owned() };
+            let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(chosen, applied, room)) } else { INTERFACE_NOTE.to_owned() };
             m.labelled_noted(INTERFACE_SCALE, &note, |m| {
                 let steps = app_state::settings::INTERFACE_SCALES;
                 let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, format!("{step}%"))).collect();
@@ -1404,6 +1405,12 @@ mod tests {
         assert_eq!(part.toggled, Some(egui::accesskit::Toggled::True), "the held part keeps reporting its saved On, not Off");
         assert!(part.disabled && !part.clicks && !part.focuses, "the held part cannot be changed or reached");
         assert_eq!(part.description.as_deref(), Some(crate::settings_map::held_reason("Borders").as_str()), "the reason it is held is on the node, not only in the hover");
+    }
+
+    #[test]
+    fn a_held_interface_scale_says_what_applies_and_the_window_size_that_holds_it() {
+        assert_eq!(interface_held(175, 100, [1024, 640]), "Held at 100%: the window is 1024 × 640 at 100%, and 175% needs 1400 × 1050. 175% stays chosen and applies when the window is that large.");
+        assert_eq!(interface_held(300, 175, [1920, 1080]), "Held at 175%: the window is 1920 × 1080 at 100%, and 300% needs 2400 × 1800. 300% stays chosen and applies when the window is that large.");
     }
 
     #[test]
