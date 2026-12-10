@@ -250,7 +250,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
             held_h2.insert(key, series.at(2, key));
         }
     }
-    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], dataset_fixtures::Held::Absent, "a limited success is not a success");
+    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], dataset_fixtures::Held::Value(0), "a limited success is not a success: a held country has succeeded zero times");
     let raw_state = views::series::state(&RAIDS, &held_h2);
     let sides = [Side::Read(Arc::new(countries[&2].clone()))];
     let beside = Beside::new(view.beside(), &sides);
