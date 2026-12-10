@@ -1,6 +1,6 @@
 # 1397. Dashboard value states
 
-The dashboard distinguishes a known value, including a real zero, from a reading that was not recorded and a calculation that does not apply. A missing input carries its reason. A ratio with recorded inputs and a zero denominator does not apply. A state the game itself holds is read as that state, never as a missing reading: an order the game holds no deployment province for, a division whose maximum training the game holds at zero, and a template the game holds obsolete with no date are not applicable, each with the game's state as its reason.
+The dashboard distinguishes a known value, including a real zero, from a reading that was not recorded and a calculation that does not apply. A missing input carries its reason. A ratio with recorded inputs and a zero denominator does not apply. A state the game itself holds is read as that state, never as a missing reading: an order the game holds no deployment province for, a division whose maximum training the game holds at zero, and a template the game holds obsolete with no date are not applicable, each with the game's state as its reason. A thing the game holds as not existing has no reading to miss: an intelligence agency not yet created has no upgrade in progress, which is not applicable with the reason No intelligence agency yet, never not recorded.
 
 ## A missing whole, an unnamed part and missing art each keep their own state
 

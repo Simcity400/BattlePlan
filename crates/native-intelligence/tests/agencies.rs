@@ -189,6 +189,12 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     assert_eq!(h0.population.unplaced, 1, "only created unplaced agency 777 is counted");
     assert_eq!(cell(h0, "MNN#1", "status"), &Cell::Text(TextValue::Known(Text::new("Not created").unwrap())), "an agency not created has a row that says so");
     assert_eq!(cell(h0, "MNN#1", "maximum"), &Cell::Value(Value::known(Fixed::from(1i64))), "with its recorded figures");
+    let no_agency = widget_data::value::Reason::new("No intelligence agency yet").unwrap();
+    assert_eq!(
+        (cell(h0, "MNN#1", native_intelligence::agencies::UPGRADE_KEY), cell(h0, "MNN#1", native_intelligence::agencies::UPGRADE_DAYS_LEFT)),
+        (&Cell::Text(TextValue::NotApplicable(no_agency.clone())), &Cell::Value(Value::NotApplicable(no_agency))),
+        "an agency not yet created has no upgrade in progress to miss: not applicable, never not recorded"
+    );
     assert_eq!(cell(h0, "KRR#0", "status"), &Cell::Empty, "a created agency says nothing");
 
     assert_eq!(&*h0.table.columns()[h0.table.column("defense").unwrap()].label, "Spy Shield");
