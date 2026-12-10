@@ -406,11 +406,14 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
     let untagged = sides(false);
     for scale in [1.0f32, 1.5, 1.75] {
         let kit = Kit::at(Scale::new(scale).unwrap());
-        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&five(), 300.0), (&five(), 360.0)] {
+        for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
             let w = w * scale;
             let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
             let l = &d.layout;
             let Some(more) = l.more.as_ref() else { continue };
+            if l.max_scroll_x > 0.0 {
+                assert!(more.terse, "at {scale}x and {w} px the shown columns overflow beside \"{}\" while the chip could go terse", more.text_label());
+            }
             let meets = |a: Rect| a.x0 < more.rect.x1 && more.rect.x0 < a.x1 && a.y0 < more.rect.y1 && more.rect.y0 < a.y1;
             let arrow = kit.styles.table.sort_arrow_width;
             let h = l.head.unwrap();

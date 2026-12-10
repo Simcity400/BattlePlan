@@ -458,7 +458,8 @@ pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted
         let want = (desired_content(model, c.column, cx) + pad2).ceil();
         look.kind.text_like() && (want.min(was) - inner(c)).round() > 0.0
     });
-    if named.hidden.len() == base.hidden.len() && (base.squeezed || !named.squeezed) && !starved {
+    let overflows = named.content > named.room;
+    if named.hidden.len() == base.hidden.len() && (base.squeezed || !named.squeezed) && !starved && !overflows {
         return named;
     }
     Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, placed, choices, cx) }
