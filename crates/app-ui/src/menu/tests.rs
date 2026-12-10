@@ -468,3 +468,39 @@ fn a_tooltip_shows_when_the_first_pointer_move_of_a_session_lands_on_its_control
     }
     assert!(ctx.memory(|memory| memory.area_rect(id.with("hover tip"))).is_some(), "the very first move onto a control arms its tooltip");
 }
+
+#[test]
+fn a_modal_opened_by_keys_focuses_its_first_control_keeps_tab_inside_and_hands_focus_back_to_its_opener() {
+    let (ctx, kit) = (ctx(), kit());
+    let opener = Id::new("modal opener");
+    let rows = [Id::new("modal first"), Id::new("modal second")];
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>, open: bool| {
+        time += 0.1;
+        crate::components::note_input(&ctx, &events);
+        let mut out = ctx.run_ui(input(time, events), |ui| {
+            ui.interact(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)), opener, egui::Sense::click());
+            if open {
+                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("focus modal"), label: "Focus Modal", width: 240.0, height: None, radius: None }, |m| {
+                    m.item_as(rows[0], &MenuItem::new("First"));
+                    m.item_as(rows[1], &MenuItem::new("Second"));
+                });
+            }
+            super::modal::after_frame(ui.ctx());
+        });
+        out.textures_delta.clear();
+        ctx.memory(|memory| memory.focused())
+    };
+    ctx.memory_mut(|memory| memory.request_focus(opener));
+    frame(Vec::new(), false);
+    assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], true), Some(rows[0]), "opened by a key, the modal puts focus on its first control");
+    for _ in 0..4 {
+        frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], true);
+        let held = frame(Vec::new(), true);
+        assert!(held.is_some_and(|id| rows.contains(&id)), "tab stays on the modal's controls, wrapping past the last, and never rests on its backdrop: {held:?}");
+    }
+    frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)], true);
+    for _ in 0..3 {
+        assert_eq!(frame(Vec::new(), false), Some(opener), "once closed, focus is back on the control that opened it and stays there");
+    }
+}

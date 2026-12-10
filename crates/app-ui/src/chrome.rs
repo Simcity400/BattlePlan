@@ -613,6 +613,7 @@ impl Chrome {
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
             crate::menu::host::cover(&ctx);
+            crate::menu::modal::after_frame(&ctx);
         });
         self.model = Some(model);
         self.menus = crate::menu::sheets(&self.ctx);
@@ -1177,7 +1178,7 @@ pub(crate) fn sidebar_shown(app: &App, shown: bool) -> Act {
 }
 
 fn focus_inset(ui: &egui::Ui, kit: &Kit, rect: egui::Rect, radius: egui::CornerRadius) {
-    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), egui::StrokeKind::Inside);
+    chrome_controls::focus::paint_ring(ui, &kit.tokens, rect, radius, true);
 }
 
 pub use app_base::ui_types::app_name;

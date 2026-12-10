@@ -45,9 +45,54 @@ fn session_key(id: Id) -> Id {
     id.with("modal session")
 }
 
+fn open_key() -> Id {
+    Id::new("modal sessions open")
+}
+
+fn restore_key() -> Id {
+    Id::new("modal focus restore")
+}
+
 pub fn closed(ctx: &egui::Context, id: Id) {
-    ctx.data_mut(|data| data.remove::<Session>(session_key(id)));
+    let session = ctx.data_mut(|data| {
+        let held = data.get_temp::<Session>(session_key(id));
+        data.remove::<Session>(session_key(id));
+        held
+    });
+    hand_back(ctx, session);
     kit_ui::record_active_popover(ctx, id, false);
+}
+
+fn hand_back(ctx: &egui::Context, session: Option<Session>) {
+    if let Some(opener) = session.and_then(|session| session.opener).filter(|_| kit_ui::keyboard_led(ctx)) {
+        ctx.data_mut(|data| data.insert_temp(restore_key(), opener));
+    }
+}
+
+pub fn after_frame(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    let open = ctx.data_mut(|data| data.remove_temp::<Vec<Id>>(open_key())).unwrap_or_default();
+    let mut still = Vec::with_capacity(open.len());
+    for id in open {
+        match ctx.data(|data| data.get_temp::<Session>(session_key(id))) {
+            Some(session) if session.last_frame < frame => {
+                ctx.data_mut(|data| data.remove::<Session>(session_key(id)));
+                hand_back(ctx, Some(session));
+            }
+            Some(_) => still.push(id),
+            None => {}
+        }
+    }
+    if !still.is_empty() {
+        ctx.data_mut(|data| data.insert_temp(open_key(), still));
+    }
+    if let Some(opener) = ctx.data_mut(|data| {
+        let held = data.get_temp::<Id>(restore_key());
+        data.remove::<Id>(restore_key());
+        held
+    }) {
+        ctx.memory_mut(|memory| memory.request_focus(opener));
+    }
 }
 
 pub fn fade_out(ctx: &egui::Context, kit: &Kit, id: Id) {
@@ -89,8 +134,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     };
     let viewport = ctx.content_rect();
     let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
-    let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::click()));
-    ctx.memory_mut(|memory| memory.set_modal_layer(backdrop.response.layer_id));
+    let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::CLICK));
     let width = modal.width;
     let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: modal.height, interactable: true, scrim: true, radius: modal.radius, elevation: Some(c.modal_elevation) };
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
@@ -105,13 +149,15 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     let dismissed = escape || (!just_opened && !scope.keep_open && backdrop.inner.clicked());
     if dismissed {
         closed(ctx, modal.id);
-        if kit_ui::keyboard_led(ctx)
-            && let Some(target) = opener
-        {
-            ctx.memory_mut(|memory| memory.request_focus(target));
-        }
     } else {
-        ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener }));
+        ctx.memory_mut(|memory| memory.set_modal_layer(backdrop.response.layer_id));
+        ctx.data_mut(|data| {
+            data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener });
+            let open = data.get_temp_mut_or_default::<Vec<Id>>(open_key());
+            if !open.contains(&modal.id) {
+                open.push(modal.id);
+            }
+        });
     }
     ModalResponse { inner, rect, dismissed, laid, origin }
 }
