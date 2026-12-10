@@ -151,7 +151,7 @@ pub struct Chrome {
     kit_rev: u64,
     laid_gen: u64,
     laid_key: Option<(u32, u32, bool, u32, u32, u64)>,
-    static_planes: Option<((u64, crate::frame::Look, u64, u32, scene_style::GlassTier, bool), Vec<(Arc<str>, scene_marks::ArtSize)>)>,
+    static_planes: Option<((u64, crate::frame::Look, u64, u64, u32, scene_style::GlassTier, bool), Vec<(Arc<str>, scene_marks::ArtSize)>)>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
     spotlight: crate::spotlight::Overlay,
@@ -962,7 +962,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced };
         let peeking = laid.floating();
-        let static_key = (self.laid_gen, self.frame.look.clone(), cx.revision, s.to_bits(), tier, reduced);
+        let static_key = (self.laid_gen, self.frame.look.clone(), cx.revision, cx.art.revision(), s.to_bits(), tier, reduced);
         let reuse_static = self.static_planes.as_ref().is_some_and(|(held, _)| *held == static_key);
         let mut wants = Vec::new();
         let mut static_wants = Vec::new();
