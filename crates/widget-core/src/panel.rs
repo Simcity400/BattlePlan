@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
 use crate::model::Valid;
+pub use crate::frame::KeyStop;
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout, TimeChip};
 use crate::out::{Out, Picture, Target, hit_key};
 use crate::pose::{Clock, Pose};
@@ -103,6 +104,7 @@ struct FrameInputs {
     size: (f32, f32),
     shows: bool,
     hover: Option<FrameControl>,
+    keyed: Option<KeyStop>,
     lit: bool,
     reduced: bool,
 }
@@ -133,6 +135,7 @@ pub struct Panel<F: Family> {
     pressed: Presses<F::Target>,
     pointer: Option<Point>,
     focused: bool,
+    keyed: Option<KeyStop>,
     under: Option<Target<F::Target>>,
     picked: u64,
     dirty: bool,
@@ -187,6 +190,7 @@ impl<F: Family> Panel<F> {
             pressed: Presses::NONE,
             pointer: None,
             focused: false,
+            keyed: None,
             under: None,
             picked: 0,
             dirty: true,
@@ -469,16 +473,21 @@ impl<F: Family> Panel<F> {
         let held = self.held(cx);
         let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
+            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.keyed == self.keyed && f.lit == self.lit() && f.reduced == self.reduced
         });
         if !unchanged || self.frame_layout.is_none() {
             self.frame_layout = Some(frame::layout(&presented, self.size.0, self.size.1, shows, cx));
-            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
-        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
+        let (hover, keyed, lit, reduced) = (self.hover, self.keyed, self.lit(), self.reduced);
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| {
+            frame::marks(&presented, fl, hover, lit, reduced, cx, out);
+            if let Some(stop) = keyed {
+                frame::ring(fl, stop, cx, out);
+            }
+        });
         let body = fl.body;
         self.foot = match (&self.model, shows) {
             (Some(model), true) => F::foot(model, &self.state, &body_cx),
@@ -562,7 +571,7 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit(), reduced: self.reduced });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, keyed: self.keyed, lit: self.lit(), reduced: self.reduced });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
             let (content, hover, lit, reduced) = (&self.frame, self.hover, self.lit(), self.reduced);
@@ -933,6 +942,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
+        self.set_keyed(None);
         let over = self.pick(at);
         *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
         self.relight();
@@ -968,6 +978,19 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if let Some(KeyStop::Control(control)) = self.keyed {
+            return match nav {
+                Nav::Activate if !mods.ctrl && !mods.alt => match control {
+                    FrameControl::Back => self.went_back(),
+                    control => vec![Intent::Control(control)],
+                },
+                Nav::Escape => {
+                    self.set_keyed(Some(KeyStop::Panel));
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
         if nav == Nav::Escape && !self.drilling.steps.is_empty() {
             return self.went_back();
         }
@@ -1011,10 +1034,35 @@ impl<F: Family> Panel<F> {
         intents
     }
 
+    pub fn tab(&mut self, back: bool) -> bool {
+        let stops = self.frame_layout.as_ref().map_or_else(|| vec![KeyStop::Panel], key_stops);
+        let at = self.keyed.and_then(|stop| stops.iter().position(|held| *held == stop));
+        let next = match (at, back) {
+            (None, false) => Some(0),
+            (None, true) => stops.len().checked_sub(1),
+            (Some(at), false) => Some(at + 1).filter(|next| *next < stops.len()),
+            (Some(at), true) => at.checked_sub(1),
+        };
+        self.set_keyed(next.map(|at| stops[at]));
+        next.is_some()
+    }
+
+    pub fn keyed(&self) -> Option<KeyStop> {
+        self.keyed
+    }
+
+    fn set_keyed(&mut self, keyed: Option<KeyStop>) {
+        if self.keyed != keyed {
+            self.keyed = keyed;
+            self.dirty = true;
+        }
+    }
+
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {
         self.dirty |= self.focused != on;
         self.focused = on;
         if !on {
+            self.keyed = None;
             self.pressed = Presses::NONE;
             self.relight();
         }
@@ -1025,6 +1073,16 @@ impl<F: Family> Panel<F> {
         self.frame_layout.as_ref().map(|l| l.body)
     }
 }
+
+
+fn key_stops(l: &FrameLayout) -> Vec<KeyStop> {
+    let placed = l.measure.iter().chain(&l.controls).map(|placed| (placed.rect.x0, placed.control));
+    let mut controls: Vec<(f32, FrameControl)> = l.back.map(|rect| (rect.x0, FrameControl::Back)).into_iter().chain(placed).filter(|(_, control)| KEYED.contains(control)).collect();
+    controls.sort_by(|a, b| a.0.total_cmp(&b.0));
+    std::iter::once(KeyStop::Panel).chain(controls.into_iter().map(|(_, control)| KeyStop::Control(control))).collect()
+}
+
+const KEYED: &[FrameControl] = &[FrameControl::Back, FrameControl::Measure, FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Expand, FrameControl::Menu];
 
 fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook) -> std::borrow::Cow<'_, FrameContent> {
     let Some(chip) = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })) else { return std::borrow::Cow::Borrowed(frame) };

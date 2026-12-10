@@ -680,7 +680,7 @@ mod tests {
             let body = Rect::new(0.0, 0.0, width, height);
             FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() }
         }
-        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {} });
+        crate::frame::register(FrameImpl { layout, marks: |_, _, _, _, _, _, _| {}, ring: |_, _, _, _| {} });
     }
 
     struct Echo;

@@ -288,7 +288,11 @@ impl Painter<'_> {
             Kind::Hidden(ctl) => {
                 let shown = self.look.hovered == Some(*ctl) || self.look.focused == Some(*ctl);
                 if shown {
-                    out.b.rect(key, self.r(placed.rect), &RectStyle::fill(self.colour(self.c.shell_hover_ground)).radius(half(placed.rect.height()) * self.s));
+                    let (rect, radius) = (self.r(placed.rect), half(placed.rect.height()) * self.s);
+                    out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_hover_ground)).radius(radius));
+                    if self.look.focused == Some(*ctl) {
+                        chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, placed.clip.is_some());
+                    }
                 }
             }
             Kind::Control(ctl, skin) => self.control(out, key, at, *ctl, *skin, placed, pose),
@@ -420,7 +424,8 @@ impl Painter<'_> {
             out.b.rect(key.child("dot"), dot, &RectStyle::fill(self.colour(self.c.speed_dot_mark)).radius(half(size)));
         }
         if self.look.focused == Some(ctl) && !matches!(ctl, Ctl::Timeline | Ctl::Search) {
-            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, false);
+            let edged = placed.clip.is_some() || matches!(ctl, Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow);
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), key, rect, radius, edged);
         }
         if ctl == Ctl::Search {
             let ground = if self.look.focused == Some(ctl) || self.look.hovered == Some(ctl) { self.c.shell_hover_ground } else { self.c.shell_pill_ground };
@@ -723,9 +728,7 @@ impl Painter<'_> {
         let pose = if pressed { self.cx.tokens.lens.hover.press_lift } else { 1.0 };
         self.lens(&mut out.b, Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Face::Tint, pose, self.face_shadow(Face::Tint, false), self.frosted());
         if self.look.focused == Some(Ctl::Timeline) || self.look.focused == Some(Ctl::Date) {
-            let ring = c.focus_stroke * self.s;
-            let r = self.r(rect);
-            out.b.rect(Key::of("knob-focus"), Rect::new(r.x0 - ring, r.y0 - ring, r.x1 + ring, r.y1 + ring), &RectStyle::fill(Color::TRANSPARENT).radius(c.line_knob_radius * self.s + ring).stroke(ring, self.colour(c.shell_focus_tint)));
+            chrome_controls::scene::ring(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, false);
         }
         if dim < 1.0 {
             let r = self.r(rect);

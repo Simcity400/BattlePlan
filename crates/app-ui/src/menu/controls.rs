@@ -808,7 +808,7 @@ impl Menu<'_> {
         let holding = !text.is_empty();
         let style = Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.catalogue_search_pad_x, 0.0), flex_shrink: 0.0, ..row(c.catalogue_search_gap) };
         let at = self.keyed(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
-        let band = self.interact(hit, Sense::click());
+        let band = self.interact(hit, Sense::CLICK);
         let slot = id.with("slot");
         let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0));
@@ -864,9 +864,8 @@ impl Menu<'_> {
 
     pub fn focus_ring(&mut self, response: &Response, radius: f32) {
         if focus::ring(response) {
-            let c = self.kit.c;
             let inset = taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) };
-            self.add(Style { position: Position::Absolute, inset, ..Default::default() }, Kind::Plate { fill: None, line: Some((c.focus_line, 1.0)), width: c.focus_stroke, radius });
+            self.add(Style { position: Position::Absolute, inset, ..Default::default() }, Kind::Focus { radius });
         }
     }
 

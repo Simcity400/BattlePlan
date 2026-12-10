@@ -679,15 +679,11 @@ fn draw_chip(
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let radius = tokens.radius.get(chrome.chip_radius);
     let fill = ink(if selected { ColourRole::FillControlSelected } else { ColourRole::FillControl });
-    let mut style = RectStyle::fill(fill).radius(radius);
+    let line = if selected { ColourRole::Accent } else { ColourRole::Hairline };
+    b.rect(Key::of(("prod chip bg", key(hit).0)), rect, &RectStyle::fill(fill).radius(radius).stroke(chrome.control_stroke, ink(line)));
     if focused {
-        style = style.stroke(chrome.focus_stroke, ink(ColourRole::FocusRing));
-    } else if selected {
-        style = style.stroke(chrome.control_stroke, ink(ColourRole::Accent));
-    } else {
-        style = style.stroke(chrome.control_stroke, ink(ColourRole::Hairline));
+        chrome_controls::scene::ring(b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("prod chip focus", key(hit).0)), rect, radius, false);
     }
-    b.rect(Key::of(("prod chip bg", key(hit).0)), rect, &style);
     let font = tokens.type_scale.get(chrome.tab_font);
     let shaped = text.shape(label, &font, Some((rect.width() - chrome.tab_pad_x).max(0.0)));
     let text_ink = ink(if selected { ColourRole::TextPrimary } else { ColourRole::TextSecondary });
@@ -726,7 +722,8 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
     b.text(key(Hit::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped_title)), &shaped_title, ink(ColourRole::TextPrimary));
 
     if held.focus == Some(Hit::Close) {
-        b.rect(Key::of("prod close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)).stroke(chrome.focus_stroke, ink(ColourRole::FocusRing)));
+        b.rect(Key::of("prod close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)));
+        chrome_controls::scene::ring(&mut b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of("prod close focus"), close, 0.0, true);
     }
     let cross = text.shape("×", &title_style, None);
     b.text(key(Hit::Close), Point::new(close.x0 + (close.width() - cross.width) * 0.5, widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
@@ -919,7 +916,6 @@ fn lay_produced_body(
     let strong_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let fig_style = tokens.type_scale.get(TypeRole::Figure);
     let quiet_style = tokens.type_scale.get(TypeRole::Label);
-    let transparent = Color::TRANSPARENT;
 
     if !view.recorded {
         return lay_message(b, body, scroll, NOT_RECORDED, ColourRole::Missing, tokens, chrome, text, nodes);
@@ -1012,7 +1008,7 @@ fn lay_produced_body(
             let shaped_lbl = text.shape(&full_label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
             b.text(key(Hit::Row(idx)), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
             if focused == Some(Hit::Row(idx)) {
-                b.rect(Key::of(("prod row focus", idx)), rect, &RectStyle::fill(transparent).stroke(chrome.focus_stroke, ink(ColourRole::FocusRing)));
+                chrome_controls::scene::ring(b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("prod row focus", idx)), rect, tokens.focus_ring.row_radius, true);
             }
             hits.push((rect, Hit::Row(idx)));
         }
@@ -1056,7 +1052,6 @@ fn lay_line_body(
     let strong_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let fig_style = tokens.type_scale.get(TypeRole::Figure);
     let quiet_style = tokens.type_scale.get(TypeRole::Label);
-    let transparent = Color::TRANSPARENT;
 
     let mut y = body.y0 - scroll;
     let mut row_count = 0_usize;
@@ -1102,7 +1097,7 @@ fn lay_line_body(
                     let shaped_lbl = text.shape(label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
                     b.text(key(Hit::Row(idx)), Point::new(pad, widget_data::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
                     if focused == Some(Hit::Row(idx)) {
-                        b.rect(Key::of(("line part focus", idx)), rect, &RectStyle::fill(transparent).stroke(chrome.focus_stroke, ink(ColourRole::FocusRing)));
+                        chrome_controls::scene::ring(b, &chrome_controls::scene::Paint { c: chrome, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("line part focus", idx)), rect, tokens.focus_ring.row_radius, true);
                     }
                     hits.push((rect, Hit::Row(idx)));
                 }

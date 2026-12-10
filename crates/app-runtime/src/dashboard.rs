@@ -1272,6 +1272,9 @@ impl Dashboard {
         let Some(widget) = self.widgets.get_mut(at) else { return dashboard_engine::Handled { intents: Vec::new(), used: false } };
         match &mut widget.drawn {
             Drawn::Alone(panel) => {
+                if let Input::Tab { back } = input {
+                    return dashboard_engine::Handled { intents: Vec::new(), used: panel.tab(back) };
+                }
                 let rect = widget.rect;
                 let local = |p: scene_marks::Point| scene_marks::Point::new(p.x - rect.x0, p.y - rect.y0);
                 let intents = match input {
@@ -1282,6 +1285,7 @@ impl Dashboard {
                     Input::Wheel { at: p, delta, step } => panel.wheel(cx, local(p), delta, step),
                     Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
                     Input::Focus(on) => panel.focus(cx, on),
+                    Input::Tab { .. } => Vec::new(),
                 };
                 let used = !intents.is_empty();
                 dashboard_engine::Handled { intents, used }

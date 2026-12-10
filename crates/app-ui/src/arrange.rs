@@ -228,26 +228,29 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
     if response.clicked() {
         response.request_focus();
     }
-    let controls = [
+    let grip = spot.controls.grip.map(|rect| {
+        let grip = interactive(ui, Id::new((GRIP, id.0)), rect, egui::Sense::drag(), region);
+        crate::access::edit_node(&grip, &format!("{MOVE} “{title}”"), None, true);
+        grip.response()
+    });
+    let mut controls: Vec<(egui::Rect, Popover, String)> = [
         (spot.controls.menu, Popover::Settings, format!("Configure {title}")),
         (spot.controls.country, Popover::Countries, format!("{title}: choose countries")),
         (spot.controls.time, Popover::Time, format!("{title}: time, {}", spot.controls.time_label.as_deref().unwrap_or_default())),
         (spot.controls.view_menu, Popover::View, format!("{title} view: {}", spot.controls.view_label.as_deref().unwrap_or_default())),
         (spot.controls.measure, Popover::Measure, format!("{title}: measure, {}", spot.controls.measure_label.as_deref().unwrap_or_default())),
-    ];
+    ]
+    .into_iter()
+    .filter_map(|(rect, popover, name)| rect.map(|rect| (rect, popover, name)))
+    .collect();
+    controls.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
     for (rect, popover, name) in controls {
-        let Some(rect) = rect else { continue };
         let control = interactive(ui, Id::new((CONTROL, id.0, popover as u8)), rect, egui::Sense::click(), region);
         crate::access::edit_node(&control, &name, None, false);
         if control.response().clicked() {
             acts.push(Act::app(AppEvent::Frames(FramesEvent::Open(id, popover))));
         }
     }
-    let grip = spot.controls.grip.map(|rect| {
-        let grip = interactive(ui, Id::new((GRIP, id.0)), rect, egui::Sense::drag(), region);
-        crate::access::edit_node(&grip, &format!("{MOVE} “{title}”"), None, true);
-        grip.response()
-    });
     let corner = egui::Rect::from_min_size(spot.rect.max - Vec2::splat(c.resize_handle_size), Vec2::splat(c.resize_handle_size));
     let corner = interactive(ui, Id::new((CORNER, id.0)), corner, egui::Sense::drag(), region);
     crate::access::edit_node(&corner, &format!("{RESIZE} “{title}”"), None, true);
@@ -504,7 +507,7 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
         let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
         under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
         if state.focused {
-            under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside));
+            under.extend(chrome_controls::focus::ring_shapes(&kit.tokens, state.rect, radius, false));
         }
         if state.hot || state.focused {
             under.push(corner_mark(kit, state.rect));

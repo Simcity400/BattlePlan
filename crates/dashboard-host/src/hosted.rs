@@ -1276,6 +1276,9 @@ where
             Input::Press(at, button) | Input::Release(at, button) => button == widget_core::Button::Primary && self.panel.over(local(at)).is_some(),
             _ => false,
         };
+        if let Input::Tab { back } = input {
+            return Handled { intents: Vec::new(), used: self.panel.tab(back) };
+        }
         let intents = match input {
             Input::Move(at) => self.panel.pointer_move(cx, local(at)),
             Input::Leave => self.panel.pointer_leave(cx),
@@ -1284,6 +1287,7 @@ where
             Input::Wheel { at, delta, step } => self.panel.wheel(cx, local(at), delta, step),
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
+            Input::Tab { .. } => Vec::new(),
         };
         let drilled = self.options.clone();
         self.sync_drill();

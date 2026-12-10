@@ -107,6 +107,7 @@ pub enum Kind {
     Keycap { lit: bool, opacity: f32 },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
     Ring { left: f32, role: ColourRole },
+    Focus { radius: f32 },
 }
 
 impl Kind {

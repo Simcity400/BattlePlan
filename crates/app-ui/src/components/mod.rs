@@ -150,6 +150,7 @@ pub struct PopoverScope {
     pub just_opened: bool,
     keyboard: bool,
     autofocused: bool,
+    offered: Vec<Response>,
     pub escape_consumed: bool,
     pub close_requested: bool,
     pub keep_open: bool,
@@ -157,13 +158,29 @@ pub struct PopoverScope {
 
 impl PopoverScope {
     pub fn opened(just_opened: bool, keyboard: bool) -> Self {
-        Self { just_opened, keyboard, autofocused: false, escape_consumed: false, close_requested: false, keep_open: false }
+        Self { just_opened, keyboard, autofocused: false, offered: Vec::new(), escape_consumed: false, close_requested: false, keep_open: false }
     }
 
     pub fn autofocus(&mut self, response: &Response) {
         let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
         if self.just_opened && !self.autofocused && (self.keyboard || typed) {
             chrome_controls::focus::focus_quietly(response);
+            self.autofocused = true;
+        }
+    }
+
+    pub fn offer(&mut self, response: &Response) {
+        if self.just_opened && self.keyboard && response.sense.is_focusable() {
+            self.offered.push(response.clone());
+        }
+    }
+
+    pub fn settle(&mut self) {
+        let offered = std::mem::take(&mut self.offered);
+        let Some(first) = offered.first().filter(|_| !self.autofocused) else { return };
+        let focused = first.ctx.memory(|memory| memory.focused()).and_then(|id| first.ctx.read_response(id));
+        if focused.is_none_or(|held| held.layer_id != first.layer_id) {
+            chrome_controls::focus::focus_quietly(first);
             self.autofocused = true;
         }
     }
@@ -1630,7 +1647,8 @@ mod tests {
         styles.chrome.field_pad_x *= compact;
 
         let kit = Kit::new(&tokens, &styles, false);
-        let focus_stroke = Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line));
+        let ring = &tokens.focus_ring;
+        let focus_stroke = Stroke::new(ring.width, kit.ink(ring.colour));
 
         for kind in ["button", "button_small", "field"] {
             let ctx = egui::Context::default();
@@ -1681,14 +1699,12 @@ mod tests {
             assert_eq!(rect, interact_rect, "{kind}: paint and pointer bounds must match");
 
             let rects = rect_shapes(&output.shapes);
-            let has_focus_ring = rects.iter().any(|shape| {
-                shape.stroke == focus_stroke
-                    && (shape.rect.min - rect.min).length() <= 1.0
-                    && (shape.rect.max - rect.max).length() <= 1.0
+            let has_focus_ring = [rect, rect.expand(ring.offset + ring.width)].into_iter().any(|around| {
+                rects.iter().any(|shape| shape.stroke == focus_stroke && (shape.rect.min - around.min).length() <= 1.0 && (shape.rect.max - around.max).length() <= 1.0)
             });
             assert!(
                 has_focus_ring,
-                "{kind}: focused control must paint focus ring matching bounds {rect:?} and stroke {focus_stroke:?}"
+                "{kind}: focused control must paint the token's focus ring {focus_stroke:?} along its bounds {rect:?} or outside them by the ring's offset"
             );
         }
     }
