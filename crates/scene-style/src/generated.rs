@@ -1141,6 +1141,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "breakdown.rightMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.goodInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "breakdown.badInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "heatMatrix.selectedEdgeMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1148,6 +1149,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatMatrix.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatLanes.dateChipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.hoverChipInk", ink: Ink::Role(ColourRole::MarkRing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::TextPrimary, 1.0)])], opacity: 1.0 },
+        Pairing { name: "heatLanes.selectedEdgeMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1162,6 +1164,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "meter.captionInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.chevronInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "timeline.selectedEdgeMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeline.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeline.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeline.runLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -5486,6 +5489,8 @@ pub struct HeatMatrixStyle {
     pub margin_font: TypeRole,
     pub hover_band: ColourRole,
     pub selected_band: ColourRole,
+    pub selected_edge: f32,
+    pub selected_edge_mark: ColourRole,
     pub name_ink: ColourRole,
     pub muted_ink: ColourRole,
     pub fill_ink_dark: ColourRole,
@@ -5537,6 +5542,8 @@ impl HeatMatrixStyle {
         margin_font: TypeRole::Data,
         hover_band: ColourRole::RowHover,
         selected_band: ColourRole::RowSelected,
+        selected_edge: 2.0,
+        selected_edge_mark: ColourRole::Accent,
         name_ink: ColourRole::TextPrimary,
         muted_ink: ColourRole::TextSecondary,
         fill_ink_dark: ColourRole::FillInkDark,
@@ -5588,6 +5595,8 @@ impl HeatMatrixStyle {
             margin_font: d.margin_font,
             hover_band: d.hover_band,
             selected_band: d.selected_band,
+            selected_edge: scale.px(d.selected_edge),
+            selected_edge_mark: d.selected_edge_mark,
             name_ink: d.name_ink,
             muted_ink: d.muted_ink,
             fill_ink_dark: d.fill_ink_dark,
@@ -5600,7 +5609,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "cellMax", "rowHeight", "rowMin", "rowMinTiny", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "removeSize", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5641,6 +5650,8 @@ impl HeatMatrixStyle {
             margin_font: t.role("marginFont", &TypeRole::ALL, TypeRole::name)?,
             hover_band: t.colour("hoverBand")?,
             selected_band: t.colour("selectedBand")?,
+            selected_edge: t.real("selectedEdge")?,
+            selected_edge_mark: t.colour("selectedEdgeMark")?,
             name_ink: t.colour("nameInk")?,
             muted_ink: t.colour("mutedInk")?,
             fill_ink_dark: t.colour("fillInkDark")?,
@@ -5703,6 +5714,8 @@ pub struct HeatLanesStyle {
     pub playhead_rule: ColourRole,
     pub hover_band: ColourRole,
     pub selected_band: ColourRole,
+    pub selected_edge: f32,
+    pub selected_edge_mark: ColourRole,
     pub name_ink: ColourRole,
     pub muted_ink: ColourRole,
     pub hover_mark: ColourRole,
@@ -5761,6 +5774,8 @@ impl HeatLanesStyle {
         playhead_rule: ColourRole::Playhead,
         hover_band: ColourRole::RowHover,
         selected_band: ColourRole::RowSelected,
+        selected_edge: 2.0,
+        selected_edge_mark: ColourRole::Accent,
         name_ink: ColourRole::TextPrimary,
         muted_ink: ColourRole::TextSecondary,
         hover_mark: ColourRole::TextPrimary,
@@ -5819,6 +5834,8 @@ impl HeatLanesStyle {
             playhead_rule: d.playhead_rule,
             hover_band: d.hover_band,
             selected_band: d.selected_band,
+            selected_edge: scale.px(d.selected_edge),
+            selected_edge_mark: d.selected_edge_mark,
             name_ink: d.name_ink,
             muted_ink: d.muted_ink,
             hover_mark: d.hover_mark,
@@ -5829,7 +5846,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
@@ -5879,6 +5896,8 @@ impl HeatLanesStyle {
             playhead_rule: t.colour("playheadRule")?,
             hover_band: t.colour("hoverBand")?,
             selected_band: t.colour("selectedBand")?,
+            selected_edge: t.real("selectedEdge")?,
+            selected_edge_mark: t.colour("selectedEdgeMark")?,
             name_ink: t.colour("nameInk")?,
             muted_ink: t.colour("mutedInk")?,
             hover_mark: t.colour("hoverMark")?,
@@ -6230,6 +6249,8 @@ pub struct TimelineStyle {
     pub date_chip_font: TypeRole,
     pub hover_band: ColourRole,
     pub selected_band: ColourRole,
+    pub selected_edge: f32,
+    pub selected_edge_mark: ColourRole,
     pub name_ink: ColourRole,
     pub sub_ink: ColourRole,
     pub run_label_ink: ColourRole,
@@ -6314,6 +6335,8 @@ impl TimelineStyle {
         date_chip_font: TypeRole::Micro,
         hover_band: ColourRole::RowHover,
         selected_band: ColourRole::RowSelected,
+        selected_edge: 2.0,
+        selected_edge_mark: ColourRole::Accent,
         name_ink: ColourRole::TextPrimary,
         sub_ink: ColourRole::TextSecondary,
         run_label_ink: ColourRole::TextSecondary,
@@ -6398,6 +6421,8 @@ impl TimelineStyle {
             date_chip_font: d.date_chip_font,
             hover_band: d.hover_band,
             selected_band: d.selected_band,
+            selected_edge: scale.px(d.selected_edge),
+            selected_edge_mark: d.selected_edge_mark,
             name_ink: d.name_ink,
             sub_ink: d.sub_ink,
             run_label_ink: d.run_label_ink,
@@ -6419,7 +6444,7 @@ impl TimelineStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
+        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
         Ok(Self {
             lane_height: t.real("laneHeight")?,
             lane_height_compact: t.real("laneHeightCompact")?,
@@ -6484,6 +6509,8 @@ impl TimelineStyle {
             date_chip_font: t.role("dateChipFont", &TypeRole::ALL, TypeRole::name)?,
             hover_band: t.colour("hoverBand")?,
             selected_band: t.colour("selectedBand")?,
+            selected_edge: t.real("selectedEdge")?,
+            selected_edge_mark: t.colour("selectedEdgeMark")?,
             name_ink: t.colour("nameInk")?,
             sub_ink: t.colour("subInk")?,
             run_label_ink: t.colour("runLabelInk")?,

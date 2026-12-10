@@ -1131,6 +1131,14 @@
   "marginFont": "type-data",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [
@@ -1221,6 +1229,14 @@
   "playheadRule": "playhead",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [
@@ -1430,6 +1446,14 @@
   "dateChipFont": "type-micro",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "nameInk": {
    "role": "text-primary",
    "on": [

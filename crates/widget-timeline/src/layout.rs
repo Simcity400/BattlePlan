@@ -827,6 +827,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         if let Some(o) = geo.outcome {
             m.push(Mark::Rect { rect: Tween::from(Rect::new(o.0, 0.0, o.1, h)), radius, ink });
         }
+        if pinned {
+            m.push(Mark::Rect { rect: Tween::from(Rect::new(geo.label.0, 0.0, geo.label.0 + st.selected_edge, h)), radius: 0.0, ink: cx.ink(st.selected_edge_mark) });
+        }
     }
     let hair = cx.hairline();
     if lane.kind == Kind::Group && line.top > 0.0 {
