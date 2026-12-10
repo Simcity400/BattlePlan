@@ -1132,7 +1132,8 @@ fn a_legend_entry_hides_its_colour_band_so_its_cells_draw_empty() {
     let p = panel_of(build(&[]), (900.0, 420.0), &cx);
     let l = p.layout().unwrap();
     let look = |l: &MatrixLayout, c: &str| l.placed(&RowKey::from("A")).unwrap().cells.iter().find(|x| &*x.column == c).unwrap().look;
-    assert!(matches!(look(l, "B"), CellLook::Ramp { .. }), "Broken is the top of the ramp");
+    let top = crate::legend::category_colour(&Category::on_ramp("broken", "Broken", crate::Ramp::Sequential, Fixed::integer(1)), &cx);
+    assert_eq!(Some(look(l, "B")), top.map(CellLook::Fill), "Broken is the top of the ramp, drawn as one colour that clears the mark floor");
     let (rect, id, _) = l.legend_marks.hits.iter().find(|h| &*h.1 == "broken").cloned().expect("the Broken key is a toggle");
     let at = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
     let mut p = p;
@@ -1344,4 +1345,28 @@ fn a_leaving_country_slides_out_past_the_grid_while_the_rest_close_up() {
     assert!((ty(&p, row_slot("C")).unwrap().y - row_rest.y).abs() < 1.0, "and C rests in B's old place");
     let (q, ..) = leaving(true);
     assert_eq!(away(&q), (None, None), "reduced motion takes it straight out");
+}
+
+#[test]
+fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
+    let kit = Kit::new();
+    let tags = ["USA", "GER", "SOV", "ITA", "JAP", "ENG", "TUR", "SPR", "AST", "COL"];
+    let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
+    for (i, t) in tags.iter().enumerate() {
+        b.column(t, head(t, i));
+    }
+    for (r, t) in tags.iter().take(4).enumerate() {
+        let mut row = b.row(t, head(t, r));
+        for (c, other) in tags.iter().enumerate().filter(|(_, o)| *o != t) {
+            row = row.cell(other, Entry::value(known([-100, 100, -92, 72, -35, 2][(r + c) % 6])));
+        }
+    }
+    let m = b.build().unwrap();
+    for w in [420.0, 380.0, 300.0, 240.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 150.0));
+        let cells: Vec<&crate::PlacedCell> = d.layout.visible.iter().flat_map(|p| &p.cells).filter(|c| matches!(c.look, CellLook::Ramp { .. })).collect();
+        assert!(!cells.is_empty(), "at {w}: the matrix draws its cells");
+        let bare: Vec<(&str, &str)> = cells.iter().filter(|c| c.label.is_none()).map(|c| (&*c.column, c.printed.as_str())).collect();
+        assert!(bare.is_empty(), "at {w}: a cell shows its colour without its figure: {bare:?} cw {} ch {} rects {:?}", d.layout.geo.cw, d.layout.geo.ch, cells.iter().filter(|c| c.label.is_none()).map(|c| c.rect).collect::<Vec<_>>());
+    }
 }

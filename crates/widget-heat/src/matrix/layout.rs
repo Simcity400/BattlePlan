@@ -496,7 +496,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let (cw, ch) = if roomy {
         (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), widget_core::list::whole(fitted.min(st.row_grow_height.max(st.row_height))))
     } else {
-        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx), st.cell_max);
+        let need = figure_need(model, sums, cx);
+        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx).max(need), st.cell_max.max(need));
         (cw, widget_core::list::whole(clamp(cw.min(fitted), row_min, st.row_height.max(row_min))))
     };
     let grid_x1 = (grid_x0 + model.columns.len() as f32 * cw).min(room_x1);
@@ -527,6 +528,32 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         extent_y: rows_extent + ch,
         natural,
     }
+}
+
+fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.heat_matrix;
+    let values = sums.tally.measured();
+    let edges: Vec<widget_core::Fixed> = (1..=4u8)
+        .rev()
+        .filter_map(|k| widget_core::Fixed::new(1, k).ok())
+        .chain((0..=18u32).map(|k| widget_core::Fixed::integer(10i128.pow(k))))
+        .flat_map(|e| [e.checked_neg().ok(), Some(e)])
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let bands = std::iter::once(values.range(..edges[0]))
+        .chain(edges.windows(2).map(|w| values.range(w[0]..w[1])))
+        .chain(std::iter::once(values.range(edges[edges.len() - 1]..)));
+    let font = cx.ty(st.cell_compact_font);
+    let scale = &model.spec.0.scale;
+    let signed = |k: widget_core::Fixed| match scale.ramp {
+        crate::Ramp::Diverging => [scale.midpoint.checked_add(k).ok(), scale.midpoint.checked_sub(k).ok()],
+        crate::Ramp::Sequential | crate::Ramp::Status => [Some(k), None],
+    };
+    let width = |x: widget_core::Fixed| cx.text.width(&figure(&Value::known(x), &scale.format, true, cx), &font);
+    let widest = bands.flat_map(|mut band| [band.next().map(|(x, _)| *x), band.next_back().map(|(x, _)| *x)]).flatten().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
+    if widest > 0.0 { (widest + st.cell_text_pad + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap) } else { 0.0 }
 }
 
 fn row_min_tiny(cx: &Ctx<'_>) -> f32 {

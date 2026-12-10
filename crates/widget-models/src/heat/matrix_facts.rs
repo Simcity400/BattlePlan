@@ -264,6 +264,10 @@ pub fn row_entries(m: &MatrixModel, i: usize) -> impl Iterator<Item = &Entry> {
 }
 
 impl Tally {
+    pub fn measured(&self) -> &BTreeMap<Fixed, usize> {
+        &self.measured
+    }
+
     pub fn of(m: &MatrixModel) -> Tally {
         let mut t = Tally::default();
         for i in 0..m.rows.len() {
