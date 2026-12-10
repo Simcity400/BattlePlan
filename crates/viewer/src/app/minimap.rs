@@ -206,7 +206,7 @@ impl Viewer {
         out: &mut PickerDrawn,
     ) {
         self.picker.minimap.now = time;
-        let picker_rects: Vec<[f32; 4]> = out.controls.iter().map(|placed| placed.rect).collect();
+        let picker_rects: Vec<[f32; 4]> = out.every_control().map(|placed| placed.rect).collect();
         let free = |at: [f32; 2]| {
             !picker_rects
                 .iter()

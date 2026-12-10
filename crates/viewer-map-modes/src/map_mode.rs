@@ -171,7 +171,7 @@ impl Stock {
 pub const NOT_IN_THIS_RECORDING: &str = "Not in this recording";
 
 fn not_recorded(parts: &str) -> String {
-    format!("§R{NOT_IN_THIS_RECORDING}: {parts}§!")
+    format!("\u{11}R{NOT_IN_THIS_RECORDING}: {parts}\u{11}!")
 }
 
 fn part_name(table: replay_data::rows::TableId) -> String {
@@ -194,7 +194,7 @@ impl MapMode {
     }
 }
 
-pub const SUPPLY_UNAVAILABLE: &str = "§RNot in this recording: supply sources and hub amounts§!";
+pub const SUPPLY_UNAVAILABLE: &str = "\u{11}RNot in this recording: supply sources and hub amounts\u{11}!";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MapMode {

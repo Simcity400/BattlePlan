@@ -2515,19 +2515,30 @@ fn a_map_recording_offers_only_the_modes_whose_tables_it_records() {
     ];
     assert_eq!(offered, expected.into_iter().collect());
     let refusal = Stock::Diplomacy.unavailable_in(CaptureMode::Map).unwrap();
-    let named = refusal.trim_start_matches("§RNot in this recording: ").trim_end_matches("§!");
+    let named = refusal.trim_start_matches("\u{11}RNot in this recording: ").trim_end_matches("\u{11}!");
     assert!(!named.is_empty() && named.split(", ").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c == ' ')), "parts are named in words, not as debug identifiers: {refusal}");
     for stock in Stock::ALL {
         for mode in [CaptureMode::Map, CaptureMode::Full] {
             if let Some(line) = stock.unavailable_in(mode) {
                 assert!(!line.contains('\n') && !line.contains('[') && !line.contains("leaves out") && line.len() < 120, "{stock:?}: {line}");
-                assert!(line.starts_with("§RNot in this recording: ") && line.ends_with("§!"), "{stock:?}: {line}");
+                assert_red_game_text(&line, &format!("{stock:?}"));
             }
         }
     }
     let scripted = MapMode::Scripted("synthetic".into());
     assert!(scripted.unavailable_in(CaptureMode::Full).is_none());
-    assert_eq!(scripted.unavailable_in(CaptureMode::Map).as_deref(), Some("§RNot in this recording: the data its scripts read§!"));
+    let line = scripted.unavailable_in(CaptureMode::Map).unwrap();
+    assert_red_game_text(&line, "scripted");
+    assert_eq!(content_reader_localisation::localisation::plain_text(&line).as_deref(), Ok("Not in this recording: the data its scripts read"));
+}
+
+fn assert_red_game_text(line: &str, what: &str) {
+    use content_reader_localisation::localisation::{Piece, pieces};
+    let parts = pieces(line);
+    assert!(
+        matches!(parts.as_slice(), [Piece::Colour('R'), Piece::Text(text), Piece::Colour('!')] if text.starts_with("Not in this recording: ") && !text.contains('§')),
+        "{what}: {line:?} is not one red span of stored game text: {parts:?}"
+    );
 }
 
 #[test]
