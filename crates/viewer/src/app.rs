@@ -5243,12 +5243,13 @@ impl Viewer {
             }
         };
         let stack = self.picker.stack.clone();
+        let window_drawn_at = |at: [f32; 2]| combat_geometry.as_ref().is_some_and(|window| window.drawn_at(at));
         let picker_placed_at = |at: [f32; 2]| {
             picker_controls
                 .iter()
                 .rev()
                 .find(|placed| placed.contains(at))
-                .filter(|placed| !over_window(at) || !stack.above(viewer_combat::stack::Pane::Window, viewer_combat::picker::pane_of(&placed.control)))
+                .filter(|placed| !window_drawn_at(at) || !stack.above(viewer_combat::stack::Pane::Window, viewer_combat::picker::pane_of(&placed.control)))
                 .cloned()
         };
         let pane_at = |at: [f32; 2]| match picker_placed_at(at) {

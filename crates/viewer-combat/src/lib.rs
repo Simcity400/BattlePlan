@@ -1464,6 +1464,9 @@ impl Drawn {
             || self.areas.iter().any(|rect| contains(*rect, point))
             || self.in_popup(point)
     }
+    pub fn drawn_at(&self, point: [f32; 2]) -> bool {
+        self.batch.quads.iter().any(|quad| contains(quad.screen_bounds(), point))
+    }
     pub fn footprint(&self) -> Footprint {
         Footprint(std::iter::once(self.rect).chain(self.areas.iter().copied()).chain(self.tactics_rect).collect())
     }
