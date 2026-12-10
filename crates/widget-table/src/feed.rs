@@ -262,7 +262,7 @@ impl Pen<'_, '_> {
     fn art(&mut self, rect: Rect, art: Option<&Art>, name: &str) {
         let radius = self.cx.radius(RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
         let art = art.cloned().unwrap_or_else(|| Art::new("", name));
-        self.marks.push((ROW, Mark::Art { rect, art, radius }));
+        self.marks.push((ROW, Mark::Art { rect, art, radius, alone: false }));
     }
 
     fn flag(&mut self, rect: Rect, w: &Who, target: TableTarget) {

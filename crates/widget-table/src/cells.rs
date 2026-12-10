@@ -233,9 +233,13 @@ impl CellCx<'_, '_> {
     }
 
     fn art(&mut self, x: f32, w: f32, h: f32, art: &Art, field: Field, unshown: &[(Field, Arc<str>)]) -> f32 {
+        self.art_beside(x, (w, h), art, field, unshown, false)
+    }
+
+    fn art_beside(&mut self, x: f32, (w, h): (f32, f32), art: &Art, field: Field, unshown: &[(Field, Arc<str>)], alone: bool) -> f32 {
         let r = Rect::from_size(x.round(), (self.mid() - f32::midpoint(h, 0.0)).round(), w, h);
         let radius = self.cx.radius(RadiusRole::Mark).min(f32::midpoint(h, 0.0));
-        self.marks.push(Mark::Art { rect: r, art: art.clone(), radius });
+        self.marks.push(Mark::Art { rect: r, art: art.clone(), radius, alone });
         if unshown.iter().any(|(f, _)| *f == field) {
             self.shown(field, Shown::Missing);
         }
@@ -611,7 +615,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
                 x += cc.text_at(x, arrow.clone(), ink) + st.flags_gap;
             }
             let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
-            cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art);
+            cc.art_beside(x, (st.flag_w, st.flag_h), &art, Field::Art(k as u32), &facts.art, true);
             cc.shown(i.field, i.shown());
             x += step;
             drawn.push(i.text().exact.clone());

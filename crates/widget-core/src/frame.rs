@@ -306,6 +306,7 @@ pub struct FrameImpl {
     pub layout: fn(&FrameContent, f32, f32, bool, &Ctx<'_>) -> FrameLayout,
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
     pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
+    pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
 }
 
 static FRAME_IMPL: std::sync::OnceLock<FrameImpl> = std::sync::OnceLock::new();
@@ -322,6 +323,11 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, lit: bool, reduced: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     out.with_frame_out(|frame_out| (f.marks)(content, l, hover, lit, reduced, cx, frame_out));
+}
+
+pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
 }
 
 pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<T>) {

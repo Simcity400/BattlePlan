@@ -273,7 +273,9 @@
   "hatchLine": "missing-hatch",
   "hatchGround": "missing-fill",
   "cellHatchPitch": 3,
-  "cellHatchMin": 6
+  "cellHatchMin": 6,
+  "tagFont": "type-micro",
+  "tagInk": "text-primary"
  },
  "table": {
   "rowHeight": {

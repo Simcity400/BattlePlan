@@ -1086,6 +1086,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "legend.hiddenInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "missing.tagInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "table.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "table.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "table.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -3184,6 +3185,8 @@ pub struct MissingStyle {
     pub hatch_ground: ColourRole,
     pub cell_hatch_pitch: f32,
     pub cell_hatch_min: f32,
+    pub tag_font: TypeRole,
+    pub tag_ink: ColourRole,
 }
 
 impl MissingStyle {
@@ -3196,6 +3199,8 @@ impl MissingStyle {
         hatch_ground: ColourRole::MissingFill,
         cell_hatch_pitch: 3.0,
         cell_hatch_min: 6.0,
+        tag_font: TypeRole::Micro,
+        tag_ink: ColourRole::TextPrimary,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -3208,11 +3213,13 @@ impl MissingStyle {
             hatch_ground: d.hatch_ground,
             cell_hatch_pitch: scale.px(d.cell_hatch_pitch),
             cell_hatch_min: scale.px(d.cell_hatch_min),
+            tag_font: d.tag_font,
+            tag_ink: d.tag_ink,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("missing", &["stubWidth", "gap", "notApplicableFont", "notApplicableInk", "hatchLine", "hatchGround", "cellHatchPitch", "cellHatchMin"])?;
+        let t = r.family("missing", &["stubWidth", "gap", "notApplicableFont", "notApplicableInk", "hatchLine", "hatchGround", "cellHatchPitch", "cellHatchMin", "tagFont", "tagInk"])?;
         Ok(Self {
             stub_width: t.real("stubWidth")?,
             gap: t.real("gap")?,
@@ -3222,6 +3229,8 @@ impl MissingStyle {
             hatch_ground: t.colour("hatchGround")?,
             cell_hatch_pitch: t.real("cellHatchPitch")?,
             cell_hatch_min: t.real("cellHatchMin")?,
+            tag_font: t.role("tagFont", &TypeRole::ALL, TypeRole::name)?,
+            tag_ink: t.colour("tagInk")?,
         })
     }
 }

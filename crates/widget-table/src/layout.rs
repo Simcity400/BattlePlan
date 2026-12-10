@@ -200,7 +200,7 @@ pub enum Mark {
     Rule { rect: Rect, role: ColourRole },
     Hatch { rect: Rect },
     Patch { rect: Rect },
-    Art { rect: Rect, art: Art, radius: f32 },
+    Art { rect: Rect, art: Art, radius: f32, alone: bool },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },

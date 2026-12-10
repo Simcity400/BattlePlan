@@ -403,7 +403,9 @@
    "hatchLine",
    "hatchGround",
    "cellHatchPitch",
-   "cellHatchMin"
+   "cellHatchMin",
+   "tagFont",
+   "tagInk"
   ],
   "table": [
    "rowHeight",

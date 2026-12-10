@@ -1370,3 +1370,18 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
         assert!(bare.is_empty(), "at {w}: a cell shows its colour without its figure: {bare:?} cw {} ch {} rects {:?}", d.layout.geo.cw, d.layout.geo.ch, cells.iter().filter(|c| c.label.is_none()).map(|c| c.rect).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_flag_that_stands_alone_names_its_country_when_its_picture_fails() {
+    let kit = Kit::new();
+    let failed = Art::missing("GER", widget_core::flag::NOT_RECORDED);
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.column("GER", Head::named("German Reich").art(failed.clone()));
+    b.column("FRA", head("France", 1));
+    b.row("GER", Head::named("German Reich").art(failed)).cell("FRA", Entry::value(known(12)));
+    let d = draw::<HeatMatrix>(&kit, &b.build().unwrap(), None, &MatrixState::default(), body(600.0, 200.0));
+    let column_tag = Key::of(("heat-matrix", "col", "GER")).child("art").child("tag");
+    assert!(d.scene.painted_bounds(column_tag).is_some(), "a column head is its flag alone, so a failed flag carries the country's tag");
+    let row_tag = Key::of(("heat-matrix", "GER", "art")).child("tag");
+    assert!(d.scene.painted_bounds(row_tag).is_none(), "a row head names its country beside the flag, so its placeholder stays a plain hatch");
+}

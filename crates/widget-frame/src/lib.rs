@@ -17,7 +17,17 @@ pub fn install() {
         layout,
         marks: marks_erased,
         ring: key_ring,
+        tag: art_tag,
     });
+}
+
+fn art_tag(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<()>) {
+    let st = &cx.styles.missing;
+    let text = cx.shape(tag, st.tag_font, None);
+    if text.width <= rect.width() {
+        let x = (rect.x0 + f32::midpoint(rect.width(), -text.width)).round();
+        out.b.text(key, Point::new(x, baseline(rect.y0, rect.height(), &text)), &text, cx.ink(st.tag_ink));
+    }
 }
 
 fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<()>) {
@@ -657,8 +667,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 {
                     if let Some(icon) = Icon::from_handle(&a.handle) {
                         icons::draw(out, key.child("icon"), *r, icon, cx.ink(f.time_mark));
-                    } else {
+                    } else if text.is_some() {
                         art::flag(out, key.child("flag"), *r, a, cx);
+                    } else {
+                        art::flag_alone(out, key.child("flag"), *r, a, cx);
                     }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
