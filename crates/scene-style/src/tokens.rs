@@ -4,7 +4,7 @@ use crate::gate::MarkGround;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GATE, GLASS_LEGIBLE, GLASS_SATURATION, GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space,
-    Strokes, TYPE_MIN_SIZE, TypeScale, glass_finish,
+    Strokes, TYPE_MIN_SIZE, TypeRole, TypeScale, glass_finish,
 };
 use crate::library::BackdropStyle;
 use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
@@ -114,6 +114,14 @@ impl Tokens {
             diagnostics: typography.diagnostics(&base),
             ..self
         }
+    }
+
+    /// Type for a body drawn larger than `at` to fill its frame: each role grows with the scale, but no further than
+    /// `ratio` times the `title` role at `at`, and a role already past that keeps its size at `at`.
+    pub fn type_capped(self, at: Scale, title: TypeRole, ratio: f32) -> Self {
+        let base = self.typography.apply(&TypeScale::at(at));
+        let ceiling = base.get(title).size * ratio;
+        Self { type_scale: self.type_scale.capped(&base, ceiling), ..self }
     }
 
     pub fn probing(&self, roles: &[ColourRole], series: &[usize]) -> Tokens {

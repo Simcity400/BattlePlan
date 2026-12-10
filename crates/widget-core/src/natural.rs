@@ -35,11 +35,13 @@ pub struct Rules {
     pub tile: (f32, f32),
     pub kept: usize,
     pub spread: f32,
+    pub title: scene_style::TypeRole,
+    pub type_title: f32,
 }
 
 impl Rules {
     pub fn of(frame: &FrameStyle) -> Self {
-        Self { max: frame.fit_max_ratio, step: frame.fit_step_ratio, chart_max: frame.fit_chart_max_ratio, chart_power: frame.fit_chart_power_ratio, tile: (frame.fit_tile_width, frame.fit_tile_height), kept: frame.fit_kept_count as usize, spread: frame.fit_spread_ratio }
+        Self { max: frame.fit_max_ratio, step: frame.fit_step_ratio, chart_max: frame.fit_chart_max_ratio, chart_power: frame.fit_chart_power_ratio, tile: (frame.fit_tile_width, frame.fit_tile_height), kept: frame.fit_kept_count as usize, spread: frame.fit_spread_ratio, title: frame.title_font, type_title: frame.fit_type_title_ratio }
     }
 
     pub fn ideal(&self, natural: Natural, room: (f32, f32)) -> f32 {
@@ -119,7 +121,7 @@ impl Solve {
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5 };
+    const RULES: Rules = Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5 };
 
     #[test]
     fn content_scales_to_the_tighter_axis_up_to_the_ceiling_and_never_below_one() {
