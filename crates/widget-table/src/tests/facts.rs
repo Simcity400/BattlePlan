@@ -115,6 +115,30 @@ fn a_lower_bound_reads_as_a_plain_number_on_every_surface() {
 }
 
 #[test]
+fn a_reason_the_row_shows_on_several_cells_is_said_once_and_a_whole_exact_row_has_no_card() {
+    use widget_core::tooltip::{Line, State, Why};
+    let kit = Kit::new();
+    let gap = "Part of this period was not recorded.";
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let a = t.figure("a", "Actions", Format::Integer).id();
+    let b = t.figure("b", "Paused", Format::Integer).id();
+    let c = t.figure("p", "Played", Format::Integer).id();
+    let part = |v: i64, why: &str| Value::partial(Fixed::integer(i128::from(v)), reason(why), Bound::Partial);
+    t.row("gap").who(who, Who::named("Gap")).value(a, part(171, gap)).value(b, part(4, gap)).value(c, known(9));
+    t.row("own").who(who, Who::named("Own")).value(a, part(20, "Orders unread")).value(b, known(3)).value(c, known(9));
+    t.row("exact").who(who, Who::named("Exact")).value(a, known(1)).value(b, known(2)).value(c, known(3));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let shared = row_tip(&m, &d, "gap");
+    assert!(shared.rows.is_empty(), "two figures the row shows whole with one reason are not listed again: {}", rows_said(&shared));
+    assert_eq!(shared.lines(), [Line::Why(Why { state: State::Partial, reason: reason(gap) })], "their reason is said once, for the row");
+    let own = row_tip(&m, &d, "own");
+    assert_eq!(own.lines(), [Line::Row(TipRow::new("Actions", TipValue::Partial { figure: "20".into(), reason: reason("Orders unread") })), Line::Why(Why { state: State::Partial, reason: reason("Orders unread") })], "a reason of one cell's own is listed with the figure it qualifies");
+    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).is_none(), "a row that shows every cell whole and exact has no card");
+}
+
+#[test]
 fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -497,7 +521,8 @@ proptest! {
                     continue;
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
-                let tipped = tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let said_for_row = whole && TipValue::of(t).why().is_some_and(|why| tip.said_once.contains(&why));
+                let tipped = said_for_row || tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }

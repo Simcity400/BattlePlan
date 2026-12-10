@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip, Why};
 use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
@@ -449,6 +449,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
     let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);
+    let mut listed = Vec::new();
     for column in 1..model.columns().len() {
         let look = model.look(column);
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
@@ -459,19 +460,29 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         }
         let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
         let whole = out(column).is_some_and(|o| !o.partial);
-        rows.extend(facts::compose(model, row, column, None).tip_rows(focus, &title, whole));
+        for tip in facts::compose(model, row, column, None).tip_rows(focus, &title, whole) {
+            let only_state = if whole && !focus { tip.value.why() } else { None };
+            listed.push((tip, only_state));
+        }
     }
+    let mut said_once: Vec<Why> = Vec::new();
+    for why in listed.iter().filter_map(|(_, w)| w.as_ref()) {
+        if !said_once.contains(why) && listed.iter().filter(|(_, w)| w.as_ref() == Some(why)).count() > 1 {
+            said_once.push(why.clone());
+        }
+    }
+    rows.extend(listed.into_iter().filter(|(_, w)| !w.as_ref().is_some_and(|w| said_once.contains(w))).map(|(tip, _)| tip));
     rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();
     adds |= info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
-    if rows.is_empty() && note.is_empty() && !adds {
+    if rows.is_empty() && said_once.is_empty() && note.is_empty() && !adds {
         return None;
     }
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
     };
-    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note((!note.is_empty()).then(|| note.join(" \u{b7} "))))
+    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).said_once(said_once).note((!note.is_empty()).then(|| note.join(" \u{b7} "))))
 }
 
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
