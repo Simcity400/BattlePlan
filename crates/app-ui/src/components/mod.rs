@@ -1251,7 +1251,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     let row = match line {
                         Line::Row(row) => row,
                         Line::Why(why) => {
-                            m.wrapped(said(why), TypeRole::Label, c.overlay_quiet_ink);
+                            let words = said(why);
+                            let wide = taffy::Size { width: taffy::prelude::length(natural(words, TypeRole::Label).min(inner)), height: taffy::prelude::auto() };
+                            m.boxed(taffy::Style { size: wide, ..crate::menu::build::column(0.0) }, |m| m.wrapped(words, TypeRole::Label, c.overlay_quiet_ink));
                             continue;
                         }
                     };
@@ -1489,6 +1491,16 @@ mod tests {
         assert_eq!(drawn(gap), 1, "a reason two adjacent values share is drawn once, under both: {texts:?}");
         assert_eq!(drawn(widget_core::body::STATE_NOT_RECORDED), 1, "a reason not fit to show is said as the state in words: {texts:?}");
         assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and its text stays in the log: {texts:?}");
+
+        let narrow = Tooltip::new("Imperial Japan", Some(43_000), vec![widget_core::TipRow::new("eAPM", TipValue::Partial { figure: "20.2".into(), reason: why(gap) })], tip.anchor);
+        for frame in 3..6 {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("narrow card"), &narrow, anchor, screen, Some(egui::pos2(300.0, 315.0))));
+            out.textures_delta.clear();
+        }
+        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("narrow card")).expect("the narrow card is drawn");
+        let reason = sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == gap)).expect("the reason is drawn");
+        assert!(reason.rect.y1 <= sheet.laid.size.1, "a reason that wraps in a narrow card stays inside it: {:?} in {:?}", reason.rect, sheet.laid.size);
     }
 
     #[test]
