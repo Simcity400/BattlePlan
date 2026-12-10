@@ -1314,7 +1314,7 @@
   "endOverhang": 4,
   "chipOwnerWidth": 132,
   "chipOwnerMinWidth": 420,
-  "chipNamesMinWidth": 1050,
+  "chipNamesMinWidth": 960,
   "chipDateMinWidth": 380,
   "chipGap": 14,
   "chevronSize": 14,
