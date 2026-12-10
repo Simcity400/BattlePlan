@@ -6378,7 +6378,7 @@ impl TimelineStyle {
         run_label_gap: 6.0,
         inside_min: 44.0,
         inside_step_count: 8,
-        min_run: 1.5,
+        min_run: 4.0,
         event_size: 9.0,
         leading_edge: 2.0,
         leading_edge_opacity: 0.55,

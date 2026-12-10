@@ -65,6 +65,17 @@ pub fn kind_of(ramp: Ramp) -> RampKind {
     }
 }
 
+pub fn category_colour(c: &crate::scale::Category, cx: &Ctx<'_>) -> Option<Color> {
+    let colour = match (c.ramp_at(), c.paint) {
+        (Some((Ramp::Status, t)), _) => status_colour(t, cx),
+        (Some((ramp, t)), _) => cx.tokens.ramp(kind_of(ramp)).at(t).into(),
+        (None, Some(p)) => return Some(p.resolve(cx.tokens)),
+        (None, None) => return None,
+    };
+    let floored = cx.tokens.marks.floored(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));
+    Some(Color::rgba(floored.r, floored.g, floored.b, colour.a()))
+}
+
 pub fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
     let middle = cx.styles.heat_lanes.status_warn_ratio.clamp(f32::EPSILON, 1.0 - f32::EPSILON);
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };

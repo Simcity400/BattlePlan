@@ -231,6 +231,19 @@ fn a_categorical_lane_takes_its_legend_from_the_model() {
     let lane = &d.layout.visible[0];
     assert!(lane.done.iter().any(|t| matches!(t.look, TileLook::Fill(_))));
     assert!(lane.live.iter().any(|t| t.look == TileLook::Track), "a category with no colour of its own shows the track");
+
+    for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
+        let kit = Kit::of(mode);
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+        b.category(Category::on_ramp("contested", "Contested Control", crate::Ramp::Diverging, Fixed::from_i64(5, 1).unwrap()));
+        b.lane("r", LaneHead::named("North Sea")).run("r", s, None, Tile::Category("contested".into()));
+        let d = draw::<HeatLanes>(&kit, &b.build().unwrap(), None, &LanesState::default(), body(600.0, 200.0));
+        let tile = d.layout.visible[0].done.iter().chain(&d.layout.visible[0].live).find_map(|t| if let TileLook::Fill(c) = t.look { Some(c) } else { None });
+        let colour = tile.unwrap_or_else(|| panic!("{mode:?}: a category on a ramp is one colour, not a shade of the ramp: {:?}", d.layout.visible[0].live));
+        let at = kit.tokens.marks.contrast(scene_style::Srgb8::new(colour.r(), colour.g(), colour.b()));
+        assert!(at >= scene_style::mark_floor(), "{mode:?}: the contested fill clears only {at:.2} against the panel");
+        assert!(matches!(d.layout.legend.entries[0].look, crate::legend::Sample::Fill(c) if c == colour), "{mode:?}: its swatch is the same colour");
+    }
 }
 
 #[test]

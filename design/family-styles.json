@@ -1437,7 +1437,7 @@
   "runLabelGap": 6,
   "insideMin": 44,
   "insideStepCount": 8,
-  "minRun": 1.5,
+  "minRun": 4,
   "eventSize": 9,
   "leadingEdge": 2,
   "leadingEdgeOpacity": 0.55,

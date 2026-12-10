@@ -544,11 +544,7 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
         .categories
         .iter()
         .map(|c| {
-            let look = match (c.ramp_at(), c.paint) {
-                (Some((ramp, t)), _) => Sample::Shade(ramp, t),
-                (None, Some(p)) => Sample::Fill(p.resolve(cx.tokens)),
-                (None, None) => Sample::Fill(cx.ink(st.track_ground)),
-            };
+            let look = Sample::Fill(legend::category_colour(c, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
             Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
@@ -593,11 +589,7 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
-        Said::Category(c) => match (c.ramp_at(), c.paint) {
-            (Some((_, t)), _) => (CellLook::Ramp { t: Tween::new(t, t) }, Shown::Exact),
-            (None, Some(p)) => (CellLook::Fill(p.resolve(cx.tokens)), Shown::Exact),
-            (None, None) => (CellLook::Track, Shown::Exact),
-        },
+        Said::Category(c) => (legend::category_colour(c, cx).map_or(CellLook::Track, CellLook::Fill), Shown::Exact),
     }
 }
 

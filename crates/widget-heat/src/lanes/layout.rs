@@ -15,7 +15,6 @@ use crate::lanes::facts::{self, Census, Index, Said, TileFacts};
 use crate::lanes::family::HeatLanes;
 use crate::lanes::model::{LanesModel, Run, col};
 use crate::legend::{self, Entry, Legend, Sample};
-use crate::scale::Ramp;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LaneTarget {
@@ -92,7 +91,6 @@ impl Size {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TileLook {
     Ramp { t: f32 },
-    Shade(Ramp, f32),
     Hatch,
     Missing,
     Fill(Color),
@@ -335,11 +333,7 @@ fn fits(v: f32) -> f32 {
 pub const ADD: &str = "Add Region";
 
 fn category_sample(c: &crate::scale::Category, cx: &Ctx<'_>) -> Sample {
-    match (c.ramp_at(), c.paint) {
-        (Some((ramp, t)), _) => Sample::Shade(ramp, t),
-        (None, Some(p)) => Sample::Fill(p.resolve(cx.tokens)),
-        (None, None) => Sample::Outline(Color::TRANSPARENT),
-    }
+    crate::legend::category_colour(c, cx).map_or(Sample::Outline(Color::TRANSPARENT), Sample::Fill)
 }
 
 fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
@@ -571,11 +565,7 @@ fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, cx: &Ctx<'_>
         Said::Figure(f) => ramp_look(f, census),
         Said::Category(c, _) => {
             let look = match c {
-                Some(c) => match (c.ramp_at(), c.paint) {
-                    (Some((ramp, at)), _) => TileLook::Shade(ramp, at),
-                    (None, Some(p)) => TileLook::Fill(p.resolve(cx.tokens)),
-                    (None, None) => TileLook::Track,
-                },
+                Some(c) => crate::legend::category_colour(c, cx).map_or(TileLook::Track, TileLook::Fill),
                 None => TileLook::Track,
             };
             (look, Shown::Exact)
