@@ -923,7 +923,7 @@ fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
 }
 
 fn rail_beside(region: Rect, (scroll, extent): (f32, f32), items: &mut Vec<Placed>) {
-    if extent > region.height() + 0.5 {
+    if (extent - region.height()).round() > 0.0 {
         items.push(Placed { kind: Kind::Rail { scroll, extent }, rect: region, zone: Zone::Side, owner: None, parent: None, clip: None });
     }
 }

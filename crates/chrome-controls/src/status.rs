@@ -248,13 +248,19 @@ fn spinner(ui: &Ui, look: &Look<'_>, rect: Rect, reduced: bool) {
     }
 }
 
+fn label(ui: &mut Ui, text: RichText, sense: Sense, wrap: bool) -> Response {
+    let label = egui::Label::new(text).sense(sense);
+    ui.add(if wrap { label.wrap() } else { label.extend() })
+}
+
 pub fn reason_on_face<'a>(status: &Status<'a>) -> Option<&'a str> {
     status.reason.filter(|_| status.tone == Tone::Error)
 }
 
 fn reason_line(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>) {
     if let Some(reason) = reason_on_face(status) {
-        let line = ui.add(egui::Label::new(look.text(ui, reason, TypeRole::Label, look.ink(look.c.quiet_ink))).sense(Sense::hover()).wrap());
+        let text = look.text(ui, reason, TypeRole::Label, look.ink(look.c.quiet_ink));
+        let line = label(ui, text, Sense::hover(), true);
         line.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, reason));
         ui.ctx().accesskit_node_builder(line.id, |node| {
             node.set_role(egui::accesskit::Role::Label);
@@ -266,8 +272,8 @@ fn reason_line(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>) {
 fn title(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, role: TypeRole, wrap: bool, hooks: &Hooks<'_>) {
     let ink = look.ink(look.c.overlay_ink);
     let sense = if status.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
-    let label = egui::Label::new(look.text(ui, status.title, role, ink)).sense(sense);
-    let response = ui.add(if wrap { label.wrap() } else { label.extend() });
+    let text = look.text(ui, status.title, role, ink);
+    let response = label(ui, text, sense, wrap);
     let spoken = status.spoken();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
     let role = match status.tone {

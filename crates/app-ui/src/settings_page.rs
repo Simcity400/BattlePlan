@@ -71,8 +71,8 @@ pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
 
-pub fn interface_held(chosen: u16, applied: u16, room: [u32; 2]) -> String {
-    let [w, h] = app_state::settings::SMALLEST_LAYOUT.map(|least| (u64::from(least) * u64::from(chosen)).div_ceil(100));
+pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
+    let [w, h] = app_state::settings::interface_needs(chosen);
     format!("Held at {applied}%: the window is {} × {} at 100%, and {chosen}% needs {w} × {h}. {chosen}% stays chosen and applies when the window is that large.", room[0], room[1])
 }
 
