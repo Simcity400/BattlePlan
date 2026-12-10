@@ -153,7 +153,7 @@ fn search_finds_names_by_substring_and_keys_by_whole_names() {
     let found = |query: &str| ACTIONS.into_iter().filter(|action| keys::matches(*action, query, &keymap)).collect::<Vec<_>>();
     assert_eq!(found("f1"), [Action::AllModes, Action::Slot(1)], "F1 and Ctrl+F1, not F10");
     assert_eq!(found("ctrl+b"), [Action::Sidebar]);
-    assert_eq!(found("num"), [Action::SpeedUp, Action::SpeedDown]);
+    assert_eq!(found("num"), [Action::InterfaceLarger, Action::InterfaceSmaller, Action::SpeedUp, Action::SpeedDown], "Ctrl+Num + holds the key Num + as a whole name");
     assert_eq!(found("TOGGLE"), [Action::Sidebar]);
     assert!(found("zzz").is_empty());
 }

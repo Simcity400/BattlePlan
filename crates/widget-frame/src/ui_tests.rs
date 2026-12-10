@@ -676,12 +676,12 @@ fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
         panic!("expected country chip with flag");
     }
     let time = l.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
-    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 7.0), "pinned time chip carries a 7px ring and chevron");
+    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "pinned time chip carries a 12px pin and chevron");
 
     c.time = Some(TimeChip::Campaign);
     let lc = frame::layout(&c, 600.0, 300.0, true, &cx);
     let time_c = lc.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
-    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px clock and chevron");
+    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px history mark and chevron");
 
     let mut panel: Panel<Dot> = Panel::new(c, subject(), (600.0, 300.0));
     panel.rebuild(&cx, Fades::NONE);

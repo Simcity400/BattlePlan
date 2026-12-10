@@ -430,9 +430,10 @@ fn ciphers() -> MeterModel {
 fn cipher_pairs_name_both_sides_in_compact_rows() {
     let kit = Kit::new();
     let m = ciphers();
-    let d = draw(&kit, &m, 832.0, 300.0);
+    let roomy = draw(&kit, &m, 832.0, 300.0);
+    let d = draw(&kit, &m, 832.0, roomy.layout.natural.height.expect("rows report their height"));
     let p = placed(&d.layout, "2:3");
-    assert_eq!(p.height, kit.styles.meter.compact_row_height);
+    assert_eq!(p.height, kit.styles.meter.compact_row_height, "with no spare height to spread into, a pair takes the compact row");
     assert_eq!(p.row.spoken.name, "German Reich to Soviet Union");
     assert_eq!(p.row.spoken.printed, "62%");
     assert_eq!(shown_as(&m, &d.layout, "1:3", "value"), Some(Shown::Missing));

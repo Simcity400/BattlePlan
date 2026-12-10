@@ -2074,8 +2074,11 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
     let titles = [app_base::notices::SETTINGS_NOT_RESTORED, app_base::notices::PAGES_NOT_RESTORED, app_shell::chrome::SETTINGS_NOT_SAVED];
-    let shown = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["label"].as_str().is_some_and(|l| titles.contains(&l))).count();
-    assert_eq!(shown(&closed), 0, "closed, no notice is drawn over the page");
+    let named = |snapshot: &Value, among: &[&str]| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["label"].as_str().is_some_and(|l| among.contains(&l))).count();
+    let shown = |snapshot: &Value| named(snapshot, &titles);
+    assert_eq!(named(&closed, &titles[..2]), 0, "closed, no notice is drawn over the page");
+    let failed = usize::from(closed["app"]["writes"]["settings"]["state"] == "failed");
+    assert_eq!(named(&closed, &titles[2..]), failed, "a failed save alone stays in view, on its card, while the save stands failed (ADR 1421)");
     let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -2229,7 +2232,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
     draft["id"] = json!("theme-9");
     draft["name"] = json!("Draft");
-    draft["dark"]["canvas"] = json!("#101820");
+    draft["dark"]["canvas"] = json!("#242424");
     draft["dark"]["accent"] = json!("#5394ff");
     draft["dark"]["glow"] = json!("#3a7bd5");
     let end = run.play(script([vec![
@@ -2242,8 +2245,8 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
     assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains("1.16:1")).unwrap_or_else(|| panic!("the editor's gate report names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
-    assert!(refusal.contains("dark") && refusal.contains("1.16:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
+    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains("2.72:1")).unwrap_or_else(|| panic!("the editor's gate report names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
+    assert!(refusal.contains("dark") && refusal.contains("2.72:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
 #[test]
@@ -3010,7 +3013,7 @@ fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
     format!("{:?} {:?}", tokens.motion, tokens.followers)
 }
 
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 7] = {
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 8] = {
     use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
     use scene_style::Mode;
     [
@@ -3020,6 +3023,7 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
         ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../../app-runtime/src/shell.rs"), "settings.appearance.frame_rate")),
         ("Font Size", |s| s.typography.size = 20, "the type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
+        ("Interface Scale", |s| s.map.interface_scale = 125, "the whole interface's zoom, held to what the window fits (App::interface_scale)", Driven::By(|s| Some(app_state::settings::fitted_scale(s.map.interface_scale, [1920, 1080]).to_string()))),
         ("Word Wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../../app-ui/src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
@@ -3503,8 +3507,7 @@ fn native_clicks_hit_the_drawn_control_at_a_larger_interface_scale() {
         scaled.map.interface_scale = scale;
         scaled.appearance.motion = app_state::settings::Motion::Reduced;
         let script_path = run.dir.join("native.json");
-        let open = app_shell::frame::input::OPEN_SIDEBAR;
-        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": open }), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(battleplan());
