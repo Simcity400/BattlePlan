@@ -413,6 +413,15 @@ struct Frame<'a> {
     census: &'a Census,
 }
 
+fn wanted_name(model: &LanesModel, flags: bool, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.heat_lanes;
+    let style = cx.ty(TypeRole::Body);
+    let lanes: Vec<usize> = (0..model.lanes.len()).filter(|&i| !facts::is_section(model, i)).collect();
+    let widest = widget_core::fit::sample_widest_with(&lanes, cx.styles.frame.label_sample_count as usize, |&i| facts::lane_name(model, i).drawn.len(), |&i| cx.text.width(&facts::lane_name(model, i).drawn, &style));
+    let flag = if flags { st.flag_w + st.flag_gap } else { 0.0 };
+    flag + widest + st.flag_gap + st.remove_size + st.pad
+}
+
 fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2], drilled: bool, cx: &Ctx<'_>) -> Geo {
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
@@ -434,8 +443,12 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let tiny = size == Size::Tiny;
     let value_font = cx.ty(TypeRole::Data);
     let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(0.0f32, f32::max).ceil() };
+    let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     let name_w = match size {
-        Size::Wide => st.name_width,
+        Size::Wide => {
+            let room = plot_area.width() - value_w - st.pad - st.pad - st.plot_keep_width;
+            if room > st.name_width { st.name_width.max(wanted_name(model, flags, cx).min(room)).ceil() } else { st.name_width }
+        }
         Size::Medium => st.name_width_compact,
         Size::Compressed | Size::Tiny => 0.0,
     };
@@ -472,7 +485,6 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + fits(lanes as f32 * (label_h + st.row_min + st.row_gap) + sections as f32 * st.section_height - st.row_gap) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);
     let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
     let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
-    let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     Geo {
         body,
         legend: legend_rect,

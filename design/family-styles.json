@@ -1195,6 +1195,7 @@
  "heatLanes": {
   "nameWidth": 150,
   "nameWidthCompact": 118,
+  "plotKeepWidth": 560,
   "wideMin": 460,
   "mediumMin": 330,
   "compressedMin": 230,
@@ -1423,6 +1424,7 @@
   "outcomeMaxRatio": 0.25,
   "outcomeMinWidth": 540,
   "outcomeGap": 16,
+  "plotKeepWidth": 560,
   "indent": 18,
   "chevronWidth": 10,
   "chevronGap": 6,

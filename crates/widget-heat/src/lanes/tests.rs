@@ -287,6 +287,15 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         }
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
+    let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
+    let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
+    for p in &wide.layout.visible {
+        let Some((_, _, t, _)) = &p.name else { continue };
+        let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
+        assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
+    }
+    assert!(wide.layout.geo.plot.width() >= kit.styles.heat_lanes.plot_keep_width, "and its plot keeps its reading width");
+    assert_eq!(tile, body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile keeps its name column");
 }
 
 #[test]
