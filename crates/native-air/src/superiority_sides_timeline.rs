@@ -12,7 +12,7 @@ use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesMod
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;
-use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, side_part, split_series_key};
+use crate::superiority_sides::{COL_SERIES, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, side_part, split_series_key};
 use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
@@ -161,38 +161,51 @@ fn recorded_faction_name(beside: &Beside<'_>, id: u64) -> Option<String> {
 }
 
 fn categories(sides: &BTreeSet<u64>, beside: &Beside<'_>, hour: i32) -> Vec<Category> {
-    let mut named: HashMap<u64, (String, Option<Paint>)> = HashMap::new();
+    let mut named: HashMap<u64, (String, Option<Paint>, Option<String>)> = HashMap::new();
     let table = sides_table(beside).map(|state| &state.table);
-    let (series_col, name_col, paint_col) = table.map_or((None, None, None), |t| (t.column(COL_SERIES), t.column(COL_SIDE_NAME), t.column(COL_SIDE_PAINT)));
+    let (series_col, name_col, paint_col, key_col) = table.map_or((None, None, None, None), |t| (t.column(COL_SERIES), t.column(COL_SIDE_NAME), t.column(COL_SIDE_PAINT), t.column(COL_SIDE)));
     for (row, table) in table.into_iter().flat_map(|t| (0..t.len()).map(move |row| (row, t))) {
         let Some(side) = series_col.and_then(|c| series_side(table.cell(row, c))) else { continue };
         let Some(name) = name_col.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned()) else { continue };
         let paint = paint_col.and_then(|c| table.cell(row, c).paint()).filter(|p| !matches!(p, Paint::Role(_)));
-        named.entry(side).or_insert((name, paint));
+        let tag = key_col.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).and_then(|k| k.as_str().split_once(':')).filter(|(kind, _)| *kind != "f").map(|(_, tag)| tag.to_owned());
+        named.entry(side).or_insert((name, paint, tag));
     }
     let labels = Labels::of(beside);
-    let found: Vec<(u64, u8, String, Option<Paint>)> = sides
+    let found: Vec<(u64, u8, String, Option<Paint>, Option<String>)> = sides
         .iter()
         .map(|&side| {
             let (_, kind, id) = split_series_key(side);
-            let (label, paint) = named.get(&side).cloned().unwrap_or_else(|| match kind {
+            let (label, paint, tag) = named.get(&side).cloned().unwrap_or_else(|| match kind {
                 KIND_WAR | KIND_COUNTRY => {
-                    let (name, paint, _) = labels.who_at(id, hour);
-                    (name.text().map_or_else(|| UNNAMED.to_owned(), |t| t.as_str().to_owned()), paint.filter(|p| !matches!(p, Paint::Role(_))))
+                    let (name, paint, art) = labels.who_at(id, hour);
+                    (name.text().map_or_else(|| UNNAMED.to_owned(), |t| t.as_str().to_owned()), paint.filter(|p| !matches!(p, Paint::Role(_))), art.map(|a| a.short.to_string()).filter(|t| !t.is_empty()))
                 }
-                KIND_FACTION => (recorded_faction_name(beside, id).unwrap_or_else(|| UNNAMED.to_owned()), None),
-                _ => (UNNAMED.to_owned(), None),
+                KIND_FACTION => (recorded_faction_name(beside, id).unwrap_or_else(|| UNNAMED.to_owned()), None, None),
+                _ => (UNNAMED.to_owned(), None, None),
             });
-            (side, kind, label, paint)
+            (side, kind, label, paint, tag)
         })
         .collect();
-    let shared = |label: &str| found.iter().filter(|(.., l, _)| l == label).count() > 1;
+    let told = told_apart(&found);
     found
         .iter()
+        .zip(told)
         .enumerate()
-        .map(|(at, (side, kind, label, paint))| {
-            let label = if *kind == KIND_WAR && shared(label) { format!("{label}{ALLIES}") } else { label.clone() };
-            Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8))))
+        .map(|(at, ((side, _, _, paint, _), label))| Category::new(&category_key(*side), &label, Some(paint.unwrap_or(Paint::Series((at % 256) as u8)))))
+        .collect()
+}
+
+fn told_apart(found: &[(u64, u8, String, Option<Paint>, Option<String>)]) -> Vec<String> {
+    let shared = |labels: &[String], label: &str| labels.iter().filter(|l| *l == label).count() > 1;
+    let plain: Vec<String> = found.iter().map(|(_, _, label, ..)| label.clone()).collect();
+    let led: Vec<String> = found.iter().zip(&plain).map(|((_, kind, ..), label)| if *kind == KIND_WAR && shared(&plain, label) { format!("{label}{ALLIES}") } else { label.clone() }).collect();
+    found
+        .iter()
+        .zip(&led)
+        .map(|((.., tag), label)| match tag {
+            Some(tag) if shared(&led, label) => format!("{label} ({tag})"),
+            _ => label.clone(),
         })
         .collect()
 }
