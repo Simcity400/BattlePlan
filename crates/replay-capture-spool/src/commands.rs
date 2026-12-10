@@ -17,16 +17,21 @@ mod tests;
 pub mod test_support;
 
 pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
-    let user = &history[0].user;
-    if user.is_empty() || history.iter().any(|observation| observation.user != *user) {
+    let name = &history[0].name;
+    let shared = timeline
+        .actors
+        .iter()
+        .any(|(&other, observations)| other != actor && observations.iter().any(|observation| observation.name == *name));
+    let unnamed = std::str::from_utf8(name).map_or(name.is_empty(), |text| text.trim().is_empty());
+    if unnamed || shared || history.iter().any(|observation| observation.name != *name) {
         return format!(
             "lifetime:{}:{}:{}:{actor}",
             timeline.session, timeline.capture, timeline.world
         );
     }
-    let mut id = String::with_capacity(5 + 2 * user.len());
-    id.push_str("user:");
-    for byte in user {
+    let mut id = String::with_capacity(5 + 2 * name.len());
+    id.push_str("name:");
+    for byte in name {
         write!(id, "{byte:02x}").unwrap();
     }
     id

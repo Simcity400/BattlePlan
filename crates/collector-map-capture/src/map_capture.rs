@@ -714,7 +714,7 @@ fn copy_player(
     let Some(flags_address) = pointer.checked_add(chuman::FLAGS) else {
         return false;
     };
-    let Some(strings_address) = pointer.checked_add(chuman::FIRST_STRING) else {
+    let Some(name_address) = pointer.checked_add(chuman::NAME) else {
         return false;
     };
     let Some(identity) = pspan(log, memory, Some(pointer), 8, P_PLAYERS) else {
@@ -729,7 +729,7 @@ fn copy_player(
     if pspan(log, memory, Some(flags_address), 1, P_PLAYERS).is_none() {
         return false;
     }
-    let Some(strings) = pspan(log, memory, Some(strings_address), 64, P_PLAYERS) else {
+    let Some(name) = pspan(log, memory, Some(name_address), 32, P_PLAYERS) else {
         return false;
     };
     let key = i32::from_le_bytes(log.bytes[key..key + 4].try_into().unwrap());
@@ -737,47 +737,32 @@ fn copy_player(
         return false;
     }
     keys.push(key);
-    let mut headers = [0_u8; 64];
-    headers.copy_from_slice(&log.bytes[strings..strings + 64]);
-    let mut payloads = [None; 2];
-    for (index, chunk) in headers.chunks_exact(32).enumerate() {
-        let len = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
-        let capacity = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
-        if len > capacity || capacity < msvc_string::INLINE_CAPACITY {
-            return false;
-        }
-        let Ok(len) = usize::try_from(len) else {
-            return false;
-        };
-        if capacity == msvc_string::INLINE_CAPACITY {
-            if chunk[len] != 0 {
-                return false;
-            }
-            continue;
-        }
-        let Some(source) = usize::try_from(u64::from_le_bytes(chunk[..8].try_into().unwrap()))
-            .ok()
-            .filter(|&source| source != 0)
-        else {
-            return false;
-        };
-        let Some(terminator_address) = source.checked_add(len) else {
-            return false;
-        };
-        let Some(terminator) = pspan(log, memory, Some(terminator_address), 1, P_PLAYERS) else {
-            return false;
-        };
-        if log.bytes[terminator] != 0 {
-            return false;
-        }
-        payloads[index] = Some((source, len));
+    let mut header = [0_u8; 32];
+    header.copy_from_slice(&log.bytes[name..name + 32]);
+    let len = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    let capacity = u64::from_le_bytes(header[24..32].try_into().unwrap());
+    if len > capacity || capacity < msvc_string::INLINE_CAPACITY {
+        return false;
     }
-    for (source, len) in payloads.into_iter().flatten() {
-        if pspan(log, memory, Some(source), len, P_PLAYERS).is_none() {
-            return false;
-        }
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    if capacity == msvc_string::INLINE_CAPACITY {
+        return header[len] == 0;
     }
-    true
+    let Some(source) = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
+        .ok()
+        .filter(|&source| source != 0)
+    else {
+        return false;
+    };
+    let Some(terminator_address) = source.checked_add(len) else {
+        return false;
+    };
+    let Some(terminator) = pspan(log, memory, Some(terminator_address), 1, P_PLAYERS) else {
+        return false;
+    };
+    log.bytes[terminator] == 0 && pspan(log, memory, Some(source), len, P_PLAYERS).is_some()
 }
 
 fn copy_players_pass(
@@ -1004,7 +989,7 @@ mod players_split_tests {
             &1_u32.to_le_bytes(),
         );
         put(&mut bytes, ROSTER + chuman::FLAGS, &[3]);
-        inline_string(&mut bytes, ROSTER + chuman::FIRST_STRING, b"ab");
+        inline_string(&mut bytes, ROSTER + 0x20, b"ab");
         inline_string(&mut bytes, ROSTER + chuman::NAME, b"c");
         bytes
     }
@@ -1063,7 +1048,7 @@ mod players_split_tests {
         assert_eq!(split.human_controllers.outcome, Outcome::Rows { len: 1 });
         assert_eq!(split.players.rows[0].id, 42);
         assert_eq!(split.human_controllers.rows[0].count, 7);
-        assert_eq!(&split.player_names[..split.player_names_len], b"abc");
+        assert_eq!(&split.player_names[..split.player_names_len], b"c");
     }
 
     #[test]
@@ -1133,7 +1118,7 @@ mod players_split_tests {
     }
 
     #[test]
-    fn players_bulk_string_pair_serves_enclosed_sub_reads() {
+    fn players_bulk_name_header_serves_enclosed_sub_reads() {
         use engine_native_memory::Memory;
         let bytes = fixture();
         let memory = SliceMemory {
@@ -1154,24 +1139,25 @@ mod players_split_tests {
         assert!(report.raw_ok);
         assert!(job.log.has_bulk);
         let recorded = collector_raw::raw::Recorded::build(&job.log).unwrap();
-        let pair = job
+        let header = job
             .log
             .spans
             .iter()
-            .find(|span| span.ok && span.bulk && span.len == 64)
-            .expect("bulk string pair");
-        let mut half = [0u8; 32];
-        assert!(recorded.copy(pair.addr, &mut half));
-        let mut expected = [0u8; 32];
-        assert!(memory.copy(pair.addr, &mut expected));
+            .find(|span| span.ok && span.bulk && span.len == 32)
+            .expect("bulk name header");
+        assert_eq!(header.addr, ROSTER + chuman::NAME);
+        let mut half = [0u8; 16];
+        assert!(recorded.copy(header.addr, &mut half));
+        let mut expected = [0u8; 16];
+        assert!(memory.copy(header.addr, &mut expected));
         assert_eq!(half, expected);
         let mut unaligned = [0u8; 7];
-        assert!(recorded.copy(pair.addr + 3, &mut unaligned));
+        assert!(recorded.copy(header.addr + 3, &mut unaligned));
         let mut expected7 = [0u8; 7];
-        assert!(memory.copy(pair.addr + 3, &mut expected7));
+        assert!(memory.copy(header.addr + 3, &mut expected7));
         assert_eq!(unaligned, expected7);
         let mut straddle = [0u8; 32];
-        assert!(!recorded.copy(pair.addr + 48, &mut straddle));
+        assert!(!recorded.copy(header.addr + 16, &mut straddle));
     }
 
     #[test]

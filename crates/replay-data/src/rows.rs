@@ -2548,6 +2548,26 @@ mod tests {
     }
 
     #[test]
+    fn a_players_row_recorded_with_a_platform_account_name_reads_without_it() {
+        let read = TableId::Players
+            .rows_from_wire_fields(&[7], TableId::Players.full_mask(), &mut |_, column| {
+                Ok(match column {
+                    0 => Field::U32(3),
+                    1 => Field::U8(1),
+                    2 => Field::Bytes(b"platform-account"),
+                    3 => Field::Bytes(b"Player"),
+                    _ => Field::U32(0),
+                })
+            })
+            .unwrap();
+        let TableRows::Players(rows) = read else { panic!("players rows") };
+        assert_eq!(
+            rows,
+            [PlayerRow { ordinal: 0.into(), id: 7, country: 3, flags: 1, user: RetiredBytes, name: b"Player".to_vec() }]
+        );
+    }
+
+    #[test]
     fn map_rows_preserve_full_native_handles_signed_values_and_ordered_lists() {
         round_trip(
             TableId::Players,
@@ -2556,7 +2576,7 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: u8::MAX,
-                user: vec![0xff, 0],
+                user: RetiredBytes,
                 name: vec![0, 0xfe],
             },
         );

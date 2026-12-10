@@ -6,17 +6,18 @@ use std::cell::RefCell;
 
 const GS: usize = 0x10000;
 const ROSTER: usize = 0x20000;
+const PLATFORM_USER: usize = 0x20;
 
 struct World {
     bytes: Vec<u8>,
     countries: usize,
     counts: usize,
     heap: usize,
-    user_len: usize,
+    platform_len: usize,
 }
 
 impl World {
-    fn new(country_count: u32, player_count: u32, user_len: usize) -> Self {
+    fn new(country_count: u32, player_count: u32, platform_len: usize) -> Self {
         let slots = country_count as usize + 1;
         let countries = ROSTER + player_count as usize * engine_native_parts::chuman_layout::STRIDE;
         let links = countries + slots * 8;
@@ -24,11 +25,11 @@ impl World {
         let objects = (counts + slots + 7) & !7;
         let heap = objects + slots * 16;
         let mut world = Self {
-            bytes: vec![0; heap - GS + player_count as usize * (user_len + 20)],
+            bytes: vec![0; heap - GS + player_count as usize * (platform_len + 20)],
             countries,
             counts,
             heap,
-            user_len,
+            platform_len,
         };
         world.array(GS + cgame_state::PLAYER_RECORDS, ROSTER, player_count);
         world.array(GS + cgame_state::COUNTRIES, countries, country_count + 1);
@@ -47,7 +48,7 @@ impl World {
         }
         for index in 0..player_count {
             let address = ROSTER + index as usize * engine_native_parts::chuman_layout::STRIDE;
-            let text = heap + index as usize * (user_len + 20);
+            let text = heap + index as usize * (platform_len + 20);
             world.put(address, &(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
             world.put(address + chuman::PLAYER_KEY, &(index as i32).to_le_bytes());
             world.put(
@@ -55,10 +56,10 @@ impl World {
                 &(index % country_count + 1).to_le_bytes(),
             );
             world.put(address + chuman::FLAGS, &[index as u8]);
-            world.string(address + chuman::FIRST_STRING, text, user_len, index as u8);
+            world.string(address + PLATFORM_USER, text, platform_len, index as u8);
             world.string(
                 address + chuman::NAME,
-                text + user_len + 1,
+                text + platform_len + 1,
                 18,
                 (index + 1) as u8,
             );
@@ -125,17 +126,15 @@ fn capture(memory: &impl Memory, job: &mut PlayersJob, captured: &mut MapCapture
 fn player_raw_fault_prefix_matches_direct_and_keeps_independent_controllers() {
     let world = World::new(2, 2, 29);
     let first = ROSTER;
-    let name_source = world.heap + world.user_len + 1;
+    let name_source = world.heap + world.platform_len + 1;
     for failure in [
         (GS + cgame_state::PLAYER_RECORDS, 16),
         (first, 8),
         (first + chuman::PLAYER_KEY, 4),
         (first + engine_native_parts::chuman_layout::COUNTRY_TAG, 4),
         (first + chuman::FLAGS, 1),
-        (first + chuman::FIRST_STRING, 64),
-        (world.heap + world.user_len, 1),
+        (first + chuman::NAME, 32),
         (name_source + 18, 1),
-        (world.heap, world.user_len),
         (name_source, 18),
     ] {
         let direct_memory = TraceMemory {
@@ -185,7 +184,7 @@ fn player_raw_fault_prefix_matches_direct_and_keeps_independent_controllers() {
 }
 
 #[test]
-fn both_player_terminators_precede_payload_and_semantic_gates_stop_later_players() {
+fn the_name_terminator_precedes_its_payload_the_platform_name_is_never_read_and_semantic_gates_stop_later_players() {
     let mut world = World::new(2, 2, 29);
     let memory = TraceMemory {
         memory: world.memory(),
@@ -199,19 +198,25 @@ fn both_player_terminators_precede_payload_and_semantic_gates_stop_later_players
     unsafe { MapCaptured::with_capacities(&MapCapacities::default()) };
     capture(&memory, &mut job, &mut captured);
     let reads = memory.reads.borrow();
-    let user_terminator = reads
-        .iter()
-        .position(|&read| read == (world.heap + world.user_len, 1))
-        .unwrap();
+    let name_source = world.heap + world.platform_len + 1;
     let name_terminator = reads
         .iter()
-        .position(|&read| read == (world.heap + world.user_len + 1 + 18, 1))
+        .position(|&read| read == (name_source + 18, 1))
         .unwrap();
-    let user_payload = reads
+    let name_payload = reads
         .iter()
-        .position(|&read| read == (world.heap, world.user_len))
+        .position(|&read| read == (name_source, 18))
         .unwrap();
-    assert!(user_terminator < name_terminator && name_terminator < user_payload);
+    assert!(name_terminator < name_payload);
+    for player in 0..2 {
+        let header = ROSTER + player * engine_native_parts::chuman_layout::STRIDE + PLATFORM_USER;
+        let text = world.heap + player * (world.platform_len + 20);
+        for &(address, len) in reads.iter() {
+            let end = address + len;
+            assert!(end <= header || header + 32 <= address, "read {address:#x}+{len} touches a platform account header");
+            assert!(end <= text || text + world.platform_len + 1 <= address, "read {address:#x}+{len} touches a platform account name");
+        }
+    }
     drop(reads);
     drop(memory);
     for invalid in [0_u64, engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64] {

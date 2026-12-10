@@ -60,6 +60,7 @@ native!(
     RetiredU64,
     RetiredOptionalI64,
     RetiredU32List,
+    RetiredBytes,
 );
 
 impl<T: Native> Native for Recorded<T> {

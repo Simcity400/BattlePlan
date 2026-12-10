@@ -86,7 +86,6 @@ pub struct Actor {
     pub country: u32,
     pub since_qpc: u64,
     pub at_qpc: u64,
-    pub user: Vec<u8>,
     pub name: Vec<u8>,
     pub tag: Vec<u8>,
 }

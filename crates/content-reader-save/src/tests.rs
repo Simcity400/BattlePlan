@@ -1444,7 +1444,7 @@ fn border_war_class_comes_from_the_enclosing_key_and_gates_side_fields() {
 }
 
 #[test]
-fn player_header_preserves_coop_entries_empty_users_and_signed_ids() {
+fn player_header_preserves_coop_entries_and_signed_ids() {
     let save = diplomacy_save(
         "",
         r#"player_countries={
@@ -1457,7 +1457,6 @@ fn player_header_preserves_coop_entries_empty_users_and_signed_ids() {
     .unwrap();
     assert_eq!(save.players.len(), 4);
     assert_eq!(save.players[0].country, b"GER");
-    assert!(save.players[0].user.is_empty());
     assert_eq!(save.players[0].id, -1);
     assert_eq!(save.players[1].id, i32::MIN);
     assert!(save.players[1].country_leader);
@@ -1471,12 +1470,9 @@ fn player_header_preserves_coop_entries_empty_users_and_signed_ids() {
 fn player_header_requires_serialized_fields_and_preserves_ambiguity() {
     for entry in [
         "user=x",
-        "country_leader=yes",
         "user=x country_leader=maybe",
         "user=x country_leader=yes id=2147483648",
         "user=x country_leader=yes id=-2147483649",
-        "user=x user=y country_leader=yes",
-        "user={} country_leader=yes",
         "user=x country_leader=yes id=1 id=1",
     ] {
         assert!(

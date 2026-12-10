@@ -50,11 +50,11 @@ fn hour_batch(run: usize, at: usize, first: bool, hour: i32, from_qpc: u64, to_q
     let mut actors = Vec::new();
     let since = 10 * FREQUENCY;
     if first {
-        actors.push(Actor { id: 1, player: 1, country: country(0), since_qpc: since, at_qpc: from_qpc, user: b"alpha".to_vec(), name: b"Alpha".to_vec(), tag: b"AAA".to_vec() });
-        actors.push(Actor { id: 2, player: 2, country: country(0), since_qpc: since, at_qpc: from_qpc, user: Vec::new(), name: Vec::new(), tag: b"AAA".to_vec() });
+        actors.push(Actor { id: 1, player: 1, country: country(0), since_qpc: since, at_qpc: from_qpc, name: b"Alpha".to_vec(), tag: b"AAA".to_vec() });
+        actors.push(Actor { id: 2, player: 2, country: country(0), since_qpc: since, at_qpc: from_qpc, name: Vec::new(), tag: b"AAA".to_vec() });
     }
     if at == 5 && !first {
-        actors.push(Actor { id: 1, player: 1, country: country(1), since_qpc: since, at_qpc: from_qpc + 100, user: b"alpha".to_vec(), name: b"Alpha".to_vec(), tag: b"BBB".to_vec() });
+        actors.push(Actor { id: 1, player: 1, country: country(1), since_qpc: since, at_qpc: from_qpc + 100, name: b"Alpha".to_vec(), tag: b"BBB".to_vec() });
     }
     let departed = at >= 9;
     let departures = if at == 9 && !first { vec![(2, from_qpc + 50)] } else { Vec::new() };

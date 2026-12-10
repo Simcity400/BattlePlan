@@ -12,7 +12,6 @@ use engine_native_memory::{
 use engine_native::{ccountry, cgame_state};
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c1_0190);
-pub const FIRST_STRING: usize = 0x20;
 pub const NAME: usize = 0x40;
 pub const DATE: usize = 0x78;
 pub const FLAGS: usize = 0x94;
@@ -24,8 +23,6 @@ pub struct Row {
     pub id: i32,
     pub country: u32,
     pub flags: u8,
-    pub user_start: usize,
-    pub user_len: usize,
     pub name_start: usize,
     pub name_len: usize,
 }
@@ -96,12 +93,8 @@ pub fn walk_buffer(
                     return Err("duplicate native player key");
                 }
             }
-            let user = Literal::read(memory, &fields.strings[..32])?;
-            let name = Literal::read(memory, &fields.strings[32..])?;
-            let row_bytes = user
-                .len
-                .checked_add(name.len)
-                .ok_or("player string byte count overflow")?;
+            let name = Literal::read(memory, &fields.name)?;
+            let row_bytes = name.len;
             required_bytes = required_bytes
                 .checked_add(row_bytes)
                 .ok_or("player string byte count overflow")?;
@@ -112,17 +105,13 @@ pub fn walk_buffer(
             if truncated {
                 continue;
             }
-            let user_start = bytes_len;
-            let name_start = user_start + user.len;
-            user.copy_buffer(memory, &fields.strings[..32], &mut names, user_start)?;
-            name.copy_buffer(memory, &fields.strings[32..], &mut names, name_start)?;
+            let name_start = bytes_len;
+            name.copy_buffer(memory, &fields.name, &mut names, name_start)?;
             output[len] = Row {
                 ordinal: index,
                 id: fields.id,
                 country: fields.country,
                 flags: fields.flags,
-                user_start,
-                user_len: user.len,
                 name_start,
                 name_len: name.len,
             };
@@ -213,7 +202,7 @@ struct Fields {
     id: i32,
     country: u32,
     flags: u8,
-    strings: [u8; 64],
+    name: [u8; 32],
 }
 
 impl Fields {
@@ -227,21 +216,21 @@ impl Fields {
         let mut key = [0; 4];
         let mut country = [0; 4];
         let mut flags = [0; 1];
-        let mut strings = [0; 64];
+        let mut name = [0; 32];
         let copied = memory.copy_scattered(
             [
                 pointer,
                 at(PLAYER_KEY)?,
                 at(COUNTRY_TAG)?,
                 at(FLAGS)?,
-                at(FIRST_STRING)?,
+                at(NAME)?,
             ],
             &mut [
                 &mut vtable,
                 &mut key,
                 &mut country,
                 &mut flags,
-                &mut strings,
+                &mut name,
             ],
         );
         if copied == 0 || u64::from_le_bytes(vtable) != expected_vtable as u64 {
@@ -261,13 +250,13 @@ impl Fields {
             return Err("player flags unreadable");
         }
         if copied < 5 {
-            return Err("player strings unreadable");
+            return Err("player name unreadable");
         }
         Ok(Self {
             id,
             country: u32::from_le_bytes(country),
             flags: flags[0],
-            strings,
+            name,
         })
     }
 }
@@ -382,6 +371,7 @@ mod tests {
     const COUNTRY_POINTERS: usize = 0x6000;
     const LINKS: usize = 0x6100;
     const COUNTS: usize = 0x6400;
+    const PLATFORM_USER: usize = 0x20;
 
     #[derive(Clone)]
     struct World(Vec<u8>);
@@ -439,7 +429,7 @@ mod tests {
             id: i32,
             country: u32,
             flags: u8,
-            user: &[u8],
+            platform_user: &[u8],
             name: &[u8],
         ) {
             let address = HUMANS + index as usize * STRIDE;
@@ -447,7 +437,7 @@ mod tests {
             self.put(address + PLAYER_KEY, &id.to_le_bytes());
             self.put(address + COUNTRY_TAG, &country.to_le_bytes());
             self.put(address + FLAGS, &[flags]);
-            self.string(address + FIRST_STRING, user, HEAP + index as usize * 0x400);
+            self.string(address + PLATFORM_USER, platform_user, HEAP + index as usize * 0x400);
             self.string(address + NAME, name, HEAP + index as usize * 0x400 + 0x200);
         }
 
@@ -498,15 +488,11 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.flags).collect::<Vec<_>>(), [255, 0, 9]);
         for row in &rows[..2] {
             assert_eq!(
-                &bytes[row.user_start..row.user_start + row.user_len],
-                b"same user"
-            );
-            assert_eq!(
                 &bytes[row.name_start..row.name_start + row.name_len],
                 &binary_name
             );
         }
-        assert_eq!(rows[2].user_len, 0);
+        assert_eq!(result.bytes_len, 16 + 16 + 15);
         assert_eq!(
             &bytes[rows[2].name_start..result.bytes_len],
             b"123456789012345"
@@ -518,21 +504,21 @@ mod tests {
     fn a_short_arena_grows_and_the_count_probe_reports_all_required_string_bytes() {
         let mut world = World::new(3);
         world.player(0, 1, 1, 1, b"A", b"BC");
-        world.player(1, 2, 1, 1, &[0xf0; 256], b"D");
-        world.player(2, 3, 2, 1, b"E", b"");
+        world.player(1, 2, 1, 1, b"", &[0xf0; 256]);
+        world.player(2, 3, 2, 1, b"E", b"D");
         let mut rows = vec![Row::default(); 3];
-        let mut short = vec![0; 259];
+        let mut short = vec![0; 257];
         assert_eq!(
             walk(&world.memory(), BASE, GS, &mut rows, &mut short),
             NameWalk {
                 outcome: Outcome::Rows { len: 3 },
-                bytes_len: 261,
-                required_bytes: 261,
+                bytes_len: 259,
+                required_bytes: 259,
             }
         );
-        assert_eq!(&short[..3], b"ABC");
-        assert_eq!(&short[3..259], &[0xf0; 256]);
-        assert_eq!(&short[259..261], b"DE");
+        assert_eq!(&short[..2], b"BC");
+        assert_eq!(&short[2..258], &[0xf0; 256]);
+        assert_eq!(&short[258..259], b"D");
         assert_eq!(
             walk_buffer(
                 &world.memory(),
@@ -547,7 +533,7 @@ mod tests {
                     unread_rows: 3
                 },
                 bytes_len: 0,
-                required_bytes: 261,
+                required_bytes: 259,
             }
         );
     }
@@ -612,8 +598,8 @@ mod tests {
     #[test]
     fn malformed_strings_and_source_overflow_are_failures_even_after_capacity() {
         let mut original = World::new(2);
-        original.player(1, 1, 0, 0, &[b'x'; 16], b"");
-        let string = HUMANS + STRIDE + FIRST_STRING;
+        original.player(1, 1, 0, 0, b"", &[b'x'; 16]);
+        let string = HUMANS + STRIDE + NAME;
         let mut world = original.clone();
         world.put(string + 24, &14_u64.to_le_bytes());
         assert_eq!(
@@ -623,7 +609,7 @@ mod tests {
             }
         );
         let mut world = original.clone();
-        world.put(HEAP + 0x400 + 16, &[1]);
+        world.put(HEAP + 0x400 + 0x200 + 16, &[1]);
         assert_eq!(
             walk(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new()).outcome,
             Outcome::Unavailable {
@@ -668,15 +654,15 @@ mod tests {
         }
 
         let mut world = World::new(2);
-        world.player(1, 1, 2, 9, &[b'x'; 16], b"name");
+        world.player(1, 1, 2, 9, b"user", &[b'x'; 16]);
         let address = HUMANS + STRIDE;
         for (failed_byte, reason) in [
             (address + 4, "player vtable unreadable or mismatch"),
             (address + PLAYER_KEY + 2, "player key unreadable"),
             (address + COUNTRY_TAG + 2, "player country unreadable"),
             (address + FLAGS, "player flags unreadable"),
-            (address + FIRST_STRING + 50, "player strings unreadable"),
-            (HEAP + 0x400 + 8, "player string bytes unreadable"),
+            (address + NAME + 20, "player name unreadable"),
+            (HEAP + 0x400 + 0x200 + 8, "player string bytes unreadable"),
         ] {
             let memory = FaultMemory {
                 memory: world.memory(),
@@ -693,6 +679,41 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn the_platform_account_name_is_never_read() {
+        struct Guarded<'a> {
+            memory: SliceMemory<'a>,
+            forbidden: Vec<(usize, usize)>,
+        }
+
+        impl Memory for Guarded<'_> {
+            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
+                let end = address + destination.len();
+                assert!(
+                    self.forbidden.iter().all(|&(start, stop)| end <= start || stop <= address),
+                    "read {address:#x}..{end:#x} touches the platform account name"
+                );
+                self.memory.copy(address, destination)
+            }
+        }
+
+        let mut world = World::new(2);
+        world.player(0, 1, 1, 1, b"short-account", b"Alpha");
+        world.player(1, 2, 2, 0, b"an-account-name-on-the-heap", b"Beta");
+        let forbidden = (0..2)
+            .flat_map(|index| {
+                let header = HUMANS + index * STRIDE + PLATFORM_USER;
+                [(header, header + 32), (HEAP + index * 0x400, HEAP + index * 0x400 + 0x200)]
+            })
+            .collect();
+        let memory = Guarded { memory: world.memory(), forbidden };
+        let mut rows = vec![Row::default(); 2];
+        let mut names = Vec::new();
+        let walked = walk(&memory, BASE, GS, &mut rows, &mut names);
+        assert_eq!(walked.outcome, Outcome::Rows { len: 2 });
+        assert_eq!(&names[..walked.bytes_len], b"AlphaBeta");
     }
 
     #[test]

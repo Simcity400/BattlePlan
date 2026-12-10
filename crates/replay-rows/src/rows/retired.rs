@@ -185,6 +185,28 @@ retired_fixed!(
     OptionalI64
 );
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct RetiredBytes;
+
+impl NativeValue for RetiredBytes {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self)
+    }
+    fn field(&self) -> Field<'_> {
+        Field::Bytes(&[])
+    }
+    fn from_field(field: Field<'_>) -> io::Result<Self> {
+        match field {
+            Field::Bytes(_) => Ok(Self),
+            _ => Err(invalid("field type differs from schema")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct RetiredU32List(pub Vec<u32>);

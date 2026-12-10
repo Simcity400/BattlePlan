@@ -237,7 +237,6 @@ pub struct FactionTheatre {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Player {
     pub country: Vec<u8>,
-    pub user: Vec<u8>,
     pub country_leader: bool,
     pub id: i32,
 }
@@ -907,7 +906,6 @@ fn parse_players(items: &[Item]) -> io::Result<Vec<Player>> {
             let entry = block(&item.value)?;
             Ok(Player {
                 country,
-                user: bytes(entry, b"user")?.ok_or_else(|| invalid("saved player lacks user"))?,
                 country_leader: boolean(
                     field(entry, b"country_leader")?
                         .ok_or_else(|| invalid("saved player lacks country_leader"))?,
