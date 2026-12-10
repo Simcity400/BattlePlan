@@ -884,7 +884,6 @@ impl Definitions {
         self.source()?.define_text(section, name)
     }
 
-    /// The game's first hour, NGame.START_DATE: no game hour precedes it, so a read that began there missed nothing before it.
     pub fn game_start(&self) -> Result<i32, String> {
         self.source()?.game_start()
     }
