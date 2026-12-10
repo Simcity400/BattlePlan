@@ -37,6 +37,11 @@ pub trait Family {
 
     fn marks(model: &Self::Model, layout: &Self::Layout, state: &Self::State, cx: &Ctx<'_>, out: &mut Out<Self::Target>);
 
+    fn natural(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Option<crate::natural::Natural> {
+        let _ = (model, layout, state);
+        Some(crate::natural::Natural::FILLS)
+    }
+
     fn reduce(
         model: &Self::Model,
         layout: &Self::Layout,

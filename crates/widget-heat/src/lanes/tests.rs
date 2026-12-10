@@ -1067,6 +1067,7 @@ fn empty_lanes_draws_sentence_instead_of_blank_canvas() {
     let m = b.build().unwrap();
     assert_eq!(LanesModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("No air regions active yet at this date."));
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 200.0));
+    assert_eq!(HeatLanes::natural(&m, &d.layout, &LanesState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No air regions active yet at this date."), "empty lanes states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::List), "empty lanes omits empty list: {nodes:?}");

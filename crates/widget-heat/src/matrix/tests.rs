@@ -936,6 +936,7 @@ fn empty_matrix_draws_sentence_instead_of_legend_only() {
     let m = b.build().unwrap();
     assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("No Active Espionage Networks"));
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(640.0, 240.0));
+    assert_eq!(HeatMatrix::natural(&m, &d.layout, &MatrixState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No Active Espionage Networks"), "empty matrix states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::Table), "empty matrix omits empty table: {nodes:?}");

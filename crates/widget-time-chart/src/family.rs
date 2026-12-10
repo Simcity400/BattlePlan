@@ -15,6 +15,10 @@ use crate::months::{self, MonthsPlace};
 
 pub struct TimeChart;
 
+fn missing_year(model: &TimeChartModel, state: &ChartState) -> Option<i32> {
+    state.root.filter(|year| !years_of(model).contains(year))
+}
+
 impl Family for TimeChart {
     type Model = TimeChartModel;
     type State = ChartState;
@@ -38,8 +42,12 @@ impl Family for TimeChart {
         layout::relayout(model, next, state, body, cx, previous)
     }
 
+    fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
+        (missing_year(model, state).is_none() && !marks::says_nothing(layout)).then_some(widget_core::natural::Natural::FILLS)
+    }
+
     fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-        if let Some(year) = state.root.filter(|year| !years_of(model).contains(year)) {
+        if let Some(year) = missing_year(model, state) {
             let text = format!("{year} {}", months::NOT_IN_RECORDING);
             let said = widget_core::states::Nothing { said: Some(&text), why: None, pick: None, ranked: false };
             widget_core::states::nothing("time-chart", model.hour(), &said, layout.body, cx, out);

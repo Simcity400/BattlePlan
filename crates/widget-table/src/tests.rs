@@ -797,6 +797,80 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);
     let last = draw(&kit, &all, None, &end, body(500.0, three));
     assert_eq!(seen(&all, &last, &end).as_deref(), Some("1,500 Countries \u{b7} 1,499\u{2013}1,500 Shown"), "the followed row above the window takes its first place");
+
+    let cx = kit.cx();
+    let rules = widget_core::natural::Rules::of(&kit.styles.frame);
+    let shown_in = |m: TableModel, size: (f32, f32)| {
+        let mut p = table_panel();
+        p.resize(size);
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let words = |p: &widget_core::Panel<TableFamily>| p.semantics().into_iter().map(|n| n.name).find(|n| n.contains("Shown"));
+    let roomy = shown_in(build(Some(10)), (1600.0, 860.0));
+    let l = roomy.layout().unwrap();
+    assert!(roomy.fit() > 1.0 && l.extent <= l.viewport, "ten rows and the followed one grow to the frame and all show: {} at {}", l.extent, roomy.fit());
+    assert_eq!(words(&roomy), None, "a scaled table showing every row says nothing of rows in view");
+    let cut = shown_in(build(None), (1600.0, 860.0));
+    let l = cut.layout().unwrap();
+    assert!(cut.fit() > 1.0 && cut.fit() <= rules.chart_max, "a cut list grows by the chart curve: {}", cut.fit());
+    let geo = &l.panes[0].geo;
+    let rows = (0..geo.count).filter(|&i| geo.top(i) >= l.scroll && geo.top(i) + geo.height(i) <= l.scroll + l.whole).count();
+    let followed = usize::from(l.kept[0].is_some());
+    let named = TableFamily::in_view(cut.model().unwrap(), cut.state(), l).and_then(|f| f.scope).map(|s| s.text);
+    assert_eq!(named, Some(format!("1,500 Countries \u{b7} 1\u{2013}{} Shown", group(rows - followed))), "the foot counts the rows the scaled frame shows whole");
+    assert!(words(&cut).is_some_and(|w| w.contains(&format!("1\u{2013}{} Shown", group(rows - followed)))), "the panel's foot says so: {:?}", words(&cut));
+    let (track, thumb) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame).expect("a cut list shows its rail");
+    assert!((track.height() - l.whole).abs() < 0.5 && thumb.height() < track.height(), "the rail's window is the rows the foot names");
+}
+
+#[test]
+fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let date = t.date("date", "Date").keep().id();
+    let event = t.text("event", "Event").id();
+    let country = t.flags("country", "Country").id();
+    let choice = t.text("choice", "Choice").id();
+    let kind = t.who("kind", "Kind").id();
+    let resolved = t.date("resolved", "Resolved").id();
+    let place = t.text("place", "Province").id();
+    let source = t.text("source", "Source").id();
+    let description = t.text("description", "Description").grow().id();
+    let view = t.action("view", "View").id();
+    for i in 0..200 {
+        let long = format!("A long event description number {i} that runs on well past any column the frame could give it, as event texts do. ").repeat(4);
+        t.row(&format!("e{i}"))
+            .at(date, 100 + i)
+            .label(event, &format!("Event {i}"))
+            .flags(country, ["GER", "ITA"].iter().map(|tag| Who::named(tag).art(Art::new(format!("flag:{tag}"), *tag))).collect())
+            .label(choice, "A \u{b7} The king is dead. Viva el Rey!")
+            .who(kind, Who::named("Country event"))
+            .at(resolved, 100 + i)
+            .label(place, "Eastern Arag\u{f3}n and the coast")
+            .label(source, "Nationalist Spain's government")
+            .label(description, &long)
+            .action(view, "View");
+    }
+    let m = t.build().unwrap().into_model();
+    let mut p = table_panel();
+    p.resize((1600.0, 860.0));
+    p.set_model(widget_core::model::Valid::new(m.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let scaled = p.layout().unwrap();
+    let at_one = draw(&kit, &m, None, &TableState::default(), scaled.body);
+    assert!(at_one.layout.fit.hidden.is_empty() && at_one.layout.fit.cols.iter().all(|c| !c.compact), "every column shows whole at one in this frame");
+    assert!(p.fit() > 1.0, "a list that scrolls still grows by the chart curve: {}", p.fit());
+    assert_eq!(scaled.fit.hidden, Vec::<usize>::new(), "scaling hides no column that one shows, so no \"+N More\" appears");
+    assert!(scaled.fit.cols.iter().all(|c| !c.compact), "scaling compacts no column that one shows whole");
+}
+
+fn group(n: usize) -> String {
+    let s = n.to_string();
+    s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")
 }
 
 #[test]
@@ -3446,6 +3520,19 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
     assert_eq!(cell_node.value.as_ref().map(|v| v.printed.as_str()), Some(long_name));
     let tip = crate::family::tooltip(&m, &tight.layout, &TableTarget::Row(RowKey::from("r1"))).unwrap();
     assert_eq!(tip.title, long_name, "the pinned name column titles its row's tooltip in full");
+
+    let under = "Mechanized Equipment Of The Second Pattern";
+    let mut t = TableBuilder::new(60_759_360);
+    let equipment = t.who("equipment", "Equipment").grow().pinned().id();
+    let count = t.text("count", "Count").id();
+    let mut named = crate::model::Who::named("CHEAP F");
+    named.sub = Some(widget_core::TextValue::from_option(Some(under), widget_core::Reason::new("No sub.").unwrap()));
+    t.row("r1").who(equipment, named).label(count, "1");
+    let m = t.build().unwrap().into_model();
+    let laid = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
+    let cx = widget_core::Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
+    let under_w = cx.text.width(under, &cx.ty(kit.styles.table.sub_font));
+    assert!(laid.layout.fit.natural >= under_w + kit.styles.table.media_art_w.min(kit.styles.table.flag_w), "a name's second line counts toward the table's natural width: {} < {under_w}", laid.layout.fit.natural);
 }
 
 #[test]

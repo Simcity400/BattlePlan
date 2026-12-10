@@ -19,6 +19,15 @@ pub fn dial_size(c: &Cx<'_, '_>, room: Rect) -> f32 {
     want.min(room.height()).min(room.width()).max(0.0)
 }
 
+fn natural_dial(c: &Cx<'_, '_>) -> f32 {
+    let st = &c.cx.styles.breakdown;
+    match c.size {
+        Size::Wide => st.ring_wide,
+        Size::Medium => st.ring_medium,
+        Size::Compressed | Size::Tiny => st.ring_compressed,
+    }
+}
+
 pub fn arc_bounds(centre: Point, r: f32, a0: f32, a1: f32) -> Rect {
     let pt = |a: f32| Point::new(centre.x + r * a.cos(), centre.y + r * a.sin());
     let mut x0 = centre.x.min(pt(a0).x).min(pt(a1).x);
@@ -115,7 +124,7 @@ pub fn dial(c: &Cx<'_, '_>, centre: Point, size: f32, marks: &mut Vec<Mark>, anc
         if let Some(text) = layout::share_drawn(h) {
             centred(text, &h.name);
         }
-    } else if hover.is_none() && size > st.ring_wide
+    } else if hover.is_none() && size >= st.ring_wide
         && let Some(figure) = hole_total(c).filter(|f| cx.text.width(f, &cx.ty(st.hole_figure_font)) <= hole)
     {
         centred(figure, facts::TOTAL);
@@ -155,13 +164,21 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     if has_parts {
         let cols = layout::columns(c.size, c.model.spec.0.form);
+        let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
+        let others = body.height() - upper.height();
+        let dial_nat = natural_dial(c);
+        l.natural = match c.size {
+            Size::Tiny => widget_core::natural::Natural::size(list_nat_w.max(dial_nat), dial_nat + st.bar_gap + list_nat_h + others),
+            _ => widget_core::natural::Natural::size((dial_nat + st.ring_list_gap + list_nat_w).max(layout::wide_floor(cx)), list_nat_h.max(dial_nat) + others),
+        };
         let (dial_rect, list_rect) = if c.size == Size::Tiny {
             let size = dial_size(c, upper);
             let d = Rect::from_size((upper.centre().x - f32::midpoint(size, 0.0)).round(), upper.y0, size, size);
             (d, Rect::new(upper.x0, d.y1 + st.bar_gap, upper.x1, upper.y1))
         } else {
             let size = dial_size(c, upper);
-            let list_w = (upper.width() - size - st.ring_list_gap).clamp(0.0, st.ring_list_max_width);
+            let size = if size > st.ring_wide { size.min(upper.width() - st.ring_list_gap - list_nat_w).max(st.ring_wide) } else { size };
+            let list_w = (upper.width() - size - st.ring_list_gap).clamp(0.0, list_nat_w);
             let list_h = layout::list_rows(c).iter().map(|r| if r.sub { st.sub_row_height } else { st.row_height }).sum::<f32>().min(upper.height());
             let (group_w, group_h) = (size + st.ring_list_gap + list_w, size.max(list_h));
             let x0 = (upper.x0 + f32::midpoint(upper.width() - group_w, 0.0)).round().max(upper.x0);

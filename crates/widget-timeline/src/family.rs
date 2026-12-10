@@ -130,6 +130,10 @@ impl Family for Timeline {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {
+        layout.empty.is_none().then_some(layout.natural)
+    }
+
     fn drawn(_model: &TimelineModel, layout: &TimelineLayout) -> Vec<Drawn> {
         layout.drawn()
     }

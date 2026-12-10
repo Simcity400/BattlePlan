@@ -168,6 +168,7 @@ pub struct Geo {
     pub stacked: bool,
     pub tiny: bool,
     pub short_years: bool,
+    pub natural: widget_core::natural::Natural,
 }
 
 impl Geo {
@@ -467,6 +468,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let (row_h, section_h) = (full - trim, st.section_height - trim);
     let lanes_extent = extent(row_h, section_h);
     let whole = lanes_extent + st.row_gap + st.add_height;
+    let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + extent(label_h + st.row_min, st.section_height) + st.row_gap + st.add_height + st.axis_height + body.y1 - plot_area.y1);
     let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
     let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
@@ -490,6 +492,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         stacked,
         tiny,
         short_years: stacked,
+        natural,
     }
 }
 

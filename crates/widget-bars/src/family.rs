@@ -80,6 +80,10 @@ impl Family for Bars {
         (BarsState { list, sort, legend_open }, intents)
     }
 
+    fn natural(_: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<widget_core::natural::Natural> {
+        Some(layout.natural)
+    }
+
     fn foot(model: &BarsModel, _: &BarsState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model)
     }

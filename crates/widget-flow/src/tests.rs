@@ -721,6 +721,7 @@ fn nothing_to_show_says_so() {
     c.none("No trade at this date.");
     let m = c.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 240.0);
+    assert_eq!(Flow::natural(&m, &d.layout, &FlowState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     assert_eq!(shown_as(&d.layout, "flow", "flows"), Some(Shown::Exact));
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No trade at this date."), "the shared empty rule says the sentence: {nodes:?}");

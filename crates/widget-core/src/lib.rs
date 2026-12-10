@@ -8,6 +8,7 @@ pub mod frame;
 pub mod icons;
 pub mod legend_toggle;
 pub mod list;
+pub mod natural;
 pub mod out;
 pub mod paint;
 pub mod panel;
