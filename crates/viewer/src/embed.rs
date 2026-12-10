@@ -282,6 +282,7 @@ pub struct Output {
     pub repaint: Option<Duration>,
     pub grab: Option<bool>,
     pub close: bool,
+    pub focus_ring: Option<egui::Rect>,
     pub platform: egui::PlatformOutput,
 }
 
@@ -428,6 +429,26 @@ impl Map {
 
     pub fn input(&mut self, event: egui::Event) {
         self.held().events.push(event);
+    }
+
+    #[must_use]
+    pub fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        let held = self.held();
+        let kept = held.viewer.map_key(key, modifiers);
+        if kept {
+            held.ctx.request_repaint();
+        }
+        kept
+    }
+
+    pub fn holds_focus(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
+    }
+
+    pub fn enter(&mut self, back: bool) {
+        let held = self.held();
+        held.viewer.map_enter(back);
+        held.ctx.request_repaint();
     }
 
     #[must_use]
@@ -618,6 +639,7 @@ impl Map {
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
+            focus_ring: held.viewer.map_keys.ring_rect(),
             platform: output.platform_output,
             ..Output::default()
         };

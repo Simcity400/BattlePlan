@@ -2336,7 +2336,12 @@ impl Shell {
             },
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
-            map_access: self.map.access().filter(|_| self.app.map_place() == Some(MapSurface::Page)).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_access: self.map.access().filter(|_| match self.app.map_place() {
+                Some(MapSurface::Page) => true,
+                Some(MapSurface::Widget(tile)) => matches!(self.app.input().focus(), Surface::Map(2)) || self.app.input().focus() == Surface::Widget(tile),
+                _ => false,
+            }).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            map_ring: self.map_ring(self.pixels_per_point),
             details: &windows,
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
                 reader_id: std::ptr::from_ref(&**reader) as usize,
@@ -2441,8 +2446,15 @@ impl Shell {
                 Act::KeysInto { into, back } => {
                     queue.push_back(AppEvent::Input(InputEvent::Focus(into)));
                     if let Surface::Widget(placement) = into {
-                        self.widget_tab(placement, back);
+                        if back && self.map_tile(placement) {
+                            self.map.enter(true);
+                        } else {
+                            self.widget_tab(placement, back);
+                        }
                         self.reveal_widget(placement);
+                    }
+                    if let Surface::Map(_) = into {
+                        self.map.enter(back);
                     }
                     self.redraw = true;
                 }
@@ -4093,6 +4105,7 @@ impl Shell {
             loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             pane_cut: self.map.pane_cut(),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / chrome_ppp }),
+            ring: self.map.focus_ring().zip(self.map.access().map(|(_, ppp)| ppp / chrome_ppp)).map(|(ring, scale)| egui::Rect::from_min_max((ring.min.to_vec2() * scale).to_pos2(), (ring.max.to_vec2() * scale).to_pos2())),
             map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },
             flag,
             full_screen,
@@ -5736,6 +5749,7 @@ impl Shell {
         {
             let kept = match to {
                 Surface::Widget(placement) => self.widget_tab(placement, modifiers.shift),
+                Surface::Map(_) => self.map.key(egui::Key::Tab, *modifiers),
                 _ => false,
             };
             if !kept {
@@ -5747,6 +5761,20 @@ impl Shell {
         }
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
+            Surface::Widget(placement)
+                if self.map_tile(placement)
+                    && self.map.holds_focus()
+                    && let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
+                    && self.map.key(*key, *modifiers) =>
+            {
+                self.redraw = true;
+            }
+            Surface::Map(_)
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
+                    && self.map.key(*key, *modifiers) =>
+            {
+                self.redraw = true;
+            }
             Surface::Map(n) => {
                 let here = match self.app.map_place() {
                     Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
@@ -5770,12 +5798,39 @@ impl Shell {
         }
     }
 
+    fn map_tile(&self, placement: app_state::layout::PlacementId) -> bool {
+        self.map.is_open() && self.app.map_place() == Some(MapSurface::Widget(placement))
+    }
+
+    fn map_ring(&self, chrome_ppp: f32) -> Option<egui::Rect> {
+        let focused = match self.app.input().focus() {
+            Surface::Map(0 | 2) => true,
+            Surface::Widget(placement) => self.map_tile(placement),
+            _ => false,
+        };
+        let scale = self.map.access().map(|(_, ppp)| ppp / chrome_ppp)?;
+        let ring = self.map.focus_ring().filter(|_| focused)?;
+        Some(egui::Rect::from_min_max((ring.min.to_vec2() * scale).to_pos2(), (ring.max.to_vec2() * scale).to_pos2()))
+    }
+
     fn widget_tab(&mut self, placement: app_state::layout::PlacementId, back: bool) -> bool {
+        let tile = self.map_tile(placement);
+        let tab = if back { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        if tile && self.map.holds_focus() {
+            let kept = self.map.key(egui::Key::Tab, tab);
+            self.redraw = true;
+            if (kept && self.map.holds_focus()) || !back {
+                return kept;
+            }
+        }
         let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) else { return false };
         let collected = self.collected();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
         let moved = self.dashboard.input(at, &cx, dashboard_engine::Input::Tab { back }).used;
         self.redraw = true;
+        if !moved && !back && tile {
+            return self.map.key(egui::Key::Tab, tab);
+        }
         moved
     }
 

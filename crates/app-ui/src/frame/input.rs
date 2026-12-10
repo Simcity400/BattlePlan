@@ -655,10 +655,29 @@ fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &m
             ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
-    if held == Some(Surface::Map(0)) && kit_ui::keyboard_led(ctx) {
-        let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
-        ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, egui_rect(laid.main), egui::CornerRadius::ZERO, true));
+    let map_held = held == Some(Surface::Map(0)) || matches!((held, app.map_place()), (Some(Surface::Widget(placement)), Some(MapSurface::Widget(tile))) if placement == tile);
+    if map_held && kit_ui::keyboard_led(ctx) {
+        let area = match app.map_place() {
+            Some(MapSurface::Widget(_)) => shown.map_tile.unwrap_or_else(|| egui_rect(laid.main)),
+            _ => egui_rect(laid.main),
+        };
+        match shown.map_ring {
+            Some(control) => map_ring(ctx, kit, control, area),
+            None if held == Some(Surface::Map(0)) => {
+                let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
+                ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, area, egui::CornerRadius::ZERO, true));
+            }
+            None => {}
+        }
     }
+}
+
+pub fn map_ring(ctx: &egui::Context, kit: &Kit, control: egui::Rect, area: egui::Rect) {
+    let from = Rect::new(control.left(), control.top(), control.right(), control.bottom());
+    let [_, outer] = scene_controls::paint::ring_bands(&kit.tokens, from, 0.0, 1.0, false);
+    let reach = egui::Rect::from_min_max(egui::pos2(outer.rect.x0, outer.rect.y0), egui::pos2(outer.rect.x1, outer.rect.y1));
+    let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id().with("control"));
+    ctx.layer_painter(layer).with_clip_rect(area).extend(chrome_controls::focus::ring_shapes(&kit.tokens, control, egui::CornerRadius::ZERO, !area.contains_rect(reach)));
 }
 
 fn stop_id(surface: app_state::input::Surface) -> egui::Id {

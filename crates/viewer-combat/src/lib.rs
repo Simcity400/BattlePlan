@@ -49,6 +49,7 @@ pub(crate) mod details;
 mod division_icons;
 mod division_tooltips;
 pub mod find_view;
+pub mod focus;
 mod fixed;
 mod gui;
 mod gui_resources;
@@ -558,9 +559,16 @@ impl Window {
         self.dirty();
     }
 
+    pub fn press(&mut self, drawn: &Drawn, key: &str) -> bool {
+        let Some(target) = drawn.targets().into_iter().find(|target| target.key == key) else {
+            return false;
+        };
+        self.click(drawn, &target.path, target.rect)
+    }
+
     pub fn click(&mut self, drawn: &Drawn, path: &str, rect: [f32; 4]) -> bool {
         if matches!(self.selection, Some(Selection::AirRegion(_)))
-            && let Some((_, action)) = drawn.air_controls.iter().find(|(at, _)| at == path)
+            && let Some((_, action, _)) = drawn.air_controls.iter().find(|(at, _, _)| at == path)
         {
             self.air.click(action);
             self.dirty();
@@ -1320,7 +1328,7 @@ impl std::fmt::Debug for Read {
 
 #[derive(Clone, Default)]
 pub struct Drawn {
-    air_controls: Vec<(String, air_menu::Action)>,
+    air_controls: Vec<(String, air_menu::Action, [f32; 4])>,
     pub batch: Batch,
     pub refused: BTreeMap<String, usize>,
     pub rect: [f32; 4],
@@ -1338,6 +1346,47 @@ pub struct Drawn {
     pub clicks: Vec<(String, [f32; 4], usize)>,
 }
 impl Drawn {
+    pub fn targets(&self) -> Vec<focus::WindowTarget> {
+        let target = |key: String, path: &str, rect: [f32; 4], name: String| focus::WindowTarget { key, path: path.to_owned(), rect, name };
+        let mut first: Vec<focus::WindowTarget> = [
+            (self.close, "close", "Close"),
+            (self.dismiss, "dismiss", "Dismiss"),
+            (self.tactics_close, "tactics-close", "Close Tactics"),
+        ]
+        .into_iter()
+        .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+        .collect();
+        let mut rest: Vec<focus::WindowTarget> = [(self.tactics_button, "tactics", "Tactics"), (self.result_details_button, "details", "Details")]
+            .into_iter()
+            .filter_map(|(rect, key, name)| Some(target(key.to_owned(), "", rect?, name.to_owned())))
+            .collect();
+        rest.extend(self.air_controls.iter().map(|(path, action, rect)| {
+            let name = match action {
+                air_menu::Action::Details => "Details".to_owned(),
+                air_menu::Action::Enemy(false) => "Our Missions".to_owned(),
+                air_menu::Action::Enemy(true) => "Enemy Missions".to_owned(),
+                air_menu::Action::Mission(index) => format!("Mission {}", index + 1),
+                air_menu::Action::Range(0) => "Days".to_owned(),
+                air_menu::Action::Range(1) => "Months".to_owned(),
+                air_menu::Action::Range(_) => "Years".to_owned(),
+                air_menu::Action::Channel(index) => format!("Channel {}", index + 1),
+            };
+            target(format!("air:{path}"), path, *rect, name)
+        }));
+        rest.extend(self.scroll_buttons.iter().map(|(rect, scroll, direction)| {
+            let name = match (scroll.vertical, *direction > 0) {
+                (true, true) => "Scroll Down",
+                (true, false) => "Scroll Up",
+                (false, true) => "Scroll Right",
+                (false, false) => "Scroll Left",
+            };
+            target(format!("scroll:{}:{}:{}:{direction}", scroll.popup, scroll.path, scroll.vertical), &scroll.path, *rect, name.to_owned())
+        }));
+        rest.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+        first.append(&mut rest);
+        first
+    }
+
     pub fn missing(&self) -> Option<String> {
         if !self.batch.quads.is_empty() {
             return None;

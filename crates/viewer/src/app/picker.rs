@@ -105,6 +105,12 @@ impl PickerState {
         self.picker.holding() || self.minimap.holding() || self.find.view.holding()
     }
 
+    pub fn mode_names(&self) -> (Vec<String>, Vec<(String, String)>) {
+        self.labels.as_ref().map_or_else(Default::default, |labels| {
+            (labels.slots.iter().map(|button| button.name.clone()).collect(), labels.modes.iter().map(|button| (button.token.clone(), button.name.clone())).collect())
+        })
+    }
+
     pub fn pointing(&self) -> bool {
         self.picker.pointing()
             || self.minimap.active()

@@ -231,6 +231,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         pointer: None,
         announcement: None,
         map_access: None,
+        map_ring: None,
         details: &[],
         aircraft: None,
         recording: None,

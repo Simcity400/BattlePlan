@@ -141,7 +141,8 @@ impl FindState {
                 }
             }
             Control::Back => self.close(),
-            Control::Field | Control::Window => {}
+            Control::Field => self.field.focused = true,
+            Control::Window => {}
         }
     }
 

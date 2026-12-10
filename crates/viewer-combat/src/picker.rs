@@ -680,6 +680,31 @@ pub fn shortcuts(
     Ok(shortcuts_in(root, four_buttons, slots))
 }
 
+pub fn authored_names(content: &super::content::Content, extent: [f32; 2]) -> io::Result<Vec<(Control, Result<Vec<u8>, String>)>> {
+    use super::{find_view, minimap};
+    let windows = content.window_cache.at(extent.map(|value| value as u32))?;
+    let named = |template: &str, path: &str| -> Result<Vec<u8>, String> {
+        let element = gui::template(&windows, template).ok().and_then(|root| root.path_named(path));
+        let authored = element.and_then(|element| {
+            Some(element.common.tooltip_key.clone())
+                .filter(|key| !key.is_empty())
+                .or_else(|| element.button().map(|button| button.text.clone()).filter(|text| !text.is_empty()))
+        });
+        authored.ok_or_else(|| path.to_owned())
+    };
+    let mut out = vec![
+        (Control::All, named(PICKER_WINDOW, "mapmodes_all")),
+        (Control::FindView, named(PICKER_WINDOW, "open_find_view_button")),
+        (Control::Default, named(SLOTS_WINDOW, "default")),
+        (Control::Find(find_view::Control::Find), named(find_view::WINDOW, "find_button")),
+        (Control::Find(find_view::Control::Home), named(find_view::WINDOW, "goto_home_button")),
+        (Control::Find(find_view::Control::Back), named(find_view::WINDOW, "back_button")),
+        (Control::Minimap(minimap::Control::Handle), named(minimap::WINDOW, "handle")),
+    ];
+    out.extend(TOGGLES.into_iter().map(|name| (Control::Toggle(name), named(PICKER_WINDOW, name))));
+    Ok(out)
+}
+
 fn shortcuts_in(
     root: &content_reader_gui::gui::native::Element,
     four_buttons: bool,

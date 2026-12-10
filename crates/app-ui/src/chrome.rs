@@ -548,6 +548,7 @@ impl Chrome {
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
+                                ui.scope_builder(egui::UiBuilder::new().max_rect(tile.intersect(rect)).id_salt("tile map access"), |ui| crate::access::graft(ui, shown.map_access.as_ref(), &mut acts));
                                 kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), map_loading(shown.map_loading.as_deref()).as_ref());
                             }
                         }
@@ -770,6 +771,11 @@ impl Chrome {
                 }
                 Some(_) => {
                     crate::access::graft(ui, shown.access.as_ref(), &mut acts);
+                    if let Some(control) = shown.ring
+                        && kit_ui::keyboard_led(ui.ctx())
+                    {
+                        crate::frame::input::map_ring(ui.ctx(), &kit, control, ui.max_rect());
+                    }
                     kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("pop-out map loading"), ui.max_rect(), map_loading(shown.loading.as_deref()).as_ref());
                 }
             }));
@@ -2422,6 +2428,7 @@ mod tests {
             pointer: None,
             announcement: None,
             map_access: None,
+            map_ring: None,
             details: &[],
             aircraft: None,
             recording: None,

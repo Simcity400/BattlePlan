@@ -1882,7 +1882,7 @@ fn controls(root: &Element, regions: &[Region], origin: [i32; 2], drawn: &mut Dr
         }
         if root.is_named("strategicairview") {
             if let Some(action) = name.and_then(super::air_menu::Action::from_path) {
-                drawn.air_controls.push((region.path.clone(), action));
+                drawn.air_controls.push((region.path.clone(), action, rect));
             }
         }
         if !popup {
