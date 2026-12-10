@@ -155,7 +155,7 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     let subject = Subject { subject: "this breakdown".into(), things: "spending".into(), loading_label: None, pinned: true };
     let mut panel: Panel<Breakdown> = Panel::new(frame(spec), subject, size);
     if state.empty {
-        panel.set_body(Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No spending at this date.".into()), partial: false } });
+        panel.set_body(Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No spending at this date.".into()), why: None } });
     } else {
         panel.set_body(Body::Picture);
         panel.set_model(model(spec.hour, &spec.breakdown, state.missing)?, None);

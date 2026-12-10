@@ -39,10 +39,13 @@ pub const READ: Read = Read {
     params: &[("count", Param::Option("countFor")), ("parts", Param::Choice { option: "measure", map: dataset::army::PARTS_OF, otherwise: "none" })],
 };
 const READS: &[Read] = &[READ];
+const TABLE_READS: &[Read] = &[READ, crate::series::LABELS];
 
 pub fn has_parts(options: &Options) -> bool {
     WITH_PARTS.contains(&options.choice(MEASURE.name))
 }
+
+pub const NO_BREAKDOWN: &str = "No Breakdown";
 
 pub fn no_breakdown(measure: &str) -> String {
     format!("{measure} has no breakdown: it is recorded per division, not per unit group or equipment type.")
@@ -81,7 +84,7 @@ fn race(o: &Options) -> Bind {
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
-    let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
+    let nothing = (!has_parts(o)).then(|| widget_data::body::Empty::because(NO_BREAKDOWN, &no_breakdown(measured.label)));
     Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
@@ -136,8 +139,8 @@ fn table_look(options: &Options) -> TableLook {
     }
 }
 
-fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let model = table(&table_look(options), options, state, population, hour)?;
+fn army_table(options: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let model = table(&table_look(options), options, state, population, beside, hour)?;
     let measured = measured(options);
     let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
     Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
@@ -150,7 +153,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: READS,
+    reads: TABLE_READS,
     options: OPTIONS,
     choose: None,
     program: Program::Stamped(crate::Stamped::Table(army_table)),

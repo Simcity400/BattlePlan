@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use crate::date::{format_date_time, format_hour_span};
 use crate::missing::RECORDING_GAP;
@@ -85,9 +86,48 @@ pub enum EmptyReason {
     },
     Nothing {
         message: Option<String>,
-        partial: bool,
+        why: Option<String>,
     },
     NoMembers(NoMembers),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Empty {
+    pub label: Arc<str>,
+    pub why: Option<Arc<str>>,
+}
+
+impl Empty {
+    pub fn new(label: &str) -> Empty {
+        Empty { label: Arc::from(label), why: None }
+    }
+
+    pub fn because(label: &str, why: &str) -> Empty {
+        Empty { label: Arc::from(label), why: Some(Arc::from(why)) }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        self.why.as_deref()
+    }
+
+    pub fn encode(&self, w: &mut crate::model::Writer) {
+        w.str(&self.label);
+        w.opt(&self.why, |w, why| w.str(why));
+    }
+
+    pub fn decode(r: &mut crate::model::Reader<'_>) -> Result<Empty, crate::model::CodecError> {
+        Ok(Empty { label: r.str()?, why: r.opt(crate::model::Reader::str)? })
+    }
+}
+
+impl From<&str> for Empty {
+    fn from(label: &str) -> Empty {
+        Empty::new(label)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -470,7 +510,7 @@ impl DecisionInput {
                 ReplyKind::Empty => Reply::Empty {
                     reason: EmptyReason::Nothing {
                         message: None,
-                        partial: false,
+                        why: None,
                     },
                 },
                 ReplyKind::NotRecorded => Reply::NotRecorded {
@@ -644,6 +684,7 @@ impl Action {
 pub struct StateText {
     pub title: Option<String>,
     pub detail: Option<String>,
+    pub why: Option<String>,
     pub actions: Vec<Action>,
     pub alert: bool,
 }
@@ -654,10 +695,7 @@ impl StateText {
             return None;
         }
         let title = self.title.as_deref()?;
-        Some(match &self.detail {
-            Some(detail) => format!("{title} {detail}"),
-            None => title.to_owned(),
-        })
+        Some([Some(title), self.detail.as_deref(), self.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -684,11 +722,13 @@ fn time_actions(subject: &Subject) -> Vec<Action> {
 }
 
 fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) -> StateText {
-    if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    if let Some(reason) = reason {
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
     StateText {
         title: Some(STATE_NOT_RECORDED.to_owned()),
+        why: reason.map(str::to_owned),
         actions: time_actions(subject),
         ..StateText::default()
     }
@@ -727,6 +767,7 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
     StateText {
         title: Some(title),
         detail,
+        why: None,
         actions,
         alert: true,
     }
@@ -744,7 +785,7 @@ impl Body {
                 title: Some(OUTSIDE_MESSAGE.to_owned()),
                 detail: covers.map(|span| format!("{} \u{2013} {}", format_date_time(span.first), format_date_time(span.last))),
                 actions: time_actions(subject),
-                alert: false,
+                ..StateText::default()
             },
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
             Body::NotApplicable { .. } => StateText {
@@ -772,12 +813,13 @@ impl Body {
                     title: Some(message.clone()),
                     ..StateText::default()
                 },
-                EmptyReason::Nothing { message, .. } => StateText {
+                EmptyReason::Nothing { message, why } => StateText {
                     title: Some(
                         message
                             .clone()
                             .unwrap_or_else(|| format!("No {} Yet", titled(&subject.things))),
                     ),
+                    why: why.clone(),
                     ..StateText::default()
                 },
                 EmptyReason::NoMembers(scope) => StateText {

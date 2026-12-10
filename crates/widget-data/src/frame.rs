@@ -24,6 +24,7 @@ impl Drill {
 
 pub const TOTAL: &str = "Total";
 const TOTAL_NOT_RECORDED: &str = "Not Recorded";
+pub const PART_NOT_RECORDED: &str = "Part Not Recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Total {
@@ -100,6 +101,15 @@ impl Total {
     }
 
     pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
+        let mut out = self.figure_words(compact);
+        if !compact && self.lower().is_some() {
+            out.push(("\u{b7}".to_owned(), false));
+            out.push((PART_NOT_RECORDED.to_owned(), false));
+        }
+        out
+    }
+
+    pub fn figure_words(&self, compact: bool) -> Vec<(String, bool)> {
         let mut out = vec![(TOTAL.to_owned(), false)];
         match &self.out {
             None => {
@@ -384,5 +394,10 @@ mod tests {
         let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
         assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
         assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
+        let bounded = Total { value: crate::Value::partial(crate::Fixed::ZERO, crate::Reason::new("Bombing in hours the recording missed is not counted").unwrap(), crate::Bound::AtLeast), format: crate::Format::Integer, unit: Some("Building Levels".into()), out: None };
+        let said = |compact| bounded.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        assert_eq!(said(false), ["Total", "\u{2265} 0", "Building Levels", "\u{b7}", "Part Not Recorded"], "a lower bound keeps its exact figure and says beside it in plain words that part was not recorded");
+        assert_eq!(said(true), ["Total", "\u{2265} 0", "Building Levels"], "a narrow foot keeps the bound and its marker, and the words stay in its spoken text");
+        assert_eq!(bounded.said(), "Total \u{2265} 0 Building Levels \u{b7} Part Not Recorded");
     }
 }

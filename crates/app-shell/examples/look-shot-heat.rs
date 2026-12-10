@@ -425,7 +425,7 @@ fn shoot_matrix(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, m: &MatrixSpecJs
     let subject = Subject { subject: "this matrix".into(), things: "cells".into(), loading_label: None, pinned: true };
     let mut panel: Panel<HeatMatrix> = Panel::new(frame(spec), subject, size);
     let built = build_matrix(spec, m, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: false } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));
@@ -479,7 +479,7 @@ fn shoot_lanes(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, l: &LanesSpecJson
     let subject = Subject { subject: "these lanes".into(), things: "regions".into(), loading_label: None, pinned: true };
     let mut panel: Panel<HeatLanes> = Panel::new(frame(spec), subject, size);
     let built = build_lanes(spec, l, state.missing, state.empty)?;
-    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: false } } } else { Body::Picture });
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } } } else { Body::Picture });
     panel.set_model(built, None);
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

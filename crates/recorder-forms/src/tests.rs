@@ -846,16 +846,8 @@ fn a_recorded_forms_stored_bytes_do_not_depend_on_the_recordings_localisation() 
     assert!(apart.is_empty(), "{} of {} recordings written with another localisation stored other bytes, in these forms (and the localisations that moved them, against no localisation): {apart:#?}", named, CASES * 2);
 }
 
-const NOT_NAMED_AGAIN_YET: &[(&str, &str, &str)] = &[(
-    "production.lines",
-    "mio",
-    "the organisation's name key keeps only its record-time text, not its localisation key and owner, and a new key needs every stored form of this dataset rebuilt before the reader can name it",
-)];
-
 fn named_again(decl: &crate::decl::Decl, spec: &dataset::ColumnSpec) -> bool {
-    !kept(decl, spec)
-        || crate::named::naming_of(decl.name).is_some_and(|naming| naming.resolves(spec.key) || naming.country_cell(spec.key))
-        || NOT_NAMED_AGAIN_YET.iter().any(|&(dataset, column, _)| dataset == decl.name && column == spec.key)
+    !kept(decl, spec) || crate::named::naming_of(decl.name).is_some_and(|naming| naming.resolves(spec.key) || naming.country_cell(spec.key))
 }
 
 fn localised_text(name: &str, decl: &crate::decl::Decl, registration: Registration, columns: &[&str], plain: &[Cell], localised: &[Cell], apart: &mut BTreeMap<String, BTreeSet<String>>) {

@@ -82,7 +82,7 @@ pub struct BreakdownSpec {
     pub since: Option<(Arc<str>, Arc<str>)>,
     pub count_label: Option<Arc<str>>,
     pub per_unit: Option<Arc<str>>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub outside: Vec<Outside>,
     pub details: Vec<(RowKey, Detail)>,
     pub placed: widget_data::legend_at::LegendAt,
@@ -479,7 +479,12 @@ impl BreakdownBuilder {
     }
 
     pub fn empty(&mut self, sentence: &str) -> &mut Self {
-        self.spec.empty = Some(sentence.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(sentence));
+        self
+    }
+
+    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
         self
     }
 
@@ -634,7 +639,7 @@ impl Codec for BreakdownSpec {
         });
         w.opt(&self.count_label, |w, s| w.str(s));
         w.opt(&self.per_unit, |w, s| w.str(s));
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.outside, |w, o| {
             w.str(&o.name);
             o.value.encode(w);
@@ -665,7 +670,7 @@ impl Codec for BreakdownSpec {
             since: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             count_label: r.opt(Reader::str)?,
             per_unit: r.opt(Reader::str)?,
-            empty: r.opt(Reader::str)?,
+            empty: r.opt(widget_data::body::Empty::decode)?,
             outside: r.list(|r| Ok(Outside { name: r.str()?, value: Value::decode(r)?, unit: r.str()? }))?,
             details: r.list(|r| Ok((RowKey::decode(r)?, Detail::decode(r)?)))?,
             placed: widget_data::legend_at::LegendAt::decode(r)?,

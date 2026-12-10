@@ -362,7 +362,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     assert_eq!(lines(&switched(false, true, "fixed")), [line(0, WAR_SUPPORT_PART)], "Stability switched off leaves war support alone");
     let neither = switched(false, false, "fixed");
     assert!(lines(&neither).is_empty());
-    assert_eq!(neither.spec().empty.as_deref(), Some(stability_view::BOTH_OFF), "with both lines off the chart says so, as the old one did");
+    assert_eq!(neither.spec().empty.as_ref().map(|e| e.label()), Some(stability_view::BOTH_OFF), "with both lines off the chart says so, as the old one did");
     let zoomed = switched(true, true, "zoom");
     assert_eq!((zoomed.spec().axis.min, zoomed.spec().axis.max), (None, None), "Zoom fits the axis to the data");
     assert_eq!(lines(&zoomed), lines(&model), "the scale never changes what is drawn");

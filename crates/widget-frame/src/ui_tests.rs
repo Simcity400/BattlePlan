@@ -343,13 +343,13 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(hatched, "a recording gap hatches the body");
 
     let missing = [
-        Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
-        Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
+        (Body::NotRecorded { reason: Some("spy table absent".into()), span: None }, "spy table absent"),
+        (Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } }, "Routes are drawn only for vanilla seas."),
     ];
-    for body in missing {
+    for (body, why) in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec![widget_core::body::STATE_NOT_RECORDED.to_owned(), "Change Time".to_owned()], "{body:?}");
-        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
+        assert_eq!(spoken, vec![format!("{} {why}", widget_core::body::STATE_NOT_RECORDED), "Change Time".to_owned()], "an unread reading says Not Recorded and its reason: {body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime), Target::Note(why.into())], "a pinned widget offers only to change time, and its reason on hover: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
 
@@ -364,9 +364,14 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(spoken, vec![widget_core::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
     assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
 
-    let (spoken, _, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: true } });
+    let (spoken, targets, hatched) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, why: None } });
     assert_eq!(spoken, vec!["No Battles Yet".to_owned()]);
+    assert!(targets.is_empty(), "an empty state with no reason offers no hover");
     assert!(!hatched, "an empty period draws no partial swatch");
+    let why = "The total score multiplier is 0 in this recording, so the game scores no country.";
+    let (spoken, targets, _) = state(&Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No Current Score".into()), why: Some(why.into()) } });
+    assert_eq!(spoken, vec![format!("No Current Score {why}")], "an empty state with a reason speaks it after its label");
+    assert_eq!(targets, vec![Target::Note(why.into())], "and offers it on hover");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: widget_core::body::Choice::Country { prompt: None } });
     assert_eq!(spoken, vec!["Choose Country".to_owned()], "the body is its one action, never a sentence repeating it");

@@ -65,8 +65,8 @@ pub fn chosen(options: &Options, state: &State) -> Result<State, String> {
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
-fn states(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    tipped(&LOOK, TIPS, options, &chosen(options, state)?, population, hour)
+fn states(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    tipped(&LOOK, TIPS, options, &chosen(options, state)?, population, beside, hour)
 }
 
 pub static TABLE: View = View {

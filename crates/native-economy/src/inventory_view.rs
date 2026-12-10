@@ -23,8 +23,8 @@ const LOOK: TableLook = TableLook {
 
 pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::INVENTORY_SUBJECT))) };
 
-fn inventory_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    linked(&LOOK, &LINK, options, state, population, hour)
+fn inventory_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    linked(&LOOK, &LINK, options, state, population, beside, hour)
 }
 
 pub static INVENTORY_VIEW: View = View {

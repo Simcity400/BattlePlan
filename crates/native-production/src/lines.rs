@@ -14,7 +14,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
-use crate::organisations::{OrgColumns, lookup_organisation, no_org_art_key, org_art_of_key, stirred};
+use crate::organisations::{OrgColumns, lookup_organisation, no_org_key, org_of_key, stirred};
 
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "Factories assigned to this production line (ProductionLines.active_factories)").label("Factories");
 pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "Maximum factories assignable to this production line (ProductionLines.max_factories)").label("Max Factories");
@@ -31,7 +31,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 1,
+    version: 2,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -163,14 +163,15 @@ const HELD: u8 = handover::OWN;
 const BANKED: u8 = handover::OWN + 1;
 const SCALARS: u8 = handover::OWN + 2;
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, hour: i32) -> Option<Named> {
     let [design, mio] = key?.list() else { return None };
     let equipment = designs::equipment_of_key(&facts.names, design)?;
     let design = designs::design_of_key(&facts.names, &facts.definitions, design)?;
-    let mio_art = org_art_of_key(&facts.definitions, mio)?;
+    let org = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), mio)?;
     let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
     cells.extend(design.category_cells(&facts.names));
-    cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
+    cells.push(org.art.map_or(Cell::Empty, Cell::Art));
+    cells.extend(org.name.map(Cell::Text));
     Some(Named::Cells(cells))
 }
 
@@ -386,7 +387,7 @@ impl ProductionLines {
             };
             let mio_id = lines.number(self.cols.mio, slot_row).unwrap_or(0) as u64;
             let (mio_name, mio_art, mio_key) = if mio_id == 0 {
-                (TextValue::NotApplicable(reason(NO_MIO)), Cell::Empty, no_org_art_key())
+                (TextValue::NotApplicable(reason(NO_MIO)), Cell::Empty, no_org_key())
             } else {
                 let id = lookup_organisation(
                     &self.names,
@@ -401,7 +402,7 @@ impl ProductionLines {
                     &self.org_cols,
                     mio_id,
                 );
-                (id.name, id.art.map_or(Cell::Empty, Cell::Art), id.art_key)
+                (id.name, id.art.map_or(Cell::Empty, Cell::Art), id.key)
             };
             let row_key = RowKey::new(format!("{}/{handle}", country.key.as_str()));
             let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];

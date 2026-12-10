@@ -278,7 +278,8 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
         assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
         let model = (stepping.project)(&chosen, &none_slice, &Beside::new(view.beside(), &none_sides), hour).unwrap();
         assert_eq!(model.keys().count(), 0, "{measure}: no band is drawn");
-        assert_eq!(model.spec().empty.as_deref(), Some(army_parts_view::no_breakdown(label).as_str()), "{measure}: it says by name that it has no breakdown");
+        let said = model.spec().empty.as_ref().map(|e| (e.label(), e.why()));
+        assert_eq!(said, Some((views::army_size::NO_BREAKDOWN, Some(army_parts_view::no_breakdown(label).as_str()))), "{measure}: it says in a short label that it has no breakdown, and why");
     }
 }
 
@@ -871,5 +872,5 @@ fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_mon
     assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
     let none = (stepping.project)(&options, &slice, &beside, hour).unwrap();
-    assert_eq!((none.keys().len(), none.spec().empty.as_deref()), (0, Some("Nothing Lost In Combat")), "a country with nothing in the ledger says so in a short label");
+    assert_eq!((none.keys().len(), none.spec().empty.as_ref().map(|e| e.label())), (0, Some("Nothing Lost In Combat")), "a country with nothing in the ledger says so in a short label");
 }

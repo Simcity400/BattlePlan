@@ -373,7 +373,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
 
-    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_deref().is_some_and(|s| s == crate::casualty_breakdown::NO_CASUALTIES), "at peace with complete totals: said as a fact, not as an unread one");
+    assert!(run(5, "Z00", "ring").unwrap().spec.0.empty.as_ref().map(|e| e.label()).is_some_and(|s| s == crate::casualty_breakdown::NO_CASUALTIES), "at peace with complete totals: said as a fact, not as an unread one");
 
     let at_25 = run(25, "Z00", "ring").unwrap();
     assert_eq!(at_25.spec.0.form, Form::Ring);

@@ -16,7 +16,7 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
     let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), ..StateText::default() }))
+    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), why: Some(reason.to_string()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
@@ -93,7 +93,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     if l.nav.is_empty() && l.notice.is_none() {
         let Some((body, text)) = withheld_state(model) else {
             let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
-            let said = Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), ranked: !unavailable && !model.is_empty() };
+            let said = Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_deref()), ranked: !unavailable && !model.is_empty() };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;
         };

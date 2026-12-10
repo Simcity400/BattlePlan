@@ -6,7 +6,7 @@ use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
-use crate::{Options, Population};
+use crate::{Beside, Options, Population};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
@@ -172,16 +172,16 @@ pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> wid
     widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
 
-pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, &[], options, state, population, hour)
+pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, Adds::Plain, options, state, population, beside, hour)
 }
 
-pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, Some(link), &[], options, state, population, hour)
+pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, Adds::Linked(link), options, state, population, beside, hour)
 }
 
-pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
-    built(look, None, tips, options, state, population, hour)
+pub fn tipped(look: &TableLook, tips: &[&str], options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, Adds::Tipped(tips), options, state, population, beside, hour)
 }
 
 fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine> {
@@ -193,7 +193,19 @@ fn tip(t: &Table, row: usize, column: usize, absent: &Reason) -> Option<TipLine>
     })
 }
 
-fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+#[derive(Clone, Copy)]
+enum Adds<'a> {
+    Plain,
+    Linked(&'a Link),
+    Tipped(&'a [&'a str]),
+}
+
+fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let (link, tips): (Option<&Link>, &[&str]) = match adds {
+        Adds::Plain => (None, &[]),
+        Adds::Linked(link) => (Some(link), &[]),
+        Adds::Tipped(tips) => (None, tips),
+    };
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
@@ -341,7 +353,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
     }
     for tag in &missing {
         let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
-        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        let mut r = b.row(tag).who(first, crate::common::unheld_who(beside, tag, &none));
         for c in &columns {
             r = match c {
                 Column::Figure(_, id) | Column::Key(_, id) | Column::Track(_, id) | Column::OutOf { id, .. } => r.value(*id, Value::NotRecorded(none.clone())),

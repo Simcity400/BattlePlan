@@ -20,7 +20,7 @@ fn breakdown(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {
     let measured = measured(options);
     let look = Look { measure: measured.label, format: measured.format, decimals: measured.decimals, step: true, absent: dataset::army::ABSENT };
     let lines = Lines::parts(options, beside, &PARTS).unit(measured.unit);
-    (look, if has_parts(options) { lines } else { lines.nothing(&no_breakdown(measured.label)) })
+    (look, if has_parts(options) { lines } else { lines.nothing_because(views::army_size::NO_BREAKDOWN, &no_breakdown(measured.label)) })
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {

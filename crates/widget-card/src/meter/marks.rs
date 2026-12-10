@@ -17,7 +17,7 @@ pub fn list_key() -> Key {
 
 pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<'_>, out: &mut Out<MeterTarget>) {
     if l.visible.is_empty() {
-        nothing("meter", model.hour, &Nothing { said: None, ranked: false }, l.body, cx, out);
+        nothing("meter", model.hour, &Nothing::of(None, false), l.body, cx, out);
         return;
     }
     let st = &cx.styles.meter;

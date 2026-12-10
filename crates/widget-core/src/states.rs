@@ -26,18 +26,26 @@ pub struct Lit {
 
 pub struct Nothing<'a> {
     pub said: Option<&'a str>,
+    pub why: Option<&'a str>,
     pub ranked: bool,
+}
+
+impl<'a> Nothing<'a> {
+    pub fn of(empty: Option<&'a crate::body::Empty>, ranked: bool) -> Self {
+        Nothing { said: empty.map(crate::body::Empty::label), why: empty.and_then(crate::body::Empty::why), ranked }
+    }
 }
 
 pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
+    let why = said.why.map(str::to_owned);
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
-    (family, message, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
+    (family, message, &why, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
     out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
-        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), partial: false } };
-        let text = StateText { title: Some(message.to_owned()), ..StateText::default() };
+        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), why: why.clone() } };
+        let text = StateText { title: Some(message.to_owned()), why, ..StateText::default() };
         marks(&state, &text, body, cx, out);
     });
 }
@@ -194,6 +202,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
     let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
     let line = cx.ty(TypeRole::Body).line_height;
+    let whys: Vec<ShapedText> = text.why.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
     let kit = &cx.styles.chrome;
     let (btn_pad, btn_gap, btn_h) = (kit.button_small_pad_x, kit.button_gap, kit.button_small_height);
     let buttons: Vec<(ShapedText, f32)> = text
@@ -210,7 +219,10 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let disc = if failed { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
     let lines = (titles.len() + details.len()) as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
     let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
-    let total = disc + lines + actions;
+    let said = disc + lines + actions;
+    let why_h = whys.len() as f32 * line + if titles.is_empty() && details.is_empty() { 0.0 } else { gap_line };
+    let whys = if whys.is_empty() || said + why_h > rect.height() - pad - pad { Vec::new() } else { whys };
+    let total = said + if whys.is_empty() { 0.0 } else { why_h };
     let mut y = (rect.centre().y - f32::midpoint(total, 0.0)).round().max(rect.y0);
     let cxm = rect.centre().x;
 
@@ -230,21 +242,31 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         y += f.busy_dot_size + gap_line;
     }
     let mut spoken = Vec::new();
+    let block_top = y;
     for (i, t) in titles.iter().enumerate() {
         let at = Point::new((cxm - f32::midpoint(t.width, 0.0)).round(), baseline(y, line, t));
         out.b.text(Key::of(("state", "title", i)), at, t, cx.ink(title_ink));
         y += line;
     }
     spoken.extend(text.title.clone());
-    if !titles.is_empty() && !details.is_empty() {
-        y += gap_line;
-    }
-    for (i, t) in details.iter().enumerate() {
-        let x = (cxm - f32::midpoint(t.width, 0.0)).round();
-        out.b.text(Key::of(("state", "detail", i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
-        y += line;
-    }
     spoken.extend(text.detail.clone());
+    let quiet = [("detail", &details, !titles.is_empty()), ("why", &whys, !titles.is_empty() || !details.is_empty())];
+    for (name, lines, after) in quiet {
+        if after && !lines.is_empty() {
+            y += gap_line;
+        }
+        for (i, t) in lines.iter().enumerate() {
+            let x = (cxm - f32::midpoint(t.width, 0.0)).round();
+            out.b.text(Key::of(("state", name, i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
+            y += line;
+        }
+    }
+    if let Some(why) = text.why.as_deref() {
+        spoken.push(why.to_owned());
+        let widest = titles.iter().chain(&details).chain(&whys).map(|t| t.width).fold(0.0, f32::max);
+        let said = Rect::new(cxm - f32::midpoint(widest, 0.0), block_top, cxm + f32::midpoint(widest, 0.0), y.max(block_top + line));
+        out.hit_note(Arc::from(why), said.centred(said.width().max(f.hit_target), said.height().max(f.hit_target)));
+    }
     let role = if text.alert { Role::Alert } else { Role::Status };
     if !spoken.is_empty() {
         out.node(Node::new(Key::of(("state", "status")), role, rect).name(spoken.join(" ")));

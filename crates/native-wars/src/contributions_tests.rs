@@ -421,7 +421,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     assert_eq!(model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), [key("30.0", 0).as_str()], "choosing X03 as viewpoint picks war 30.0");
 
     let bystander = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X05"))))]).unwrap();
-    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap().spec.0.empty.as_deref().is_some_and(|e| e.contains("X05")), "a country in no recorded war is said as a fact, naming it");
+    assert!(project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap().spec.0.empty.as_ref().map(|e| e.label()).is_some_and(|e| e.contains("X05")), "a country in no recorded war is said as a fact, naming it");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);
@@ -445,7 +445,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let s5 = side_at(5);
     let b5 = views::Beside::new(view.beside(), &s5);
-    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap().spec.0.empty.as_deref(), Some(NO_WAR), "not being at war is said as a fact");
+    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some(NO_WAR), "not being at war is said as a fact");
 }
 
 #[test]

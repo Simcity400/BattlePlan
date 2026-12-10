@@ -247,7 +247,7 @@ pub fn body(kind: Kind, hour: i32) -> Body {
                 refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for seas this mod keeps.".into(), detail: "sea zone table v3".into() },
             },
             StateKind::Failed => Body::Failed { failure: Failure { reason: Some("The recording stopped answering.".into()), detail: "pipe closed".into() }, retry: Retry::Stream },
-            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None, partial: true } },
+            StateKind::Empty => Body::Empty { reason: EmptyReason::Nothing { message: None, why: None } },
             StateKind::Choose => Body::Choose { choice: Choice::Country { prompt: None } },
         },
         _ => Body::Picture,

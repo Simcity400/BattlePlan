@@ -554,7 +554,7 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
         &LOOK_ABOVE
     };
     let state = State::new(t);
-    let model = views::table::table(look, options, &state, population, hour)?;
+    let model = views::table::table(look, options, &state, population, beside, hour)?;
     Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, &[]))).map_err(|e| e.to_string())
 }
 
@@ -566,12 +566,32 @@ fn lines_look(options: &Options, unit: &str) -> Look {
 }
 
 const NO_LINE: u32 = u32::MAX - 1;
+pub const TOTALS_UNKEPT: &str = "This recording's production series was written before it kept each country's factory totals";
+
+fn root_total(w: &Widget, options: &Options) -> Option<u32> {
+    let root = options.drill().is_none_or(|d| d.path.is_empty());
+    (root && options.choice("count") != UNITS && options.toggle_or(w.purpose.name, true)).then(|| crate::produced::factory_total(w.factory))
+}
+
+fn totals_kept(w: &Widget, options: &Options, slice: &Slice, hour: i32) -> Result<(), String> {
+    if root_total(w, options).is_none() {
+        return Ok(());
+    }
+    let Some(values) = slice.window.values_at(hour) else { return Ok(()) };
+    let part = |key: &u64| *key as u32;
+    let totals = values.keys().any(|key| [crate::produced::MILITARY_TOTAL, crate::produced::DOCKYARD_TOTAL].contains(&part(key)));
+    let whole = values.keys().any(|key| part(key) == crate::produced::WHOLE);
+    if whole && !totals { Err(TOTALS_UNKEPT.to_owned()) } else { Ok(()) }
+}
 
 fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines, String> {
     let held = |why: &str| Ok(Lines::part(options, beside, NO_LINE).nothing(why));
     let path = options.drill().map(|d| d.path.as_slice()).unwrap_or_default();
     let category = path.iter().find_map(|id| id.strip_prefix(produced_tree::CATEGORY)).and_then(|key| Category::of_token(key).ok());
     let token = match path.last().map(|id| &**id) {
+        None if root_total(w, options).is_some() => root_total(w, options),
+        None if options.choice("count") == UNITS => return held(w.one_type),
+        None => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::PURPOSE) => return held(ALWAYS_BY_DESIGN),
         Some(id) if (id.starts_with(produced_tree::TYPE) || id.starts_with(produced_tree::TOKEN)) && (options.choice("count") == UNITS || !options.toggle_or(w.purpose.name, true)) => return held(w.series_only),
         Some(id) if id.starts_with(produced_tree::TOKEN) => id.strip_prefix(produced_tree::TOKEN).and_then(|t| t.parse().ok()),
@@ -592,6 +612,7 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>) -> Result<Lines,
 
 fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let to = belongs(w, options, beside);
+    totals_kept(to, options, slice, hour)?;
     let model = series::chart(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, hour)?;
     if std::ptr::eq(to, w) {
         return Ok(model);
@@ -603,6 +624,7 @@ fn project_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &
 
 fn step_lines(w: &'static Widget, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let to = belongs(w, options, beside);
+    totals_kept(to, options, slice, hour)?;
     series::step(&lines_look(options, to.unit), &lines_of(to, options, beside)?, slice, model, gains, hour)
 }
 

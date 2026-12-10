@@ -89,12 +89,12 @@ fn name_of(spec: &MonthTable<'_>, key: &str) -> TextValue {
     TextValue::from_option(Some(label), dataset::rows::reason(spec.absent))
 }
 
-fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<Part>, Vec<i32>, bool) {
+fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
     let t = &state.table;
     let col = |key: &str| t.column(key);
     let name_col = col(NAME);
     let (Some(slot_col), Some(month_col), Some(part_col), Some(amount_col)) = (col(SLOT), col(MONTH), col(PART), col(AMOUNT)) else {
-        return (Vec::new(), Vec::new(), false);
+        return (Vec::new(), Vec::new(), None);
     };
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut months: Vec<i32> = Vec::new();
@@ -144,7 +144,8 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<
             part.months.insert(month, why.clone());
         }
     }
-    (ordered, months, !unread.is_empty())
+    let why = unread.values().next_back().map(|why| why.reason().map_or_else(|| spec.absent.to_owned(), |reason| reason.as_str().to_owned()));
+    (ordered, months, why)
 }
 
 pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -179,7 +180,10 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     };
     let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
     let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
-    b.empty(if parts.is_empty() && unread { widget_data::body::STATE_NOT_RECORDED } else { spec.nothing });
+    match unread.filter(|_| parts.is_empty()) {
+        Some(why) => b.empty_because(widget_data::body::STATE_NOT_RECORDED, &why),
+        None => b.empty(spec.nothing),
+    };
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());
     }

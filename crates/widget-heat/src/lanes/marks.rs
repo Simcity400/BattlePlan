@@ -85,7 +85,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     let g = &l.geo;
     let st = &cx.styles.heat_lanes;
     if l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty() {
-        let said = Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+        let said = Nothing::of(model.spec.0.empty.as_ref(), false);
         nothing("heat-lanes", model.hour, &said, g.body, cx, out);
         return;
     }

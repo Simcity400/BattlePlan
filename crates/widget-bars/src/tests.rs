@@ -2767,7 +2767,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
     custom.empty("No threat contributions yet at this date.");
     let cm = custom.build().unwrap();
-    assert_eq!(BarsModel::from_bytes(&cm.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No threat contributions yet at this date."));
+    assert_eq!(BarsModel::from_bytes(&cm.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("No threat contributions yet at this date."));
     let cd = draw(&kit, &cm, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
     assert!(cd.scene.semantics().iter().any(|n| n.role == Role::Status && n.name == "No threat contributions yet at this date."));
 }

@@ -101,7 +101,7 @@ pub struct ChartSpec {
     pub emphasis: bool,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub bands: Vec<RangeBand>,
     pub thresholds: Vec<Threshold>,
     pub facts: Vec<FactSpec>,
@@ -1476,7 +1476,12 @@ impl TimeChartBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
         self
     }
 
@@ -1927,7 +1932,7 @@ impl Codec for ChartSpec {
             w.i64(i64::from(*a));
             w.i64(i64::from(*z));
         });
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         w.list(&self.bands, |w, b| b.encode(w));
         w.list(&self.thresholds, |w, t| t.encode(w));
         w.list(&self.facts, |w, f| {
@@ -1968,7 +1973,7 @@ impl Codec for ChartSpec {
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
-        let empty = r.opt(Reader::str)?;
+        let empty = r.opt(widget_data::body::Empty::decode)?;
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;

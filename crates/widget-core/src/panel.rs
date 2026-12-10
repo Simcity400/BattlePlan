@@ -808,6 +808,9 @@ impl<F: Family> Panel<F> {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.title.as_ref().filter(|(_, t)| t.truncated).map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)))?;
             return Some(Tooltip::new(self.frame.title.clone(), None, Vec::new(), anchor));
         }
+        if let Some(Hit { target: Target::Note(note), rect, .. }) = self.pointer.and_then(|at| self.pick(at)) {
+            return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
+        }
         let (model, layout) = self.shown()?;
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
@@ -1016,6 +1019,7 @@ impl<F: Family> Panel<F> {
                 Target::Frame(FrameControl::Crumb(n)) => self.back_to(usize::from(n)),
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => vec![Intent::State(action)],
+                Target::Note(_) => Vec::new(),
                 Target::Body(_) => {
                     let Some(rect) = self.scene.extent(key) else { return Vec::new() };
                     self.click_at(cx, rect.centre())

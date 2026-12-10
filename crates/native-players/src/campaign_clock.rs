@@ -25,11 +25,11 @@ const LOOK: TableLook = TableLook {
     noun: Some(("Stretch", "Stretches")),
 };
 
-fn campaign_clock(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn campaign_clock(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    table(&LOOK, options, state, population, hour)
+    table(&LOOK, options, state, population, beside, hour)
 }
 
 pub static DEFAULT: View = View {

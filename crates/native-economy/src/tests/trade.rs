@@ -327,7 +327,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     let keys: Vec<&str> = drilled.nodes.rows().iter().map(|r| r.key.as_str()).collect();
     assert!(keys.contains(&"c:0") && keys.contains(&"l:1") && keys.contains(&"r:1"), "its suppliers on the left, its customers on the right: {keys:?}");
     let foot = drilled.spec.0.foot.as_ref().expect("the drilled foot totals what came in and went out");
-    let words: Vec<String> = foot.words(false).into_iter().map(|(w, _)| w).collect();
+    let words: Vec<String> = foot.figure_words(false).into_iter().map(|(w, _)| w).collect();
     assert_eq!(words.first().map(String::as_str), Some("Total"));
     assert!(words.iter().any(|w| w == "In") && words.iter().any(|w| w == "Out") && words.last().map(String::as_str) == Some("Units Per Day"), "Total In n, Out n and the unit: {words:?}");
 

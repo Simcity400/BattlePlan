@@ -29,8 +29,8 @@ const LOOK: TableLook = TableLook {
     noun: Some(("Agreement", "Agreements")),
 };
 
-fn lend_lease_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&LOOK, options, state, population, hour)
+fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(&LOOK, options, state, population, beside, hour)
 }
 
 pub static LEND_LEASE_VIEW: View = View {

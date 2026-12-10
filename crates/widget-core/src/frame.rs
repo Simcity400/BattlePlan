@@ -229,7 +229,7 @@ pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
     let value = match (total.value.measured(), total.reason()) {
         (None, Some(why)) => TipValue::NotRecorded(crate::value::Reason::from(why)),
-        _ => TipValue::Figure(total.words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" ")),
+        _ => TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" ")),
     };
     Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor).note(total.reason().map(str::to_owned))
 }

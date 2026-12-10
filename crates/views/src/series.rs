@@ -599,7 +599,7 @@ pub struct Lines {
     facts: &'static [Fact],
     named: Option<&'static Named>,
     family: Option<Arc<Family>>,
-    empty: Option<Arc<str>>,
+    empty: Option<widget_data::body::Empty>,
     other: Option<&'static str>,
 }
 
@@ -715,8 +715,12 @@ impl Lines {
         self
     }
 
-    pub fn nothing(self, why: &str) -> Lines {
-        Lines { empty: Some(Arc::from(why)), ..self }
+    pub fn nothing(self, label: &str) -> Lines {
+        Lines { empty: Some(widget_data::body::Empty::new(label)), ..self }
+    }
+
+    pub fn nothing_because(self, label: &str, why: &str) -> Lines {
+        Lines { empty: Some(widget_data::body::Empty::because(label, why)), ..self }
     }
 
     fn family_part(&self, part: u32) -> bool {
@@ -2180,10 +2184,13 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
     out
 }
 
-pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, why: &str) -> Result<Valid<TimeChartModel>, String> {
+pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, empty: &widget_data::body::Empty) -> Result<Valid<TimeChartModel>, String> {
     let origin = origin(read_of(slice)?);
     let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
-    b.empty(why);
+    match empty.why() {
+        Some(why) => b.empty_because(empty.label(), why),
+        None => b.empty(empty.label()),
+    };
     b.build().map_err(|e| e.to_string())
 }
 
@@ -2293,8 +2300,11 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Keys::Parts { tag: Ok(tag), .. } = &lines.keys {
         b.subject(tag);
     }
-    if let Some(why) = &lines.empty {
-        b.empty(why);
+    if let Some(empty) = &lines.empty {
+        match empty.why() {
+            Some(why) => b.empty_because(empty.label(), why),
+            None => b.empty(empty.label()),
+        };
     } else if lines.top.is_some() {
         b.empty("No Country Above Zero");
     } else {

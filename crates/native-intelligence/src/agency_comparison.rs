@@ -18,7 +18,7 @@ pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Includ
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
 const TIPS: &[&str] = &["status"];
 const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
-const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }, views::series::LABELS];
 
 const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
@@ -62,16 +62,16 @@ fn created_only(state: &State, followed: Option<&str>) -> Result<State, String> 
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
-fn agencies_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn agencies_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let look = match options.choice(RANK.name) {
         "active" => &BY_ACTIVE,
         "maximum" => &BY_MAXIMUM,
         _ => &TABLE_LOOK,
     };
     if options.toggle(UNCREATED.name) {
-        tipped(look, TIPS, options, state, population, hour)
+        tipped(look, TIPS, options, state, population, beside, hour)
     } else {
-        tipped(look, TIPS, options, &created_only(state, options.country(FOLLOW.name))?, population, hour)
+        tipped(look, TIPS, options, &created_only(state, options.country(FOLLOW.name))?, population, beside, hour)
     }
 }
 

@@ -65,7 +65,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
     if l.fixed.none.is_some() {
-        let said = Nothing { said: Some(&model.spec.0.none), ranked: false };
+        let said = Nothing { said: Some(&model.spec.0.none), why: None, ranked: false };
         nothing("flow", model.hour, &said, l.body, cx, out);
         return;
     }

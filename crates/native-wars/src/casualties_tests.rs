@@ -577,7 +577,7 @@ fn by_opponent_shows_live_and_departed_opponents() {
         Some("Dealt in total: 240"),
         "caption shows subject's total dealt"
     );
-    assert_eq!(project(&chosen(7), state, &dataset::rows::population(state), &empty_beside, 10).unwrap().spec.0.empty.as_deref(), Some(crate::casualties_between::NO_OPPONENT), "a country never at war says so, as a fact and not as an unread one");
+    assert_eq!(project(&chosen(7), state, &dataset::rows::population(state), &empty_beside, 10).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some(crate::casualties_between::NO_OPPONENT), "a country never at war says so, as a fact and not as an unread one");
 
     let state_75 = &pairs[&75];
     let w02_opponents = project(&chosen(2), state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();

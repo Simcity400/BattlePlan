@@ -295,6 +295,19 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert_eq!(model.spec().followed, Some(RowKey::from("CCC#2")), "Always Show follows the row that holds the country, so a Top N keeps it");
     let model = program(&following("ZZZ"), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.spec().followed, Some(RowKey::from("ZZZ")), "a country with no row follows its not-recorded row");
+    let (who, total) = (model.column("country").unwrap(), model.column("battalions").unwrap());
+    let pinned = model.rows().position(&RowKey::from("ZZZ")).unwrap();
+    let name_of = |model: &Valid<widget_models::table::TableModel>, row: usize| match model.rows().cell(row, who) {
+        widget_models::table::TableCell::Who(w) => Some(w.name.clone()),
+        _ => None,
+    };
+    assert!(matches!(name_of(&model, pinned), Some(TextValue::NotRecorded(_))), "with no names read, the row's name is not recorded, never its tag: {:?}", name_of(&model, pinned));
+    let named = [crate::Side::Read(labels(&[("AAA#1", Some("Aldenmark"), 1), ("ZZZ#7", Some("Zedland"), 4)]))];
+    let beside = crate::Beside::new(view.beside(), &named);
+    let model = program(&following("ZZZ"), &army(), &crate::Population::default(), &beside, 9).unwrap();
+    let pinned = model.rows().position(&RowKey::from("ZZZ")).unwrap();
+    assert_eq!(name_of(&model, pinned).as_ref().and_then(TextValue::text).map(widget_data::Text::as_str), Some("Zedland"), "a followed country with no row in the dataset keeps its recorded name");
+    assert!(model.rows().cell(pinned, total).value().is_some_and(|v| matches!(v, Value::NotRecorded(_))), "and its figures are not recorded, never zero");
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
     assert!(program(&battalions, &bare, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap_err().contains("no line battalion counts"));
@@ -2325,7 +2338,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     assert!(!mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix shows shares with labels on its bars");
     assert!(counted.spec.0.counts && !counted.spec.0.segment_labels, "Show As Count and Labels On Bars reach the bars");
     let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
-    assert_eq!((manpower.rows.len(), manpower.spec.0.empty.as_deref()), (0, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())), "a measure without parts says so by name instead of drawing grey bars");
+    let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why()));
+    assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");
     assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
     let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");

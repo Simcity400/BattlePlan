@@ -308,7 +308,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     let empty = Body::Empty {
         reason: EmptyReason::Nothing {
             message: None,
-            partial: true,
+            why: None,
         },
     }
     .text(&plain);

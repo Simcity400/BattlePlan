@@ -35,10 +35,10 @@ const LOOK: TableLook = TableLook {
     noun: Some(("Organisation", "Organisations")),
 };
 
-fn organisations_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn organisations_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let filtered = filter_country_rows(state, tag)?;
-    linked(&LOOK, &LINK, options, &filtered, &Population::default(), hour)
+    linked(&LOOK, &LINK, options, &filtered, &Population::default(), beside, hour)
 }
 
 pub static DEFAULT: View = View {

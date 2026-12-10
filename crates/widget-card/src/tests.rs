@@ -1712,7 +1712,7 @@ fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
     let mut b = CardBuilder::new(HOUR, "Since", Format::Integer);
     b.empty("Ruritania is in no faction at this hour.");
     let m = b.build().unwrap();
-    assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("Ruritania is in no faction at this hour."));
+    assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("Ruritania is in no faction at this hour."));
     let nodes = draw(&kit, &m, 400.0, 200.0).scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");

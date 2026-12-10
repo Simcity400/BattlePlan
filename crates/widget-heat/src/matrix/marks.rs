@@ -133,7 +133,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     let m = l.model(model);
     let g = &l.geo;
     if m.rows.is_empty() || m.columns.is_empty() {
-        let said = Nothing { said: m.spec.0.empty.as_deref(), ranked: false };
+        let said = Nothing::of(m.spec.0.empty.as_ref(), false);
         nothing("heat-matrix", m.hour, &said, g.body, cx, out);
         return;
     }

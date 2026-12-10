@@ -91,6 +91,26 @@ pub fn followed_who(options: &Options, beside: &Beside<'_>) -> Option<Who> {
     })
 }
 
+pub fn unheld_who(beside: &Beside<'_>, tag: &str, why: &widget_data::Reason) -> widget_models::table::Who {
+    let labels = Labels::of(beside);
+    let named = match labels.slots(tag)[..] {
+        [slot] => Some(labels.who(slot)),
+        _ => None,
+    };
+    let Some((name, paint, art)) = named.filter(|(name, ..)| name.text().is_some()) else {
+        return widget_models::table::Who::new(widget_data::TextValue::NotRecorded(why.clone()));
+    };
+    let who = widget_models::table::Who::new(name);
+    let who = match paint {
+        Some(paint) => who.paint(paint),
+        None => who,
+    };
+    match art {
+        Some(art) => who.art(art),
+        None => who,
+    }
+}
+
 pub fn followed(bind: Bind, options: &Options, beside: &Beside<'_>) -> Bind {
     if bind.followed.is_none() {
         return bind;

@@ -185,7 +185,7 @@ pub struct MatrixSpec {
     pub scale: Scale,
     pub margin: Option<Margin>,
     pub categories: Vec<Category>,
-    pub empty: Option<Arc<str>>,
+    pub empty: Option<widget_data::body::Empty>,
     pub legend: LegendAt,
     pub drill: Option<Drill>,
     pub figure: Option<Arc<str>>,
@@ -535,7 +535,12 @@ impl MatrixBuilder {
     }
 
     pub fn empty(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(message.into());
+        self.spec.empty = Some(widget_data::body::Empty::new(message));
+        self
+    }
+
+    pub fn empty_because(&mut self, message: &str, why: &str) -> &mut Self {
+        self.spec.empty = Some(widget_data::body::Empty::because(message, why));
         self
     }
 
@@ -723,7 +728,7 @@ impl Codec for MatrixSpec {
             m.format.encode(w);
         });
         w.list(&self.categories, |w, c| c.encode(w));
-        w.opt(&self.empty, |w, s| w.str(s));
+        w.opt(&self.empty, |w, e| e.encode(w));
         self.legend.encode(w);
         w.opt(&self.drill, |w, d| {
             w.str(&d.title);
@@ -740,7 +745,7 @@ impl Codec for MatrixSpec {
             scale: Scale::decode(r)?,
             margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)? }))?,
             categories: r.list(Category::decode)?,
-            empty: r.opt(Reader::str)?,
+            empty: r.opt(widget_data::body::Empty::decode)?,
             legend: LegendAt::decode(r)?,
             drill: r.opt(|r| Ok(Drill { title: r.str()?, noun: r.str()?, unit: r.str()? }))?,
             figure: r.opt(Reader::str)?,

@@ -41,7 +41,7 @@ impl Family for TimeChart {
     fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
         if let Some(year) = state.root.filter(|year| !years_of(model).contains(year)) {
             let text = format!("{year} {}", months::NOT_IN_RECORDING);
-            let said = widget_core::states::Nothing { said: Some(&text), ranked: false };
+            let said = widget_core::states::Nothing { said: Some(&text), why: None, ranked: false };
             widget_core::states::nothing("time-chart", model.hour(), &said, layout.body, cx, out);
             return;
         }
