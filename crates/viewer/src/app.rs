@@ -2025,6 +2025,13 @@ impl Viewer {
         self.placed = self.scene_target.stamp;
     }
 
+    fn hold_kept_picture(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        if let Some(texture) = self.shown_whole.then(|| self.scene_target.kept(self.scene.as_ref().map(Scene::generation))).flatten() {
+            ui.painter().image(texture, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            self.place_picture();
+        }
+    }
+
     pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
         let stamp = self.placed?;
         let stale = self.head_sample().is_some_and(|head| {
@@ -5889,6 +5896,7 @@ impl Viewer {
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the map and Scripts did not show the requested hour".to_owned(), ui.ctx())?;
             ui.ctx().request_repaint();
+            self.hold_kept_picture(ui, rect);
             if self.shows_own_loading() {
                 ui.put(egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 32.0)), egui::Spinner::new());
             }
@@ -7011,6 +7019,7 @@ impl Viewer {
             let hour = self.playhead.map_or_else(|| document.playback.hour(), |head| head.hour);
             self.wait_to_draw(hour, || "the buildings' installation is still coming".to_owned(), ui.ctx())?;
             ui.ctx().request_repaint();
+            self.hold_kept_picture(ui, rect);
             return Ok(());
         }
         let saved_frame = self.saves_a_frame();
