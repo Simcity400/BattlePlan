@@ -148,6 +148,12 @@
   "tightGap": 4,
   "tightControlGap": 4,
   "compactWidth": 400,
+  "fitMaxRatio": 2,
+  "fitStepRatio": 0.03125,
+  "fitChartMaxRatio": 1.5,
+  "fitChartPowerRatio": 0.35,
+  "fitTileWidth": 560,
+  "fitTileHeight": 280,
   "iconGlyphSize": 15,
   "iconOpacity": 0.8,
   "iconMark": {

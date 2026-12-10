@@ -736,6 +736,102 @@ mod tests {
         poke(&mut panel, &cx, &Poke::WheelAt(Point::new(60.0, 70.0), Point::new(0.0, -1.0)), 1);
         assert_eq!(panel.state(), &vec!["press 40 50".to_owned(), "release 40 50".to_owned(), "wheel 60 70 by -1".to_owned()]);
     }
+
+    thread_local! {
+        static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    struct Sized;
+
+    impl Family for Sized {
+        type Model = ();
+        type State = u32;
+        type Layout = f32;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
+            LAID.with(|laid| laid.set(laid.get() + 1));
+            cx.tokens.scale.factor()
+        }
+
+        fn marks(_: &(), _: &f32, _: &u32, _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), scale: &f32, rows: &u32) -> crate::natural::Natural {
+            crate::natural::Natural::size(300.0 * scale, 20.0 * *rows as f32 * scale)
+        }
+
+        fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
+            (*state, Vec::new())
+        }
+
+        fn pointed(_: &(), _: &u32, _: &f32) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &f32, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &f32) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_fit_factor_is_solved_on_a_change_of_frame_shape_or_zoom_and_never_on_an_unchanged_frame() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let rules = crate::natural::Rules::of(&styles.frame);
+        let subject = Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+        let laid = || LAID.with(std::cell::Cell::get);
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), subject, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let fit = panel.fit();
+        assert!(fit > 1.0 && fit * 300.0 <= 520.0 && fit * 100.0 <= 300.0, "sparse content grows to its frame: {fit}");
+        assert_eq!(fit, rules.next(1.0, 520.0 / 300.0), "the tighter axis sets the factor");
+        assert_eq!(*panel.layout().unwrap(), fit, "the body is laid at the factor it settled on");
+
+        let (solves, before) = (panel.solves(), laid());
+        for _ in 0..30 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!(panel.solves(), solves, "unchanged frames solve nothing and resolve no styles");
+        assert_eq!(laid() - before, 30, "each unchanged frame lays the body out once");
+
+        let before = laid();
+        for step in 1..=12 {
+            panel.resize((520.0 + 20.0 * step as f32, 300.0 + 10.0 * step as f32));
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!(laid() - before, 12, "a resize eases the factor from the natural size it holds, without a second layout");
+        assert!(panel.fit() > fit, "a larger frame scales the content up: {} after {fit}", panel.fit());
+
+        let solves = panel.solves();
+        panel.set_state(40);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(panel.fit(), 1.0, "content that would scroll at one keeps one");
+        assert!(panel.solves() > solves, "a change of shape is solved");
+
+        panel.set_state(5);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert!(panel.fit() > 1.0);
+        panel.set_body(Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false });
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(panel.fit(), 1.0, "a state message keeps its size");
+
+        panel.set_body(Body::Picture);
+        panel.set_zoom(1.5);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let zoomed = panel.fit();
+        assert!(zoomed > 1.0 && *panel.layout().unwrap() == 1.5 * zoomed, "zoom multiplies the fit factor: {zoomed}");
+        assert!(1.5 * zoomed * 300.0 <= panel.size().0, "zoomed content still fits");
+    }
 }
-
-
