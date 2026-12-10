@@ -1,8 +1,8 @@
-use super::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span, invalid};
+use super::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Layout, Origin, SPEEDS, Span, invalid};
 use replay_data::codec::{Decoder, put_bytes, put_string, put_varint};
 use std::io;
 
-pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<u8>> {
+pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64, layout: Layout) -> io::Result<Vec<u8>> {
     let mut names = engine_allocation::mul(batch.departures.len(), 20)?;
     for kind in &batch.kinds {
         names = engine_allocation::add(names, engine_allocation::add(kind.name.len(), 32)?)?;
@@ -157,10 +157,18 @@ pub(super) fn encode_batch(batch: &Batch, from: u64, to: u64) -> io::Result<Vec<
             )
         }),
     );
-    if spans.iter().any(|s| !SPEEDS.contains(&s.speed)) {
-        return Err(invalid("unknown game speed"));
+    if layout == Layout::Earlier {
+        if spans.iter().any(|s| s.speed.is_some()) || !batch.clock.is_empty() {
+            return Err(invalid("an earlier command packet holds no game speed or clock action"));
+        }
+        return Ok(out);
     }
-    column(&mut out, spans.iter().map(|s| s.speed as u128));
+    let mut speeds = Vec::new();
+    for span in spans {
+        engine_allocation::reserve(&mut speeds, 1)?;
+        speeds.push(span.speed.filter(|speed| SPEEDS.contains(speed)).ok_or_else(|| invalid("unknown game speed"))?);
+    }
+    column(&mut out, speeds.iter().map(|&speed| speed as u128));
     let clock = &batch.clock;
     out.extend_from_slice(
         &u32::try_from(clock.len())
@@ -202,7 +210,7 @@ fn column(out: &mut Vec<u8>, values: impl Iterator<Item = u128> + Clone) {
     }
 }
 
-pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch> {
+pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64, layout: Layout) -> io::Result<Batch> {
     let mut input = Decoder::new(bytes);
     let mut batch = Batch::default();
     let count = input.count(7)?;
@@ -319,7 +327,7 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
             hour: 0,
             complete: false,
             paused: false,
-            speed: 0,
+            speed: None,
         });
     }
     let mut previous_end = from;
@@ -355,11 +363,17 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
         s.hour = signed(hour)?;
         Ok(())
     })?;
+    if layout == Layout::Earlier {
+        input.finish()?;
+        return Ok(batch);
+    }
     read_column(&mut input, &mut batch.spans, |s, v| {
-        s.speed = narrow::<i32>(v)
-            .ok()
-            .filter(|speed| SPEEDS.contains(speed))
-            .ok_or_else(|| invalid("unknown game speed"))?;
+        s.speed = Some(
+            narrow::<i32>(v)
+                .ok()
+                .filter(|speed| SPEEDS.contains(speed))
+                .ok_or_else(|| invalid("unknown game speed"))?,
+        );
         Ok(())
     })?;
     let count = input.count(1)?;

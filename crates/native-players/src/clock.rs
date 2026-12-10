@@ -13,6 +13,7 @@ pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campai
 pub const INCOMPLETE_WARNING: &str = "Coverage is incomplete. Totals include measured clock intervals only.";
 pub const PAUSE_UNKNOWN_REASON: &str = "Some recorded intervals have unknown pause state; playing and paused totals are unavailable.";
 pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
+pub const SPEED_UNRECORDED_REASON: &str = "Game speed was not recorded in part of this stretch, so its speed changes are not counted.";
 pub const NO_CLOCK_YET_REASON: &str = "No campaign clock intervals were recorded in this stretch yet.";
 const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the supported range.";
 
@@ -33,7 +34,7 @@ pub static CLOCK: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld when commands were not recorded, when no clock interval has been seen in the stretch, or when overlapping sessions prevent a unique total; playing and paused are not recorded when any recorded interval has unknown pause state; gaps or unclassified spans mark coverage incomplete, never zero, and leave the pause and speed change counts partial",
+    missing: "Withheld when commands were not recorded, when no clock interval has been seen in the stretch, or when overlapping sessions prevent a unique total; playing and paused are not recorded when any recorded interval has unknown pause state; gaps or unclassified spans mark coverage incomplete, never zero, and leave the pause and speed change counts partial; speed changes are not recorded for a stretch any part of which predates game speed in the recording",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -67,6 +68,7 @@ struct Stretch {
     clocks: BTreeMap<u64, (u128, Option<u128>)>,
     pauses: u64,
     speed_changes: u64,
+    speedless: bool,
 }
 
 impl Stretch {
@@ -83,6 +85,7 @@ impl Stretch {
             clocks: BTreeMap::new(),
             pauses: 0,
             speed_changes: 0,
+            speedless: false,
         }
     }
 
@@ -98,6 +101,7 @@ impl Stretch {
 
     fn absorb(&mut self, hour: i32, readings: &[ClockReading]) {
         for reading in readings {
+            self.speedless |= !reading.controls;
             match self.regions.get_mut(&reading.timeline) {
                 Some(region) => {
                     let continuous = reading.from_qpc == region.to_qpc
@@ -191,6 +195,7 @@ fn put_stretch(w: &mut Writer, stretch: &Stretch) {
     });
     w.u64(stretch.pauses);
     w.u64(stretch.speed_changes);
+    w.bool(stretch.speedless);
 }
 
 fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
@@ -206,6 +211,7 @@ fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
     stretch.clocks = r.list(|r| Ok((r.u64()?, (r.uv()?, r.opt(Reader::uv)?))))?.into_iter().collect();
     stretch.pauses = r.u64()?;
     stretch.speed_changes = r.u64()?;
+    stretch.speedless = r.bool()?;
     Ok(stretch)
 }
 
@@ -365,13 +371,14 @@ impl Fold for ClockFold {
         });
         let stretch_first = stretch.first_hour;
         let (stretch_pauses, stretch_speed_changes) = (stretch.pauses, stretch.speed_changes);
+        let speeds = if stretch.speedless { Cell::Value(Value::NotRecorded(reason(SPEED_UNRECORDED_REASON))) } else { tally(stretch_speed_changes, complete) };
         let row_key = stretch.key.clone();
         let label = Cell::Text(TextValue::Known(stretch.label.clone()));
         self.shown.refuse(None);
         self.shown.set(
             stretch_first,
             row_key,
-            vec![label, figure(recorded, complete), playing_cell, paused_cell, tally(stretch_pauses, complete), tally(stretch_speed_changes, complete), coverage],
+            vec![label, figure(recorded, complete), playing_cell, paused_cell, tally(stretch_pauses, complete), speeds, coverage],
         );
     }
 

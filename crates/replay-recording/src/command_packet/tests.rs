@@ -17,10 +17,10 @@ fn codec_retains_negative_deltas_unknowns_and_boundary_integers() {
     let mut bytes = Vec::new();
     packet.encode(&mut bytes).unwrap();
     assert_eq!(bytes.len(), packet.encoded_bytes().unwrap());
-    let decoded = Packet::decode(&mut Decoder::new(&bytes)).unwrap();
+    let decoded = Packet::decode(&mut Decoder::new(&bytes), Layout::Clock).unwrap();
     assert_eq!(decoded, packet);
     for end in 0..bytes.len() {
-        assert!(Packet::decode(&mut Decoder::new(&bytes[..end])).is_err());
+        assert!(Packet::decode(&mut Decoder::new(&bytes[..end]), Layout::Clock).is_err());
     }
     let mut corrupt = packet;
     corrupt.raw_length += 1;
@@ -33,10 +33,10 @@ fn spans_keep_the_game_speed_and_clock_actions_their_player_and_control() {
     batch.clock.push(ClockAction { qpc: 220, control: Control::Pause, actor: 0, player: -1, kind: u32::MAX });
     let packet = Packet::pack(4, 1, 2, 0, 100, 220, 0, &batch).unwrap();
     assert_eq!(packet.unpack().unwrap(), batch);
-    for speed in [-1, 5] {
+    for speed in [None, Some(-1), Some(5)] {
         let mut wrong = batch.clone();
         wrong.spans[0].speed = speed;
-        assert!(Packet::pack(4, 1, 2, 0, 100, 220, 0, &wrong).is_err(), "speed {speed} is not a game speed");
+        assert!(Packet::pack(4, 1, 2, 0, 100, 220, 0, &wrong).is_err(), "speed {speed:?} is not a game speed");
     }
     let mut late = batch.clone();
     late.clock[0].qpc = 221;
@@ -45,9 +45,7 @@ fn spans_keep_the_game_speed_and_clock_actions_their_player_and_control() {
     let mut bytes = Vec::new();
     control.encode(&mut bytes).unwrap();
     assert_eq!(bytes[0], crate::control::PLAYER_COMMANDS);
-    bytes[0] = 9;
-    let refused = crate::control::ControlRecord::decode(&mut Decoder::new(&bytes)).unwrap_err();
-    assert_eq!(refused.to_string(), crate::control::EARLIER_PLAYER_COMMANDS_REFUSAL);
+    assert_eq!(crate::control::ControlRecord::decode(&mut Decoder::new(&bytes)).unwrap(), control);
 }
 
 #[test]
@@ -73,7 +71,7 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
             hour: i32::MIN,
             complete: true,
             paused: false,
-            speed: 0,
+            speed: Some(0),
         },
         Span {
             from_qpc: 0,
@@ -81,7 +79,7 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
             hour: i32::MAX,
             complete: false,
             paused: true,
-            speed: 4,
+            speed: Some(4),
         },
     ];
     let packet = Packet::pack(
@@ -100,7 +98,7 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
     let mut bytes = Vec::new();
     packet.encode(&mut bytes).unwrap();
     assert_eq!(packet.encoded_bytes().unwrap(), bytes.len());
-    assert_eq!(Packet::decode(&mut Decoder::new(&bytes)).unwrap(), packet);
+    assert_eq!(Packet::decode(&mut Decoder::new(&bytes), Layout::Clock).unwrap(), packet);
     for events in [Vec::new(), vec![event(1, 1, u64::MAX)]] {
         let batch = Batch {
             events,
@@ -110,4 +108,25 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
         assert!(!packet.compressed);
         assert_eq!(packet.unpack().unwrap(), batch);
     }
+}
+
+#[test]
+fn a_packet_written_before_spans_carried_speed_reads_as_written_and_keeps_its_bytes() {
+    use super::test_support::{earlier_bytes, earlier_control};
+    let control = earlier_control();
+    let crate::control::ControlRecord::PlayerCommands { session, packet } = &control else {
+        panic!("the earlier record is a player command packet");
+    };
+    assert_eq!((*session, packet.layout()), (7, Layout::Earlier));
+    let batch = packet.unpack().unwrap();
+    assert_eq!(batch.spans.iter().map(|span| (span.from_qpc, span.paused, span.speed)).collect::<Vec<_>>(), [(100, false, None), (150, true, None)]);
+    assert!(batch.clock.is_empty());
+    assert_eq!((batch.events.len(), batch.actors[0].name.as_slice()), (1, b"Vexil".as_slice()));
+    let mut bytes = Vec::new();
+    control.encode(&mut bytes).unwrap();
+    assert_eq!(bytes, earlier_bytes(), "the raw fact is written back exactly as it was recorded");
+    let records = crate::records::Records { controls: vec![control.clone()], ..Default::default() };
+    let mut read = crate::records::Records::default();
+    read.decode_into(&records.encode(replay_data::format::FormatVersion::CURRENT).unwrap()).unwrap();
+    assert_eq!(read.controls, [control]);
 }

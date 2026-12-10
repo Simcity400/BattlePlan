@@ -5398,7 +5398,7 @@ mod tests {
                             from_qpc: 100,
                             to_qpc: 200,
                             complete: true,
-                            speed: 0,
+                            speed: Some(0),
                         }],
                         ..Default::default()
                     },
@@ -5634,7 +5634,7 @@ mod tests {
                 from_qpc: 100,
                 to_qpc: 200,
                 complete: true,
-                speed: 0,
+                speed: Some(0),
             }],
             ..Default::default()
         };
@@ -5749,7 +5749,7 @@ mod tests {
                             from_qpc: 100,
                             to_qpc: 200,
                             complete: true,
-                            speed: 0,
+                            speed: Some(0),
                         }],
                         ..Default::default()
                     },

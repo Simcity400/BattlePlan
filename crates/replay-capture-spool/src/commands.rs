@@ -70,17 +70,19 @@ pub struct ClockReport {
     pub hour: i32,
     pub seconds_into_session: f64,
     pub change: String,
+    pub game_speed: Option<i32>,
     pub complete: bool,
     pub player_key: Option<i32>,
     pub player_name: Option<String>,
     pub country: Option<String>,
 }
 
-pub fn clock_word(control: Control, paused: bool, speed: i32) -> String {
-    match control {
-        Control::Pause if paused => "Paused".to_owned(),
-        Control::Pause => "Unpaused".to_owned(),
-        Control::Speed => format!("Speed {}", speed + 1),
+pub fn clock_word(control: Control, paused: bool, speed: Option<i32>) -> String {
+    match (control, speed) {
+        (Control::Pause, _) if paused => "Paused".to_owned(),
+        (Control::Pause, _) => "Unpaused".to_owned(),
+        (Control::Speed, Some(speed)) => format!("Speed {}", speed + 1),
+        (Control::Speed, None) => "Speed changed".to_owned(),
     }
 }
 
@@ -498,6 +500,7 @@ pub fn index_with(
                 hour: change.hour,
                 seconds_into_session: (change.qpc - start) as f64 / frequency as f64,
                 change: clock_word(change.control, change.paused, change.speed),
+                game_speed: change.speed.map(|speed| speed + 1),
                 complete: change.complete,
                 player_key: by.map(|(player, _)| player),
                 player_name: by

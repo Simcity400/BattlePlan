@@ -1394,7 +1394,7 @@ impl Drain {
                         complete: true,
                         hour: entry.hour,
                         paused: entry.paused,
-                        speed: entry.speed,
+                        speed: Some(entry.speed),
                     });
                     let previous = match staged_windows.get_mut(&entry.world) {
                         Some(slot) => std::mem::replace(slot, next),
@@ -2933,7 +2933,7 @@ pub mod tests {
         );
         assert_eq!(
             batch.spans.iter().map(|s| (s.from_qpc, s.paused, s.speed)).collect::<Vec<_>>(),
-            [(100, true, 0), (110, false, 0), (130, false, 1), (160, false, 2), (170, false, 3), (190, true, 3)]
+            [(100, true, Some(0)), (110, false, Some(0)), (130, false, Some(1)), (160, false, Some(2)), (170, false, Some(3)), (190, true, Some(3))]
         );
     }
 
@@ -3002,7 +3002,7 @@ pub mod tests {
                 from_qpc: 100,
                 to_qpc: 110,
                 complete: true,
-                speed: 0,
+                speed: Some(0),
             }]
         );
         assert!(live.events().is_drained());

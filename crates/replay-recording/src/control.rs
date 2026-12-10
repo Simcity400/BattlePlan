@@ -1,10 +1,10 @@
 use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}};
 use std::io;
 
+use crate::command_packet::Layout;
+
 pub const PLAYER_COMMANDS: u8 = 10;
-const EARLIER_PLAYER_COMMANDS: u8 = 9;
-pub const EARLIER_PLAYER_COMMANDS_REFUSAL: &str =
-    "player commands recorded by an earlier build, without game speed, are not read; record the campaign again";
+pub const EARLIER_PLAYER_COMMANDS: u8 = 9;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlRecord {
@@ -88,7 +88,10 @@ impl ControlRecord {
         engine_allocation::reserve(out, self.encoded_bytes()?)?;
         match self {
             Self::PlayerCommands { session, packet } => {
-                out.push(PLAYER_COMMANDS);
+                out.push(match packet.layout() {
+                    Layout::Earlier => EARLIER_PLAYER_COMMANDS,
+                    Layout::Clock => PLAYER_COMMANDS,
+                });
                 out.extend_from_slice(&session.to_le_bytes());
                 packet.encode(out)?;
             }
@@ -168,13 +171,14 @@ impl ControlRecord {
     }
 
     pub fn decode_tag(tag: u8, input: &mut Decoder<'_>) -> io::Result<Self> {
-        if tag == EARLIER_PLAYER_COMMANDS {
-            return Err(invalid_static(EARLIER_PLAYER_COMMANDS_REFUSAL));
-        }
-        if tag == PLAYER_COMMANDS {
+        if let Some(layout) = match tag {
+            EARLIER_PLAYER_COMMANDS => Some(Layout::Earlier),
+            PLAYER_COMMANDS => Some(Layout::Clock),
+            _ => None,
+        } {
             return Ok(Self::PlayerCommands {
                 session: input.u64()?,
-                packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input)?)?,
+                packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input, layout)?)?,
             });
         }
         Ok(match tag {

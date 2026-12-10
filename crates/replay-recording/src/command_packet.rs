@@ -122,7 +122,13 @@ pub struct Span {
     pub complete: bool,
     pub hour: i32,
     pub paused: bool,
-    pub speed: i32,
+    pub speed: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Earlier,
+    Clock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -195,6 +201,7 @@ pub struct Packet {
     pub phase: Option<Phase>,
     raw_length: u32,
     compressed: bool,
+    layout: Layout,
     data: Vec<u8>,
 }
 
@@ -215,7 +222,7 @@ impl Packet {
         if from_qpc > to_qpc || world == 0 || capture == 0 {
             return Err(invalid("invalid command packet interval"));
         }
-        let raw = encode_batch(batch, from_qpc, to_qpc)?;
+        let raw = encode_batch(batch, from_qpc, to_qpc, Layout::Clock)?;
         let raw_length =
             u32::try_from(raw.len()).map_err(|_| invalid("command packet too large"))?;
         if raw.len() > replay_frame::envelope::MAX_RECORD_BYTES {
@@ -241,8 +248,13 @@ impl Packet {
             phase: None,
             raw_length,
             compressed,
+            layout: Layout::Clock,
             data,
         })
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     pub fn unpack(&self) -> io::Result<Batch> {
@@ -250,13 +262,13 @@ impl Packet {
             if self.data.len() != self.raw_length as usize {
                 return Err(invalid("command packet length mismatch"));
             }
-            return decode_batch(&self.data, self.from_qpc, self.to_qpc);
+            return decode_batch(&self.data, self.from_qpc, self.to_qpc, self.layout);
         }
         let raw = zstd::bulk::decompress(&self.data, self.raw_length as usize)?;
         if raw.len() != self.raw_length as usize {
             return Err(invalid("command packet length mismatch"));
         }
-        decode_batch(&raw, self.from_qpc, self.to_qpc)
+        decode_batch(&raw, self.from_qpc, self.to_qpc, self.layout)
     }
 
     pub(crate) fn encoded_bytes(&self) -> io::Result<usize> {
@@ -315,7 +327,7 @@ impl Packet {
         Ok(())
     }
 
-    pub(crate) fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
+    pub(crate) fn decode(input: &mut Decoder<'_>, layout: Layout) -> io::Result<Self> {
         let branch = narrow(input.varint()?)?;
         let capture = narrow(input.varint()?)?;
         let world = narrow(input.varint()?)?;
@@ -354,6 +366,7 @@ impl Packet {
                 _ => return Err(invalid("invalid command phase option")),
             },
             compressed: input.bool()?,
+            layout,
             raw_length: narrow(input.varint()?)?,
             data: {
                 let length = narrow::<usize>(input.varint()?)?;

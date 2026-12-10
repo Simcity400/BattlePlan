@@ -60,7 +60,7 @@ fn hour_batch(run: usize, at: usize, first: bool, hour: i32, from_qpc: u64, to_q
     let departures = if at == 9 && !first { vec![(2, from_qpc + 50)] } else { Vec::new() };
     let paused_hour = hour.rem_euclid(5) == 0;
     let split = from_qpc + (to_qpc - from_qpc) * 3 / 5;
-    let spans = vec![Span { from_qpc, to_qpc: split, complete: hour.rem_euclid(11) != 0, hour, paused: false, speed: 0 }, Span { from_qpc: split, to_qpc, complete: true, hour, paused: true, speed: 0 }];
+    let spans = vec![Span { from_qpc, to_qpc: split, complete: hour.rem_euclid(11) != 0, hour, paused: false, speed: Some(0) }, Span { from_qpc: split, to_qpc, complete: true, hour, paused: true, speed: Some(0) }];
     let mut events = Vec::new();
     for count in 0..hour.rem_euclid(4) {
         let count = u32::try_from(count).unwrap_or(0);

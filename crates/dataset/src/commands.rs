@@ -45,6 +45,7 @@ pub struct ClockReading {
     pub complete: bool,
     pub from_qpc: u64,
     pub to_qpc: u64,
+    pub controls: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +97,7 @@ pub struct Span {
     pub to_qpc: u64,
     pub hour: i32,
     pub paused: bool,
-    pub speed: i32,
+    pub speed: Option<i32>,
     pub complete: bool,
 }
 
@@ -119,17 +120,18 @@ pub struct ClockChange {
     pub hour: i32,
     pub control: ClockControl,
     pub paused: bool,
-    pub speed: i32,
+    pub speed: Option<i32>,
     pub complete: bool,
     pub by: Option<ClockPlayer>,
 }
 
 impl ClockChange {
     pub fn word(&self) -> String {
-        match self.control {
-            ClockControl::Pause if self.paused => "Paused".to_owned(),
-            ClockControl::Pause => "Unpaused".to_owned(),
-            ClockControl::Speed => format!("Speed {}", self.speed + 1),
+        match (self.control, self.speed) {
+            (ClockControl::Pause, _) if self.paused => "Paused".to_owned(),
+            (ClockControl::Pause, _) => "Unpaused".to_owned(),
+            (ClockControl::Speed, Some(speed)) => format!("Speed {}", speed + 1),
+            (ClockControl::Speed, None) => "Speed changed".to_owned(),
         }
     }
 }
@@ -141,6 +143,7 @@ pub struct ClockChangeHour<'a> {
     pub change: &'a ClockChange,
     pub into_session: Ticks,
     pub country: Option<ActorCountry<'a>>,
+    pub controls: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +280,7 @@ struct Timeline {
     unknown_hours: Vec<i32>,
     paused_unknown_hours: Vec<i32>,
     clock: Vec<ClockChange>,
+    controls: bool,
 }
 
 impl Timeline {
@@ -292,7 +296,9 @@ impl Timeline {
         }
         input.clock.sort_by_key(|change| (change.hour, change.qpc));
         let timing = Timing::new(&input.spans);
+        let controls = input.spans.iter().all(|span| span.speed.is_some());
         Self {
+            controls,
             hours: input.hours,
             session: input.session,
             frequency: input.frequency,
@@ -337,6 +343,7 @@ impl Timeline {
             complete: classified && self.timing.gaps[to] == self.timing.gaps[from + 1],
             from_qpc: start.from_qpc,
             to_qpc: end.to_qpc,
+            controls: self.controls,
         })
     }
 
@@ -710,6 +717,7 @@ impl Commands {
                     change,
                     into_session: Ticks { ticks: u128::from(change.qpc.saturating_sub(start)), frequency: timeline.frequency, complete: change.complete },
                     country: change.by.as_ref().and_then(|by| by.country).map(|raw| self.country_of(raw, None, hour)),
+                    controls: timeline.controls,
                 });
             }
         }
@@ -875,7 +883,7 @@ mod tests {
     use super::*;
 
     fn span(from_qpc: u64, to_qpc: u64, hour: i32, paused: bool, complete: bool) -> Span {
-        Span { from_qpc, to_qpc, hour, paused, speed: 0, complete }
+        Span { from_qpc, to_qpc, hour, paused, speed: Some(0), complete }
     }
 
     #[test]
@@ -962,7 +970,7 @@ mod tests {
                 hour: 100,
                 control: ClockControl::Pause,
                 paused: true,
-                speed: 0,
+                speed: Some(0),
                 complete: true,
                 by: Some(ClockPlayer { key: 7, name: Ok("Vexil".into()), country: Some(300) }),
             }],
@@ -1008,6 +1016,7 @@ mod tests {
                 complete: true,
                 from_qpc: 0,
                 to_qpc: 120,
+                controls: true,
             }]
         );
         let h102 = commands.clock(102);

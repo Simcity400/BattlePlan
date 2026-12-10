@@ -31,7 +31,7 @@ fn commanded(branch: BranchId, session: u64, start: Hour, hour: Hour) -> Spooled
         events: (0..u64::try_from(hour.rem_euclid(3)).unwrap())
             .map(|at| Event { qpc: from_qpc + 10 + at, hour, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: u32::try_from(at).unwrap(), paused: false })
             .collect(),
-        spans: vec![Span { from_qpc, to_qpc: from_qpc + 60, complete: true, hour, paused: false, speed: 0 }, Span { from_qpc: from_qpc + 60, to_qpc, complete: true, hour, paused: true, speed: 0 }],
+        spans: vec![Span { from_qpc, to_qpc: from_qpc + 60, complete: true, hour, paused: false, speed: Some(0) }, Span { from_qpc: from_qpc + 60, to_qpc, complete: true, hour, paused: true, speed: Some(0) }],
         clock: Vec::new(),
     };
     Spooled::Control(ControlRecord::PlayerCommands { session, packet: Box::new(Packet::pack(branch, 1, branch, ordinal, from_qpc, to_qpc, 0, &batch).unwrap()) })

@@ -60,8 +60,8 @@ fn clock_fixture() -> (
                     command_actor(1, 300, "KRR", "Vexil", b"vex", 0),
                     command_actor(2, 300, "KRR", "Toren", b"tor", 0),
                 ];
-                batch.spans[2].speed = 2;
-                batch.spans[3].speed = 2;
+                batch.spans[2].speed = Some(2);
+                batch.spans[3].speed = Some(2);
                 batch.clock = vec![
                     ClockAction { qpc: 600, control: Control::Pause, actor: 1, player: 1, kind: 1 },
                     ClockAction { qpc: 1205, control: Control::Speed, actor: 9, player: 9, kind: 1 },
@@ -268,4 +268,31 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
     let model = clock_changes::clock_table(&options, state, &Population::default(), &Beside::NONE, 12).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.columns()[model.column(clock_log::TIME.key).unwrap()].format, Format::ClockSeconds);
+}
+
+#[test]
+fn a_recording_from_before_game_speed_keeps_its_clock_eapm_and_pauses() {
+    use dataset_fixtures::command_packet::test_support::earlier_control;
+    use native_players::clock::SPEED_UNRECORDED_REASON;
+    let campaign = command_campaign(&[(100, 100)], |_| Some(vec![(3, 5)]), &[command_session(7, 1)], &[earlier_control()], 4);
+
+    let clock = states(&campaign, Registration::Chain(&DATASET), &instance());
+    let state = &clock[&100];
+    assert_eq!(state.missing, None);
+    for (column, expected) in [(RECORDED.key, 120), (PLAYING.key, 50), (PAUSED.key, 70), (PAUSES.key, 1)] {
+        assert_eq!(measured_whole_seconds(cell(state, "100", column)), Some(expected), "{column}");
+    }
+    assert!(matches!(cell(state, "100", SPEED_CHANGES.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SPEED_UNRECORDED_REASON));
+
+    let apm = states(&campaign, Registration::Chain(&native_players::apm::DATASET), &native_players::apm::APM.instance(native_players::apm::APM.defaults()));
+    let eapm = apm[&100].table.column(native_players::apm::EAPM.key).unwrap();
+    assert_eq!(apm[&100].table.len(), 1);
+    assert_eq!(apm[&100].table.cell(0, eapm).value().and_then(Value::measured), Some(Fixed::new(12, 1).unwrap()), "one order in fifty unpaused seconds");
+
+    let changes = states(&campaign, Registration::Chain(&clock_log::DATASET), &clock_log::CLOCK_CHANGES.instance(clock_log::CLOCK_CHANGES.defaults()));
+    let table = &changes[&100].table;
+    assert_eq!(table.len(), 1);
+    assert!(matches!(table.cell(0, table.column(clock_log::CHANGE.key).unwrap()), Cell::Text(TextValue::Known(word)) if word.as_str() == "Paused"));
+    assert!(matches!(table.cell(0, table.column(clock_log::PLAYER.key).unwrap()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == clock_log::EARLIER));
+    assert!(changes[&100].population.refused.as_ref().is_some_and(|why| why.as_str() == clock_log::SPEED_UNRECORDED));
 }

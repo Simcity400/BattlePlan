@@ -138,7 +138,7 @@ fn automated_execution_with_a_human_sender_does_not_inflate_player_apm() {
 #[test]
 fn clock_changes_name_the_state_after_them_and_only_the_player_whose_command_was_joined() {
     use replay_recording::command_packet::{ClockAction, Control, Span};
-    let span = |from_qpc, to_qpc, paused, speed| Span { from_qpc, to_qpc, complete: true, hour: 100, paused, speed };
+    let span = |from_qpc, to_qpc, paused, speed| Span { from_qpc, to_qpc, complete: true, hour: 100, paused, speed: Some(speed) };
     let mut source = batch();
     source.spans = vec![span(100, 150, false, 0), span(150, 200, false, 2), span(200, 210, true, 2), span(215, 220, false, 4)];
     source.clock = vec![ClockAction { qpc: 150, control: Control::Speed, actor: 2, player: 20, kind: 1 }];
@@ -154,4 +154,15 @@ fn clock_changes_name_the_state_after_them_and_only_the_player_whose_command_was
         "the unpause and speed change across the gap at 210 to 215 fell in unrecorded time and are not listed"
     );
     assert!(report.players.iter().all(|player| player.commands <= 1), "a clock action is never an order");
+}
+
+#[test]
+fn a_recording_from_before_game_speed_still_counts_orders_and_lists_its_pauses() {
+    use replay_recording::command_packet::test_support::earlier_control;
+    let report = analyze(&[session()], &[earlier_control()], 4).unwrap();
+    assert!(report.recorded);
+    assert_eq!(report.players[0].confirmed_orders, 1);
+    assert_eq!(report.players[0].apm, Some(1.2), "one order in fifty unpaused seconds");
+    let changes: Vec<_> = report.clock.iter().map(|change| (change.seconds_into_session, change.change.as_str(), change.game_speed, change.player_key)).collect();
+    assert_eq!(changes, [(50.0, "Paused", None, None)], "the pause is listed; its speed and player were not recorded");
 }

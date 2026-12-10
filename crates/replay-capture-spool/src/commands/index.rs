@@ -179,7 +179,7 @@ pub struct ClockChange {
     pub hour: i32,
     pub control: Control,
     pub paused: bool,
-    pub speed: i32,
+    pub speed: Option<i32>,
     pub complete: bool,
     pub by: Option<ClockAction>,
 }
@@ -195,7 +195,7 @@ pub fn clock_changes(spans: &[Span], actions: &[ClockAction]) -> io::Result<Vec<
         }
         for (control, changed) in [
             (Control::Pause, before.paused != after.paused),
-            (Control::Speed, before.speed != after.speed),
+            (Control::Speed, before.speed.zip(after.speed).is_some_and(|(before, after)| before != after)),
         ] {
             if !changed {
                 continue;
