@@ -19,6 +19,7 @@ pub enum Tone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     Plate,
+    Card,
     Inline,
 }
 
@@ -108,6 +109,7 @@ pub fn failure<'a>(title: &'a str, action: &'a str, technical: &'a str) -> Statu
 
 pub type Tip<'a> = &'a dyn Fn(Response, &str) -> Response;
 pub type MarkPainter<'a> = &'a dyn Fn(&Painter, Rect, Color32);
+pub type BusyPainter<'a> = &'a dyn Fn(&Ui, Rect);
 
 pub fn plain_tip(response: Response, text: &str) -> Response {
     response.on_hover_text(text)
@@ -118,11 +120,12 @@ pub struct Hooks<'a> {
     pub disclosure: Disclosure,
     pub reduced: bool,
     pub alert: Option<MarkPainter<'a>>,
+    pub busy: Option<BusyPainter<'a>>,
 }
 
 impl Hooks<'static> {
     pub fn plain() -> Self {
-        Self { tip: &plain_tip, disclosure: Disclosure::Inline, reduced: false, alert: None }
+        Self { tip: &plain_tip, disclosure: Disclosure::Inline, reduced: false, alert: None, busy: None }
     }
 }
 
@@ -188,7 +191,10 @@ fn mark(ui: &mut Ui, look: &Look<'_>, tone: Tone, side: f32, hooks: &Hooks<'_>) 
     let painter = ui.painter();
     match tone {
         Tone::Quiet => {}
-        Tone::Busy => spinner(ui, look, rect, hooks.reduced),
+        Tone::Busy => match hooks.busy {
+            Some(paint) => paint(ui, rect),
+            None => spinner(ui, look, rect, hooks.reduced),
+        },
         Tone::Warning | Tone::Error => {
             let (band, ink) = if tone == Tone::Error { (c.error_band, c.negative_ink) } else { (c.notice_band, c.warning_mark) };
             painter.circle_filled(rect.center(), f32::midpoint(side, 0.0), look.ink(band).gamma_multiply(c.notice_opacity));
@@ -230,9 +236,13 @@ fn title(ui: &mut Ui, look: &Look<'_>, status: &Status<'_>, role: TypeRole, wrap
     let response = ui.add(if wrap { label.wrap() } else { label.extend() });
     let spoken = status.spoken();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
-    let alert = status.tone == Tone::Error;
+    let role = match status.tone {
+        Tone::Error => egui::accesskit::Role::Alert,
+        Tone::Busy => egui::accesskit::Role::ProgressIndicator,
+        Tone::Quiet | Tone::Warning => egui::accesskit::Role::Status,
+    };
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(if alert { egui::accesskit::Role::Alert } else { egui::accesskit::Role::Status });
+        node.set_role(role);
         node.set_label(spoken.as_str());
         if let Some(reason) = status.reason {
             node.set_description(reason);
@@ -288,44 +298,54 @@ fn disclosed(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &
     });
 }
 
-fn plate(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>) -> Option<Press> {
+fn column(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>, out: &mut Option<Press>) -> f32 {
     let c = look.c;
+    let width = c.empty_detail_max_width.min(ui.available_width());
+    let inner = ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(c.button_gap, 0.0);
+        mark(ui, look, status.tone, c.empty_icon_tile_size, hooks);
+        if status.tone != Tone::Quiet {
+            ui.add_space(c.settings_row_pad_y);
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            title(ui, look, status, c.empty_title_font, true, hooks);
+        });
+        if let Some(quantity) = status.quantity {
+            ui.add_space(c.popover_gap);
+            ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
+        }
+        let open = ui.ctx().data(|data| data.get_temp::<bool>(open_key(id))).unwrap_or(false);
+        let labels: Vec<&str> = status.action.into_iter().chain(status.details.map(|_| details_label(open, hooks.disclosure))).collect();
+        if !labels.is_empty() {
+            ui.add_space(c.settings_row_pad_x);
+            let row = labels.iter().map(|label| look.button_width(ui, label, Size::Regular)).sum::<f32>() + c.button_gap * labels.len().saturating_sub(1) as f32;
+            ui.allocate_ui_with_layout(Vec2::new(row, c.button_height), Flow::left_to_right(Align::Center), |ui| controls(ui, look, id, status, Size::Regular, hooks, out));
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            disclosed(ui, look, id, status, hooks, out);
+        });
+    });
+    inner.response.rect.height()
+}
+
+fn card(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>) -> Option<Press> {
+    let mut out = None;
+    ui.push_id(id, |ui| column(ui, look, id, status, hooks, &mut out));
+    out
+}
+
+fn plate(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hooks<'_>) -> Option<Press> {
     let area = ui.max_rect();
     let held_key = id.with("status height");
     let held = ui.ctx().data(|data| data.get_temp::<f32>(held_key)).unwrap_or(0.0);
     let top = f32::midpoint((area.height() - held).max(0.0), 0.0);
-    let width = c.empty_detail_max_width.min(area.width());
     let mut out = None;
     let mut used = 0.0;
     ui.scope_builder(UiBuilder::new().max_rect(area).id_salt(id), |ui| {
         ui.add_space(top);
-        let inner = ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(c.button_gap, 0.0);
-            mark(ui, look, status.tone, c.empty_icon_tile_size, hooks);
-            if status.tone != Tone::Quiet {
-                ui.add_space(c.settings_row_pad_y);
-            }
-            ui.scope(|ui| {
-                ui.set_max_width(width);
-                title(ui, look, status, c.empty_title_font, true, hooks);
-            });
-            if let Some(quantity) = status.quantity {
-                ui.add_space(c.popover_gap);
-                ui.label(look.text(ui, quantity, TypeRole::Label, look.ink(c.quiet_ink)));
-            }
-            let open = ui.ctx().data(|data| data.get_temp::<bool>(open_key(id))).unwrap_or(false);
-            let labels: Vec<&str> = status.action.into_iter().chain(status.details.map(|_| details_label(open, hooks.disclosure))).collect();
-            if !labels.is_empty() {
-                ui.add_space(c.settings_row_pad_x);
-                let row = labels.iter().map(|label| look.button_width(ui, label, Size::Regular)).sum::<f32>() + c.button_gap * labels.len().saturating_sub(1) as f32;
-                ui.allocate_ui_with_layout(Vec2::new(row, c.button_height), Flow::left_to_right(Align::Center), |ui| controls(ui, look, id, status, Size::Regular, hooks, &mut out));
-            }
-            ui.scope(|ui| {
-                ui.set_max_width(width);
-                disclosed(ui, look, id, status, hooks, &mut out);
-            });
-        });
-        used = inner.response.rect.height();
+        used = column(ui, look, id, status, hooks, &mut out);
     });
     if (held - used).abs() > 1.0 && used > 0.0 {
         ui.ctx().data_mut(|data| data.insert_temp(held_key, used));
@@ -360,6 +380,7 @@ pub fn status(ui: &mut Ui, theme: Theme<'_>, id: Id, status: &Status<'_>, layout
     let look = Look { c: theme.chrome, frame: theme.frame, tokens: theme.tokens };
     match layout {
         Layout::Plate => plate(ui, &look, id, status, hooks),
+        Layout::Card => card(ui, &look, id, status, hooks),
         Layout::Inline => inline(ui, &look, id, status, hooks),
     }
 }
@@ -397,7 +418,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let shown = Status::failed("Map Couldn’t Open").action("Try Again").reason("The graphics device was lost").details("wgpu: device lost (os error 87)");
-        for layout in [Layout::Plate, Layout::Inline] {
+        for layout in [Layout::Plate, Layout::Card, Layout::Inline] {
             let hooks = Hooks::plain();
             run(&ctx, Vec::new(), &shown, layout, &hooks);
             let (_, nodes) = run(&ctx, Vec::new(), &shown, layout, &hooks);

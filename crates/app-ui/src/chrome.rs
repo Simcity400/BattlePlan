@@ -541,7 +541,7 @@ impl Chrome {
                             scroll = offset;
                             crate::access::join(ui, editing);
                             if let Some(tile) = shown.map_tile {
-                                kit_ui::loading_state(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), crate::map::LOADING_MAP, shown.map_loading.as_deref());
+                                kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("tile map loading"), tile.intersect(rect), map_loading(shown.map_loading.as_deref()).as_ref());
                             }
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
@@ -759,7 +759,7 @@ impl Chrome {
                 }
                 Some(_) => {
                     crate::access::graft(ui, shown.access.as_ref(), &mut acts);
-                    kit_ui::loading_state(ui.ctx(), &kit, egui::Id::new("pop-out map loading"), ui.max_rect(), crate::map::LOADING_MAP, shown.loading.as_deref());
+                    kit_ui::status_over(ui.ctx(), &kit, egui::Id::new("pop-out map loading"), ui.max_rect(), map_loading(shown.loading.as_deref()).as_ref());
                 }
             }));
             if shown.full_screen {
@@ -2189,6 +2189,15 @@ fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str, acts: &mut Vec<
     acts.extend(kit_ui::status_act(press, &shown, || None));
 }
 
+fn map_loading(parts: Option<&str>) -> Option<kit_ui::Status<'_>> {
+    parts.map(|parts| kit_ui::Status::new(kit_ui::StatusTone::Busy, crate::map::LOADING_MAP).reason(parts))
+}
+
+fn updating_plate(ui: &egui::Ui, kit: &Kit, updating: &app_base::ui_types::UpdatingRecording) {
+    let shown = kit_ui::Status::new(kit_ui::StatusTone::Busy, UPDATING_RECORDING).quantity(&updating.quantity).reason(updating.hover.as_deref().unwrap_or_default());
+    kit_ui::status_over(ui.ctx(), kit, egui::Id::new("updating recording"), ui.max_rect(), Some(&shown));
+}
+
 fn opening_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id) {
     kit_ui::status(ui, kit, id, &kit_ui::Status::new(kit_ui::StatusTone::Busy, OPENING), kit_ui::StatusLayout::Plate, kit_ui::Disclosure::Host);
 }
@@ -2234,16 +2243,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
             _ if opening => {
                 if let Some(updating) = shown.updating {
-                    kit_ui::loading_state_with(
-                        ui.ctx(),
-                        kit,
-                        egui::Id::new("updating recording"),
-                        ui.max_rect(),
-                        UPDATING_RECORDING,
-                        true,
-                        Some(&updating.quantity),
-                        updating.hover.as_deref(),
-                    );
+                    updating_plate(ui, kit, updating);
                 } else {
                     opening_plate(ui, kit, egui::Id::new("empty map opening"));
                 }
@@ -2257,21 +2257,12 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
                 if let Some(refused) = shown.map_refused {
                     map_refused_note(ui, kit, refused, acts);
                 }
-                kit_ui::loading_state(ui.ctx(), kit, egui::Id::new("map loading"), ui.max_rect(), crate::map::LOADING_MAP, shown.map_loading.as_deref());
+                kit_ui::status_over(ui.ctx(), kit, egui::Id::new("map loading"), ui.max_rect(), map_loading(shown.map_loading.as_deref()).as_ref());
             }
         },
         Location::Analytics if opening => {
             if let Some(updating) = shown.updating {
-                kit_ui::loading_state_with(
-                    ui.ctx(),
-                    kit,
-                    egui::Id::new("updating recording"),
-                    ui.max_rect(),
-                    UPDATING_RECORDING,
-                    true,
-                    Some(&updating.quantity),
-                    updating.hover.as_deref(),
-                );
+                updating_plate(ui, kit, updating);
             } else {
                 opening_plate(ui, kit, egui::Id::new("empty analytics opening"));
             }

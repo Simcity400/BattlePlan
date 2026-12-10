@@ -836,6 +836,12 @@ fn loading_node(tree: &[app_shell::chrome::A11y]) -> Option<egui::Rect> {
     tree.iter().find(|node| node.role == "ProgressIndicator" && node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|node| node.bounds)
 }
 
+fn centred(title: egui::Rect, area: egui::Rect) -> bool {
+    let c = FamilyStyles::at(Scale::new(1.0).unwrap()).chrome;
+    let below_mark = f32::midpoint(c.empty_icon_tile_size + c.settings_row_pad_y, 0.0);
+    (title.center().x - area.center().x).abs() <= 1.0 && (title.center().y - below_mark - area.center().y).abs() <= 1.0
+}
+
 fn names_parts(tree: &[app_shell::chrome::A11y]) -> bool {
     tree.iter().any(|node| node.label.as_deref().is_some_and(|text| text.contains("Rivers")) || node.value.as_deref().is_some_and(|text| text.contains("Rivers")))
 }
@@ -853,7 +859,7 @@ fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_
     let tree = chrome.tree();
     let plate = loading_node(&tree).unwrap_or_else(|| panic!("the loading state is shown: {tree:?}"));
     let map = out.central;
-    assert!((plate.center().x - map.center().x).abs() <= 1.0 && (plate.center().y - map.center().y).abs() <= 1.0, "the loading state sits at the centre of the map area: {plate:?} in {map:?}");
+    assert!(centred(plate, map), "the loading state sits at the centre of the map area, its title under its spinner: {plate:?} in {map:?}");
     assert!(tree.iter().filter(|node| node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).all(|node| node.bounds.is_none_or(|bounds| bounds.top() >= map.top())), "nothing of the loading state is in the top bar: {tree:?}");
     assert!(!names_parts(&tree), "the parts still loading are not shown until the pointer is on the plate");
     let on = plate.center();
@@ -872,7 +878,7 @@ fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_
         out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts());
     }
     let plate = loading_node(&chrome.tree()).expect("full screen shows the loading state too");
-    assert!((plate.center() - out.central.center()).length() <= 1.0 && out.central.top() <= 0.0, "in full screen it sits at the centre of the screen: {plate:?} in {:?}", out.central);
+    assert!(centred(plate, out.central) && out.central.top() <= 0.0, "in full screen it sits at the centre of the screen: {plate:?} in {:?}", out.central);
 }
 
 #[test]
@@ -905,8 +911,8 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     }
     assert!(!in_bar(&chrome), "the pop-out bar holds no loading chip");
     let plate = plate.expect("the loading state is shown in the pop-out");
-    let centre = egui::pos2(f64::midpoint(plate.x0, plate.x1) as f32, f64::midpoint(plate.y0, plate.y1) as f32);
-    assert!((centre - out.central.center()).length() <= 1.0, "the loading state sits at the centre of the pop-out's map area: {plate:?} in {:?}", out.central);
+    let title = egui::Rect::from_min_max(egui::pos2(plate.x0 as f32, plate.y0 as f32), egui::pos2(plate.x1 as f32, plate.y1 as f32));
+    assert!(centred(title, out.central), "the loading state sits at the centre of the pop-out's map area: {plate:?} in {:?}", out.central);
     assert!(plate.y0 as f32 >= out.central.top(), "and never in its bar");
 }
 
