@@ -18,6 +18,7 @@ pub const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
 pub const ALWAYS: &str = "Always";
 pub const NAMES: &str = "Names";
+pub const NO_ROOM: &str = "No Room";
 
 pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
@@ -66,6 +67,9 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let label = &*column.label;
             let key = egui::Id::new(("table column", &*column.key));
             let (rect, handle) = line(m, key, label, Some(!column.locked), |m| {
+                if column.cramped {
+                    m.text(NO_ROOM, TypeRole::Label, m.kit.c.overlay_quiet_ink);
+                }
                 if column.locked {
                     m.text(ALWAYS, TypeRole::Label, m.kit.c.overlay_quiet_ink);
                 } else if let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {

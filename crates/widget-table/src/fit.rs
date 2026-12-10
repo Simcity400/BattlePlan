@@ -38,6 +38,8 @@ pub struct Fit {
     pub content: f32,
     pub pinned_w: f32,
     pub hidden: Vec<usize>,
+    pub squeezed: bool,
+    pub terse: bool,
 }
 
 pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::model::Who) -> Option<&'m str> {
@@ -307,10 +309,31 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
     }
 }
 
-pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
+pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
+    let base = fit_in(model, width, sorted, drawn, choices, cx);
+    if base.hidden.is_empty() || !model.spec().head {
+        return base;
+    }
+    let named = fit_in(model, (width - full).max(0.0), sorted, drawn, choices, cx);
+    let pad2 = cx.styles.table.cell_pad_x + cx.styles.table.cell_pad_x;
+    let inner = |c: &Col| c.width - c.lead - c.trail;
+    let starved = named.cols.iter().any(|c| {
+        let look = model.look(c.column);
+        let was = base.cols.iter().find(|b| b.column == c.column).map_or(0.0, inner);
+        let want = (desired_content(model, c.column, cx) + pad2).ceil();
+        look.kind.text_like() && inner(c) + 0.5 < want.min(was)
+    });
+    if named.hidden.len() == base.hidden.len() && (base.squeezed || !named.squeezed) && !starved {
+        return named;
+    }
+    Fit { terse: true, ..fit_in(model, (width - terse).max(0.0), sorted, drawn, choices, cx) }
+}
+
+fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, choices: &Choices, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, choices, cx);
     let candidates = choices.visible(model);
+    let identity = candidates.first().copied();
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, st);
     let names = |c: usize| choices.names(model, c);
@@ -351,6 +374,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             compacted.push(*c);
         }
     }
+    let mut squeezed = false;
     if model.spec().narrow == NarrowMode::Hide {
         for i in 0..shown.len() {
             let over = total(&shown) - width;
@@ -359,7 +383,9 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
                 break;
             }
             if model.look(*c).width == Width::Cut && set(*c).is_none() {
-                *w = (*w - over).max(st.text_width.min(*w));
+                let cut = (*w - over).max(st.text_width.min(*w));
+                squeezed |= cut < *w;
+                *w = cut;
             }
         }
     }
@@ -371,7 +397,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
                 .enumerate()
                 .filter(|(_, (c, _))| {
                     let l = model.look(*c);
-                    l.hideable && !l.pinned && Some(*c) != sorted
+                    l.hideable && !l.pinned && Some(*c) != sorted && Some(*c) != identity
                 })
                 .max_by(|(ia, (a, _)), (ib, (b, _))| {
                     let (la, lb) = (model.look(*a), model.look(*b));
@@ -388,6 +414,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         let st_min = st.slim_width;
         let give: f32 = sized.iter().filter(|(c, _)| model.look(*c).kind.text_like() && set(*c).is_none()).map(|(_, w)| (w - st_min).max(0.0)).sum();
         if give > 0.0 {
+            squeezed = true;
             let ratio = (over / give).min(1.0);
             for (c, w) in &mut sized {
                 if model.look(*c).kind.text_like() && set(*c).is_none() {
@@ -483,5 +510,5 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some(), compact: compacted.contains(&c) });
         x += width;
     }
-    Fit { cols, rank_w, markers, content: x, pinned_w, hidden }
+    Fit { cols, rank_w, markers, content: x, pinned_w, hidden, squeezed, terse: false }
 }

@@ -57,6 +57,14 @@ impl Family for TableFamily {
         layout::foot(model, state)
     }
 
+    fn in_view(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<widget_core::frame::Foot> {
+        layout::in_view(model, state, layout).map(|view| layout::foot_in_view(model, state, Some(view)))
+    }
+
+    fn stops(_: &TableModel, layout: &TableLayout) -> Vec<(TableTarget, Rect)> {
+        layout.more.iter().map(|m| (TableTarget::Columns, m.rect)).collect()
+    }
+
     fn empty(_: &TableModel, layout: &TableLayout) -> bool {
         layout.nav.is_empty() && layout.notice.is_none()
     }
@@ -94,7 +102,7 @@ impl Family for TableFamily {
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let anchor = posed.map(|r| match target {
-            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) => r,
+            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::Columns => r,
             _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
         });
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
@@ -216,6 +224,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             }
         }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
+        TableTarget::Columns => intents.push(Intent::Menu { at: None, subject: None, hour: None }),
         TableTarget::Fresh => {
             s.list.scroll.glide(0.0);
             s.anchor = None;
@@ -341,7 +350,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     let before = s.list.focus.clone();
     let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
-    if let Some(TableTarget::Head(_) | TableTarget::Edge(_) | TableTarget::Fresh) = s.list.focus {
+    if let Some(TableTarget::Head(_) | TableTarget::Edge(_) | TableTarget::Fresh | TableTarget::Columns) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before
@@ -407,6 +416,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             return Some(Tooltip::new(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }, None, Vec::new(), anchor));
         }
         TableTarget::Edge(_) => return None,
+        TableTarget::Columns => {
+            let more = l.more.as_ref()?;
+            let rows = l.fit.hidden.iter().map(|&c| TipRow::new(model.columns()[c].label.to_string(), TipValue::Text(String::new()))).collect();
+            return Some(Tooltip::new(more.text_label(), None, rows, more.rect).note(Some(crate::layout::CHOOSE_COLUMNS.to_owned())));
+        }
         _ => {}
     }
     let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));

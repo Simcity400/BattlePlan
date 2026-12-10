@@ -339,6 +339,41 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     assert!((total - room).abs() < 1e-3, "spare width is given out: {total} of {room}");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Column 5"), "a hidden column's value stays in the tooltip");
+
+    let more = narrow.layout.more.as_ref().expect("a table hiding columns says so at the head row's end");
+    assert_eq!(more.count, narrow.layout.fit.hidden.len());
+    let last = narrow.layout.heads.iter().map(|h| h.rect.x1).fold(0.0, f32::max);
+    assert!(more.rect.x0 >= last && more.rect.x1 <= 420.0, "after the last head and inside the frame: {:?} after {last}", more.rect);
+    assert!(wide.layout.more.is_none(), "a table showing every chosen column has no such control");
+    assert_eq!(TableFamily::stops(&m, &narrow.layout).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), [TableTarget::Columns], "it is a keyboard stop");
+    let cx = kit.cx();
+    let hit = Some(widget_core::Hit { target: TableTarget::Columns, rect: more.rect, local: Point::default() });
+    let (s, _) = TableFamily::reduce(&m, &narrow.layout, &TableState::default(), &Input::Press { at: more.rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+    let (_, intents) = TableFamily::reduce(&m, &narrow.layout, &s, &Input::Release { at: more.rect.centre(), over: hit, button: Button::Primary }, &cx);
+    assert_eq!(intents, [Intent::Menu { at: None, subject: None, hour: None }], "and opens the widget's settings, where columns are chosen");
+    let tip = tooltip(&m, &narrow.layout, &TableTarget::Columns).unwrap();
+    let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    let hidden: Vec<&str> = narrow.layout.fit.hidden.iter().map(|&c| &*m.columns()[c].label).collect();
+    assert_eq!(named.len(), hidden.len(), "its hover names every hidden column: {named:?}");
+    assert!(hidden.iter().all(|h| named.contains(h)), "{named:?} against {hidden:?}");
+    let chooser = crate::menu_laid(&m, &TableState::default(), Some(&narrow.layout));
+    let cramped: Vec<&str> = chooser.columns.iter().filter(|c| c.cramped).map(|c| &*c.label).collect();
+    assert_eq!(cramped.len(), hidden.len(), "the chooser marks the same columns as hidden for room: {cramped:?}");
+    assert!(chooser.columns.iter().filter(|c| c.cramped).all(|c| c.shown), "a column the reader turned off is not one the room hid");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Name").priority(99).id();
+    let cols: Vec<_> = (0..6).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).priority(i as u16 + 1).id()).collect();
+    t.sort(cols[2], Direction::Descending);
+    let mut r = t.row("A").label(name, "Arvenia");
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let loose = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &loose, None, &TableState::default(), body(260.0, 200.0));
+    let shown: Vec<usize> = narrow.layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(!narrow.layout.fit.hidden.is_empty(), "{shown:?}");
+    assert!(shown.contains(&1) && shown.contains(&4), "the identity column and the sorted column are never the ones hidden, even when unpinned and least important: {shown:?}");
 }
 
 #[test]
@@ -725,6 +760,44 @@ fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
         let row = nodes.iter().find(|n| n.role == Role::Row && n.name == p.name).unwrap();
         assert_eq!(row.grid, Some(scene_marks::Grid::Row { index: p.line as u32, level: None, expanded: None }), "{} says its place among all rows", p.name);
     }
+}
+
+#[test]
+fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_row_pinned() {
+    let kit = Kit::new();
+    let build = |top: Option<u32>| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").pinned().id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked().follow("r0039");
+        if let Some(top) = top {
+            t.top(top);
+        }
+        for i in 0..1500usize {
+            let k = format!("r{i:04}");
+            t.row(&k).who(who, Who::named(&format!("Country {i}")).art(Art::new(format!("flag:{k}"), &*k))).value(s, known((1500 - i) as i64)).country(&k);
+        }
+        t.build().unwrap().into_model()
+    };
+    let st = &kit.styles.table;
+    let three = st.column_head_height + 3.0 * crate::layout::row_height(&build(None), &Choices::default(), st);
+    let seen = |m: &TableModel, d: &Drawn, s: &TableState| TableFamily::in_view(m, s, &d.layout).and_then(|f| f.scope).map(|s| s.text);
+    let state = TableState::default();
+
+    let top = build(Some(10));
+    assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state), None, "a table showing every row it holds keeps its foot as it is");
+    let short = draw(&kit, &top, None, &state, body(500.0, three));
+    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries \u{b7} 1\u{2013}2 Shown"), "the filter and the rows in view are told apart; the followed row outside the ten keeps the last place and is not counted");
+    assert!(short.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost), "the followed row keeps its place");
+
+    let all = build(None);
+    let first = draw(&kit, &all, None, &state, body(500.0, three));
+    assert_eq!(seen(&all, &first, &state).as_deref(), Some("1,500 Countries \u{b7} 1\u{2013}2 Shown"));
+    assert!(first.layout.placed.len() < 20, "fifteen hundred rows place only the window: {}", first.layout.placed.len());
+    let mut end = TableState::default();
+    end.list.scroll = widget_core::Scroll::new(1_000_000.0);
+    let last = draw(&kit, &all, None, &end, body(500.0, three));
+    assert_eq!(seen(&all, &last, &end).as_deref(), Some("1,500 Countries \u{b7} 1,499\u{2013}1,500 Shown"), "the followed row above the window takes its first place");
 }
 
 #[test]

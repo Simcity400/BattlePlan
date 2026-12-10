@@ -20,7 +20,7 @@ pub fn install() {
     });
 }
 
-fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, cx: &Ctx<'_>, out: &mut Out<()>) {
+fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<()>) {
     use widget_core::frame::KeyStop;
     let chip = cx.radius(RadiusRole::Chip);
     let (rect, radius, inset) = match stop {
@@ -31,6 +31,10 @@ fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, cx: &Ctx<'_>, ou
         },
         KeyStop::Control(control) => match l.measure.iter().chain(&l.controls).find(|placed| placed.control == control) {
             Some(placed) => (placed.rect, chip, false),
+            None => return,
+        },
+        KeyStop::Body(_) => match at {
+            Some(rect) => (rect, chip, false),
             None => return,
         },
     };

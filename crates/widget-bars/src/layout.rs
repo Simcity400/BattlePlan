@@ -493,6 +493,39 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
     widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None }
 }
 
+pub fn in_view(model: &BarsModel, l: &BarsLayout) -> Option<widget_core::frame::InView> {
+    if l.extent <= l.viewport || l.visible.is_empty() {
+        return None;
+    }
+    let t = &model.rows;
+    let shown = l.shown.min(l.tops.len());
+    let followed = model.spec.0.followed.as_ref().and_then(|key| t.position(key));
+    let data = |slot: usize| !is_section(t, &l.cols, l.model_row(slot));
+    let first = l.tops[..shown].partition_point(|(top, rh)| top + rh <= l.scroll);
+    let end = first + l.tops[first..shown].partition_point(|(top, _)| *top < l.scroll + l.window);
+    let covered = l.kept.map(|(at, ..)| at);
+    let (mut seen, mut position) = (None::<(usize, usize)>, 0usize);
+    for slot in (0..end).filter(|&slot| data(slot)) {
+        position += 1;
+        if slot >= first && Some(slot) != covered && Some(l.model_row(slot)) != followed {
+            seen = Some(seen.map_or((position, position), |(a, _)| (a, position)));
+        }
+    }
+    let all = position + (end..shown).filter(|&slot| data(slot)).count();
+    seen.filter(|&(a, b)| b + 1 - a < all).map(|(first, last)| widget_core::frame::InView { first, last })
+}
+
+pub fn foot_in_view(model: &BarsModel, view: widget_core::frame::InView) -> Option<widget_core::frame::Foot> {
+    let mut foot = foot(model);
+    let words = view.words();
+    foot.scope = Some(match foot.scope.take() {
+        Some(scope) => widget_core::frame::Scope { text: format!("{} \u{b7} {words}", scope.text), note: scope.note },
+        None if foot.total.is_some() => widget_core::frame::Scope { text: words, note: None },
+        None => return None,
+    });
+    Some(foot)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AxisTicks {
     pub top: f32,
@@ -538,6 +571,7 @@ pub struct BarsLayout {
     pub order: Vec<usize>,
     pub slots: Vec<usize>,
     pub visible: Vec<Placed>,
+    pub kept: Option<(usize, usize, f32)>,
     pub chrome: Stamp,
     spare: Vec<Placed>,
     name_widths: Vec<(TextValue, f32)>,
@@ -1284,6 +1318,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         order,
         slots,
         visible,
+        kept,
         chrome,
         spare,
         name_widths,

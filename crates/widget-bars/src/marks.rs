@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
-use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, rank_cues, sort_arrow};
+use widget_core::paint::{band, drawn_stamp, focus_ring, legend, legend_at, legend_places, rank_cues, rect_bits, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -133,6 +133,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
+    rail(out, Key::of(("bars", "rail")), Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.window, l.extent), cx);
 
     let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
     if let Some(band) = l.legend_note {
@@ -360,4 +361,15 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
         Mark::Text { axis: Some(x), origin, text, ink } if *x == ai => out.b.text(next_key("label"), *origin, text, *ink),
         _ => {}
     }
+}
+
+fn rail<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, rows: Rect, view: (f32, f32, f32), cx: &Ctx<'_>) {
+    let f = &cx.styles.frame;
+    let Some((track, thumb)) = widget_core::list::rail(rows, view, f) else { return };
+    let radius = f32::midpoint(f.rail_width, 0.0);
+    let (rail, mark) = (cx.ink(f.rail_track), cx.ink(f.rail_mark));
+    out.group(key, drawn_stamp((rect_bits(track), rect_bits(thumb), rail, mark)), |out| {
+        out.b.rect(key.child("track"), track, &RectStyle::fill(rail).radius(radius));
+        out.b.rect(key.child("thumb"), thumb, &RectStyle::fill(mark).radius(radius));
+    });
 }

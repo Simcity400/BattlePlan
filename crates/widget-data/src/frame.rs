@@ -93,6 +93,30 @@ impl Foot {
     pub fn with_total(self, total: Option<Total>) -> Self {
         Self { total, ..self }
     }
+
+    pub fn rows(&self) -> usize {
+        usize::from(self.scope.is_some() || self.total.is_some())
+    }
+}
+
+pub const SHOWN: &str = "Shown";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InView {
+    pub first: usize,
+    pub last: usize,
+}
+
+impl InView {
+    pub fn words(self) -> String {
+        let range = if self.first == self.last { count_words(self.first) } else { format!("{}\u{2013}{}", count_words(self.first), count_words(self.last)) };
+        format!("{range} {SHOWN}")
+    }
+}
+
+pub fn count_words(n: usize) -> String {
+    let whole = crate::Fixed::integer(i128::try_from(n).unwrap_or(i128::MAX));
+    crate::format::format_shown(whole, &crate::Format::Integer).unwrap_or_else(|_| n.to_string())
 }
 
 impl Total {
@@ -399,5 +423,13 @@ mod tests {
         assert_eq!(said(false), ["Total", "\u{2265} 0", "Building Levels", "\u{b7}", "Part Not Recorded"], "a lower bound keeps its exact figure and says beside it in plain words that part was not recorded");
         assert_eq!(said(true), ["Total", "\u{2265} 0", "Building Levels"], "a narrow foot keeps the bound and its marker, and the words stay in its spoken text");
         assert_eq!(bounded.said(), "Total \u{2265} 0 Building Levels \u{b7} Part Not Recorded");
+    }
+
+    #[test]
+    fn rows_in_view_name_their_range_and_group_their_thousands() {
+        use super::InView;
+        assert_eq!(InView { first: 1, last: 2 }.words(), "1\u{2013}2 Shown");
+        assert_eq!(InView { first: 3, last: 3 }.words(), "3 Shown");
+        assert_eq!(InView { first: 1_494, last: 1_500 }.words(), "1,494\u{2013}1,500 Shown");
     }
 }

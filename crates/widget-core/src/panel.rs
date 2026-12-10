@@ -60,10 +60,13 @@ impl<F: Family> Measure<F> {
         let foot = F::foot(model, &self.state, &body_cx);
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
-        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - frame::foot_height(&content, cx).min(full.height()));
+        let measured = frame::foot_height(&content, cx);
+        let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
         let layout = F::layout(model, None, &self.state, body, &body_cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
+        let seen = F::in_view(model, &self.state, &layout).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
         }
@@ -485,7 +488,7 @@ impl<F: Family> Panel<F> {
         self.out.group(Key::of("frame"), self.frame_stamp, |out| {
             frame::marks(&presented, fl, hover, lit, reduced, cx, out);
             if let Some(stop) = keyed {
-                frame::ring(fl, stop, cx, out);
+                frame::ring(fl, stop, None, cx, out);
             }
         });
         let body = fl.body;
@@ -494,8 +497,8 @@ impl<F: Family> Panel<F> {
             _ => frame::Foot::default(),
         };
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
-        let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
-        let foot_h = frame::foot_height(&content, cx).min(body.height());
+        let measured = frame::foot_height(&foot_content(&presented, &self.foot, share.as_deref(), shows, cx), cx);
+        let foot_h = measured.min(body.height());
         let full = body;
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
         let laid = match (&self.model, shows) {
@@ -531,6 +534,12 @@ impl<F: Family> Panel<F> {
             (Some(layout), Some(model)) => F::empty(model, layout),
             _ => false,
         };
+        if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
+            && let Some(seen) = F::in_view(model, &self.state, layout).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+        {
+            self.foot = seen;
+        }
+        let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
         if foot_h > 0.0 && !empty {
             let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover));
             let mut drawn = None;
@@ -547,6 +556,11 @@ impl<F: Family> Panel<F> {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
+                    && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
+                {
+                    frame::ring(fl, stop, Some(rect), cx, &mut self.out);
+                }
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
             _ => {
@@ -981,6 +995,16 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if let Some(KeyStop::Body(at)) = self.keyed {
+            return match nav {
+                Nav::Activate if !mods.ctrl && !mods.alt => self.body_stops().get(usize::from(at)).map_or_else(Vec::new, |&(_, rect)| self.click_at(cx, rect.centre())),
+                Nav::Escape => {
+                    self.set_keyed(Some(KeyStop::Panel));
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
         if let Some(KeyStop::Control(control)) = self.keyed {
             return match nav {
                 Nav::Activate if !mods.ctrl && !mods.alt => match control {
@@ -1038,8 +1062,16 @@ impl<F: Family> Panel<F> {
         intents
     }
 
+    fn body_stops(&self) -> Vec<(F::Target, Rect)> {
+        match (self.model.as_deref(), self.laid.as_ref()) {
+            (Some(model), Some(laid)) => F::stops(model, &laid.layout),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn tab(&mut self, back: bool) -> bool {
-        let stops = self.frame_layout.as_ref().map_or_else(|| vec![KeyStop::Panel], key_stops);
+        let mut stops = self.frame_layout.as_ref().map_or_else(|| vec![KeyStop::Panel], key_stops);
+        stops.extend((0..self.body_stops().len()).filter_map(|at| u8::try_from(at).ok()).map(KeyStop::Body));
         let at = self.keyed.and_then(|stop| stops.iter().position(|held| *held == stop));
         let next = match (at, back) {
             (None, false) => Some(0),
