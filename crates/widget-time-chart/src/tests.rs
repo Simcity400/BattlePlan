@@ -1330,6 +1330,27 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let more = hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore));
     assert!(listed == 12 || (more && listed < 12), "the legend lists every series or folds the rest behind More: {listed} listed, More {more}");
     assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
+
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Tension", Format::Integer);
+    for e in 0..12 {
+        b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(10)), (H1936 + 500, known(10 + e))]);
+    }
+    b.follow("C00");
+    let m = b.build().unwrap().into_model();
+    for (w, h) in [(300.0, 150.0), (600.0, 190.0)] {
+        let d = draw(&kit, &m, None, &ChartState::default(), w, h);
+        let l = &d.layout;
+        let lane = l.label_lane;
+        assert!(!l.labels.is_empty() && l.labels.len() < 12, "a stacked chart keeps only the labels its plot holds: {}", l.labels.len());
+        assert!(lane.1 <= l.axis_band.y0 + st.end_label_overhang + 1e-3, "the lane ends at the plot, above the date axis: {lane:?} {:?}", l.axis_band);
+        let ys = d.picture.stacks[0].place(0.0, d.pose.domain(d.picture.stacks[0].axis).unwrap());
+        assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
+        assert!(l.labels.iter().any(|e| e.key.as_str() == "C00"), "the followed series keeps its label though it is the smallest");
+        assert!(l.labels.iter().any(|e| e.key.as_str() == "C11"), "the largest band keeps its label");
+        let (_, _, hits) = l.legend.as_ref().expect("labels that give way go to the legend");
+        let listed = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
+        assert!(listed == 12 || hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "every series stays reachable");
+    }
 }
 
 #[test]

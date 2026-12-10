@@ -822,7 +822,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (targets, entries, h, hidden)
     };
     let lead = st.plot_pad_top;
-    let shows_legend = spec.legend || unread_key || (!spec.end_labels && spec.months.is_none()) || (spec.form == Form::Lines && labels.len() > fit(body.y0 + lead));
+    let shows_legend = spec.legend || unread_key || (!spec.end_labels && spec.months.is_none()) || labels.len() > fit(body.y0 + lead);
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let carried = prior
         .as_mut()
@@ -850,10 +850,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
     let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
     let room = fit(top);
-    if spec.form == Form::Lines && labels.len() > room {
-        let first = |e: &EndLabel| [spec.followed.as_ref().filter(|_| spec.emphasis), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+    if labels.len() > room {
+        let first = |e: &EndLabel| [spec.followed.as_ref(), state.focus.as_ref(), state.line.as_ref()].contains(&Some(&e.key));
+        let size = |e: &EndLabel| if spec.form == Form::Lines { 0.0 } else { valued(e.reading.clone(), Scale::Linear).map_or(0.0, |(_, v)| v.abs()) };
         let mut order: Vec<usize> = (0..labels.len()).collect();
-        order.sort_by_key(|&i| !first(&labels[i]));
+        order.sort_by(|&a, &b| first(&labels[b]).cmp(&first(&labels[a])).then(size(&labels[b]).total_cmp(&size(&labels[a]))));
         let mut keep = vec![false; labels.len()];
         for &i in order.iter().take(room) {
             keep[i] = true;
