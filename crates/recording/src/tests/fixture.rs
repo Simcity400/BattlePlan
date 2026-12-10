@@ -451,14 +451,18 @@ fn log_standing(first: Hour, last: Hour) -> Vec<(Hour, Standing)> {
         return Vec::new();
     }
     let quarter = first + (last - first) / 4;
-    vec![
-        (first, Standing::Unavailable(Arc::from("the first read's interval began before it"))),
-        (first + 1, Standing::Complete),
+    let opening = if first == 0 {
+        [(first, Standing::Unavailable(Arc::from("the first read's interval began before it"))), (first + 1, Standing::Complete)]
+    } else {
+        [(first, Standing::Unavailable(Arc::from("the game had no such list yet"))), (first + 3, Standing::Complete)]
+    };
+    opening.into_iter().chain([
         (quarter, Standing::NotRecorded(Arc::from("not recorded in this stretch"))),
         (quarter + 25, Standing::Unavailable(Arc::from("the game had no such list"))),
         (quarter + 50, Standing::Truncated { missing: 1 }),
         (quarter + 75, Standing::Complete),
-    ]
+    ])
+    .collect()
 }
 
 pub fn build(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: Hour) -> Built {

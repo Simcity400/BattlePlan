@@ -623,7 +623,7 @@ fn same_page(registration: Registration, answer: &WindowAnswer, want: &LogState,
         return Some(what);
     }
     let light = if opening { None } else { want.light.clone() };
-    (page.light != light).then(|| format!("the page's light {:?} where today's, complete at the line's first hour, is {light:?}", page.light))
+    (page.light != light).then(|| format!("the page's light {:?} where today's, complete at the line's first hour when its darkness ends there and no table read beside a raw log is dark, is {light:?}", page.light))
 }
 
 fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
@@ -641,7 +641,7 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, child_names: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2], shown: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, holders_at_opening: bool, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, resolved: &mut BTreeMap<String, usize>, child_names: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2], shown: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
     let old = &dual.old;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
@@ -685,6 +685,8 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 let counted = recorder_forms::decl::written_of(registration.name()).is_some_and(|decl| decl.shape == recorder_forms::decl::Shape::Counts);
                 let mut filters: Vec<dataset::log::Filter> = Vec::new();
                 let opening = first_stretch.1;
+                let raw_beside_holders = counted && registration.inputs().contains(&dataset::fold::HOLDER_TABLES[0]);
+                let beside_lit = !raw_beside_holders || holders_at_opening;
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
@@ -692,11 +694,12 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                     if at == 0 && (formed || counted) {
                         filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
                     }
+                    let passing = at == 0 && beside_lit && states.first().is_some_and(|(_, _, head)| states.get(1).is_none_or(|(_, _, next)| next.light != head.light));
                     for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
                         *rows += state.occurrences.len().min(PAGE as usize);
                         shown.entry(instance.to_string()).or_default().values += state.occurrences.iter().rev().take(PAGE as usize).filter(|occurrence| !occurrence.children.is_empty()).count();
                         let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                            Ok(answer) => same_page(registration, &answer, state, hour == opening, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
+                            Ok(answer) => same_page(registration, &answer, state, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                             Err(refusal) => Some(format!("refused {refusal:?}")),
                         };
                         if let Some(what) = found {
@@ -706,7 +709,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                             let want = LogState { light: state.light.clone(), occurrences: state.occurrences.iter().filter(|occurrence| filter.matches_pairs(&occurrence.index)).cloned().collect() };
                             sifted[usize::from(filter.values().len() > 1)] += want.occurrences.len().min(PAGE as usize);
                             let found = match ask_window(new_live, instance, &filtered_scope(filter), hour) {
-                                Ok(answer) => same_page(registration, &answer, &want, hour == opening, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
+                                Ok(answer) => same_page(registration, &answer, &want, hour == opening && passing, resolved.entry(registration.name().to_owned()).or_default(), child_names.entry(registration.name().to_owned()).or_default()),
                                 Err(refusal) => Some(format!("refused {refusal:?}")),
                             };
                             if let Some(what) = found {
@@ -834,7 +837,7 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
         let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
         held.0 += 1;
     };
-    for (name, hour, what) in windows_differ(&dual, carried, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
+    for (name, hour, what) in windows_differ(&dual, carried, &new_live, old.stretches.first().is_some_and(|&(_, opening, _)| holders_recorded(&on, opening)), &listed, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
         note(name, hour, what);
     }
     for hour in hours_both_ways(old.span) {
