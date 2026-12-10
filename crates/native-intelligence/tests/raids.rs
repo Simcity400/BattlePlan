@@ -82,20 +82,31 @@ fn at_least(read: &Part, hour: i32, key: u64) -> Option<i64> {
 fn a_held_country_that_never_raided_has_raided_zero_times_and_at_least_zero_after_a_break() {
     use dataset::testing::holder;
     use replay_data::rows::TagNameRow;
-    let recording = recording(1, |synthetic, hour| {
+    let written = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 200), holder("KQC", 3, 2, 300)]);
         if hour != 8 {
             snapshot(synthetic, TableId::Raids, &raids_at(hour));
         }
     });
-    let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 13)], span: Span::new(0, 13).unwrap(), witnessed: BTreeMap::new() };
+    let campaign = Campaign { facts: Facts::default(), recording: written, stretches: vec![(0, 0, 13)], span: Span::new(0, 13).unwrap(), witnessed: BTreeMap::new() };
     let series = |part: u32| Part(dataset_fixtures::series(&campaign, Registration::Stream(&raids::DATASET), &RAIDS.instance(RAIDS.defaults())), part);
     let (launched, succeeded) = (series(raids::LAUNCHED), series(raids::SUCCEEDED));
     assert_eq!((launched.at(0, 2), succeeded.at(0, 2)), (Held::Value(0), Held::Value(0)), "a held country with no raid counted raided zero times, never Not recorded");
     assert_eq!(launched.at(0, 0), Held::Value(0), "a raid still preparing is not launched: zero so far");
     assert_eq!(launched.at(2, 0), Held::Value(1));
     assert!(matches!(launched.at(9, 2), Held::AtLeast(0, why) if why.starts_with(SINCE_BREAK)), "after a break the zero is at least zero: {:?}", launched.at(9, 2));
+
+    let written = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }]);
+        let holders = [holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 200), holder("KQC", 3, 2, 300)];
+        if hour == 0 { dataset::testing::snapshot_in_part(synthetic, TableId::TagHolders, &holders) } else { snapshot(synthetic, TableId::TagHolders, &holders) }
+        snapshot(synthetic, TableId::Raids, &raids_at(hour));
+    });
+    let campaign = Campaign { facts: Facts::default(), recording: written, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+    let launched = Part(dataset_fixtures::series(&campaign, Registration::Stream(&raids::DATASET), &RAIDS.instance(RAIDS.defaults())), raids::LAUNCHED);
+    assert_eq!(launched.at(0, 2), Held::Absent, "while who holds each tag is read in part, no held zero is placed");
+    assert_eq!(launched.at(1, 2), Held::Value(0), "once who holds each tag is read whole again, unchanged, the held country reads zero");
 }
 
 #[test]

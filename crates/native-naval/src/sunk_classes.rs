@@ -696,7 +696,7 @@ impl SunkClasses {
         let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).chain(holders.slots()).collect();
         let groups = self.parts.len();
         for slot in slots {
-            let row = self.tracker.recorded(holders, slot).zip(holders.country(slot).cloned());
+            let row = self.tracker.held(holders, slot).zip(holders.country(slot).cloned());
             let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 self.incomplete.remove(&slot);
