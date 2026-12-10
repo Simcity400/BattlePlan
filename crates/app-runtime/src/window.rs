@@ -307,6 +307,7 @@ enum Back {
     PopOutPlatform(Box<egui::PlatformOutput>),
     PopOutAsk(crate::chrome::WindowAsk),
     Window(crate::chrome::WindowAsk),
+    Show,
     OverlayPixels(crate::overlay_window::Pixels),
 }
 
@@ -470,7 +471,6 @@ impl ApplicationHandler<Back> for Main {
         });
         remember_native(&window);
         crate::update_host::follow_window(&window, Arc::clone(&self.close));
-        window.set_visible(true);
         self.state = Some(state);
         let drawn = match Drawable::of(&window) {
             Ok(drawn) => drawn,
@@ -554,6 +554,11 @@ impl ApplicationHandler<Back> for Main {
                     if let Some(sender) = &self.sender {
                         drop(sender.send(Message::PopOutWindow(window_state(&window, false))));
                     }
+                }
+            }
+            Back::Show => {
+                if let Some(window) = &self.window {
+                    window.set_visible(true);
                 }
             }
             Back::OverlayPixels(pixels) => {
@@ -860,6 +865,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
     shell.display_rate(refresh_rate(&window));
     let mut turned = Turn::Drawn;
+    let mut shown_window = false;
     configure(&surface, shell.gpu(), state.size, shell.vsync())?;
     let mut configured = (state.size, shell.vsync());
     let mut lost = SurfaceState::default();
@@ -1067,6 +1073,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             }
             window.pre_present_notify();
             shell.gpu().queue().present(texture);
+            if !shown_window {
+                shown_window = true;
+                let _ = proxy.send_event(Back::Show);
+            }
         }
         let recycled = if turned != Turn::DeviceLost { shell.take_recycled_gpu() } else { None };
         match turned {

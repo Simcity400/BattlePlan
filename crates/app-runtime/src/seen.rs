@@ -94,7 +94,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
 }
 
 impl Seen {
-    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, ppp: f32, header_height: f32) {
+    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, ppp: f32, header_height: f32, feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>) {
         let scale = (ppp, header_height);
         let generation = dashboard.generation();
         let widgets = dashboard.widgets();
@@ -178,7 +178,15 @@ impl Seen {
                 .filter(|(_, widget)| !widget.excluded)
                 .filter_map(|(at, widget)| {
                     let held = self.widgets.get(&widget.placement)?;
-                    let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten();
+                    let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten().map(|mut menu| {
+                        if menu.counts.is_empty()
+                            && let Some(counts) = feed_counts
+                            && app.pages().placement(widget.placement).is_some_and(|placed| placed.view.kind == "event-feed")
+                        {
+                            menu.counts = std::sync::Arc::clone(counts);
+                        }
+                        menu
+                    });
                     let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
                     let kept = if open == Some(widget.placement) { dashboard.held(at) } else { Vec::new() };
                     Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept })

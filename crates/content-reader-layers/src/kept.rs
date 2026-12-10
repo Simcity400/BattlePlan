@@ -333,7 +333,7 @@ struct GroupBuilder {
     count: usize,
     first_keys: Vec<u8>,
     first_key_ends: Vec<u32>,
-    blocks: Vec<CompressedBlock>,
+    specs: Vec<(usize, usize, u16)>,
 }
 
 impl GroupBuilder {
@@ -343,17 +343,14 @@ impl GroupBuilder {
             count: 0,
             first_keys: Vec::new(),
             first_key_ends: Vec::new(),
-            blocks: Vec::new(),
+            specs: Vec::new(),
         }
     }
 
     fn flush<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         &mut self,
         batch: &mut Vec<(K, V)>,
-        compressor: &mut engine_allocation::zstd::Compressor,
-        compressed_pool: &mut Vec<u8>,
-        scratch: &mut Vec<u8>,
-        out: &mut Vec<u8>,
+        raw_pool: &mut Vec<u8>,
     ) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
@@ -365,47 +362,59 @@ impl GroupBuilder {
         let len = batch.len();
         let data = len * 8;
         let payload: usize = batch.iter().map(|(k, v)| k.as_ref().len() + v.as_ref().len()).sum();
-        scratch.clear();
-        scratch.reserve(data + payload);
-        scratch.resize(data, 0);
+        let raw_start = raw_pool.len();
+        raw_pool.reserve(data + payload);
+        raw_pool.resize(raw_start + data, 0);
         for (index, (key, value)) in batch.iter().enumerate() {
-            scratch.extend_from_slice(key.as_ref());
-            let key_end = u32::try_from(scratch.len() - data).map_err(|_| damaged())?.to_le_bytes();
-            scratch.extend_from_slice(value.as_ref());
-            let val_end = u32::try_from(scratch.len() - data).map_err(|_| damaged())?.to_le_bytes();
-            let at = index * 8;
-            scratch[at..at + 4].copy_from_slice(&key_end);
-            scratch[at + 4..at + 8].copy_from_slice(&val_end);
+            raw_pool.extend_from_slice(key.as_ref());
+            let key_end = u32::try_from(raw_pool.len() - raw_start - data).map_err(|_| damaged())?.to_le_bytes();
+            raw_pool.extend_from_slice(value.as_ref());
+            let val_end = u32::try_from(raw_pool.len() - raw_start - data).map_err(|_| damaged())?.to_le_bytes();
+            let at = raw_start + index * 8;
+            raw_pool[at..at + 4].copy_from_slice(&key_end);
+            raw_pool[at + 4..at + 8].copy_from_slice(&val_end);
         }
-        let uncompressed_len = u32::try_from(scratch.len()).map_err(|_| damaged())?;
-        let bound = engine_allocation::zstd::bound(scratch.len());
-        if out.len() < bound {
-            out.resize(bound, 0);
-        }
-        let compressed_len = compressor.compress(&mut out[..bound], scratch)?;
-        let compressed_start = u32::try_from(compressed_pool.len()).map_err(|_| damaged())?;
-        compressed_pool.extend_from_slice(&out[..compressed_len]);
-        let compressed_end = u32::try_from(compressed_pool.len()).map_err(|_| damaged())?;
-        self.blocks.push(CompressedBlock {
-            len: len as u16,
-            uncompressed_len,
-            compressed_start,
-            compressed_end,
-            decoded: OnceLock::new(),
-        });
+        let raw_end = raw_pool.len();
+        let _ = u32::try_from(raw_end - raw_start).map_err(|_| damaged())?;
+        self.specs.push((raw_start, raw_end, len as u16));
         batch.clear();
         Ok(())
     }
 
-    fn finish(self) -> BlockGroup {
+    fn finish(self, blocks: Vec<CompressedBlock>) -> BlockGroup {
         BlockGroup {
             count: self.count,
             block_entries: self.block_entries,
             first_keys: self.first_keys.into_boxed_slice(),
             first_key_ends: self.first_key_ends.into_boxed_slice(),
-            blocks: self.blocks.into_boxed_slice(),
+            blocks: blocks.into_boxed_slice(),
         }
     }
+}
+
+const PACK_ZSTD_LEVEL: i32 = 1;
+const PACK_PARALLEL_THRESHOLD: usize = 32;
+
+fn compress_chunk(raw_pool: &[u8], chunk: &[(usize, usize, u16)]) -> io::Result<(Vec<u8>, Vec<(u16, u32, u32, u32)>)> {
+    let mut compressor = engine_allocation::zstd::Compressor::new(&KEPT_ZSTD, PACK_ZSTD_LEVEL)?;
+    let _ = compressor.cap_window(PACK_ZSTD_LEVEL, 16);
+    let mut pool = Vec::new();
+    let mut blocks = Vec::with_capacity(chunk.len());
+    let mut out = Vec::new();
+    for &(start, end, len) in chunk {
+        let raw = &raw_pool[start..end];
+        let uncompressed_len = u32::try_from(raw.len()).map_err(|_| damaged())?;
+        let bound = engine_allocation::zstd::bound(raw.len());
+        if out.len() < bound {
+            out.resize(bound, 0);
+        }
+        let compressed_len = compressor.compress(&mut out[..bound], raw)?;
+        let c_start = u32::try_from(pool.len()).map_err(|_| damaged())?;
+        pool.extend_from_slice(&out[..compressed_len]);
+        let c_end = u32::try_from(pool.len()).map_err(|_| damaged())?;
+        blocks.push((len, uncompressed_len, c_start, c_end));
+    }
+    Ok((pool, blocks))
 }
 
 struct CompressedTableInner {
@@ -468,16 +477,12 @@ impl CompressedTable {
     pub fn pack<K: AsRef<[u8]>, V: AsRef<[u8]>>(
         entries: impl Iterator<Item = (K, V)>,
     ) -> io::Result<Self> {
-        let mut compressor = engine_allocation::zstd::Compressor::new(&KEPT_ZSTD, 6)?;
-        let _ = compressor.cap_window(6, 16);
         let mut count = 0usize;
-        let mut compressed_pool = Vec::new();
+        let mut raw_pool = Vec::new();
         let mut short = GroupBuilder::new(SHORT_BLOCK_ENTRIES);
         let mut long = GroupBuilder::new(LONG_BLOCK_ENTRIES);
         let mut short_batch: Vec<(K, V)> = Vec::with_capacity(SHORT_BLOCK_ENTRIES);
         let mut long_batch: Vec<(K, V)> = Vec::with_capacity(LONG_BLOCK_ENTRIES);
-        let mut scratch = Vec::new();
-        let mut out = Vec::new();
 
         for (key, value) in entries {
             count += 1;
@@ -485,24 +490,59 @@ impl CompressedTable {
                 short.count += 1;
                 short_batch.push((key, value));
                 if short_batch.len() == SHORT_BLOCK_ENTRIES {
-                    short.flush(&mut short_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+                    short.flush(&mut short_batch, &mut raw_pool)?;
                 }
             } else {
                 long.count += 1;
                 long_batch.push((key, value));
                 if long_batch.len() == LONG_BLOCK_ENTRIES {
-                    long.flush(&mut long_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+                    long.flush(&mut long_batch, &mut raw_pool)?;
                 }
             }
         }
-        short.flush(&mut short_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
-        long.flush(&mut long_batch, &mut compressor, &mut compressed_pool, &mut scratch, &mut out)?;
+        short.flush(&mut short_batch, &mut raw_pool)?;
+        long.flush(&mut long_batch, &mut raw_pool)?;
+
+        let short_block_count = short.specs.len();
+        let mut all_specs = Vec::with_capacity(short_block_count + long.specs.len());
+        all_specs.extend_from_slice(&short.specs);
+        all_specs.extend_from_slice(&long.specs);
+
+        let compressed_chunks: Vec<(Vec<u8>, Vec<(u16, u32, u32, u32)>)> = if all_specs.len() <= PACK_PARALLEL_THRESHOLD {
+            vec![compress_chunk(&raw_pool, &all_specs)?]
+        } else {
+            let chunk_size = all_specs.len().div_ceil(24).max(16);
+            let slices: Vec<&[(usize, usize, u16)]> = all_specs.chunks(chunk_size).collect();
+            crate::parallel::map(&slices, |chunk| compress_chunk(&raw_pool, chunk))
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?
+        };
+        drop(raw_pool);
+
+        let total_pool: usize = compressed_chunks.iter().map(|(pool, _)| pool.len()).sum();
+        let mut compressed_pool = Vec::with_capacity(total_pool);
+        let mut all_blocks = Vec::with_capacity(all_specs.len());
+        for (pool, blocks) in compressed_chunks {
+            let base = u32::try_from(compressed_pool.len()).map_err(|_| damaged())?;
+            compressed_pool.extend_from_slice(&pool);
+            for (len, uncompressed_len, c_start, c_end) in blocks {
+                all_blocks.push(CompressedBlock {
+                    len,
+                    uncompressed_len,
+                    compressed_start: base.checked_add(c_start).ok_or_else(damaged)?,
+                    compressed_end: base.checked_add(c_end).ok_or_else(damaged)?,
+                    decoded: OnceLock::new(),
+                });
+            }
+        }
+        let long_blocks = all_blocks.split_off(short_block_count);
+        let short_blocks = all_blocks;
 
         Ok(Self(Arc::new(CompressedTableInner {
             count,
             compressed_pool: compressed_pool.into_boxed_slice(),
-            short: short.finish(),
-            long: long.finish(),
+            short: short.finish(short_blocks),
+            long: long.finish(long_blocks),
         })))
     }
 

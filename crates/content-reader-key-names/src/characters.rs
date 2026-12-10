@@ -1023,28 +1023,35 @@ fn merge<K: Ord + Clone, R: PartialEq>(
 }
 
 pub fn tokens(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
+    let paths = paths(layers)?;
+    let per_file: Vec<io::Result<Vec<Vec<u8>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let read = native::read(
+                &path.read(layers)?,
+                native::Mode::SkipMark,
+                native::Top::File(false),
+                None,
+                &mut |table, field| match table {
+                    true => Shape::SkipIfOpen,
+                    false if field.keyword_is("characters") => Shape::Object(true),
+                    false => Shape::Skip,
+                },
+            );
+            let mut found = Vec::new();
+            for table in read
+                .items
+                .iter()
+                .filter(|item| item.keyword_is("characters"))
+            {
+                found.extend(table.value.items().unwrap_or_default().iter().map(|item| {
+                    parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
+                }));
+            }
+            Ok(found)
+        });
     let mut tokens = BTreeSet::new();
-    for path in paths(layers)? {
-        let read = native::read(
-            &path.read(layers)?,
-            native::Mode::SkipMark,
-            native::Top::File(false),
-            None,
-            &mut |table, field| match table {
-                true => Shape::SkipIfOpen,
-                false if field.keyword_is("characters") => Shape::Object(true),
-                false => Shape::Skip,
-            },
-        );
-        for table in read
-            .items
-            .iter()
-            .filter(|item| item.keyword_is("characters"))
-        {
-            tokens.extend(table.value.items().unwrap_or_default().iter().map(|item| {
-                parser::c_string(item.key.as_deref().unwrap_or_default()).to_ascii_lowercase()
-            }));
-        }
+    for found in per_file {
+        tokens.extend(found?);
     }
     Ok(tokens)
 }
@@ -1224,19 +1231,25 @@ pub fn read(
     let mut result = templates;
     let mut warnings = Vec::new();
     let names = layers.key_names()?;
-    for listed in paths(layers)? {
-        let path = listed.to_string();
+    let listed_paths = paths(layers)?;
+    let per_file: Vec<io::Result<_>> =
+        content_reader_layers::parallel::map(&listed_paths, |listed| {
+            let path = listed.to_string();
+            let parsed =
+                layers.recorded_product("character file templates", 1, listed.as_bytes(), |layers| {
+                    let input = listed.read(layers)?;
+                    Ok(parse_file(&input, &names)
+                        .map(|(mut file, stop, roles)| {
+                            file.place(listed, &input, roles);
+                            (file, stop)
+                        })
+                        .map_err(|error| error.to_string()))
+                })?;
+            Ok((path, parsed))
+        });
+    for item in per_file {
+        let (path, parsed) = item?;
         result.next_file();
-        let parsed =
-            layers.recorded_product("character file templates", 1, listed.as_bytes(), |layers| {
-                let input = listed.read(layers)?;
-                Ok(parse_file(&input, &names)
-                    .map(|(mut file, stop, roles)| {
-                        file.place(&listed, &input, roles);
-                        (file, stop)
-                    })
-                    .map_err(|error| error.to_string()))
-            })?;
         match parsed.as_ref() {
             Ok((file, stop)) => {
                 let mut file = file.clone();

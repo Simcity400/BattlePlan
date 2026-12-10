@@ -272,13 +272,41 @@ impl Names {
 }
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<Names> {
-    let files = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?
-        .into_iter()
-        .map(|path| Ok((path.read(layers)?, path.to_string())))
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok(read_files(&files, &*layers.key_names()?))
+    let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
+    let key_names = layers.key_names()?;
+    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
+        let bytes = path.read(layers)?;
+        Ok((read_file(&bytes, &key_names), path.to_string()))
+    });
+    let mut names = Names::default();
+    for (index, item) in parsed.into_iter().enumerate() {
+        let (file, path) = item?;
+        names.warnings.extend(file.misreads.iter().map(|misread| {
+            (
+                misread.kind,
+                format!("Scripted localisation in {path}: {misread}."),
+            )
+        }));
+        if let Some(unknown) = &file.unknown {
+            let unknown = format!("{path} is unknown from {unknown}");
+            names.warnings.push((
+                crate::DiagnosticKind::Unsettled,
+                format!(
+                    "Scripted localisation in {unknown}; a name defined in the rest of it is unknown."
+                ),
+            ));
+            names.unknown.push(unknown);
+            names.unknown_in.push(index);
+        }
+        for (name, entry) in file.entries {
+            names.defined_in.insert(name.clone(), index);
+            names.entries.insert(name, entry);
+        }
+    }
+    Ok(names)
 }
 
+#[cfg(test)]
 fn read_files<B: AsRef<[u8]>>(files: &[(B, String)], key_names: &KeyNames) -> Names {
     let mut names = Names::default();
     for (index, (bytes, path)) in files.iter().enumerate() {

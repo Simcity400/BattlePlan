@@ -662,23 +662,51 @@ impl ScriptedContent {
         content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
         recorded_language: String,
     ) -> Result<Self, String> {
+        Self::read_inner(content, recorded_language, true)
+    }
+
+    pub fn read_triggers_only(
+        content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
+        recorded_language: String,
+    ) -> Result<Self, String> {
+        Self::read_inner(content, recorded_language, false)
+    }
+
+    fn read_inner(
+        content: std::sync::Arc<content_reader_layers::content::ResolvedContent>,
+        recorded_language: String,
+        load_names: bool,
+    ) -> Result<Self, String> {
         let layers = &content.layers;
-        let names = content_reader_scripted_localisation::scripted_localisation::names(layers)
-            .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))?;
-        let environment = content_reader_layers::content::diagnostics::Once::new();
-        let recursion = environment
-            .get_or_init(|| {
+        let (names, env_res, tag_aliases) = std::thread::scope(|scope| {
+            use content_reader_layers::parallel::{join, spawn};
+            let t_aliases = spawn(scope, || {
+                content_reader_key_names::tag_aliases::read(layers)
+                    .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))
+            });
+            let t_env = spawn(scope, || {
                 Environment::read(layers).map_err(|error| {
                     format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}")
                 })
-            })
+            });
+            let names = if load_names {
+                content_reader_scripted_localisation::scripted_localisation::names(layers)
+                    .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
+            } else {
+                Ok(content_reader_scripted_localisation::scripted_localisation::Names::default())
+            };
+            (names, join(t_env), join(t_aliases))
+        });
+        let names = names?;
+        let environment = content_reader_layers::content::diagnostics::Once::new();
+        let recursion = environment
+            .get_or_init(|| env_res)
             .as_ref()
             .map_err(Clone::clone)?
             .defines()
             .int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")
             .map_err(|error| format!("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: {error}"))?;
-        let tag_aliases = content_reader_key_names::tag_aliases::read(layers)
-            .map_err(|error| format!("common/country_tag_aliases is unreadable: {error}"))?;
+        let tag_aliases = tag_aliases?;
         Ok(Self {
             names,
             recursion,

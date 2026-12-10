@@ -381,7 +381,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
         Output::Picture => config.at.floor() as i32,
         Output::Video | Output::Loop(_) => config.from,
     };
-    let countries = native.facts(job.branch).and_then(|facts| crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), Vec::new())).map(|countries| countries.at(start)).unwrap_or_default();
+    let countries = native.facts(job.branch).and_then(|facts| crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities))).map(|countries| countries.at(start)).unwrap_or_default();
     let player = inputs.player.and_then(|slot| countries.iter().find(|country| country.slot == slot).map(|country| country.tag.clone()));
     let lookup = |tag: &str| {
         let entry = countries.iter().find(|country| country.tag == tag);

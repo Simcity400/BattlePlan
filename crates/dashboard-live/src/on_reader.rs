@@ -272,6 +272,21 @@ impl OnReader {
         timeline::Span::new(first, last)
     }
 
+    pub fn scan_log_index_filtered(
+        &self,
+        registration: Registration,
+        instance: &Instance,
+        hour: i32,
+        keep_col: usize,
+        keep: impl Fn(&widget_data::model::Cell) -> bool,
+    ) -> Result<Vec<dataset::log::Occurrence>, Refusal> {
+        let Route::Form(decl) = back::route(registration) else {
+            return Err(refused(NOT_LIVE, format!("{} has no stored log form", registration.name())));
+        };
+        let form = recorder_forms::windows::log_form(&self.reader, decl, registration, instance, &self.facts).map_err(refusal)?;
+        self.scoped(|| recorder_forms::windows::scan_index_filtered(&self.reader, &self.line, &Generation::new(0), &form, hour, keep_col, keep).map_err(refusal))
+    }
+
     fn before(&self, hour: i32) -> Option<At> {
         self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last).filter(|stretch| stretch.first < hour).map(|_| self.at(hour - 1))
     }

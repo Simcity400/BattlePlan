@@ -43,7 +43,6 @@ impl Country {
 pub struct Countries {
     holders: BTreeMap<u32, Vec<(String, i32, i32)>>,
     identities: Arc<dataset::Identities>,
-    idea_presets: Vec<app_state::layout::PresetEntry>,
 }
 
 fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
@@ -62,7 +61,7 @@ fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
 }
 
 impl Countries {
-    pub fn of_tenures(tenures: &dataset::tenures::Tenures, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
+    pub fn of_tenures(tenures: &dataset::tenures::Tenures, identities: Arc<dataset::Identities>) -> Result<Self, String> {
         if let Some(why) = tenures.why() {
             return Err(format!("Couldn’t read the recording’s countries: {why}"));
         }
@@ -70,15 +69,19 @@ impl Countries {
         for tenure in tenures.list() {
             holders.entry(tenure.slot).or_default().push((tenure.tag.to_string(), tenure.first, tenure.last));
         }
-        Ok(Self { holders, identities, idea_presets })
-    }
-
-    pub fn idea_presets(&self) -> &[app_state::layout::PresetEntry] {
-        &self.idea_presets
+        Ok(Self { holders, identities })
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
         self.holders.get(&slot)?.iter().find(|(_, first, last)| (*first..=*last).contains(&hour)).map(|(tag, ..)| tag.clone())
+    }
+
+    pub fn has_tag(&self, tag: &str, hour: i32) -> bool {
+        self.holders.values().flatten().any(|(held, first, last)| held == tag && (*first..=*last).contains(&hour))
+    }
+
+    pub fn is_empty_at(&self, hour: i32) -> bool {
+        !self.holders.values().flatten().any(|(_, first, last)| (*first..=*last).contains(&hour))
     }
 
     pub fn country(&self, tag: &str, slot: u32, hour: i32) -> Country {
@@ -146,7 +149,7 @@ mod tests {
         holders.insert(1, vec![("ZZB".to_owned(), 0, 100)]);
         holders.insert(2, vec![("ZZA".to_owned(), 0, 100)]);
         holders.insert(3, vec![("ZZA".to_owned(), 0, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities), idea_presets: Vec::new() };
+        let countries = Countries { holders, identities: Arc::new(identities) };
         let list = countries.at(10);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].tag, "ZZA");
@@ -164,7 +167,7 @@ mod tests {
         let mut holders = BTreeMap::new();
         holders.insert(1, vec![("ZZA".to_owned(), 0, 100)]);
         holders.insert(2, vec![("ZZB".to_owned(), 20, 40), ("ZZC".to_owned(), 70, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities), idea_presets: Vec::new() };
+        let countries = Countries { holders, identities: Arc::new(identities) };
         assert_eq!(countries.valid_range(10), (0, 19));
         assert_eq!(countries.valid_range(25), (20, 40));
         assert_eq!(countries.valid_range(50), (41, 59));

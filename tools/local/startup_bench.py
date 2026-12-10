@@ -128,6 +128,14 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
         })
     first_frame = next((p for p in phases if p["name"] == "first frame drawn"), None)
     widgets_ready = next((p for p in phases if p["name"] == "every visible widget at the hour"), None)
+    pictured = [
+        report.get("steps", {}).get("pictured")
+        for _, report in runs
+        if isinstance(report.get("steps", {}).get("pictured"), dict)
+    ]
+    pic_frames = [p["frames"] for p in pictured if p.get("frames") is not None]
+    pic_pending = [p["pending"] for p in pictured if p.get("pending") is not None]
+    pic_visible = [p["visible"] for p in pictured if p.get("visible") is not None]
     return {
         "count": len(runs),
         "adapter": adapter,
@@ -137,6 +145,9 @@ def summarize_runs(runs: list[tuple[float, dict]]) -> dict:
         "firstFrameWorstMs": first_frame["atWorstMs"] if first_frame else None,
         "widgetsReadyMedianMs": widgets_ready["atMedianMs"] if widgets_ready else None,
         "widgetsReadyWorstMs": widgets_ready["atWorstMs"] if widgets_ready else None,
+        "picturedFramesWorst": max(pic_frames) if pic_frames else None,
+        "picturedPendingWorst": max(pic_pending) if pic_pending else None,
+        "picturedVisibleMedian": round(statistics.median(pic_visible), 1) if pic_visible else None,
         "phases": phases,
     }
 
@@ -221,10 +232,53 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
         s_relaunch_time = work_dir / "script_relaunch_time.json"
         s_relaunch_time.write_text(json.dumps([
             {"frames": {"count": 1, "dt": 0.0}},
-            {"until-pictured": {"name": "relaunch", "seconds": 30}},
-            {"startup-report": {"name": "relaunch"}},
+            {"until-pictured": {"name": "pictured", "seconds": 30}},
+            {"startup-report": {"name": "startup"}},
         ]), encoding="utf-8")
         scenarios.append(("relaunch_analytics", relaunch_data, rec_lib, s_relaunch_time, True))
+
+        all_widgets_data = work_dir / "all_widgets_data"
+        shutil.copytree(relaunch_data, all_widgets_data)
+        save_pages_script = work_dir / "save_pages.json"
+        save_pages_script.write_text(json.dumps([
+            {"app": {"Pages": {"Show": "politics"}}},
+            {"frames": {"count": 1, "dt": 0.0}},
+            {"app": {"Pages": {"Show": "overview"}}},
+            {"frames": {"count": 1, "dt": 0.0}},
+            {"app": {"Leave": "Close"}},
+        ]), encoding="utf-8")
+        run_once(exe, all_widgets_data, rec_lib, save_pages_script, work_dir)
+        pages_path = all_widgets_data / "BattlePlan" / "pages.json"
+        if pages_path.is_file():
+            doc = json.loads(pages_path.read_text(encoding="utf-8"))
+            pages = doc.get("document", {}).get("pages", [])
+            all_placements = []
+            seen_views = set()
+            next_id = 1
+            col = 0
+            for page in pages:
+                for pl in page.get("layouts", [{}])[0].get("placements", []):
+                    vk = (pl["view"]["kind"], pl["view"]["view"])
+                    if vk in seen_views or vk[0] == "map":
+                        continue
+                    seen_views.add(vk)
+                    cloned = dict(pl)
+                    cloned["id"] = next_id
+                    cloned["cell"] = {"x": (col % 4) * 3, "y": (col // 4) * 4, "w": 3, "h": 4}
+                    all_placements.append(cloned)
+                    next_id += 1
+                    col += 1
+            if pages and all_placements:
+                template = dict(pages[0])
+                layout = dict(template["layouts"][0])
+                layout["placements"] = all_placements
+                template["id"] = "all-widgets"
+                template["label"] = "All Widgets"
+                template["layouts"] = [layout]
+                pages.append(template)
+                doc["document"]["shown"] = "all-widgets"
+                pages_path.write_text(json.dumps(doc), encoding="utf-8")
+                scenarios.append(("relaunch_all_widgets", all_widgets_data, rec_lib, s_relaunch_time, True))
 
     results = {}
     passed = True
@@ -244,11 +298,29 @@ def run_benchmark(exe: Path, work_dir: Path, recording_path: Path | None,
         print(format_table(f"{name} [normal relaunch]", relaunch_summary), flush=True)
 
         first_med = relaunch_summary["firstFrameMedianMs"]
+        widgets_med = relaunch_summary["widgetsReadyMedianMs"]
+        frames_worst = relaunch_summary["picturedFramesWorst"]
+        pending_worst = relaunch_summary["picturedPendingWorst"]
         ok = first_med is not None and first_med <= budget_ms
+        if is_analytics:
+            ok = (
+                ok
+                and widgets_med is not None
+                and widgets_med <= budget_ms
+                and frames_worst == 1
+                and pending_worst == 0
+            )
+        extra = ""
+        if is_analytics and widgets_med is not None:
+            extra = (
+                f", widgets ready med {widgets_med:.1f} ms "
+                f"(worst {relaunch_summary['widgetsReadyWorstMs']:.1f} ms), "
+                f"frames={frames_worst}, pending={pending_worst}"
+            )
         print(
             f"{'PASS' if ok else 'FAIL'} {name} normal relaunch: "
-            f"first frame med {first_med:.1f} ms (worst {relaunch_summary['firstFrameWorstMs']:.1f} ms), "
-            f"budget <= {budget_ms:g} ms",
+            f"first frame med {first_med:.1f} ms (worst {relaunch_summary['firstFrameWorstMs']:.1f} ms)"
+            f"{extra}, budget <= {budget_ms:g} ms",
             flush=True,
         )
         passed &= ok

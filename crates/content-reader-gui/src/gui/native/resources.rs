@@ -113,12 +113,14 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub fn load_shared(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        layers.product("interface registry", 1, &[], |layers| {
+            Ok(Self::from_files(sprites::read_layers(layers)?))
+        })
+    }
+
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        layers
-            .product("interface registry", 1, &[], |layers| {
-                Ok(Self::from_files(sprites::read_layers(layers)?))
-            })
-            .map(|registry| registry.as_ref().clone())
+        Self::load_shared(layers).map(|registry| registry.as_ref().clone())
     }
 
     pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
