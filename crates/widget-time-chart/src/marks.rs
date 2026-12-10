@@ -295,7 +295,7 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
         .collect();
     out.group(Key::of(("tc", "g", "month-short")), widget_core::paint::drawn_stamp(short.iter().map(|(at, r)| (*at, widget_core::paint::rect_bits(*r))).collect::<Vec<_>>()), |out| {
         out.still();
-        let lines = hatch_in(cx, cx.ink(cx.styles.missing.hatch_line), 0.0);
+        let lines = hatch_in(cx, crate::months::unread_ink(cx), 0.0);
         for (at, r) in &short {
             out.b.hatch(Key::of(("tc", "month-short", *at)), *r, &lines);
         }
@@ -350,7 +350,7 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     }
     if m.unread(s) {
         out.still();
-        out.b.hatch(key.child("unread"), band, &hatch(cx, 0.0));
+        out.b.hatch(key.child("unread"), band, &hatch_in(cx, crate::months::unread_ink(cx), 0.0));
         return;
     }
     let col = &cols[0];

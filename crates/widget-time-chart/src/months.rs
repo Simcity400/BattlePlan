@@ -195,12 +195,16 @@ impl MonthsPlace {
 pub const UNREAD_KEY: &str = widget_core::body::STATE_NOT_RECORDED;
 pub const UNREAD_NOTE: &str = "Hatching marks months the recording did not read. A hatched span has no height; a bar under hatching is at least its figure.";
 
-pub fn unread_entry() -> widget_core::paint::LegendEntry {
-    widget_core::paint::LegendEntry { hatched: true, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, Color::TRANSPARENT) }
+pub fn unread_ink(cx: &Ctx<'_>) -> Color {
+    cx.ink(cx.styles.missing.hatch_line)
+}
+
+pub fn unread_entry(cx: &Ctx<'_>) -> widget_core::paint::LegendEntry {
+    widget_core::paint::LegendEntry { pattern: widget_core::paint::Pattern::Hatched, ..widget_core::paint::LegendEntry::new(UNREAD_KEY, unread_ink(cx)) }
 }
 
 pub fn is_unread_entry(e: &widget_core::paint::LegendEntry) -> bool {
-    e.hatched && e.id.is_none() && e.label == UNREAD_KEY
+    e.pattern == widget_core::paint::Pattern::Hatched && e.id.is_none() && e.label == UNREAD_KEY
 }
 
 pub fn title(col: &MonthCol, columns: Columns) -> String {

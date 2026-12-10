@@ -801,10 +801,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))).collect();
         let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
-        let keyed = unread_key.then(months::unread_entry);
+        let keyed = unread_key.then(|| months::unread_entry(cx));
         let (fold_w, fold_h) = match (&keyed, placed) {
             (Some(_), LegendAt::Side) => (legend_space.0, legend_space.1 - row_h),
-            (Some(k), _) => (legend_space.0 - widget_core::paint::legend_entry_room(k, cx), legend_space.1),
+            (Some(k), _) => {
+                let one = legend_places(std::slice::from_ref(k), Rect::new(0.0, 0.0, f32::MAX, row_h), None, LegendAt::Top, cx);
+                (legend_space.0 - one.first().map_or(0.0, Rect::width) - cx.styles.legend.entry_gap, legend_space.1)
+            }
             (None, _) => legend_space,
         };
         let most = widget_core::paint::legend_lines(placed, fold_h, cx);

@@ -188,9 +188,6 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
     swatch_room(e, cx) + cx.text.width(&e.label, font)
 }
 
-pub fn legend_entry_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
-    entry_width(e, &cx.ty(cx.styles.legend.font), cx) + cx.styles.legend.entry_gap
-}
 
 pub fn legend_more(count: usize, folded: Vec<String>) -> LegendEntry {
     LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, folded, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
