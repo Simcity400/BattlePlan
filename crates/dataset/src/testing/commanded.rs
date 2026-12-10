@@ -6,6 +6,7 @@ use super::{Plan, object};
 
 pub const BRANCH: u64 = 1;
 pub const FREQUENCY: u64 = 1_000;
+const HOUR_TICKS: u64 = 20 * FREQUENCY;
 
 #[derive(Clone, Debug, Default)]
 pub struct Packets {
@@ -90,8 +91,8 @@ impl Plan {
             for (at, hour_plan) in planned.hours.iter().enumerate() {
                 let current = hour + i32::try_from(at).unwrap_or(i32::MAX);
                 if hour_plan.recorded {
-                    let from_qpc = u64::try_from(at).unwrap_or(0) * 2 * FREQUENCY + 10 * FREQUENCY;
-                    let to_qpc = from_qpc + 2 * FREQUENCY;
+                    let from_qpc = u64::try_from(at).unwrap_or(0) * HOUR_TICKS + 10 * FREQUENCY;
+                    let to_qpc = from_qpc + HOUR_TICKS;
                     let batch = hour_batch(run, at, ordinal == 0, current, from_qpc, to_qpc);
                     let lost = u64::from(current.rem_euclid(13) == 0);
                     let packet = Packet::pack(BRANCH, 1, world, ordinal, from_qpc, to_qpc, lost, &batch).unwrap_or_else(|why| panic!("the generated packet of hour {current} packs: {why}"));

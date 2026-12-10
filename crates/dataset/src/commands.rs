@@ -31,6 +31,7 @@ impl Counts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticks {
     pub ticks: u128,
+    pub present: u128,
     pub frequency: u64,
     pub complete: bool,
 }
@@ -60,6 +61,7 @@ pub struct ActorHour<'a> {
     pub session: u64,
     pub actor: u64,
     pub player_id: &'a str,
+    pub player: i32,
     pub player_name: Result<&'a str, &'a str>,
     pub country: ActorCountry<'a>,
     pub counts: Counts,
@@ -111,6 +113,7 @@ pub struct Observation {
     pub at_qpc: u64,
     pub end_qpc: u64,
     pub country: u32,
+    pub player: i32,
     pub tag: Option<String>,
     pub name: Result<String, String>,
     pub counts: Vec<HourCounts>,
@@ -181,6 +184,7 @@ impl Placement {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Timing {
     ticks: Vec<u128>,
+    recorded: Vec<u128>,
     faults: Vec<u32>,
     gaps: Vec<u32>,
     missing_ticks: Vec<(u32, u128)>,
@@ -190,16 +194,19 @@ impl Timing {
     fn new(spans: &[Span]) -> Self {
         let len = spans.len().saturating_add(1);
         let mut ticks = Vec::with_capacity(len);
+        let mut recorded = Vec::with_capacity(len);
         let mut faults = Vec::with_capacity(len);
         let mut gaps = Vec::with_capacity(len);
         let mut missing_ticks = Vec::new();
         ticks.push(0);
+        recorded.push(0);
         faults.push(0);
         gaps.push(0);
         for (index, span) in spans.iter().enumerate() {
             let previous = index.checked_sub(1).map(|i| &spans[i]);
             let unpaused = if span.paused { 0 } else { span.to_qpc.saturating_sub(span.from_qpc) };
             ticks.push(ticks.last().copied().unwrap_or(0) + u128::from(unpaused));
+            recorded.push(recorded.last().copied().unwrap_or(0) + u128::from(span.to_qpc.saturating_sub(span.from_qpc)));
             faults.push(faults.last().copied().unwrap_or(0) + u32::from(!span.complete));
             let gap = previous.is_some_and(|prev| prev.to_qpc < span.from_qpc || i64::from(prev.hour) + 1 < i64::from(span.hour));
             if let Some(prev) = previous.filter(|p| p.to_qpc < span.from_qpc) {
@@ -210,11 +217,12 @@ impl Timing {
             }
             gaps.push(gaps.last().copied().unwrap_or(0) + u32::from(gap));
         }
-        Self { ticks, faults, gaps, missing_ticks }
+        Self { ticks, recorded, faults, gaps, missing_ticks }
     }
 
     fn memory_bytes(&self) -> usize {
         self.ticks.capacity() * size_of::<u128>()
+            + self.recorded.capacity() * size_of::<u128>()
             + self.faults.capacity() * size_of::<u32>()
             + self.gaps.capacity() * size_of::<u32>()
             + self.missing_ticks.capacity() * size_of::<(u32, u128)>()
@@ -310,16 +318,19 @@ impl Timeline {
         let start = &self.spans[from];
         let end = &self.spans[to - 1];
         let mut ticks = self.timing.ticks[to] - self.timing.ticks[from];
+        let before = u128::from(from_qpc.saturating_sub(start.from_qpc));
+        let after = u128::from(end.to_qpc.saturating_sub(to_qpc));
         if !start.paused {
-            ticks -= u128::from(from_qpc.saturating_sub(start.from_qpc));
+            ticks -= before;
         }
         if !end.paused {
-            ticks -= u128::from(end.to_qpc.saturating_sub(to_qpc));
+            ticks -= after;
         }
+        let present = self.timing.recorded[to] - self.timing.recorded[from] - before - after;
         let complete = self.timing.faults[to] == self.timing.faults[from]
             && self.timing.gaps[to] == self.timing.gaps[from + 1]
             && self.unknown_hours.binary_search(&hour).is_err();
-        Some(Ticks { ticks, frequency: self.frequency, complete })
+        Some(Ticks { ticks, present, frequency: self.frequency, complete })
     }
 
     fn paused_unknown(&self, hour: i32) -> bool {
@@ -676,6 +687,7 @@ impl Commands {
                         session: timeline.session,
                         actor: actor.actor,
                         player_id: actor.player_id.as_str(),
+                        player: obs.player,
                         player_name,
                         country: self.actor_country(obs, hour),
                         counts,
@@ -750,17 +762,19 @@ impl Commands {
             for (group_key, mut ranges) in intervals {
                 merge_intervals(&mut ranges);
                 let mut total_ticks = 0u128;
+                let mut total_present = 0u128;
                 let mut complete = true;
                 let mut measured_any = false;
                 for (from, to) in ranges {
                     if let Some(measured) = timeline.measure(hour, from, to) {
                         total_ticks += measured.ticks;
+                        total_present += measured.present;
                         complete &= measured.complete;
                         measured_any = true;
                     }
                 }
                 if measured_any && let Some(entry) = by_country.get_mut(&group_key) {
-                    entry.unpaused.push(Ticks { ticks: total_ticks, frequency: timeline.frequency, complete });
+                    entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
                     entry.pause_unknown |= pause_unknown_hour;
                 }
             }
@@ -828,6 +842,7 @@ mod tests {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
                         country: 300,
+                        player: 1,
                         tag: Some("KRR".into()),
                         name: Ok("Vexil".into()),
                         counts: vec![HourCounts {
@@ -844,6 +859,7 @@ mod tests {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
                         country: 301,
+                        player: 1,
                         tag: Some("KRR".into()),
                         name: Err("Player name was not recorded.".into()),
                         counts: vec![HourCounts {
@@ -860,6 +876,7 @@ mod tests {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
                         country: 400,
+                        player: 1,
                         tag: Some("MNN".into()),
                         name: Ok("Miral".into()),
                         counts: vec![],
@@ -872,6 +889,7 @@ mod tests {
                         at_qpc: 0,
                         end_qpc: u64::MAX,
                         country: 0,
+                        player: 1,
                         tag: None,
                         name: Ok("Sable".into()),
                         counts: vec![],
@@ -943,7 +961,7 @@ mod tests {
         assert_eq!(countries_100[0].country, CountryKey::Placed { slot: 5, tag: Some("KRR") });
         assert_eq!(countries_100[0].counts, Counts { orders: 5, paused_orders: 1, unresolved: 1, unclassified: 0, paused_unresolved: 0 });
         assert!(countries_100[0].counts_incomplete);
-        assert_eq!(countries_100[0].unpaused, vec![Ticks { ticks: 60, frequency: 1, complete: true }], "coop duration counted once");
+        assert_eq!(countries_100[0].unpaused, vec![Ticks { ticks: 60, present: 120, frequency: 1, complete: true }], "coop duration counted once, paused or not");
         assert_eq!(countries_100[0].players.len(), 2);
         assert!(matches!(countries_100[1].country, CountryKey::Unplaced { raw: 400, .. }));
 

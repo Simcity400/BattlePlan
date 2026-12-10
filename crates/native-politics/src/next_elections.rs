@@ -25,6 +25,7 @@ const TABLE_LOOK: TableLook = TableLook {
     absent: ABSENT,
     missing: MISSING,
     empty: "No Upcoming Elections",
+    hints: &[],
     noun: None,
 };
 

@@ -968,7 +968,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     assert!(unexpected.is_empty(), "these datasets were compared only as empty against empty: give the generated campaign rows they fold into a row (dataset::testing), or name why it cannot in NEVER_FILLED: {unexpected:?}");
     let now_filled: Vec<&str> = NEVER_FILLED.iter().map(|unfilled| unfilled.dataset).filter(|name| filled.get(*name).is_some_and(|held| held[1] > 0)).collect();
     assert!(now_filled.is_empty(), "these NEVER_FILLED datasets now hold rows in the generated campaign, so their entries must be removed: {now_filled:?}");
-    assert!(["players.apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
+    assert!(["players.apm", "players.player-apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
     assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
     println!("{FEED}: its page compared at {feed_gap_hours} hours inside a recording gap");
     assert!([Today::Folded, Today::Hourly, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
@@ -1111,7 +1111,7 @@ fn the_hours_of_a_recording_still_written_past_its_newest_command_packet_read_as
     let dual = Dual { records: Arc::new(records), ..dual };
     let (on, live) = dual.on_reader(None);
     assert!(on.reader().branches().runs.iter().any(|run| run.live), "the last run is still being written");
-    for name in ["players.apm", "players.clock"] {
+    for name in ["players.apm", "players.player-apm", "players.clock"] {
         let registration = catalogue::dataset(name).expect("a catalogued dataset");
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
         let ask = |hour: i32| live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);

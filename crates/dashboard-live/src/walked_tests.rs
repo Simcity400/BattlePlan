@@ -35,7 +35,7 @@ fn an_ask_of_a_walked_dataset_folds_only_the_hours_since_its_nearest_checkpoint_
     let scanned = Arc::new(Scanned::default());
     let facts = Facts { commands: Arc::new(commanded(&plan, first, last, &scanned)), ..Facts::default() };
     let stretch = (first, last);
-    for name in ["players.apm", "players.clock"] {
+    for name in ["players.apm", "players.player-apm", "players.clock"] {
         let dataset = walked(name);
         let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
         let walks = Walks::default();
@@ -81,7 +81,7 @@ fn a_walked_window_that_opens_at_its_stretch_s_first_hour_after_checkpoints_were
     let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); usize::try_from(hours).unwrap()])]);
     let (first, last) = (plan.first_hour(), plan.first_hour() + hours - 1);
     let facts = Facts { commands: Arc::new(commanded(&plan, first, last, &Arc::new(Scanned::default()))), ..Facts::default() };
-    for name in ["players.apm", "players.clock"] {
+    for name in ["players.apm", "players.player-apm", "players.clock"] {
         let dataset = walked(name);
         let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
         let walks = Walks::default();
