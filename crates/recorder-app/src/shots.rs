@@ -346,7 +346,12 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let mut failed = model(recording());
     failed.act(Act::ToggleAsk, 1);
     failed.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    let mut retrying = model(recording());
+    retrying.act(Act::ToggleAsk, 1);
+    retrying.reply(Reply::Prompt { result: Err(os(32, r"spool retained at C:\Recordings\sessions\7")), retry: Retry::Stop { discard: false, session_key: 3 } });
+    retrying.act(Act::Retry(Retry::Stop { discard: false, session_key: 3 }), 1);
     scenes.push(("13-save-failed", panel_of(failed)));
+    scenes.push(("13a-save-retrying", panel_of(retrying)));
     scenes.push(("14-popup-hours-not-recorded", with_problem(recording(), words::dropped_hours(2, 2, "queue full at hour 59001232"))));
     scenes.push(("15-popup-stopped-early", with_problem(Snapshot { phase: Phase::Unsaved, spool_bytes: Some(1069 * MB), ..recording() }, words::stopped_early("collector detached: the game closed its pipe"))));
     scenes.push(("16-popup-folder-unwritable", with_problem(recording(), words::trouble(Trouble::NotStarted, r"Recordings folder D:\BattlePlan Recordings: Access is denied. (os error 5)"))));
