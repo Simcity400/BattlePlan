@@ -61,13 +61,6 @@ impl Clock {
     }
 }
 
-static PRIMED: std::sync::Mutex<Vec<Need>> = std::sync::Mutex::new(Vec::new());
-
-pub fn prime(needs: Vec<Need>) {
-    let mut primed = PRIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    joined(&mut primed, needs.into_iter().map(|need| (need.table, need.columns)));
-}
-
 fn joined(needs: &mut Vec<Need>, missed: impl IntoIterator<Item = (TableId, u64)>) {
     for (table, fields) in missed {
         match needs.iter_mut().find(|need| need.table == table) {
@@ -525,10 +518,7 @@ impl Scripts {
             BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow,
             ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
         };
-        let mut needs = PRIMED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let mut needs = Vec::new();
         joined(&mut needs, [
             (TableId::Countries, u64::MAX),
             (TableId::CountryLinks, u64::MAX),
@@ -754,10 +744,6 @@ impl Scripts {
         let done = done.into_inner();
         *self.stats.evaluations.entry(tenths).or_default() += 1;
         self.stats.learning += 1;
-        {
-            let mut primed = PRIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            joined(&mut primed, done.missed.iter().copied());
-        }
         joined(&mut self.needs, done.missed);
         let open = self.open.as_mut().expect("held above");
         open.reader.declare_only_needs(&self.needs);
@@ -989,7 +975,7 @@ impl Layer for Scripts {
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(!self.policy.may_lag());
+        self.offer(!self.policy.may_lag() && self.product.is_none());
         self.ask_rows();
         Ok(true)
     }
