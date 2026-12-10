@@ -28,6 +28,29 @@ fn codec_retains_negative_deltas_unknowns_and_boundary_integers() {
 }
 
 #[test]
+fn spans_keep_the_game_speed_and_clock_actions_their_player_and_control() {
+    let mut batch = batch();
+    batch.clock.push(ClockAction { qpc: 220, control: Control::Pause, actor: 0, player: -1, kind: u32::MAX });
+    let packet = Packet::pack(4, 1, 2, 0, 100, 220, 0, &batch).unwrap();
+    assert_eq!(packet.unpack().unwrap(), batch);
+    for speed in [-1, 5] {
+        let mut wrong = batch.clone();
+        wrong.spans[0].speed = speed;
+        assert!(Packet::pack(4, 1, 2, 0, 100, 220, 0, &wrong).is_err(), "speed {speed} is not a game speed");
+    }
+    let mut late = batch.clone();
+    late.clock[0].qpc = 221;
+    assert!(Packet::pack(4, 1, 2, 0, 100, 220, 0, &late).is_err());
+    let control = crate::control::ControlRecord::PlayerCommands { session: 1, packet: Box::new(packet) };
+    let mut bytes = Vec::new();
+    control.encode(&mut bytes).unwrap();
+    assert_eq!(bytes[0], crate::control::PLAYER_COMMANDS);
+    bytes[0] = 9;
+    let refused = crate::control::ControlRecord::decode(&mut Decoder::new(&bytes)).unwrap_err();
+    assert_eq!(refused.to_string(), crate::control::EARLIER_PLAYER_COMMANDS_REFUSAL);
+}
+
+#[test]
 fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
     let mut batch = batch();
     batch.events = (0..600)
@@ -50,6 +73,7 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
             hour: i32::MIN,
             complete: true,
             paused: false,
+            speed: 0,
         },
         Span {
             from_qpc: 0,
@@ -57,6 +81,7 @@ fn compact_columns_keep_full_width_actor_residuals_and_backward_span_gaps() {
             hour: i32::MAX,
             complete: false,
             paused: true,
+            speed: 4,
         },
     ];
     let packet = Packet::pack(

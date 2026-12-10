@@ -96,7 +96,51 @@ pub struct Span {
     pub to_qpc: u64,
     pub hour: i32,
     pub paused: bool,
+    pub speed: i32,
     pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockControl {
+    Pause,
+    Speed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockPlayer {
+    pub key: i32,
+    pub name: Result<String, String>,
+    pub country: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockChange {
+    pub qpc: u64,
+    pub hour: i32,
+    pub control: ClockControl,
+    pub paused: bool,
+    pub speed: i32,
+    pub complete: bool,
+    pub by: Option<ClockPlayer>,
+}
+
+impl ClockChange {
+    pub fn word(&self) -> String {
+        match self.control {
+            ClockControl::Pause if self.paused => "Paused".to_owned(),
+            ClockControl::Pause => "Unpaused".to_owned(),
+            ClockControl::Speed => format!("Speed {}", self.speed + 1),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockChangeHour<'a> {
+    pub timeline: u32,
+    pub session: u64,
+    pub change: &'a ClockChange,
+    pub into_session: Ticks,
+    pub country: Option<ActorCountry<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +205,7 @@ pub struct TimelineInput {
     pub actors: Vec<ActorTimeline>,
     pub unknown_hours: Vec<i32>,
     pub paused_unknown_hours: Vec<i32>,
+    pub clock: Vec<ClockChange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +276,7 @@ struct Timeline {
     actors: Vec<ActorTimeline>,
     unknown_hours: Vec<i32>,
     paused_unknown_hours: Vec<i32>,
+    clock: Vec<ClockChange>,
 }
 
 impl Timeline {
@@ -244,6 +290,7 @@ impl Timeline {
                 obs.counts.sort_unstable_by_key(|entry| entry.hour);
             }
         }
+        input.clock.sort_by_key(|change| (change.hour, change.qpc));
         let timing = Timing::new(&input.spans);
         Self {
             hours: input.hours,
@@ -254,6 +301,7 @@ impl Timeline {
             actors: input.actors,
             unknown_hours: input.unknown_hours,
             paused_unknown_hours: input.paused_unknown_hours,
+            clock: input.clock,
         }
     }
 
@@ -334,6 +382,10 @@ impl Timeline {
             + self.actors.iter().map(|a| a.memory_bytes() - size_of::<ActorTimeline>()).sum::<usize>()
             + self.unknown_hours.capacity() * size_of::<i32>()
             + self.paused_unknown_hours.capacity() * size_of::<i32>()
+            + self.clock.capacity() * size_of::<ClockChange>()
+            + self.clock.iter().filter_map(|change| change.by.as_ref()).map(|by| match &by.name {
+                Ok(text) | Err(text) => text.capacity(),
+            }).sum::<usize>()
     }
 }
 
@@ -629,17 +681,7 @@ impl Commands {
     }
 
     fn actor_country<'a>(&'a self, obs: &'a Observation, hour: i32) -> ActorCountry<'a> {
-        let tag = obs.tag.as_deref();
-        if obs.country == 0 {
-            return match tag {
-                Some(_) => ActorCountry::Unplaced { raw: 0, tag, reason: ZERO_COUNTRY_REF },
-                None => ActorCountry::Observer,
-            };
-        }
-        match self.placement(obs.country, hour) {
-            Ok(slot) => ActorCountry::Placed { slot, tag },
-            Err(reason) => ActorCountry::Unplaced { raw: obs.country, tag, reason },
-        }
+        self.country_of(obs.country, obs.tag.as_deref(), hour)
     }
 
     pub fn clock(&self, hour: i32) -> Vec<ClockReading> {
@@ -650,6 +692,41 @@ impl Commands {
             }
         }
         out
+    }
+
+    pub fn clock_changes(&self, hour: i32) -> Vec<ClockChangeHour<'_>> {
+        let mut out = Vec::new();
+        for (index, timeline) in self.inner().timelines.iter().enumerate() {
+            if !timeline.contains(hour) || timeline.frequency == 0 {
+                continue;
+            }
+            let start = timeline.spans.first().map_or(0, |span| span.from_qpc);
+            let from = timeline.clock.partition_point(|change| change.hour < hour);
+            let to = timeline.clock.partition_point(|change| change.hour <= hour);
+            for change in &timeline.clock[from..to] {
+                out.push(ClockChangeHour {
+                    timeline: u32::try_from(index).unwrap_or(u32::MAX),
+                    session: timeline.session,
+                    change,
+                    into_session: Ticks { ticks: u128::from(change.qpc.saturating_sub(start)), frequency: timeline.frequency, complete: change.complete },
+                    country: change.by.as_ref().and_then(|by| by.country).map(|raw| self.country_of(raw, None, hour)),
+                });
+            }
+        }
+        out
+    }
+
+    fn country_of<'a>(&'a self, raw: u32, tag: Option<&'a str>, hour: i32) -> ActorCountry<'a> {
+        if raw == 0 {
+            return match tag {
+                Some(_) => ActorCountry::Unplaced { raw: 0, tag, reason: ZERO_COUNTRY_REF },
+                None => ActorCountry::Observer,
+            };
+        }
+        match self.placement(raw, hour) {
+            Ok(slot) => ActorCountry::Placed { slot, tag },
+            Err(reason) => ActorCountry::Unplaced { raw, tag, reason },
+        }
     }
 
     pub fn actors(&self, hour: i32) -> Vec<ActorHour<'_>> {
@@ -798,7 +875,7 @@ mod tests {
     use super::*;
 
     fn span(from_qpc: u64, to_qpc: u64, hour: i32, paused: bool, complete: bool) -> Span {
-        Span { from_qpc, to_qpc, hour, paused, complete }
+        Span { from_qpc, to_qpc, hour, paused, speed: 0, complete }
     }
 
     #[test]
@@ -880,6 +957,15 @@ mod tests {
             ],
             unknown_hours: vec![],
             paused_unknown_hours: vec![101],
+            clock: vec![ClockChange {
+                qpc: 60,
+                hour: 100,
+                control: ClockControl::Pause,
+                paused: true,
+                speed: 0,
+                complete: true,
+                by: Some(ClockPlayer { key: 7, name: Ok("Vexil".into()), country: Some(300) }),
+            }],
         };
         let t1 = TimelineInput {
             hours: (102, 103),
@@ -894,6 +980,7 @@ mod tests {
             actors: vec![],
             unknown_hours: vec![],
             paused_unknown_hours: vec![],
+            clock: vec![],
         };
         let placements = vec![
             (300, vec![(100, Placement::Placed(5))]),
@@ -946,6 +1033,12 @@ mod tests {
         assert_eq!(countries_100[0].unpaused, vec![Ticks { ticks: 60, frequency: 1, complete: true }], "coop duration counted once");
         assert_eq!(countries_100[0].players.len(), 2);
         assert!(matches!(countries_100[1].country, CountryKey::Unplaced { raw: 400, .. }));
+
+        let clock = commands.clock_changes(100);
+        assert_eq!(clock.len(), 1);
+        assert_eq!((clock[0].change.word(), clock[0].into_session.ticks), ("Paused".to_owned(), 60));
+        assert_eq!(clock[0].country, Some(ActorCountry::Placed { slot: 5, tag: None }));
+        assert!(commands.clock_changes(101).is_empty());
 
         let countries_101 = commands.countries(101);
         assert!(countries_101[0].pause_unknown);

@@ -2,11 +2,14 @@ use dataset_fixtures::{
     command_actor, command_campaign, command_packet,
     command_session, command_span, states,
 };
+use dataset_fixtures::command_packet::{ClockAction, Control};
+use native_players::clock_changes;
+use native_players::clock_log::{self, NO_PLAYER};
 use dataset::{Registration, State};
 use native_players::campaign_clock::DEFAULT;
 use native_players::clock::{
     CLOCK, COVERAGE, DATASET, NO_CLOCK_YET_REASON, NO_COMMANDS_REASON,
-    OVERLAP_REASON, PAUSED, PAUSE_UNKNOWN_REASON, PLAYING, RECORDED,
+    OVERLAP_REASON, PAUSED, PAUSES, PAUSE_UNKNOWN_REASON, PLAYING, RECORDED, SPEED_CHANGES,
 };
 use views::{Beside, Population, Program};
 use widget_data::format::format_shown;
@@ -57,6 +60,12 @@ fn clock_fixture() -> (
                     command_actor(1, 300, "KRR", "Vexil", b"vex", 0),
                     command_actor(2, 300, "KRR", "Toren", b"tor", 0),
                 ];
+                batch.spans[2].speed = 2;
+                batch.spans[3].speed = 2;
+                batch.clock = vec![
+                    ClockAction { qpc: 600, control: Control::Pause, actor: 1, player: 1, kind: 1 },
+                    ClockAction { qpc: 1205, control: Control::Speed, actor: 9, player: 9, kind: 1 },
+                ];
             },
         ),
         command_packet(
@@ -96,18 +105,18 @@ fn players_clock_accumulates_command_time_and_resets_at_a_new_stretch() {
 
     let decoded = states(&campaign, Registration::Chain(&DATASET), &inst);
 
-    for (hour, row, recorded, playing, paused) in [
-        (10, "10", 120, 60, 60),
-        (11, "10", 180, 120, 60),
-        (12, "10", 240, 120, 120),
-        (17, "17", 18, 18, 0),
-        (18, "17", 36, 18, 18),
-        (19, "17", 96, 78, 18),
-        (20, "17", 156, 78, 78),
+    for (hour, row, recorded, playing, paused, pauses, speeds) in [
+        (10, "10", 120, 60, 60, 1, 0),
+        (11, "10", 180, 120, 60, 1, 1),
+        (12, "10", 240, 120, 120, 2, 1),
+        (17, "17", 18, 18, 0, 0, 0),
+        (18, "17", 36, 18, 18, 1, 0),
+        (19, "17", 96, 78, 18, 1, 0),
+        (20, "17", 156, 78, 78, 2, 0),
     ] {
         let state = &decoded[&hour];
         assert_eq!(state.missing, None, "hour {hour}");
-        for (column, expected) in [(RECORDED.key, recorded), (PLAYING.key, playing), (PAUSED.key, paused)] {
+        for (column, expected) in [(RECORDED.key, recorded), (PLAYING.key, playing), (PAUSED.key, paused), (PAUSES.key, pauses), (SPEED_CHANGES.key, speeds)] {
             assert_eq!(measured_whole_seconds(cell(state, row, column)), Some(expected), "hour {hour}, {column}");
         }
     }
@@ -212,4 +221,51 @@ fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
 
     let gap_err = project(&options, &decoded[&15], &Population::default(), &Beside::NONE, 15).unwrap_err();
     assert!(!gap_err.is_empty());
+}
+
+#[test]
+fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_made_it() {
+    let (stretches, sessions, controls) = clock_fixture();
+    let campaign = command_campaign(&stretches, |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
+    let decoded = states(&campaign, Registration::Chain(&clock_log::DATASET), &clock_log::CLOCK_CHANGES.instance(clock_log::CLOCK_CHANGES.defaults()));
+    let state = &decoded[&12];
+    assert_eq!(state.missing, None);
+    let text = |cell: &Cell| match cell {
+        Cell::Text(TextValue::Known(text)) => text.as_str().to_owned(),
+        Cell::Text(TextValue::NotRecorded(why)) => format!("not recorded: {}", why.as_str()),
+        other => format!("{other:?}"),
+    };
+    let column = |key: &str| state.table.column(key).unwrap();
+    let rows: Vec<_> = (0..state.table.len())
+        .map(|row| {
+            let cell = |key: &str| state.table.cell(row, column(key));
+            (measured_whole_seconds(cell(clock_log::DATE.key)), measured_whole_seconds(cell(clock_log::TIME.key)), text(cell(clock_log::CHANGE.key)), text(cell(clock_log::PLAYER.key)), measured_whole_seconds(cell(clock_log::SLOT.key)))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some(12), Some(180), "Paused".to_owned(), format!("not recorded: {NO_PLAYER}"), None),
+            (Some(11), Some(120), "Speed 3".to_owned(), "not recorded: The player who made this change was not on the recorded player roster.".to_owned(), None),
+            (Some(11), Some(120), "Unpaused".to_owned(), format!("not recorded: {NO_PLAYER}"), None),
+            (Some(10), Some(60), "Paused".to_owned(), "Vexil".to_owned(), Some(5)),
+        ],
+        "newest first; real time counts from the session's first recorded moment at ten ticks a second"
+    );
+    let after_gap = &decoded[&14];
+    assert_eq!(after_gap.table.len(), 4, "a change in the unrecorded time before hour 14 is never listed");
+    assert!(after_gap.population.refused.is_some(), "the unrecorded hour leaves a warning, not a guess");
+    let long = command_campaign(&[(0, clock_log::WINDOW + 2)], |_| Some(vec![]), &[command_session(7, 1)], &[command_packet(4, 7, 1, 1, 0, vec![command_span(0, 60, 0, false), command_span(60, 120, 0, true), command_span(120, 180, 1, true), command_span(180, 240, clock_log::WINDOW + 2, false)], |_| {})], 4);
+    let long = states(&long, Registration::Chain(&clock_log::DATASET), &clock_log::CLOCK_CHANGES.instance(clock_log::CLOCK_CHANGES.defaults()));
+    assert_eq!(long[&(clock_log::WINDOW - 1)].table.len(), 1, "the pause at hour 0 is shown for seven days");
+    assert_eq!(long[&clock_log::WINDOW].table.len(), 0, "and then leaves the list");
+    assert_eq!(long[&(clock_log::WINDOW + 2)].table.len(), 1, "a later change still lists");
+    assert!(decoded[&17].table.is_empty(), "a new stretch starts its own list");
+
+    assert_eq!((clock_changes::DEFAULT.kind, clock_changes::DEFAULT.title, clock_changes::DEFAULT.group), ("clock-changes", "Pauses & Speed", "Overview"));
+    assert_eq!(clock_changes::DEFAULT.hosted(), Ok(()));
+    let options = clock_changes::DEFAULT.options(Vec::new()).unwrap();
+    let model = clock_changes::clock_table(&options, state, &Population::default(), &Beside::NONE, 12).unwrap();
+    assert_eq!(model.len(), 4);
+    assert_eq!(model.columns()[model.column(clock_log::TIME.key).unwrap()].format, Format::ClockSeconds);
 }

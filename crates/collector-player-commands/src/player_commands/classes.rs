@@ -1,4 +1,24 @@
-use replay_recording::command_packet::Category;
+use replay_recording::command_packet::{Category, Control};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Any,
+    Up,
+    Down,
+}
+
+impl Step {
+    pub(super) fn fits(self, change: Self) -> bool {
+        self == Self::Any || self == change
+    }
+}
+
+pub(super) const CLOCK: [(u64, Control, Step); 4] = [
+    (0xf3d6_2f03_f8c2_641e, Control::Pause, Step::Any),
+    (0xbcfa_6b42_fe37_9eb8, Control::Speed, Step::Any),
+    (0x7eb9_1558_c57a_d8f8, Control::Speed, Step::Up),
+    (0xf4ce_dcf4_6e72_1c30, Control::Speed, Step::Down),
+];
 
 pub(super) const CATEGORIES: [(Category, &[u64]); 18] = [
     (
@@ -584,5 +604,11 @@ mod tests {
         assert!(ROSTER.iter().all(|&name| category(name).is_some()));
         assert!(ROSTER.contains(&REMOVE_PLAYER));
         assert_eq!(category(REMOVE_PLAYER), Some(Category::Session));
+        let hash = engine_executable::executable_tables::commands::class_hash;
+        let names = ["CPauseGame", "CSetGameSpeedCommand", "CIncreaseGameSpeedCommand", "CDecreaseGameSpeedCommand"];
+        for ((name, &(class, ..)), category_of) in names.iter().zip(&CLOCK).zip(CLOCK.map(|(class, ..)| category(class))) {
+            assert_eq!(hash(name), class, "{name}");
+            assert_eq!(category_of, Some(Category::Session), "{name} is a session command, never counted");
+        }
     }
 }

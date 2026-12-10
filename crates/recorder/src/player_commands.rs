@@ -54,7 +54,7 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
                     let batch = packet.unpack().map_err(|error| error.to_string())?;
                     println!(
                         "{}",
-                        json!({ "session": session, "branch": branch, "world": packet.world, "capture": packet.capture, "packet": packet.ordinal, "lost": packet.lost, "kinds": batch.kinds, "actors": batch.actors, "departures": batch.departures, "events": batch.events, "coverage": batch.spans })
+                        json!({ "session": session, "branch": branch, "world": packet.world, "capture": packet.capture, "packet": packet.ordinal, "lost": packet.lost, "kinds": batch.kinds, "actors": batch.actors, "departures": batch.departures, "events": batch.events, "coverage": batch.spans, "clock": batch.clock })
                     );
                 }
             }

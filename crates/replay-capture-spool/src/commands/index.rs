@@ -1,5 +1,7 @@
 use super::Analysis;
-use replay_recording::command_packet::{Actor, Category, Event, Origin, Span};
+use replay_recording::command_packet::{
+    Actor, Category, ClockAction, Control, Event, Origin, Span,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -167,7 +169,53 @@ pub struct Timeline {
     pub counts: BTreeMap<(u64, usize), CountSeries>,
     pub unknown_hours: BTreeSet<i32>,
     pub paused_unknown_hours: BTreeSet<i32>,
+    pub clock: Vec<ClockChange>,
     pub(super) timing: Timing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockChange {
+    pub qpc: u64,
+    pub hour: i32,
+    pub control: Control,
+    pub paused: bool,
+    pub speed: i32,
+    pub complete: bool,
+    pub by: Option<ClockAction>,
+}
+
+pub fn clock_changes(spans: &[Span], actions: &[ClockAction]) -> io::Result<Vec<ClockChange>> {
+    let mut actions = engine_allocation::copy_vec(actions)?;
+    actions.sort_unstable_by_key(|action| (action.qpc, action.control));
+    let mut changes = Vec::new();
+    for pair in spans.windows(2) {
+        let [before, after] = pair else { continue };
+        if before.to_qpc != after.from_qpc {
+            continue;
+        }
+        for (control, changed) in [
+            (Control::Pause, before.paused != after.paused),
+            (Control::Speed, before.speed != after.speed),
+        ] {
+            if !changed {
+                continue;
+            }
+            engine_allocation::reserve(&mut changes, 1)?;
+            changes.push(ClockChange {
+                qpc: after.from_qpc,
+                hour: after.hour,
+                control,
+                paused: after.paused,
+                speed: after.speed,
+                complete: before.complete && after.complete,
+                by: actions
+                    .binary_search_by_key(&(after.from_qpc, control), |action| (action.qpc, action.control))
+                    .ok()
+                    .map(|at| actions[at]),
+            });
+        }
+    }
+    Ok(changes)
 }
 
 #[derive(Default)]

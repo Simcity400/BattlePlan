@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
-use dataset::commands::{ClockReading, Commands};
+use dataset::commands::{ClockChangeHour, ClockControl, ClockReading, Commands};
 use dataset::handover;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, NAME, Seed, Shape, Shown, State, Stored};
@@ -19,19 +19,21 @@ const OVERFLOW_REASON: &str = "The exact campaign clock total exceeds the suppor
 pub const RECORDED: ColumnSpec = ColumnSpec::new("recorded", CellKind::Value, "Wall-clock time elapsed across recorded intervals since the stretch's first hour").label("Recorded").unit("Seconds");
 pub const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unpaused wall-clock time elapsed since the stretch's first hour").label("Playing").unit("Seconds");
 pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Paused wall-clock time elapsed since the stretch's first hour").label("Paused").unit("Seconds");
+pub const PAUSES: ColumnSpec = ColumnSpec::new("pauses", CellKind::Value, "Times the game was paused since the stretch's first hour, by a player or by the game").label("Pauses");
+pub const SPEED_CHANGES: ColumnSpec = ColumnSpec::new("speed-changes", CellKind::Value, "Times the game speed changed since the stretch's first hour").label("Speed Changes");
 pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Whether every recorded hour of the stretch has continuous, classified campaign clock coverage").label("Coverage");
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 1,
+    version: 2,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",
-    columns: &[NAME, RECORDED, PLAYING, PAUSED, COVERAGE],
+    columns: &[NAME, RECORDED, PLAYING, PAUSED, PAUSES, SPEED_CHANGES, COVERAGE],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld when commands were not recorded, when no clock interval has been seen in the stretch, or when overlapping sessions prevent a unique total; playing and paused are not recorded when any recorded interval has unknown pause state; gaps or unclassified spans mark coverage incomplete, never zero",
+    missing: "Withheld when commands were not recorded, when no clock interval has been seen in the stretch, or when overlapping sessions prevent a unique total; playing and paused are not recorded when any recorded interval has unknown pause state; gaps or unclassified spans mark coverage incomplete, never zero, and leave the pause and speed change counts partial",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -63,6 +65,8 @@ struct Stretch {
     label: Text,
     regions: BTreeMap<u32, TimelineRegion>,
     clocks: BTreeMap<u64, (u128, Option<u128>)>,
+    pauses: u64,
+    speed_changes: u64,
 }
 
 impl Stretch {
@@ -77,6 +81,18 @@ impl Stretch {
             label: Text::new(label).expect("non-empty stretch label"),
             regions: BTreeMap::new(),
             clocks: BTreeMap::new(),
+            pauses: 0,
+            speed_changes: 0,
+        }
+    }
+
+    fn count(&mut self, changes: &[ClockChangeHour<'_>]) {
+        for at in changes {
+            match at.change.control {
+                ClockControl::Pause if at.change.paused => self.pauses += 1,
+                ClockControl::Pause => {}
+                ClockControl::Speed => self.speed_changes += 1,
+            }
         }
     }
 
@@ -173,6 +189,8 @@ fn put_stretch(w: &mut Writer, stretch: &Stretch) {
         w.uv(*recorded);
         w.opt(playing, |w, playing| w.uv(*playing));
     });
+    w.u64(stretch.pauses);
+    w.u64(stretch.speed_changes);
 }
 
 fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
@@ -186,6 +204,8 @@ fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
         .into_iter()
         .collect();
     stretch.clocks = r.list(|r| Ok((r.u64()?, (r.uv()?, r.opt(Reader::uv)?))))?.into_iter().collect();
+    stretch.pauses = r.u64()?;
+    stretch.speed_changes = r.u64()?;
     Ok(stretch)
 }
 
@@ -233,6 +253,13 @@ fn sum_seconds(terms: impl Iterator<Item = (u64, u128)>) -> Result<Fixed, &'stat
     Fixed::new(units, 6).map_err(|_| OVERFLOW_REASON)
 }
 
+fn tally(count: u64, complete: bool) -> Cell {
+    match i128::from(count).try_into().ok().and_then(|units: i128| Fixed::new(units, 0).ok()) {
+        Some(value) => figure(value, complete),
+        None => Cell::Value(Value::NotRecorded(reason(OVERFLOW_REASON))),
+    }
+}
+
 fn figure(value: Fixed, complete: bool) -> Cell {
     Cell::Value(if complete {
         Value::known(value)
@@ -254,6 +281,8 @@ impl ClockFold {
             Column::new(RECORDED.key, RECORDED.label).format(Format::ClockSeconds),
             Column::new(PLAYING.key, PLAYING.label).format(Format::ClockSeconds),
             Column::new(PAUSED.key, PAUSED.label).format(Format::ClockSeconds),
+            Column::new(PAUSES.key, PAUSES.label).format(Format::Integer),
+            Column::new(SPEED_CHANGES.key, SPEED_CHANGES.label).format(Format::Integer),
             Column::new(COVERAGE.key, COVERAGE.label),
         ];
         Self { commands, stretch: None, shown: Shown::new(columns) }
@@ -285,6 +314,7 @@ impl Fold for ClockFold {
         let readings = self.commands.clock(at.hour);
         let stretch = self.stretch.as_mut().expect("stretch initialised");
         stretch.absorb(at.hour, &readings);
+        stretch.count(&self.commands.clock_changes(at.hour));
         if stretch.regions.is_empty() {
             self.withhold(NO_CLOCK_YET_REASON);
             return;
@@ -334,13 +364,14 @@ impl Fold for ClockFold {
             }
         });
         let stretch_first = stretch.first_hour;
+        let (stretch_pauses, stretch_speed_changes) = (stretch.pauses, stretch.speed_changes);
         let row_key = stretch.key.clone();
         let label = Cell::Text(TextValue::Known(stretch.label.clone()));
         self.shown.refuse(None);
         self.shown.set(
             stretch_first,
             row_key,
-            vec![label, figure(recorded, complete), playing_cell, paused_cell, coverage],
+            vec![label, figure(recorded, complete), playing_cell, paused_cell, tally(stretch_pauses, complete), tally(stretch_speed_changes, complete), coverage],
         );
     }
 

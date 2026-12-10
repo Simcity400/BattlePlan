@@ -31,6 +31,8 @@ const fn walked(name: &'static str, shape: Shape, carry: Carry, why: &'static st
 pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 
+pub const NOT_LIVE_CLOCK_CHANGES: &str = "Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
+
 const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
 const SPENDING_DISPLAY: &[&str] = &["factory", "category", "category-key", "reworks"];
 
@@ -65,6 +67,7 @@ pub const DECLS: &[Decl] = &[
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
+    walked("players.clock-changes", Shape::Total, Carry::Local, NOT_LIVE_CLOCK_CHANGES),
     decl("politics.focus", Shape::Points, Carry::None, &[]),
     decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
     decl("politics.active-ideas", Shape::Spans, Carry::None, &["category", "slot", "description"]),

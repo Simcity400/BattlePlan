@@ -1,6 +1,11 @@
 use replay_data::{BranchId, codec::{Decoder, invalid, invalid_static, put_string}};
 use std::io;
 
+pub const PLAYER_COMMANDS: u8 = 10;
+const EARLIER_PLAYER_COMMANDS: u8 = 9;
+pub const EARLIER_PLAYER_COMMANDS_REFUSAL: &str =
+    "player commands recorded by an earlier build, without game speed, are not read; record the campaign again";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlRecord {
     PlayerCommands {
@@ -83,7 +88,7 @@ impl ControlRecord {
         engine_allocation::reserve(out, self.encoded_bytes()?)?;
         match self {
             Self::PlayerCommands { session, packet } => {
-                out.push(9);
+                out.push(PLAYER_COMMANDS);
                 out.extend_from_slice(&session.to_le_bytes());
                 packet.encode(out)?;
             }
@@ -163,7 +168,10 @@ impl ControlRecord {
     }
 
     pub fn decode_tag(tag: u8, input: &mut Decoder<'_>) -> io::Result<Self> {
-        if tag == 9 {
+        if tag == EARLIER_PLAYER_COMMANDS {
+            return Err(invalid_static(EARLIER_PLAYER_COMMANDS_REFUSAL));
+        }
+        if tag == PLAYER_COMMANDS {
             return Ok(Self::PlayerCommands {
                 session: input.u64()?,
                 packet: engine_allocation::boxed(crate::command_packet::Packet::decode(input)?)?,

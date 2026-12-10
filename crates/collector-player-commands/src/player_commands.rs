@@ -8,7 +8,9 @@ use engine_executable::executable_tables::commands::{self, Target, Token};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use engine_native::cgame_state;
 use engine_native_air::command_inputs as native;
-use replay_recording::command_packet::{Actor, Batch, Category, Event, Kind, Origin, Span};
+use replay_recording::command_packet::{
+    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span,
+};
 use std::{
     borrow::Cow,
     cell::UnsafeCell,
@@ -44,6 +46,8 @@ struct Entry {
     origin: u8,
     target_present: bool,
     paused: bool,
+    speed: i32,
+    control: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -109,6 +113,28 @@ struct Descriptor {
     target: Target,
     roster: bool,
     remove_player: bool,
+    clock: Option<Clock>,
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    control: Control,
+    step: classes::Step,
+}
+
+#[derive(Clone, Copy)]
+struct Claim {
+    order: u64,
+    actor: u64,
+    player: i32,
+    kind: u32,
+    clock: Clock,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Shift {
+    paused: bool,
+    speed: Option<classes::Step>,
 }
 
 impl Descriptor {
@@ -127,6 +153,8 @@ struct Producer {
     active: bool,
     hour: i32,
     paused: bool,
+    speed: i32,
+    pending: Option<Claim>,
     dirty: bool,
     roster: (usize, u32),
     players: Vec<CachedPlayer>,
@@ -226,6 +254,10 @@ impl Live {
                 target: native.target,
                 roster: classes::ROSTER.contains(&name),
                 remove_player: name == classes::REMOVE_PLAYER,
+                clock: classes::CLOCK
+                    .iter()
+                    .find(|&&(class, ..)| class == name)
+                    .map(|&(_, control, step)| Clock { control, step }),
             });
             let token = match native.token {
                 Token::Constant(value) => value,
@@ -306,6 +338,8 @@ impl Live {
                 active: false,
                 hour: 0,
                 paused: false,
+                speed: 0,
+                pending: None,
                 dirty: true,
                 roster: (0, 0),
                 previous_players: engine_allocation::copy_vec(&players)?,
@@ -600,7 +634,7 @@ impl Live {
         session: usize,
         time: u64,
         order: u64,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Shift, &'static str> {
         let paused = if world == 0 {
             None
         } else if let Some(paused) = native::paused(memory, self.base)? {
@@ -643,20 +677,31 @@ impl Live {
             if producer.active {
                 let hour = read(memory, producer.state + cgame_state::CURRENT_HOUR)
                     .ok_or("command hour unreadable")?;
-                if hour != producer.hour || paused != producer.paused {
+                let speed = speed(memory, producer.state)?;
+                let shift = Shift {
+                    paused: paused != producer.paused,
+                    speed: (speed != producer.speed).then_some(if speed > producer.speed {
+                        classes::Step::Up
+                    } else {
+                        classes::Step::Down
+                    }),
+                };
+                if hour != producer.hour || shift.paused || shift.speed.is_some() {
                     self.publish(Entry {
                         order,
                         world,
                         qpc: time,
                         hour,
                         paused,
+                        speed,
                         code: 5,
                         ..Entry::default()
                     })?;
                     producer.hour = hour;
                     producer.paused = paused;
+                    producer.speed = speed;
                 }
-                return Ok(());
+                return Ok(shift);
             }
             let state = engine_sites::at(self.base, cgame_state::SINGLETON_RVA)
                 .and_then(|at| read::<u64>(memory, at))
@@ -677,6 +722,7 @@ impl Live {
                     .ok_or("command phase load signal unreadable")?,
                 qpc: time,
             };
+            let speed = speed(memory, state)?;
             let metadata = self.metadata().reserve().ok_or(WORLD_CONTEXT_ALLOCATION)?;
             let event = self.events().reserve().ok_or(EVENT_ALLOCATION)?;
             metadata.publish(Metadata::World {
@@ -691,6 +737,7 @@ impl Live {
                 code: 1,
                 hour: context.hour,
                 paused,
+                speed,
                 ..Entry::default()
             });
             producer.players.fill(CachedPlayer::default());
@@ -701,8 +748,55 @@ impl Live {
             producer.state = state;
             producer.hour = context.hour;
             producer.paused = paused;
+            producer.speed = speed;
+            producer.pending = None;
             producer.active = true;
         }
+        Ok(Shift::default())
+    }
+
+    fn claim(
+        &self,
+        producer: &mut Producer,
+        shift: Shift,
+        command: Option<Claim>,
+        order: u64,
+        time: u64,
+    ) -> Result<(), &'static str> {
+        let pending = producer
+            .pending
+            .take()
+            .filter(|claim| claim.order.checked_add(1) == Some(order));
+        let mut spent = false;
+        for (control, change) in [
+            (Control::Pause, shift.paused.then_some(classes::Step::Any)),
+            (Control::Speed, shift.speed),
+        ] {
+            let Some(change) = change else {
+                continue;
+            };
+            let fits = |claim: Option<Claim>| {
+                claim.filter(|claim| {
+                    claim.clock.control == control && claim.clock.step.fits(change)
+                })
+            };
+            spent |= fits(command).is_some();
+            let ((Some(by), None) | (None, Some(by))) = (fits(pending), fits(command)) else {
+                continue;
+            };
+            self.publish(Entry {
+                order,
+                world: producer.world,
+                qpc: time,
+                actor: by.actor,
+                player: by.player,
+                kind: by.kind,
+                control: control as u8,
+                code: 6,
+                ..Entry::default()
+            })?;
+        }
+        producer.pending = command.filter(|_| !spent);
         Ok(())
     }
 
@@ -744,7 +838,8 @@ impl Live {
             _ if producer.active => producer.session,
             _ => return Ok(()),
         };
-        self.mode(memory, producer, world, session, time, order)?;
+        let shift = self.mode(memory, producer, world, session, time, order)?;
+        let mut clock = None;
         let command = match site {
             1 => Some(
                 read::<u64>(memory, registers.rsi).ok_or("accepted command pointer unreadable")?
@@ -790,6 +885,25 @@ impl Live {
                         }
                     }
                 }
+                if let Some(kind) = kind
+                    && let Some(control) = kind.clock
+                {
+                    let roster_ready = match self.roster(memory, producer, order, time) {
+                        Ok(()) => true,
+                        Err(reason) => {
+                            self.fail(reason);
+                            false
+                        }
+                    };
+                    let found = cached(&producer.players, header.player, roster_ready);
+                    clock = Some(Claim {
+                        order,
+                        actor: found.actor,
+                        player: header.player,
+                        kind: kind.id,
+                        clock: control,
+                    });
+                }
                 if kind.is_none_or(Descriptor::captured) {
                     let roster_ready = match self.roster(memory, producer, order, time) {
                         Ok(()) => true,
@@ -798,21 +912,7 @@ impl Live {
                             false
                         }
                     };
-                    let mut found = CachedPlayer::default();
-                    let mut index = hash(header.player as u32 as u64, producer.players.len());
-                    for _ in 0..producer.players.len() {
-                        let player = producer.players[index];
-                        if player.actor == 0 {
-                            break;
-                        }
-                        if player.key == header.player {
-                            if roster_ready && player.seen {
-                                found = player;
-                            }
-                            break;
-                        }
-                        index = (index + 1) & (producer.players.len() - 1);
-                    }
+                    let found = cached(&producer.players, header.player, roster_ready);
                     let resolution = native::target(
                         memory,
                         self.base,
@@ -871,6 +971,9 @@ impl Live {
                     }
                 }
             }
+            self.claim(producer, shift, clock, order, time)?;
+        } else {
+            producer.pending = None;
         }
         self.closed_qpc.store(time, Ordering::Relaxed);
         self.closed_order.store(order, Ordering::Relaxed);
@@ -884,6 +987,41 @@ impl Live {
 
 fn hash(key: u64, slots: usize) -> usize {
     collector_primitives::table_hash::slot(key, slots)
+}
+
+fn cached(players: &[CachedPlayer], key: i32, roster_ready: bool) -> CachedPlayer {
+    let mut index = hash(key as u32 as u64, players.len());
+    for _ in 0..players.len() {
+        let player = players[index];
+        if player.actor == 0 {
+            break;
+        }
+        if player.key == key {
+            return if roster_ready && player.seen {
+                player
+            } else {
+                CachedPlayer::default()
+            };
+        }
+        index = (index + 1) & (players.len() - 1);
+    }
+    CachedPlayer::default()
+}
+
+fn speed(memory: &impl Memory, state: usize) -> Result<i32, &'static str> {
+    read::<i32>(
+        memory,
+        state
+            .checked_add(cgame_state::SPEED)
+            .ok_or("command game speed unreadable")?,
+    )
+    .ok_or("command game speed unreadable")
+    .and_then(|speed| {
+        SPEEDS
+            .contains(&speed)
+            .then_some(speed)
+            .ok_or("command game speed out of range")
+    })
 }
 
 unsafe extern "system-unwind" fn observe(registers: &Registers, site: usize) {
@@ -1256,6 +1394,7 @@ impl Drain {
                         complete: true,
                         hour: entry.hour,
                         paused: entry.paused,
+                        speed: entry.speed,
                     });
                     let previous = match staged_windows.get_mut(&entry.world) {
                         Some(slot) => std::mem::replace(slot, next),
@@ -1274,6 +1413,20 @@ impl Drain {
                             ..previous
                         });
                     }
+                }
+                6 => {
+                    engine_allocation::reserve(&mut group.batch.clock, 1)?;
+                    group.batch.clock.push(ClockAction {
+                        qpc: entry.qpc,
+                        control: if entry.control == Control::Speed as u8 {
+                            Control::Speed
+                        } else {
+                            Control::Pause
+                        },
+                        actor: entry.actor,
+                        player: entry.player,
+                        kind: entry.kind,
+                    });
                 }
                 _ => {
                     engine_allocation::reserve(&mut group.batch.events, 1)?;
@@ -1695,6 +1848,8 @@ pub mod tests {
             metadata: UnsafeCell::new(SharedLane::new(4, 8).unwrap()),
             producer: UnsafeCell::new(Producer {
                 paused: false,
+                speed: 0,
+                pending: None,
                 hour: 0,
                 world: 1,
                 session: 1,
@@ -1783,7 +1938,7 @@ pub mod tests {
         order: u64,
     ) -> Result<(), &'static str> {
         let producer = unsafe { &mut *live.producer.get() };
-        let result = live.mode(memory, producer, world, 0x1000, time, order);
+        let result = live.mode(memory, producer, world, 0x1000, time, order).map(|_| ());
         if let Err(reason) = result {
             live.fail(reason);
         }
@@ -1810,6 +1965,7 @@ pub mod tests {
                 target: Target::Unknown,
                 roster: false,
                 remove_player: false,
+                clock: None,
             });
         }
         let mut memory = Fixture::new();
@@ -2726,6 +2882,62 @@ pub mod tests {
     }
 
     #[test]
+    fn a_pause_or_speed_change_is_joined_only_to_the_one_fitting_command_beside_it() {
+        use classes::Step;
+        let mut live = live();
+        live.producer.get_mut().active = false;
+        for (vtable, id, control, step) in [
+            (0x8000, 1, Control::Pause, Step::Any),
+            (0x8100, 2, Control::Speed, Step::Up),
+            (0x8200, 3, Control::Speed, Step::Down),
+        ] {
+            live.kinds.push(Descriptor {
+                vtable,
+                id,
+                category: Category::Session,
+                target: Target::Unknown,
+                roster: false,
+                remove_player: false,
+                clock: Some(Clock { control, step }),
+            });
+        }
+        let mut memory = Fixture::new();
+        attempt_mode(&live, &memory, 1, 100, 1).unwrap();
+        let mut at = |site: usize, time: u64, command: Option<u64>, paused: bool, speed: i32| {
+            memory.0.insert(0x5000 + native::IDLER_PAUSED, vec![u8::from(paused)]);
+            let state = memory.0.get_mut(&0x2000).unwrap();
+            state[cgame_state::SPEED..cgame_state::SPEED + 4].copy_from_slice(&speed.to_le_bytes());
+            let mut envelope = [0; 36];
+            envelope[..8].copy_from_slice(&command.unwrap_or(0x8000).to_le_bytes());
+            envelope[12..16].copy_from_slice(&4_i32.to_le_bytes());
+            memory.0.insert(0x7000, envelope.to_vec());
+            attempt_observe(&live, &memory, site, 1, time).unwrap();
+        };
+        at(2, 110, Some(0x8000), false, 0);
+        at(2, 120, Some(0x8100), false, 0);
+        at(4, 130, None, false, 1);
+        at(2, 140, Some(0x8100), false, 1);
+        at(4, 150, None, false, 1);
+        at(4, 160, None, false, 2);
+        at(2, 170, Some(0x8200), false, 3);
+        at(2, 180, Some(0x8000), false, 3);
+        at(2, 190, Some(0x8000), true, 3);
+        live.closed_qpc.store(200, Ordering::Relaxed);
+        let groups = Drain::default().take_live(&live, true).unwrap();
+        let batch = &groups[0].batch;
+        assert!(batch.events.is_empty(), "pause and speed commands never count as orders");
+        assert_eq!(
+            batch.clock.iter().map(|a| (a.qpc, a.control, a.player, a.kind)).collect::<Vec<_>>(),
+            [(110, Control::Pause, 4, 1), (130, Control::Speed, 4, 2)],
+            "joined in the command's own observation and the next; a stale, unfitting or contested command joins none"
+        );
+        assert_eq!(
+            batch.spans.iter().map(|s| (s.from_qpc, s.paused, s.speed)).collect::<Vec<_>>(),
+            [(100, true, 0), (110, false, 0), (130, false, 1), (160, false, 2), (170, false, 3), (190, true, 3)]
+        );
+    }
+
+    #[test]
     fn paused_phase_context_and_commands_drain_before_any_hourly_snapshot() {
         let live = live();
         let producer = unsafe { &mut *live.producer.get() };
@@ -2789,7 +3001,8 @@ pub mod tests {
                 hour: 0,
                 from_qpc: 100,
                 to_qpc: 110,
-                complete: true
+                complete: true,
+                speed: 0,
             }]
         );
         assert!(live.events().is_drained());

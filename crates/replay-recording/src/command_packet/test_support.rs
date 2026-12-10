@@ -1,4 +1,4 @@
-use super::{Actor, Batch, Category, Event, Kind, Origin, Span};
+use super::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, Span};
 
 pub fn actor(id: u64, key: i32, since: u64) -> Actor {
     Actor {
@@ -49,6 +49,8 @@ pub fn batch() -> Batch {
             from_qpc: 100,
             to_qpc: 220,
             complete: true,
+            speed: 2,
         }],
+        clock: vec![ClockAction { qpc: 150, control: Control::Speed, actor: 2, player: 20, kind: 1 }],
     }
 }

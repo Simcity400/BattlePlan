@@ -113,6 +113,8 @@ pub struct Event {
     pub paused: bool,
 }
 
+pub const SPEEDS: std::ops::RangeInclusive<i32> = 0..=4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub from_qpc: u64,
@@ -120,6 +122,23 @@ pub struct Span {
     pub complete: bool,
     pub hour: i32,
     pub paused: bool,
+    pub speed: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Control {
+    Pause,
+    Speed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockAction {
+    pub qpc: u64,
+    pub control: Control,
+    pub actor: u64,
+    pub player: i32,
+    pub kind: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -130,6 +149,8 @@ pub struct Batch {
     pub events: Vec<Event>,
     #[serde(alias = "coverage")]
     pub spans: Vec<Span>,
+    #[serde(default)]
+    pub clock: Vec<ClockAction>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

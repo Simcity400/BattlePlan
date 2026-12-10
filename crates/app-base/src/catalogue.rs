@@ -122,7 +122,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock", "clock-changes"]),
     (
         "Politics",
         &[
@@ -289,6 +289,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("game-score", Icon::Grid),
     ("eapm", Icon::ChartLine),
     ("campaign-clock", Icon::Clock),
+    ("clock-changes", Icon::Clock),
     ("national-focus", Icon::Target),
     ("ruling-party", Icon::Palette),
     ("stability", Icon::ChartLine),

@@ -1,0 +1,234 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use dataset::commands::{ActorCountry, ClockChangeHour, ClockControl, Commands};
+use dataset::handover;
+use dataset::rows::{Population, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Seed, Shape, Shown, State, Stored};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
+
+use crate::clock::NO_COMMANDS_REASON;
+
+pub const NOT_OBSERVED: &str = "Pause and speed were not recorded throughout these seven days; changes in the hours missed are not listed.";
+pub const INCOMPLETE: &str = "Pause and speed coverage is incomplete in these seven days; changes may be missing.";
+pub const WINDOW: i32 = 7 * 24;
+pub const NO_PLAYER: &str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did.";
+pub const OBSERVER: &str = "The player was observing, with no country.";
+pub const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
+const TOO_LONG: &str = "The real time of this change exceeds the supported range.";
+const MICROS: u128 = 1_000_000;
+
+pub const DATE: ColumnSpec = ColumnSpec::new("date", CellKind::Value, "The game hour of the change").label("Date");
+pub const TIME: ColumnSpec = ColumnSpec::new("time", CellKind::Value, "Real time from the first recorded moment of the play the change belongs to (a session, restarted by a load) to the change, cut to millionths of a second").label("Real Time").unit("Seconds");
+pub const CHANGE: ColumnSpec = ColumnSpec::new("change", CellKind::Text, "The state the change left the game in: Paused, Unpaused, or Speed 1 to Speed 5 as the game numbers them").label("Change");
+pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The in-game name of the player whose pause or speed command made the change; not recorded where no player's command was seen making it").label("Player");
+pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holder slot of that player's country at the hour, named by the view through world.holders; not applicable for an observer").label("Country");
+
+pub static CLOCK_CHANGES: Descriptor = Descriptor {
+    name: "players.clock-changes",
+    version: 1,
+    title: "Pause and speed changes",
+    shape: Shape::Table,
+    key: "One row for every pause, unpause and game speed change the recording saw in the seven game days up to the hour (within the stretch), newest first, keyed by its session, real time and control",
+    columns: &[DATE, TIME, CHANGE, PLAYER, SLOT],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "Withheld when player commands were not recorded or the command index is unreadable; seven days holding hours pause and speed were not recorded for, or with incomplete coverage, keep their rows and say changes may be missing; a change made in unrecorded time is not listed; a change no player's command was seen making names no player, never a guessed one",
+};
+
+pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Chain, seed: Seed::RunStart, series: false, open };
+
+fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
+    Box::new(ChangesFold::new(Arc::clone(&facts.commands)))
+}
+
+fn not_recorded(why: &str) -> Cell {
+    Cell::Text(TextValue::NotRecorded(reason(why)))
+}
+
+fn seconds(ticks: u128, frequency: u64) -> Cell {
+    let units = ticks.saturating_mul(MICROS) / u128::from(frequency.max(1));
+    Cell::Value(match i128::try_from(units).ok().and_then(|units| Fixed::new(units, 6).ok()) {
+        Some(value) => Value::known(value),
+        None => Value::NotRecorded(reason(TOO_LONG)),
+    })
+}
+
+fn slot(at: &ClockChangeHour<'_>) -> Cell {
+    Cell::Value(match at.country.clone() {
+        None if at.change.by.is_some() => Value::NotRecorded(reason(UNROSTERED)),
+        None => Value::NotRecorded(reason(NO_PLAYER)),
+        Some(ActorCountry::Observer) => Value::NotApplicable(reason(OBSERVER)),
+        Some(ActorCountry::Unplaced { reason: why, .. }) => Value::NotRecorded(reason(why)),
+        Some(ActorCountry::Placed { slot, .. }) => Value::known(Fixed::integer(i128::from(slot))),
+    })
+}
+
+fn cells(hour: i32, at: &ClockChangeHour<'_>) -> Vec<Cell> {
+    let change = at.change;
+    let player = match &change.by {
+        None => not_recorded(NO_PLAYER),
+        Some(by) => match &by.name {
+            Ok(name) => Text::new(name.clone()).map_or_else(|_| not_recorded("The player's name is empty."), |name| Cell::Text(TextValue::Known(name))),
+            Err(why) => not_recorded(why),
+        },
+    };
+    let word = Text::new(change.word()).expect("a change is named");
+    vec![Cell::Value(Value::known(Fixed::integer(i128::from(hour)))), seconds(at.into_session.ticks, at.into_session.frequency), Cell::Text(TextValue::Known(word)), player, slot(at)]
+}
+
+fn row_key(at: &ClockChangeHour<'_>) -> RowKey {
+    let control = match at.change.control {
+        ClockControl::Pause => "pause",
+        ClockControl::Speed => "speed",
+    };
+    RowKey::new(format!("{}-{}-{control}", at.session, at.change.qpc))
+}
+
+struct ChangesFold {
+    commands: Arc<Commands>,
+    shown: Shown<u64>,
+    seen: u64,
+    rows: VecDeque<(i32, u64)>,
+    troubled: VecDeque<(i32, bool)>,
+}
+
+impl ChangesFold {
+    fn new(commands: Arc<Commands>) -> Self {
+        let columns = vec![
+            Column::new(DATE.key, DATE.label).format(Format::Integer),
+            Column::new(TIME.key, TIME.label).format(Format::ClockSeconds),
+            Column::new(CHANGE.key, CHANGE.label),
+            Column::new(PLAYER.key, PLAYER.label),
+            Column::new(SLOT.key, SLOT.label).format(Format::Integer),
+        ];
+        Self { commands, shown: Shown::new(columns), seen: 0, rows: VecDeque::new(), troubled: VecDeque::new() }
+    }
+
+    fn restart(&mut self) {
+        self.seen = 0;
+        self.rows.clear();
+        self.troubled.clear();
+        self.shown.clear();
+    }
+
+    fn withhold(&mut self, why: &str) {
+        self.restart();
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+}
+
+impl Fold for ChangesFold {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if let Some(why) = self.commands.unavailable_reason().map(str::to_owned) {
+            self.withhold(&why);
+            return;
+        }
+        if !self.commands.recorded() {
+            self.withhold(NO_COMMANDS_REASON);
+            return;
+        }
+        if at.fresh {
+            self.restart();
+        }
+        self.shown.refuse(None);
+        let start = at.hour.saturating_sub(WINDOW - 1);
+        while let Some(&(_, id)) = self.rows.front().filter(|&&(hour, _)| hour < start) {
+            self.shown.remove(id);
+            self.rows.pop_front();
+        }
+        while self.troubled.front().is_some_and(|&(hour, _)| hour < start) {
+            self.troubled.pop_front();
+        }
+        if !self.commands.observed(at.hour) {
+            self.troubled.push_back((at.hour, true));
+        } else if self.commands.clock(at.hour).iter().any(|reading| !reading.complete) {
+            self.troubled.push_back((at.hour, false));
+        }
+        for change in self.commands.clock_changes(at.hour) {
+            self.seen += 1;
+            let id = u64::MAX - self.seen;
+            self.shown.set(id, row_key(&change), cells(at.hour, &change));
+            self.rows.push_back((at.hour, id));
+        }
+        let warning = if self.troubled.iter().any(|&(_, missed)| missed) {
+            Some(NOT_OBSERVED)
+        } else if self.troubled.is_empty() {
+            None
+        } else {
+            Some(INCOMPLETE)
+        };
+        self.shown.populate(Population { refused: warning.map(reason), unplaced: 0, breakdown: None });
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.withhold(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.shown.take_changed(out)
+    }
+
+    fn settle(&mut self) -> bool {
+        self.shown.settle()
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.shown.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
+        out(handover::key(handover::OWN, 0), &handover::bytes(|w| {
+            w.u64(self.seen);
+            w.list(&self.rows.iter().collect::<Vec<_>>(), |w, (hour, id)| {
+                w.i64(i64::from(*hour));
+                w.u64(*id);
+            });
+            w.list(&self.troubled.iter().collect::<Vec<_>>(), |w, (hour, missed)| {
+                w.i64(i64::from(*hour));
+                w.bool(*missed);
+            });
+        }));
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN])?;
+        self.shown.import(handover::SHOWN, records)?;
+        let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over pause and speed changes hold no count".to_owned())?;
+        let hour = |r: &mut widget_data::model::Reader<'_>| i32::try_from(r.i64()?).map_err(|_| widget_data::model::CodecError::BadNumber);
+        let (seen, rows, troubled) = handover::read("pause and speed changes", own, |r| {
+            let seen = r.u64()?;
+            let rows = r.list(|r| Ok((hour(r)?, r.u64()?)))?;
+            let troubled = r.list(|r| Ok((hour(r)?, r.bool()?)))?;
+            Ok((seen, rows, troubled))
+        })?;
+        (self.seen, self.rows, self.troubled) = (seen, rows.into(), troubled.into());
+        Ok(())
+    }
+}

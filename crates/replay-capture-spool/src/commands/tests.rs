@@ -134,3 +134,24 @@ fn automated_execution_with_a_human_sender_does_not_inflate_player_apm() {
     assert_eq!(player.categories, BTreeMap::from([(Category::Army, 1)]));
     assert_eq!(player.unresolved_kinds["synthetic movement"], 1);
 }
+
+#[test]
+fn clock_changes_name_the_state_after_them_and_only_the_player_whose_command_was_joined() {
+    use replay_recording::command_packet::{ClockAction, Control, Span};
+    let span = |from_qpc, to_qpc, paused, speed| Span { from_qpc, to_qpc, complete: true, hour: 100, paused, speed };
+    let mut source = batch();
+    source.spans = vec![span(100, 150, false, 0), span(150, 200, false, 2), span(200, 210, true, 2), span(215, 220, false, 4)];
+    source.clock = vec![ClockAction { qpc: 150, control: Control::Speed, actor: 2, player: 20, kind: 1 }];
+    let report = analyze(&[session()], &[control(&source, 0)], 4).unwrap();
+    let changes: Vec<_> = report
+        .clock
+        .iter()
+        .map(|change| (change.seconds_into_session, change.change.as_str(), change.player_key, change.player_name.as_deref(), change.country.as_deref()))
+        .collect();
+    assert_eq!(
+        changes,
+        [(50.0, "Speed 3", Some(20), Some("same"), Some("GER")), (100.0, "Paused", None, None, None)],
+        "the unpause and speed change across the gap at 210 to 215 fell in unrecorded time and are not listed"
+    );
+    assert!(report.players.iter().all(|player| player.commands <= 1), "a clock action is never an order");
+}
