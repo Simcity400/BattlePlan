@@ -116,7 +116,8 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
 
     let h0 = &by_hour[&0];
     assert_eq!(h0.missing, None);
-    assert!(h0.table.position(&RowKey::from("PQQ#2")).is_none());
+    let zero = Cell::Value(Value::known(Fixed::new(0, 7).unwrap()));
+    assert_eq!((cell(h0, "PQQ#2", TAKEN_COL.key), cell(h0, "PQQ#2", DEALT_COL.key)), (&zero, &zero), "a held country BombingTotals holds no row for bombed and was bombed by nothing: a recorded zero, not absent");
     assert_eq!(cell(h0, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(35_000_000, 7).unwrap())));
     assert_eq!(cell(h0, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(15_000_000, 7).unwrap())));
     assert!(h0.table.column("total").is_none(), "damage inflicted and suffered are two views of the same hits, so no figure adds them");
@@ -211,8 +212,8 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
         .unwrap();
     let m0_absent = project(&only_absent, h0, &pop0, &Beside::NONE, 0).unwrap();
-    assert_eq!(bar_keys(&m0_absent), vec!["PQQ"]);
-    assert!(matches!(bar_cell(&m0_absent, "PQQ", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == ABSENT));
+    assert_eq!(bar_keys(&m0_absent), vec!["PQQ#2"]);
+    assert_eq!(bar_cell(&m0_absent, "PQQ#2", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(0, 7).unwrap())), "a country with no bombing is a recorded zero, not absent");
 
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);

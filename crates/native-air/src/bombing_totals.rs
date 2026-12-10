@@ -32,15 +32,15 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 1,
+    version: 2,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded aircraft bombing totals at the hour",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals",
     columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; countries with no aircraft bombing totals are absent, never zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -333,7 +333,8 @@ impl BombingTotals {
     }
 
     fn emit_row(&mut self, slot: u32, holders: &Holders, global: (bool, bool, bool)) {
-        let (Some(totals), Some(country)) = (self.active_totals(holders, slot), holders.country(slot)) else {
+        let held = holders.holding().held(slot).then(HolderTotals::default);
+        let (Some(totals), Some(country)) = (self.active_totals(holders, slot).or(held), holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
@@ -468,6 +469,9 @@ impl Fold for BombingTotals {
             all = true;
         }
 
+        if all || holders_moved {
+            touched.extend(held.slots());
+        }
         if all {
             touched.extend(self.shown.ids());
             touched.extend(self.by_holder.keys().chain(self.banked.keys()).filter_map(|&(slot, _)| (slot != BombingTotalRow::NONE).then_some(slot)));

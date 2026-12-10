@@ -62,15 +62,15 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 1,
+    version: 2,
     title: "Air kills & losses by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded air losses at the hour; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
     columns: &[NAME, PAINT, ART, TAG, TAKEN_COL, DEALT_COL, CAUSE_COL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -456,7 +456,8 @@ impl AirLosses {
     }
 
     fn emit_row(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool)) {
-        let (Some(totals), Some(country)) = (self.active_totals(slot), holders.country(slot)) else {
+        let held = holders.holding().held(slot).then(HolderTotals::default);
+        let (Some(totals), Some(country)) = (self.active_totals(slot).or(held), holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
@@ -476,7 +477,7 @@ impl AirLosses {
         let taken_key = part_key(u64::from(slot), TAKEN_PART);
         let dealt_key = part_key(u64::from(slot), DEALT_PART);
         let missed = self.bank.missed();
-        let readings = self.shown.has(slot).then(|| self.active_totals(slot)).flatten().map(|totals| {
+        let readings = self.shown.has(slot).then(|| self.active_totals(slot).unwrap_or_default()).map(|totals| {
             (
                 series_reading(totals.taken_sum, totals.taken_missing, unattributed.0, missed),
                 series_reading(totals.dealt_sum, totals.dealt_missing, unattributed.1, missed),
@@ -656,6 +657,9 @@ impl Fold for AirLosses {
             all = true;
         }
 
+        if all || holders_moved {
+            touched.extend(held.slots());
+        }
         if all {
             touched.extend(self.shown.ids());
             touched.extend(self.by_holder.keys().chain(self.banked.keys()).filter_map(|&(slot, _)| (slot != AirLossTotalRow::NONE).then_some(slot)));

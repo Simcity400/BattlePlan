@@ -57,15 +57,15 @@ fn part_words(key: &str) -> Option<String> {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 1,
+    version: 2,
     title: "Naval losses by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded naval loss totals at the hour; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
+    key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
     columns: &[NAME, PAINT, ART, TAG, LOST_COL, SUNK_COL, LOST_PARTS, SUNK_PARTS],
     cadence: Cadence::Hourly,
     content: false,
     params: &[PERIOD_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); countries with no naval loss rows are absent, never zero. The recorder counts each run from zero; a carried join hands this fold the branch's totals so far and the running count adds the new run's to them, at least when the join missed hours; a month that began before a load counts only the losses since it, at least that many",
+    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it. The recorder counts each run from zero; a carried join hands this fold the branch's totals so far and the running count adds the new run's to them, at least when the join missed hours; a month that began before a load counts only the losses since it, at least that many",
 };
 
 pub(crate) const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known", "lost_from"];
@@ -629,9 +629,10 @@ impl LossTracker {
 
     pub(crate) fn active(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {
         let ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
-        ids.iter().find_map(|&id| self.entries.get(&(slot, id)).map(|entries| (id, *entries))).or_else(|| {
-            ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default()))
-        })
+        ids.iter()
+            .find_map(|&id| self.entries.get(&(slot, id)).map(|entries| (id, *entries)))
+            .or_else(|| ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default())))
+            .or_else(|| holders.holding().held(slot).then(|| (ids.first().copied().unwrap_or(NavalLossTotalRow::NONE), Entries::default())))
     }
 
     pub(crate) fn unplaced(&self, holders: &Holders) -> Population {
@@ -685,7 +686,7 @@ impl NavalLosses {
     }
 
     fn emit(&mut self, holders: &Holders, hour: i32) {
-        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.slots().into_iter().chain(self.shown.ids()).chain(holders.slots()).collect();
         let mut live: BTreeSet<u64> = BTreeSet::new();
         for slot in slots {
             let row = self.tracker.active(holders, slot).zip(holders.country(slot).cloned());
