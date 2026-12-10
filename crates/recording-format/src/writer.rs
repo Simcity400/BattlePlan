@@ -970,14 +970,14 @@ impl StateTable {
             }
             return;
         }
-        for col in self.dirty_cols.drain(..) {
-            self.col_dirty[col] = false;
+        for &col in &self.dirty_cols {
             self.columns[col].apply(hour, keys);
         }
         let live = self.live();
         let mut next_settle = Hour::MAX;
         for (at, column) in self.columns.iter_mut().enumerate() {
-            if hour >= self.col_next_settle[at]
+            if std::mem::take(&mut self.col_dirty[at])
+                || hour >= self.col_next_settle[at]
                 || (live_shrank
                     && column.kind == ColumnKind::Number
                     && column.open.as_ref().is_none_or(|o| o.applied != 0))
@@ -990,6 +990,7 @@ impl StateTable {
             }
             next_settle = next_settle.min(self.col_next_settle[at]);
         }
+        self.dirty_cols.clear();
         self.next_settle = next_settle;
     }
 

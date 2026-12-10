@@ -11,7 +11,7 @@ use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::division_name;
-use crate::template::{self, NO_TEMPLATE};
+use crate::template::{self, ICON_FIELDS, Look, NAME_FIELDS};
 
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a division's row; on a medal award row, the division's key");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On a division's row, the division's own recorded or generated name from its name group (template name marked partial with the reason when unavailable); on an award row, the medal's localised name").label("Division");
@@ -50,7 +50,6 @@ const LEXICAL: usize = 8;
 const DIVISION_FIELDS: [&str; 4] = ["roster_owner", "expeditionary_owner", "template", "reveal_skip"];
 const HISTORY_FIELDS: [&str; 6] = ["available", "reason", "amount", "medal_token", "medal_definition", "medal_enabled"];
 const STATUS_FIELDS: [&str; 4] = ["career_counter", "name", "naming", "experience"];
-const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &DECORATED,
@@ -60,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Divisions, columns: &DIVISION_FIELDS, keyed: true },
         Input { table: TableId::DivisionHistory, columns: &HISTORY_FIELDS, keyed: false },
         Input { table: TableId::DivisionStatus, columns: &STATUS_FIELDS, keyed: true },
-        Input { table: TableId::DivisionTemplates, columns: &["name", "name_key"], keyed: true },
+        Input { table: TableId::DivisionTemplates, columns: &NAME_FIELDS, keyed: true },
         Input { table: TableId::DivisionTemplateIcons, columns: &ICON_FIELDS, keyed: true },
         Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
@@ -102,8 +101,7 @@ pub struct Decorated {
     division: [usize; 4],
     history: [usize; 6],
     status: [usize; 4],
-    template: [usize; 2],
-    icon: [usize; 3],
+    look: Look,
     manpower: usize,
     literal: usize,
     refused: bool,
@@ -134,8 +132,7 @@ impl Decorated {
             division: DIVISION_FIELDS.map(|f| fold::column(TableId::Divisions, f)),
             history: HISTORY_FIELDS.map(|f| fold::column(TableId::DivisionHistory, f)),
             status: STATUS_FIELDS.map(|f| fold::column(TableId::DivisionStatus, f)),
-            template: ["name", "name_key"].map(|f| fold::column(TableId::DivisionTemplates, f)),
-            icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
+            look: Look::default(),
             manpower: fold::column(TableId::DivisionLandInputs, "manpower"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
             refused: false,
@@ -245,11 +242,7 @@ impl Decorated {
         let template = u64::try_from(number(2)).unwrap_or(0);
         self.index(division, Some(template));
         let (templates, icons, status, land_inputs, lexical) = (at.input(TEMPLATES), at.input(ICONS), at.input(STATUS), at.input(LAND_INPUTS), at.input(LEXICAL));
-        let template_name = match templates.find(u128::from(template)) {
-            Some(slot) => template::name(&self.names, template::tag(held, owner), templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
-            None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
-            None => TextValue::NotRecorded(reason(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates)))),
-        };
+        let template_name = self.look.name(&self.names, template::tag(held, owner), &templates, template);
         let status_slot = status.find(u128::from(division)).filter(|&slot| status.witnessed(slot));
         let name = match status_slot {
             Some(slot) => {
@@ -270,9 +263,7 @@ impl Decorated {
                 division_name::text_or_partial(Err(why), || template_name.text().map(|t| t.as_str().to_owned()))
             }
         };
-        let art = icons.find(u128::from(template)).and_then(|slot| {
-            template::counter(icons.number(self.icon[0], slot).unwrap_or(0), icons.text(self.icon[1], slot).unwrap_or_default(), icons.number(self.icon[2], slot).unwrap_or(-1))
-        });
+        let art = self.look.counter(&icons, template);
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[0], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),

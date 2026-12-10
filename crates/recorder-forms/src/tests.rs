@@ -544,15 +544,41 @@ fn where_forms_differ(want: &[u8], got: &[u8]) -> String {
     let byte = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(want.len().min(got.len()));
     let at = format!("{} bytes against {}, first differing byte {byte}", want.len(), got.len());
     let (Ok(a), Ok(b)) = (RecordingFile::open(Arc::new(want.to_vec())), RecordingFile::open(Arc::new(got.to_vec()))) else { return format!("{at}; a file does not open") };
+    let title = |table: &recording_format::TableDir| match table.spec.table {
+        TableId::Form(form) | TableId::Carry(form) => format!("{:?} {}", table.spec.table, a.root().forms.get(usize::from(form.0)).map_or("?", |decl| decl.name.as_str())),
+        table => format!("{table:?}"),
+    };
+    let blocks = |file: &RecordingFile, table: &recording_format::TableDir| -> [Vec<Vec<u8>>; 3] {
+        let section = |extent: &recording_format::Extent| file.section(extent).expect("a section reads").to_vec();
+        [table.key_blocks.iter().map(|block| section(&block.extent)).collect(), table.log_blocks.iter().map(|block| section(&block.extent)).collect(), table.amendments.iter().map(|block| section(&block.extent)).collect()]
+    };
+    type Epoch = ((Hour, Hour, bool, u32, u32), Vec<(Hour, Hour, u32, Vec<u8>)>);
+    let stored = |file: &RecordingFile, column: &recording_format::ColumnDir| -> (Vec<Option<Vec<Epoch>>>, Vec<Epoch>) {
+        let section = |extent: &recording_format::Extent| file.section(extent).expect("a section reads").to_vec();
+        let epoch = |epoch: &recording_format::EpochEntry| ((epoch.first, epoch.last, epoch.closed, epoch.keys, epoch.changes), epoch.parts.iter().map(|part| (part.after, part.through, part.changes, section(&part.extent))).collect());
+        let years = column.years.iter().map(|year| year.as_ref().map(|extent| file.year_page(extent).expect("a year page reads").epochs.iter().map(epoch).collect())).collect();
+        (years, column.recent.iter().map(epoch).collect())
+    };
+    let named = |file: &RecordingFile| -> Vec<(String, Vec<u8>)> {
+        let section = |extent: &recording_format::Extent| file.section(extent).expect("a section reads").to_vec();
+        file.root().facts.iter().map(|fact| (format!("fact {} (format {})", fact.name, fact.format), section(&fact.extent))).chain(file.root().named.iter().map(|(name, extent)| (format!("named section {name}"), section(extent)))).collect()
+    };
+    if a.runs().len() != b.runs().len() {
+        return format!("{at}: {} runs against {}", a.runs().len(), b.runs().len());
+    }
     for (ra, rb) in a.runs().iter().zip(b.runs()) {
         let (da, db) = (a.run_dir(ra.run).expect("a run directory"), b.run_dir(rb.run).expect("a run directory"));
         let (la, lb) = (a.lexicon(&da).expect("a lexicon"), b.lexicon(&db).expect("a lexicon"));
+        let run = ra.run.0;
+        if da.tables.len() != db.tables.len() {
+            let (sa, sb): (BTreeSet<String>, BTreeSet<String>) = (da.tables.iter().map(title).collect(), db.tables.iter().map(title).collect());
+            return format!("{at}: run {run} holds {} tables against {}: only in the unbroken run {:?}, only in the resumed run {:?}", da.tables.len(), db.tables.len(), sa.difference(&sb).collect::<Vec<_>>(), sb.difference(&sa).collect::<Vec<_>>());
+        }
         for (ta, tb) in da.tables.iter().zip(&db.tables) {
-            let title = match ta.spec.table {
-                TableId::Form(form) | TableId::Carry(form) => format!("{:?} {}", ta.spec.table, a.root().forms.get(usize::from(form.0)).map_or("?", |decl| decl.name.as_str())),
-                table => format!("{table:?}"),
-            };
-            let run = ra.run.0;
+            let title = title(ta);
+            if ta.spec != tb.spec {
+                return format!("{at}: run {run}, {title}: declared as {:?} against {:?}", ta.spec, tb.spec);
+            }
             if ta.standings != tb.standings {
                 return format!("{at}: run {run}, {title}: standings {:?} against {:?}", ta.standings, tb.standings);
             }
@@ -564,24 +590,64 @@ fn where_forms_differ(want: &[u8], got: &[u8]) -> String {
                 return format!("{at}: run {run}, {title}: {order}, first differing at ordinal {ordinal}: {:x?} against {:x?}", ka.keys().get(ordinal..).map(|keys| &keys[..keys.len().min(4)]), kb.keys().get(ordinal..).map(|keys| &keys[..keys.len().min(4)]));
             }
             for hour in da.start.first..=da.through {
-                if ta.log_blocks.is_empty() && ta.columns.len() > 1 {
-                    for column in 0..ta.columns.len() {
-                        let (x, y) = (column_at(&a, &da, ta_index(&da, ta), column, hour).expect("a column"), column_at(&b, &db, ta_index(&db, tb), column, hour).expect("a column"));
-                        if x != y {
-                            return format!("{at}: run {run}, {title}, column {column} at hour {hour}: {x:?} against {y:?}");
-                        }
+                for column in 0..ta.columns.len() {
+                    let (x, y) = (column_at(&a, &da, ta_index(&da, ta), column, hour).expect("a column"), column_at(&b, &db, ta_index(&db, tb), column, hour).expect("a column"));
+                    if x != y {
+                        return format!("{at}: run {run}, {title}, column {column} at hour {hour}: {x:?} against {y:?}");
                     }
                 }
             }
             if ta.log_blocks.iter().map(|entry| a.log_rows(entry).expect("log rows")).ne(tb.log_blocks.iter().map(|entry| b.log_rows(entry).expect("log rows"))) {
                 return format!("{at}: run {run}, {title}: the log rows differ");
             }
+            for (kind, (x, y)) in ["key", "log", "amendment"].into_iter().zip(blocks(&a, ta).into_iter().zip(blocks(&b, tb))) {
+                if x != y {
+                    let block = x.iter().zip(&y).position(|(x, y)| x != y).unwrap_or(x.len().min(y.len()));
+                    return format!("{at}: run {run}, {title}: its stored {kind} blocks differ from block {block} ({} blocks against {})", x.len(), y.len());
+                }
+            }
+            let apart = |ea: &[Epoch], eb: &[Epoch]| -> Option<String> {
+                let epoch = ea.iter().zip(eb).position(|(x, y)| x != y).or_else(|| (ea.len() != eb.len()).then(|| ea.len().min(eb.len())))?;
+                let layout = |epochs: &[Epoch]| epochs.get(epoch).map(|(head, parts)| (*head, parts.iter().map(|&(after, through, changes, ref bytes)| (after, through, changes, bytes.len())).collect::<Vec<_>>()));
+                Some(format!("from epoch {epoch} of {} against {}: (first, last, closed, keys, changes) with parts (after, through, changes, bytes) {:?} against {:?}", ea.len(), eb.len(), layout(ea), layout(eb)))
+            };
+            for (column, (ca, cb)) in ta.columns.iter().zip(&tb.columns).enumerate() {
+                let ((ya, ea), (yb, eb)) = (stored(&a, ca), stored(&b, cb));
+                for (year, (x, y)) in ya.iter().zip(&yb).enumerate() {
+                    if let Some(why) = match (x, y) {
+                        (Some(x), Some(y)) => apart(x, y),
+                        (x, y) => (x.is_some() != y.is_some()).then(|| format!("a year page held {} against {}", x.is_some(), y.is_some())),
+                    } {
+                        return format!("{at}: run {run}, {title}, column {column}: the same cells, stored otherwise in year page {year}, {why}");
+                    }
+                }
+                if ya.len() != yb.len() {
+                    return format!("{at}: run {run}, {title}, column {column}: the same cells, stored in {} year pages against {}", ya.len(), yb.len());
+                }
+                if let Some(why) = apart(&ea, &eb) {
+                    return format!("{at}: run {run}, {title}, column {column}: the same cells, stored in other recent epochs {why}");
+                }
+            }
         }
         if la != lb {
-            return format!("{at}: run {}'s lexicon differs", ra.run.0);
+            return format!("{at}: run {run}'s lexicon differs");
+        }
+        if (da.start.first, da.through, da.finished) != (db.start.first, db.through, db.finished) {
+            return format!("{at}: run {run} spans {}..={} (finished {}) against {}..={} (finished {})", da.start.first, da.through, da.finished, db.start.first, db.through, db.finished);
         }
     }
-    format!("{at}: every form reads alike")
+    if a.root().forms != b.root().forms {
+        let form = a.root().forms.iter().zip(&b.root().forms).position(|(x, y)| x != y).unwrap_or(a.root().forms.len().min(b.root().forms.len()));
+        return format!("{at}: the forms are declared otherwise from form {form}: {:?} against {:?}", a.root().forms.get(form), b.root().forms.get(form));
+    }
+    let (na, nb) = (named(&a), named(&b));
+    if let Some((x, y)) = na.iter().zip(&nb).find(|(x, y)| x != y) {
+        return format!("{at}: the root's {} against its {} differ", x.0, y.0);
+    }
+    if na.len() != nb.len() {
+        return format!("{at}: the root holds {} facts and named sections against {}", na.len(), nb.len());
+    }
+    format!("{at}: every table of every run, the form declarations, facts and named sections read and store alike, so the files differ only in how they are laid out")
 }
 
 fn ta_index(dir: &RunDir, table: &recording_format::TableDir) -> usize {
@@ -1264,6 +1330,52 @@ fn a_general_s_career_continues_after_a_stop_to_the_same_bytes_in_the_case_of_co
     hours[9].coverage[6] = NotRecorded;
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
     stopped_and_loaded(&plan, 2_026_324_732_282_333_667, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn division_choices_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_6960966364471975105() {
+    use dataset::testing::Coverage::{Complete as C, NotRecorded as N, Truncated as T, Unavailable as U};
+    let hour = |ops: Vec<Op>, coverage| HourPlan { recorded: true, ops, coverage };
+    let first = vec![
+        hour(vec![Op::Spell { token: 1, literal: 0 }, Op::Release { slot: 3, number: 0 }], [C, C, C, C, C, T, C]),
+        hour(vec![Op::Factories { slot: 2, military: Some(3) }, Op::TwinFactories { slot: 1, military: Some(3) }], [C, C, C, C, C, U, N]),
+        hour(vec![Op::Total { slot: 3, battalions: Some(Some(18)) }], [C, C, U, C, C, C, C]),
+        HourPlan { recorded: false, ops: vec![Op::Factories { slot: 0, military: Some(7) }, Op::Total { slot: 2, battalions: Some(None) }], coverage: [N, C, C, C, C, C, C] },
+        hour(vec![Op::Unresolved { number: 0, on: false }], [C; 7]),
+        hour(vec![Op::Subject { overlord: 1, subject: 1, on: true }], [T, C, C, C, C, C, C]),
+        hour(vec![], [C, C, C, U, N, T, C]),
+        hour(vec![], [C; 7]),
+        hour(vec![], [C, T, C, C, C, C, C]),
+    ];
+    let second = vec![
+        hour(vec![Op::Handover { slot: 0, military: 15 }, Op::Factories { slot: 2, military: Some(0) }], [T, C, C, T, C, C, U]),
+        hour(vec![Op::Total { slot: 1, battalions: Some(Some(16)) }, Op::Mix { slot: 4, token: 0, battalions: None }], [C, C, T, C, C, C, C]),
+        HourPlan { recorded: false, ops: vec![Op::Twin { slot: 0, on: false }], coverage: [N, C, C, N, U, C, C] },
+        hour(vec![Op::Twin { slot: 1, on: false }], [C, U, C, C, C, C, T]),
+        hour(vec![], [C; 7]),
+        hour(vec![], [C, C, N, C, C, C, C]),
+        hour(vec![Op::Hold { slot: 0, number: 0 }], [N, C, T, C, C, N, C]),
+        hour(vec![Op::Unresolved { number: 1, on: false }, Op::Handover { slot: 1, military: 15 }], [C, C, C, C, U, C, C]),
+        hour(vec![Op::SubjectRenew { overlord: 2, subject: 0, back: 20 }], [T, C, C, C, C, C, C]),
+        hour(vec![Op::Score { slot: 1, total: Some(Some(10)) }, Op::Mix { slot: 4, token: 1, battalions: None }], [C; 7]),
+        hour(vec![Op::Factories { slot: 1, military: Some(13) }], [C, C, C, C, C, T, C]),
+        hour(vec![Op::Total { slot: 0, battalions: Some(None) }], [C, N, C, C, U, C, C]),
+        hour(vec![Op::Hold { slot: 1, number: 1 }], [N, C, N, C, C, C, N]),
+        hour(vec![], [C, C, T, C, C, C, C]),
+        hour(vec![Op::Factories { slot: 4, military: None }, Op::TwinFactories { slot: 4, military: Some(5) }], [N, C, C, C, T, T, T]),
+        hour(vec![Op::SubjectEnds { overlord: 1, subject: 3, after: Some(0) }, Op::Subject { overlord: 1, subject: 3, on: true }], [C, N, C, C, C, T, C]),
+        hour(vec![], [C, C, N, C, C, C, C]),
+        hour(vec![], [N, C, C, C, C, C, C]),
+    ];
+    let runs = vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: first }, RunPlan { after: 1, tags: [1, 4, 3], tokens: [0, 0], hours: second }];
+    let plan = Plan { start: 19, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 6_960_966_364_471_975_105, 21).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn an_advisor_name_read_again_after_a_stop_continues_to_the_same_bytes_in_the_case_of_coverage_seed_17723971077581659250() {
+    let plan = Plan { start: 22, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(21, &[0, 8, 10, 16]) }] };
+    stopped_and_loaded(&plan, 17_723_971_077_581_659_250, 16).unwrap_or_else(|why| panic!("{why}"));
 }
 
 #[test]
