@@ -102,7 +102,8 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     let shaped = text.shape(title, &title_style, Some((close.x0 - pad - pad).max(0.0)));
     b.text(key(Part::Title), Point::new(pad, widget_data::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
     if focused == Some(Part::Close) {
-        b.rect(Key::of("detail close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
+        b.rect(Key::of("detail close focus"), close, &RectStyle::fill(ink(ColourRole::FillControlHover)));
+        chrome_controls::scene::ring(&mut b, &chrome_controls::scene::Paint { c, tokens, scale: 1.0, opacity: 1.0 }, Key::of("detail close focus"), close, 0.0, true);
     }
     let cross = text.shape("×", &title_style, None);
     b.text(key(Part::Close), Point::new(close.x0 + f32::midpoint(close.width() - cross.width, 0.0), widget_data::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
@@ -152,7 +153,7 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
                 }
             }
             if focused == Some(Part::Row(at)) {
-                b.rect(Key::of(("detail row focus", at)), line, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
+                chrome_controls::scene::ring(&mut b, &chrome_controls::scene::Paint { c, tokens, scale: 1.0, opacity: 1.0 }, Key::of(("detail row focus", at)), line, tokens.focus_ring.row_radius, true);
             }
             if row.divider {
                 b.rect(Key::of(("detail divider", at)), Rect::new(pad, line.y1 - ppp, w - pad, line.y1), &RectStyle::fill(ink(ColourRole::Hairline)));

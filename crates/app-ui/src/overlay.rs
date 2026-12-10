@@ -649,7 +649,7 @@ impl Scrub<'_> {
         }
         painter.circle(egui::pos2(px, y), size / 2.0 - c.focus_stroke / 2.0, kit.ink(c.overlay_plate), egui::Stroke::new(c.focus_stroke, accent));
         if focused {
-            painter.circle_stroke(egui::pos2(px, y), size / 2.0 + c.focus_stroke * 2.0, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)));
+            painter.extend(chrome_controls::focus::ring_shapes(&kit.tokens, egui::Rect::from_center_size(egui::pos2(px, y), egui::Vec2::splat(size)), egui::CornerRadius::same((size / 2.0).round() as u8), false));
         }
     }
 }

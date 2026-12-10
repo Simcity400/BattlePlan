@@ -381,6 +381,7 @@ impl Painter<'_> {
                     let radius = if *round { half } else { 0.0 };
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
+                Kind::Focus { radius } => at.ring(&mut out.b, key, rect, radius * self.s, false),
                 Kind::Ring { left, role } => {
                     let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
                     let width = c.focus_stroke * self.s;

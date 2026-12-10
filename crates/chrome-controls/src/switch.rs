@@ -28,7 +28,7 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
     };
     painter.circle_filled(egui::pos2(x, rect.center().y), knob, ink(c.switch_knob_tint));
     if live.ring {
-        focus::paint_ring(ui, c, tokens, rect, round);
+        focus::paint_ring(ui, tokens, rect, round, false);
     }
 }
 

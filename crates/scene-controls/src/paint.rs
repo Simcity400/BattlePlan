@@ -48,10 +48,30 @@ impl Paint<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingBand {
+    pub rect: Rect,
+    pub radius: f32,
+    pub width: f32,
+    pub colour: ColourRole,
+}
+
+pub fn ring_bands(tokens: &Tokens, rect: Rect, radius: f32, scale: f32, inset: bool) -> [RingBand; 2] {
+    let f = &tokens.focus_ring;
+    let width = f.width * scale;
+    let outer = if inset { 0.0 } else { f.offset * scale + width };
+    let inner = outer - width;
+    let grown = |by: f32| Rect::new(rect.x0 - by, rect.y0 - by, rect.x1 + by, rect.y1 + by);
+    [
+        RingBand { rect: grown(inner), radius: (radius + inner).max(0.0), width: f.gap * scale, colour: f.gap_colour },
+        RingBand { rect: grown(outer), radius: (radius + outer).max(0.0), width, colour: f.colour },
+    ]
+}
+
 pub fn ring(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, inset: bool) {
-    let w = p.c.focus_stroke * p.scale;
-    let (rect, radius) = if inset { (rect, radius) } else { (Rect::new(rect.x0 - w, rect.y0 - w, rect.x1 + w, rect.y1 + w), radius + w) };
-    b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(w, p.ink(p.c.focus_line)));
+    for (n, band) in ring_bands(p.tokens, rect, radius, p.scale, inset).into_iter().enumerate() {
+        b.rect(key.child(("focus", n)), band.rect, &RectStyle::fill(Color::TRANSPARENT).radius(band.radius).stroke(band.width, p.ink(band.colour)));
+    }
 }
 
 pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: Toggle, live: Live) {

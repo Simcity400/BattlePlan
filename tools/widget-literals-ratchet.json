@@ -7,7 +7,7 @@
   "crates/app-ui/src/kept.rs": 6,
   "crates/app-ui/src/map_rows.rs": 2,
   "crates/app-ui/src/menu/toast.rs": 2,
-  "crates/app-ui/src/overlay.rs": 23,
+  "crates/app-ui/src/overlay.rs": 22,
   "crates/app-ui/src/recording_diagnostics.rs": 3,
   "crates/app-ui/src/settings_map.rs": 1,
   "crates/app-ui/src/spotlight.rs": 5,

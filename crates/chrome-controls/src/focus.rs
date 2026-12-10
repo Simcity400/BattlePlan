@@ -1,5 +1,5 @@
 use egui::{CornerRadius, Id, Rect, Response, Stroke, StrokeKind, Ui};
-use scene_style::{ChromeStyle, Tokens};
+use scene_style::Tokens;
 
 use crate::text::colour;
 
@@ -42,8 +42,18 @@ pub fn ring_on(ctx: &egui::Context, id: Id, focused: bool) -> bool {
     focused && keyboard_led(ctx) && ctx.data(|data| data.get_temp::<Id>(quiet_key())) != Some(id)
 }
 
-pub fn paint_ring(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, corner: CornerRadius) {
-    ui.painter().rect_stroke(rect, corner, Stroke::new(c.focus_stroke, colour(tokens, c.focus_line)), StrokeKind::Outside);
+pub fn ring_shapes(tokens: &Tokens, rect: Rect, corner: CornerRadius, inset: bool) -> [egui::Shape; 2] {
+    let from = scene_marks::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom());
+    scene_controls::paint::ring_bands(tokens, from, f32::from(corner.nw.max(corner.ne)), 1.0, inset).map(|band| {
+        let r = band.rect;
+        let at = Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1));
+        let round = CornerRadius::same(band.radius.round().clamp(0.0, f32::from(u8::MAX)) as u8);
+        egui::Shape::rect_stroke(at, round, Stroke::new(band.width, colour(tokens, band.colour)), StrokeKind::Inside)
+    })
+}
+
+pub fn paint_ring(ui: &Ui, tokens: &Tokens, rect: Rect, corner: CornerRadius, inset: bool) {
+    ui.painter().extend(ring_shapes(tokens, rect, corner, inset));
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ fn faces<T: PartialEq + Copy>(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, den
         let ink = colour(tokens, if on { c.tab_selected_ink } else { c.tab_ink }).gamma_multiply(fade);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
         if ring {
-            focus::paint_ring(ui, c, tokens, rect, corner);
+            focus::paint_ring(ui, tokens, rect, corner, false);
         }
         access::choice(&response, label, on, availability);
         if response.clicked() && !on {

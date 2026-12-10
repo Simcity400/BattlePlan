@@ -7,8 +7,8 @@
   },
   "crates/app-base/src/details_layout.rs": {
     "&mutSceneBuilder": 1,
-    "RectStyle::fill": 6,
-    "SceneBuilder.rect(": 6,
+    "RectStyle::fill": 5,
+    "SceneBuilder.rect(": 5,
     "SceneBuilder.text(": 7,
     "SceneBuilder::new": 1,
     "tokens.colour": 2,
@@ -83,8 +83,8 @@
   },
   "crates/app-details/src/details/production.rs": {
     "&mutSceneBuilder": 4,
-    "RectStyle::fill": 10,
-    "SceneBuilder.rect(": 10,
+    "RectStyle::fill": 8,
+    "SceneBuilder.rect(": 8,
     "SceneBuilder.text(": 18,
     "SceneBuilder::new": 1,
     "tokens.colour": 5,
@@ -240,8 +240,7 @@
     "ui.allocate_exact_size(": 2
   },
   "crates/chrome-controls/src/focus.rs": {
-    ".painter(": 1,
-    ".rect_stroke(": 1
+    ".painter(": 1
   },
   "crates/chrome-controls/src/glyph.rs": {
     ".circle_filled(": 1,
