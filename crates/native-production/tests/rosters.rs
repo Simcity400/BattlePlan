@@ -659,6 +659,8 @@ fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
     let beside = Beside::new(design_comparison::DEFAULT.beside(), &sides);
     let picked = [format!("KQA#0/{CARBINE}"), format!("KQB#1/{PLAIN}"), format!("KQA#0/{GENERIC}")];
     let given = vec![(design_comparison::DESIGNS_OPTION.name.to_owned(), OptionValue::Rows(picked.iter().map(|key| Arc::from(key.as_str())).collect()))];
+    let unset = design_comparison::DEFAULT.options(Vec::new()).unwrap();
+    assert_eq!(design_comparison::DEFAULT.prompt(&unset), Some(widget_data::body::Choice::Row { prompt: None, action: "Choose Designs" }), "with no design picked the body is the one Choose Designs button");
     let model = project_with(&design_comparison::DEFAULT, given, &stats[&BASE_HOUR], &beside, BASE_HOUR).unwrap();
     let columns: Vec<(&str, &str)> = model.columns().iter().zip(model.spec().looks.iter()).filter(|(_, look)| look.subject.is_some()).map(|(c, _)| (&*c.key, &*c.label)).collect();
     assert_eq!(columns.iter().map(|(key, _)| (*key).to_owned()).collect::<Vec<_>>(), picked.to_vec(), "one column per picked design, from either country, in the order they were added");

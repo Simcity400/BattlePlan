@@ -93,7 +93,7 @@ pub enum EmptyReason {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     Country { prompt: Option<String> },
-    Row { prompt: String, action: &'static str },
+    Row { prompt: Option<String>, action: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -735,6 +735,10 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
 impl Body {
     pub fn text(&self, subject: &Subject) -> StateText {
         match self {
+            Body::Loading { label_shown: true, .. } => StateText {
+                title: subject.loading_label.clone(),
+                ..StateText::default()
+            },
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
             Body::OutsideRecording { covers } => StateText {
                 title: Some(OUTSIDE_MESSAGE.to_owned()),
@@ -788,7 +792,7 @@ impl Body {
                     ..StateText::default()
                 },
                 Choice::Row { prompt, action } => StateText {
-                    title: Some(prompt.clone()),
+                    title: prompt.clone(),
                     actions: vec![Action::Choose(action)],
                     ..StateText::default()
                 },

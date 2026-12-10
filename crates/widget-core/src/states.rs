@@ -131,6 +131,13 @@ pub fn opacity(body: &Body, held: HeldLook, cx: &Ctx<'_>) -> f32 {
     }
 }
 
+pub fn said_after(body: &Body, said: bool) -> Option<Body> {
+    match body {
+        Body::Loading { label, label_shown: false } if said => Some(Body::Loading { label: *label, label_shown: true }),
+        _ => None,
+    }
+}
+
 pub fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
     busy_dots_of(area, &cx.styles.frame)
 }
@@ -168,12 +175,13 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     let f = &cx.styles.frame;
     match body {
         Body::Picture | Body::Waiting | Body::Held { .. } => return,
-        Body::Loading { .. } => {
+        Body::Loading { .. } if text.title.is_none() => {
             busy(rect, cx, out);
             return;
         }
         _ => {}
     }
+    let loading = matches!(body, Body::Loading { .. });
     let failed = matches!(body, Body::Failed { .. });
     let gap = matches!(body, Body::NotRecorded { span: Some(_), .. });
     let strong = failed || matches!(body, Body::Choose { .. });
@@ -199,7 +207,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         .collect();
     let row_w = buttons.iter().map(|(_, w)| w).sum::<f32>() + buttons.len().saturating_sub(1) as f32 * btn_gap;
 
-    let disc = if failed { f.state_icon_disc + gap_line + gap_line } else { 0.0 };
+    let disc = if failed { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
     let lines = (titles.len() + details.len()) as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
     let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
     let total = disc + lines + actions;
@@ -217,6 +225,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         let d = Rect::from_size((cxm - f32::midpoint(f.state_icon_disc, 0.0)).round(), y, f.state_icon_disc, f.state_icon_disc);
         failure_icon(d, cx, out);
         y = d.y1 + gap_line + gap_line;
+    } else if loading {
+        busy(Rect::new(rect.x0, y, rect.x1, y + f.busy_dot_size), cx, out);
+        y += f.busy_dot_size + gap_line;
     }
     let mut spoken = Vec::new();
     for (i, t) in titles.iter().enumerate() {

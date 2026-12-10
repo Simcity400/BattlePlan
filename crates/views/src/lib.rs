@@ -379,7 +379,7 @@ impl View {
         let choose = self.unbound(options)?;
         let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
         Some(match choices {
-            Some(choices) => widget_data::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            Some(choices) => widget_data::body::Choice::Row { prompt: None, action: choices.choose },
             None => widget_data::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
         })
     }

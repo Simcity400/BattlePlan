@@ -10,6 +10,8 @@ A hidden legend key shows a hollow swatch and its name struck through, as Flow's
 
 ## The header folds in one order, with one width exception
 
-The header drops the summary, compacts the country, tightens its padding, turns the measure and then the view into icons, turns the country and time into icons, and folds the measure and then the view into the gear, each step only when the one before does not fit. Below `foldTimeWidth` the time chip also folds into the gear, the one deliberate width exception, which the expand button's fold shares. The widget icon stays there too unless the title would otherwise be cut.
+The header drops the summary, compacts the country, tightens its padding, turns the measure and then the view into icons, turns the country and time into icons, and folds the measure and then the view into the gear, each step only when the one before does not fit. The title is the last thing cut: while it still does not fit whole, the time chip and the expand button fold into the gear, then the widget icon goes, then the country chip folds into the gear, and only then does the title lose characters, showing whole on hover. Each header folds only as far as its own title needs, so widgets of one width may differ. Below `foldTimeWidth` the time chip and the expand button fold into the gear whatever the title, the one deliberate width exception.
+
+Loading never changes the header's layout. A widget reading an hour keeps its resting time chip at its resting width and turns its mark into a spinner inside it; once the wait passes `loadingLabelDelayMs` the body says what it reads in the words the chip would have used, such as Reading · 1 Jan 1941.
 
 [Frame foot](../../crates/widget-core/src/frame.rs) · [Panel](../../crates/widget-core/src/panel.rs) · [Family](../../crates/widget-core/src/family.rs)

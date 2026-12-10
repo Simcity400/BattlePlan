@@ -458,6 +458,7 @@ pub struct Engine {
 pub struct Decision {
     pub body: Body,
     pub chip: TimeChip,
+    pub rest: TimeChip,
     pub now: Option<Content>,
     pub next: Option<Content>,
     pub hour: i32,
@@ -910,6 +911,7 @@ impl Engine {
         let waiting = Decision {
             body: Body::Waiting,
             chip: TimeChip::Reading { hour, spinner: true },
+            rest: TimeChip::Live { playing },
             now: None,
             next: None,
             hour,
@@ -983,7 +985,7 @@ impl Engine {
         let generation = if source.bind == TimeBind::Follow { self.generation } else { 0 };
         let chip = if source.bind == TimeBind::Follow { TimeChip::Live { playing } } else { source.fixed_chip(self.extent) };
         let hour = posed.hour();
-        let base = Decision { body: Body::Waiting, chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, generation: None, behind: false, playback: None };
+        let base = Decision { body: Body::Waiting, chip, rest: chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, generation: None, behind: false, playback: None };
         let settled = |body: Body| Decision { body, generation: Some(generation), ..base.clone() };
         let dash = || settled(Body::Unavailable { message: widget_data::missing::DASH.to_owned() });
         let pose = match posed {
@@ -1028,6 +1030,7 @@ impl Engine {
         let base = |hour: i32, chip: TimeChip, body: Body, generation: Option<u64>| Decision {
             body,
             chip,
+            rest: fixed_chip,
             now: None,
             next: None,
             hour,
@@ -1059,6 +1062,7 @@ impl Engine {
         let waiting = Decision {
             body: Body::Waiting,
             chip: TimeChip::Reading { hour, spinner: true },
+            rest: fixed_chip,
             now: None,
             next: None,
             hour,
@@ -1102,6 +1106,7 @@ impl Engine {
             return Decision {
                 body: Body::Picture,
                 chip: fixed_chip,
+                rest: fixed_chip,
                 now: Some(r.content.clone()),
                 next: None,
                 next_hour: None,

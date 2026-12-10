@@ -325,6 +325,8 @@ pub struct Widget<P: Projection> {
     retimed: bool,
     work: Work,
     decision: Option<Decision>,
+    chip: Option<TimeChip>,
+    rest: Option<TimeChip>,
     presented: Option<u64>,
     cut: bool,
     lookahead: Option<i32>,
@@ -483,6 +485,8 @@ where
             retimed: false,
             work: Work::default(),
             decision: None,
+            chip: None,
+            rest: None,
             presented: None,
             cut: false,
             lookahead: None,
@@ -602,7 +606,9 @@ where
     }
 
     fn framed(&self, chip: Option<TimeChip>) -> FrameContent {
-        let mut content = frame(self.placement.view, chip, &self.presentation);
+        let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
+        let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
+        content.busy = reading;
         if self.presentation.title.is_none()
             && let Some(title) = self.panel.root_title()
         {
@@ -618,11 +624,11 @@ where
     }
 
     fn unchanged(&self, decision: &Decision) -> (Body, TimeChip, Option<u64>) {
-        (self.panel.body().clone(), self.panel.frame().time.unwrap_or(decision.chip), None)
+        (self.panel.body().clone(), self.chip.or(self.panel.frame().time).unwrap_or(decision.chip), None)
     }
 
     fn unmoved(&self, held: &Decision, next: &Decision) -> bool {
-        let reading = matches!(self.panel.frame().time.map(TimeChip::unwrapped), Some(TimeChip::Reading { .. }));
+        let reading = matches!(self.chip.or(self.panel.frame().time).map(TimeChip::unwrapped), Some(TimeChip::Reading { .. }));
         held.body == next.body
             && held.chip == next.chip
             && held.now == next.now
@@ -985,7 +991,7 @@ where
                 self.panel.hold_drill(&presentation.drill);
             }
             self.presentation = presentation;
-            self.panel.set_frame(self.framed(self.panel.frame().time));
+            self.panel.set_frame(self.framed(self.chip.or(self.panel.frame().time)));
             self.sync_drill();
         }
     }
@@ -1192,7 +1198,11 @@ where
                 self.presented = Some(generation);
             }
         }
+        self.rest = Some(decision.rest);
+        self.chip = Some(chip);
         let frame = self.framed(Some(chip));
+        let loading_label = matches!(chip, TimeChip::Reading { spinner: true, .. }).then(|| chip.label());
+        self.panel.set_subject(Subject { loading_label, ..self.panel.subject().clone() });
         let retimed = std::mem::take(&mut self.retimed);
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;

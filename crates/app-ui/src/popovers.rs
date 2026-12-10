@@ -381,7 +381,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand)))), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -719,12 +719,13 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
     Some(sub.inner)
 }
 
-fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
+fn folded(spot: &Spot, placement: &Placement, entry: &ViewEntry) -> Vec<Popover> {
+    let countried = !crate::catalogue::header_replaces_country(&placement.view) && app_state::layout::Catalogue::shown(entry, &placement.options).iter().any(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries));
     let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None).is_some();
     let switched = own_views(&placement.view.kind).len() > 1;
     let timed = crate::catalogue::find(&placement.view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
     let header_drawn = spot.controls.menu.is_some();
-    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View), (timed && spot.controls.time.is_none(), Popover::Time)]
+    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View), (timed && spot.controls.time.is_none(), Popover::Time), (countried && spot.controls.country.is_none(), Popover::Countries)]
         .into_iter()
         .filter_map(|(folded, popover)| (header_drawn && folded).then_some(popover))
         .collect()
@@ -745,7 +746,8 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
             Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
             Popover::Time => (None, Icon::Clock),
-            Popover::Settings | Popover::Countries => continue,
+            Popover::Countries => (None, Icon::Flag),
+            Popover::Settings => continue,
         };
         let item = MenuItem::new(popover_name(popover)).icon(icon);
         let item = match current.as_deref() {
@@ -2180,13 +2182,17 @@ pub(crate) mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::Measure, 38.0).rect, measure);
 
         let view = app_state::layout::ViewRef { kind: "factories".into(), view: "race".into() };
-        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the factories race is catalogued");
-        assert!(super::folded(&spot, &placement).is_empty(), "with every chip in the header the gear offers none of them");
+        let catalogue = crate::catalogue::build();
+        let placement = catalogue.placement(&view, PlacementId(1), None).expect("the factories race is catalogued");
+        let entry = catalogue.view(&view).expect("the factories race has an entry");
+        assert!(super::folded(&spot, &placement, entry).is_empty(), "with every chip in the header the gear offers none of them");
         let narrow = Spot { controls: SpotControls { measure: None, view_menu: None, ..spot.controls.clone() }, ..spot.clone() };
-        assert_eq!(super::folded(&narrow, &placement), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
+        assert_eq!(super::folded(&narrow, &placement, entry), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
         assert_eq!(control_anchor(c, &narrow, Popover::Measure, 38.0).rect, menu, "and its menu opens from the gear");
         let unseen = Spot { controls: SpotControls::default(), ..spot.clone() };
-        assert!(super::folded(&unseen, &placement).is_empty(), "a header not drawn yet folds nothing");
+        assert!(super::folded(&unseen, &placement, entry).is_empty(), "a header not drawn yet folds nothing");
+        let flagless = Spot { controls: SpotControls { country: None, ..spot.controls.clone() }, ..spot.clone() };
+        assert_eq!(super::folded(&flagless, &placement, entry), [Popover::Countries], "a country chip the header folded away is offered in the gear");
 
         use widget_core::Expand;
         assert_eq!(super::folded_expand(&spot, None, false), None, "with Expand in the header the gear does not offer it");
