@@ -397,6 +397,10 @@ impl Table<Cell> {
         static EMPTY: Cell = Cell::Empty;
         self.get(row, column).unwrap_or(&EMPTY)
     }
+
+    pub fn values(&self) -> impl Iterator<Item = &crate::Value> {
+        self.rows.iter().flat_map(|r| r.cells.iter().filter_map(Cell::value))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -141,7 +141,8 @@ impl<F: Family> Measure<F> {
         let at = |fit: f32| shared_zoomed(cx, self.zoom * fit).map(|(entry, _)| entry);
         let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
         let zoomed = at(self.fit);
-        let foot = F::foot(model, &self.state, &within(&zoomed, cx));
+        let part = F::part_not_recorded(model);
+        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), part.as_ref());
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = frame::foot_height(&content, cx);
@@ -164,7 +165,7 @@ impl<F: Family> Measure<F> {
         let body_cx = within(&zoomed, cx);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
-        let seen = F::in_view(model, &self.state, &layout).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, part.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
@@ -264,6 +265,7 @@ pub struct Panel<F: Family> {
     kept_moved: bool,
     held_jump: u32,
     foot: frame::Foot,
+    part: Option<std::sync::Arc<str>>,
     placed: frame::FootPlaced,
     scroll_due: Option<f32>,
 }
@@ -323,6 +325,7 @@ impl<F: Family> Panel<F> {
             kept_moved: false,
             held_jump: 0,
             foot: frame::Foot::default(),
+            part: None,
             placed: frame::FootPlaced::default(),
             scroll_due: None,
         }
@@ -350,6 +353,7 @@ impl<F: Family> Panel<F> {
                 self.kept_moved = true;
             }
         }
+        self.part = F::part_not_recorded(&model);
         let old = self.model.replace(model);
         let old_next = std::mem::replace(&mut self.next, next);
         self.dirty = true;
@@ -461,6 +465,7 @@ impl<F: Family> Panel<F> {
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
+        self.part = None;
         let pending = match self.laid.take() {
             Some(Laid { inputs: Some(shown), .. }) => {
                 self.retire(Some(shown));
@@ -643,7 +648,7 @@ impl<F: Family> Panel<F> {
             let full = fl.body;
             let body_cx = bodied(self.zoomed.as_ref(), self.factor(), cx);
             self.foot = match (&self.model, shows) {
-                (Some(model), true) => F::foot(model, &self.state, &body_cx),
+                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.part.as_ref()),
                 _ => frame::Foot::default(),
             };
             let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
@@ -662,7 +667,7 @@ impl<F: Family> Panel<F> {
         let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
-            && let Some(seen) = F::in_view(model, &self.state, layout).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, self.part.as_ref())).filter(|seen| frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
         {
             self.foot = seen;
         }
@@ -988,9 +993,9 @@ impl<F: Family> Panel<F> {
             return Some(frame::total_tooltip(total, anchor));
         }
         if self.hover == Some(FrameControl::Scope)
-            && let (Some(scope), Some(anchor)) = (self.foot.scope.as_ref(), self.placed.scope)
+            && let (Some(scope), Some(anchor)) = (frame::said_scope(self.foot.scope.as_ref(), self.foot.part.as_deref(), self.foot.total.as_ref()), self.placed.scope)
         {
-            return Some(Tooltip::new(scope.text.clone(), None, Vec::new(), anchor).note(scope.note.clone()));
+            return Some(Tooltip::new(scope.text, None, Vec::new(), anchor).note(scope.note));
         }
         if let Some(FrameControl::Crumb(n)) = self.hover
             && self.placed.collapsed == Some(n)
@@ -1324,6 +1329,14 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
         share,
         scope: foot.scope.as_ref(),
         total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
+        part: foot.part.as_deref(),
+    }
+}
+
+fn parted(foot: frame::Foot, part: Option<&std::sync::Arc<str>>) -> frame::Foot {
+    match foot.part {
+        Some(_) => foot,
+        None => frame::Foot { part: part.cloned(), ..foot },
     }
 }
 

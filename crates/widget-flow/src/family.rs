@@ -118,6 +118,10 @@ impl Family for Flow {
         widget_core::frame::Foot::total(model.spec.0.foot.clone())
     }
 
+    fn part_not_recorded(model: &FlowModel) -> Option<std::sync::Arc<str>> {
+        widget_core::frame::part_not_recorded(model.nodes.values().chain(model.edges.values()))
+    }
+
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {
         layout::drawn(layout)
     }

@@ -795,6 +795,17 @@ impl TableCell {
         }
     }
 
+    /// The figures the cell draws, for the foot's Part Not Recorded (ADR 1422).
+    pub fn shown_values(&self) -> impl Iterator<Item = &Value> {
+        let (a, b) = match self {
+            TableCell::Figure(f) => (Some(&f.value), f.of.as_ref()),
+            TableCell::Pair(p) => (Some(&p.a), Some(&p.b)),
+            TableCell::WinRate(w) => (Some(&w.won), Some(&w.lost)),
+            _ => (None, None),
+        };
+        a.into_iter().chain(b)
+    }
+
     pub fn value(&self) -> Option<&Value> {
         match self {
             TableCell::Figure(f) => Some(&f.value),

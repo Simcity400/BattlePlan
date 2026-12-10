@@ -264,6 +264,10 @@ impl Family for Breakdown {
         Some(BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() })
     }
 
+    fn part_not_recorded(model: &BreakdownModel) -> Option<std::sync::Arc<str>> {
+        widget_core::frame::part_not_recorded(std::iter::once(&model.spec.0.whole).chain(model.rows.values()))
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         layout
             .picture

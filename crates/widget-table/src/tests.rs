@@ -668,6 +668,29 @@ fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour(
 }
 
 #[test]
+fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_top_leaves_out() {
+    let kit = Kit::new();
+    let gaps = "Losses in hours the recording missed are not counted";
+    let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason(gaps), Bound::AtLeast);
+    let table = |sov: Value, ger: Value, top: Option<u32>| {
+        let mut m = scoreboard(1, &[("SOV", "Soviet Union", known(30), sov), ("GER", "German Reich", known(20), ger)]);
+        m.spec.0.top = top;
+        m
+    };
+    assert_eq!(TableFamily::part_not_recorded(&table(known(1), known(2), None)), None, "whole figures say nothing");
+    assert_eq!(TableFamily::part_not_recorded(&table(known(1), bound(2), None)).as_deref(), Some(gaps), "a table without a top shows every row, so its model decides");
+    let decided = |m: &TableModel| {
+        let state = TableState::default();
+        let d = draw(&kit, m, None, &state, body(500.0, 300.0));
+        TableFamily::in_view(m, &state, &d.layout).map(|f| f.part)
+    };
+    let left_out = table(known(1), bound(2), Some(1));
+    assert_eq!(TableFamily::part_not_recorded(&left_out), None, "a top is applied as the table is laid out");
+    assert_eq!(decided(&left_out), Some(None), "so the rows it keeps decide: the lower bound it leaves out is not said");
+    assert_eq!(decided(&table(bound(1), known(2), Some(1))), Some(Some(std::sync::Arc::from(gaps))), "and one it keeps is");
+}
+
+#[test]
 fn the_tooltip_and_the_mirror_share_one_date_presenter() {
     let kit = Kit::new();
     let base = 60_759_360;
@@ -856,7 +879,7 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
     let state = TableState::default();
 
     let top = build(Some(10));
-    assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state), None, "a table showing every row it holds keeps its foot as it is");
+    assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state).as_deref(), Some("Top 10 Of 1,500 Countries"), "a table showing every row it holds keeps its foot as it is");
     let short = draw(&kit, &top, None, &state, body(500.0, three));
     assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries \u{b7} 1\u{2013}2 Shown"), "the filter and the rows in view are told apart; the followed row outside the ten keeps the last place and is not counted");
     assert!(short.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost), "the followed row keeps its place");

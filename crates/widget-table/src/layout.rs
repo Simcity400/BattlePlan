@@ -16,7 +16,7 @@ use crate::choices::Choices;
 use crate::facts::Field;
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
-use crate::model::{Gap, INFO, Kind, Store, TableModel};
+use crate::model::{Gap, INFO, Kind, Store, TableCell, TableModel};
 use crate::order::{self, Line, LineId, LineKind, Ordered, Scale};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -388,6 +388,35 @@ impl PaneGeo {
     }
 }
 
+fn topped(model: &TableModel, state: &TableState) -> bool {
+    state.top.or(model.spec().top).is_some()
+}
+
+fn part_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {
+    let store = &model.rows;
+    widget_core::frame::part_not_recorded(rows.flat_map(|r| store.cells(r).iter().flat_map(TableCell::shown_values)))
+}
+
+/// A table without a top shows every row it holds, so the model decides (ADR 1422).
+pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
+    if topped(model, &TableState::default()) {
+        return None;
+    }
+    part_of_rows(model, 0..model.rows.len())
+}
+
+/// A top is applied as the table is laid out, so the rows it keeps decide: at most the top's count and the followed row.
+pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<Option<Arc<str>>> {
+    if !topped(model, state) {
+        return None;
+    }
+    let lines = l.panes.iter().flat_map(|p| match &p.pick {
+        Some(pick) => pick.iter().map(|&at| at as usize).collect::<Vec<_>>(),
+        None => p.lines.clone().collect(),
+    });
+    Some(part_of_rows(model, lines.filter_map(|at| l.order.lines.get(at)).filter(|line| line.is_row()).map(|line| line.row as usize)))
+}
+
 pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
     foot_in_view(model, state, None)
 }
@@ -417,7 +446,7 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, view: Option<(usize,
         None => words,
     };
     let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
-    Foot { scope: Some(Scope { text, note }), total: spec.total.clone(), share: None }
+    Foot { scope: Some(Scope { text, note }), total: spec.total.clone(), share: None, part: None }
 }
 
 pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {

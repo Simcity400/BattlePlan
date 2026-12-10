@@ -1110,6 +1110,19 @@ fn a_share_with_a_partial_contributor_is_withheld_not_normalised() {
 }
 
 #[test]
+fn lines_say_part_not_recorded_for_a_lower_bound_their_end_labels_show_and_not_for_one_in_the_past() {
+    let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason("2 days not recorded"), Bound::AtLeast);
+    let chart = |a_now: Value| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Losses", Format::Integer);
+        b.line("A", who("A", 0)).readings([(H1936, bound(5)), (H1936 + 50, a_now)]);
+        b.line("B", who("B", 1)).reading(H1936, known(7));
+        b.build().unwrap().into_model()
+    };
+    assert_eq!(TimeChart::part_not_recorded(&chart(bound(9))).as_deref(), Some("2 days not recorded"), "a line whose figure at the hour is a lower bound");
+    assert_eq!(TimeChart::part_not_recorded(&chart(known(9))), None, "a lower bound earlier on the line is its hatch's to say, not the foot's");
+}
+
+#[test]
 fn a_step_refuses_a_reading_inside_a_gap_it_or_the_model_declares() {
     let m = chart(2, H1936, H1936 + 100, 1, None);
     let mut st = m.step(H1936 + 105).unwrap();
