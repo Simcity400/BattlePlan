@@ -4,7 +4,7 @@ use engine_sites::Rva;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    msvc_string,
+    msvc_string::{self, Descriptor},
     read,
     read_slice,
     walk::Outcome,
@@ -12,6 +12,7 @@ use engine_native_memory::{
 use engine_native::{ccountry, cgame_state};
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c1_0190);
+pub const PLATFORM_USER: usize = 0x20;
 pub const NAME: usize = 0x40;
 pub const DATE: usize = 0x78;
 pub const FLAGS: usize = 0x94;
@@ -40,6 +41,13 @@ pub struct ControllerRow {
     pub count: i8,
 }
 
+pub fn name_is_account(memory: &impl Memory, pointer: usize) -> Result<bool, &'static str> {
+    let at = |offset| pointer.checked_add(offset).ok_or("player address overflow");
+    let name = Descriptor::read(memory, at(NAME)?).map_err(|_| "player name unreadable")?;
+    let account = Descriptor::read(memory, at(PLATFORM_USER)?).map_err(|_| "player account name unreadable")?;
+    name.same_text(&account, memory).map_err(|_| "player account name unreadable")
+}
+
 pub fn walk(
     memory: &impl Memory,
     base: usize,
@@ -53,6 +61,25 @@ pub fn walk(
         game_state,
         engine_native_memory::walk::Buffer::Growing(output),
         engine_native_memory::walk::Buffer::Growing(names),
+        &mut |_, pointer| name_is_account(memory, pointer),
+    )
+}
+
+pub fn walk_decided(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    output: &mut Vec<Row>,
+    names: &mut Vec<u8>,
+    unset: &[bool],
+) -> NameWalk {
+    walk_buffer(
+        memory,
+        base,
+        game_state,
+        engine_native_memory::walk::Buffer::Growing(output),
+        engine_native_memory::walk::Buffer::Growing(names),
+        &mut |index, _| unset.get(index as usize).copied().ok_or("player account name unreadable"),
     )
 }
 
@@ -62,6 +89,7 @@ pub fn walk_buffer(
     game_state: usize,
     mut output: engine_native_memory::walk::Buffer<'_, Row>,
     mut names: engine_native_memory::walk::Buffer<'_, u8>,
+    unset: &mut dyn FnMut(u32, usize) -> Result<bool, &'static str>,
 ) -> NameWalk {
     let result = (|| {
         let roster = game_state
@@ -94,7 +122,8 @@ pub fn walk_buffer(
                 }
             }
             let name = Literal::read(memory, &fields.name)?;
-            let row_bytes = name.len;
+            let unset = unset(index, address)?;
+            let row_bytes = if unset { 0 } else { name.len };
             required_bytes = required_bytes
                 .checked_add(row_bytes)
                 .ok_or("player string byte count overflow")?;
@@ -106,14 +135,16 @@ pub fn walk_buffer(
                 continue;
             }
             let name_start = bytes_len;
-            name.copy_buffer(memory, &fields.name, &mut names, name_start)?;
+            if !unset {
+                name.copy_buffer(memory, &fields.name, &mut names, name_start)?;
+            }
             output[len] = Row {
                 ordinal: index,
                 id: fields.id,
                 country: fields.country,
                 flags: fields.flags,
                 name_start,
-                name_len: name.len,
+                name_len: row_bytes,
             };
             bytes_len += row_bytes;
             len += 1;
@@ -371,7 +402,6 @@ mod tests {
     const COUNTRY_POINTERS: usize = 0x6000;
     const LINKS: usize = 0x6100;
     const COUNTS: usize = 0x6400;
-    const PLATFORM_USER: usize = 0x20;
 
     #[derive(Clone)]
     struct World(Vec<u8>);
@@ -526,6 +556,7 @@ mod tests {
                 GS,
                 engine_native_memory::walk::Buffer::Count,
                 engine_native_memory::walk::Buffer::Count,
+                &mut |_, pointer| name_is_account(&world.memory(), pointer),
             ),
             NameWalk {
                 outcome: Outcome::Truncated {
@@ -662,6 +693,7 @@ mod tests {
             (address + COUNTRY_TAG + 2, "player country unreadable"),
             (address + FLAGS, "player flags unreadable"),
             (address + NAME + 20, "player name unreadable"),
+            (address + PLATFORM_USER + 20, "player account name unreadable"),
             (HEAP + 0x400 + 0x200 + 8, "player string bytes unreadable"),
         ] {
             let memory = FaultMemory {
@@ -682,38 +714,26 @@ mod tests {
     }
 
     #[test]
-    fn the_platform_account_name_is_never_read() {
-        struct Guarded<'a> {
-            memory: SliceMemory<'a>,
-            forbidden: Vec<(usize, usize)>,
-        }
-
-        impl Memory for Guarded<'_> {
-            fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-                let end = address + destination.len();
-                assert!(
-                    self.forbidden.iter().all(|&(start, stop)| end <= start || stop <= address),
-                    "read {address:#x}..{end:#x} touches the platform account name"
-                );
-                self.memory.copy(address, destination)
-            }
-        }
-
-        let mut world = World::new(2);
-        world.player(0, 1, 1, 1, b"short-account", b"Alpha");
-        world.player(1, 2, 2, 0, b"an-account-name-on-the-heap", b"Beta");
-        let forbidden = (0..2)
-            .flat_map(|index| {
-                let header = HUMANS + index * STRIDE + PLATFORM_USER;
-                [(header, header + 32), (HEAP + index * 0x400, HEAP + index * 0x400 + 0x200)]
-            })
-            .collect();
-        let memory = Guarded { memory: world.memory(), forbidden };
-        let mut rows = vec![Row::default(); 2];
+    fn a_name_the_game_copied_from_the_platform_account_is_recorded_as_not_set() {
+        let mut world = World::new(4);
+        world.player(0, 1, 1, 1, b"Account", b"Account");
+        world.player(1, 2, 1, 1, b"account", b"Account");
+        world.player(2, 3, 2, 0, b"an-account-name-on-the-heap", b"an-account-name-on-the-heap");
+        world.player(3, 4, 2, 0, b"an-account-name-on-the-heap", b"an-account-name-on-the-heaq");
+        let mut rows = vec![Row::default(); 4];
         let mut names = Vec::new();
-        let walked = walk(&memory, BASE, GS, &mut rows, &mut names);
-        assert_eq!(walked.outcome, Outcome::Rows { len: 2 });
-        assert_eq!(&names[..walked.bytes_len], b"AlphaBeta");
+        let walked = walk(&world.memory(), BASE, GS, &mut rows, &mut names);
+        assert_eq!(walked.outcome, Outcome::Rows { len: 4 });
+        assert_eq!(rows.iter().map(|row| row.name_len).collect::<Vec<_>>(), [0, 7, 0, 27]);
+        assert_eq!(&names[..walked.bytes_len], b"Accountan-account-name-on-the-heaq");
+        assert_eq!(walked.required_bytes, walked.bytes_len);
+        let mut decided = Vec::new();
+        let replayed = walk_decided(&world.memory(), BASE, GS, &mut vec![Row::default(); 4], &mut decided, &[true, false, true, false]);
+        assert_eq!(&decided[..replayed.bytes_len], &names[..walked.bytes_len]);
+        assert_eq!(
+            walk_decided(&world.memory(), BASE, GS, &mut Vec::new(), &mut Vec::new(), &[true]).outcome,
+            Outcome::Unavailable { reason: "player account name unreadable" }
+        );
     }
 
     #[test]

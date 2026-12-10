@@ -1062,6 +1062,39 @@ macro_rules! typed_codec {
     };
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
      { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, $mask| $check,
+            |$wf, $wfmt| $withhold,
+            settle |_settled| ()
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, mask| {
+                let all = $crate::rows::full_mask(Self::SCHEMA.len());
+                if mask & all == all {
+                    $check
+                } else {
+                    Ok(())
+                }
+            },
+            |_withheld_field, _withheld_format| false,
+            settle |$settled| $settle
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr, settle |$settled:ident| $settle:expr) => {
         $crate::row!($ty, |$key_name| $initial, { $(($($field)+): $kind),+ });
         #[cfg(any(test, feature = "test-support"))]
         impl $crate::checkpoint::endpoint::sparse::SparseReference for $ty {
@@ -1236,6 +1269,7 @@ macro_rules! typed_codec {
                 } else {
                     read_stepped_field($index, Kind::$kind, $crate::display_step!($($step)?), input)?
                 };)+
+                { let $settled = &mut row; $settle; }
                 Ok(row)
             }
             fn patch_from_wire<'a>(&mut self, mask: u64, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<bool> {
@@ -1243,6 +1277,7 @@ macro_rules! typed_codec {
                 $(if mask & (1_u64 << $index) != 0 {
                     self.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;
                 })+
+                { let $settled = &mut *self; $settle; }
                 self.check_key_fields()?;
                 Ok(true)
             }
@@ -1255,6 +1290,7 @@ macro_rules! typed_codec {
                 $(if mask & (1_u64 << $index) != 0 {
                     row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;
                 })+
+                { let $settled = &mut row; $settle; }
                 row.check_selected_fields(mask)?;
                 Ok(row)
             }
@@ -1263,6 +1299,7 @@ macro_rules! typed_codec {
                 let $key_name = key;
                 let mut row = $initial;
                 $(row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::rows::column_error(key, stringify!($($field)+)))?;)+
+                { let $settled = &mut row; $settle; }
                 row.check_key_fields()?;
                 Ok(row)
             }
@@ -1302,6 +1339,7 @@ macro_rules! typed_codec {
                     }
                 })+
                 input.finish()?;
+                { let $settled = &mut row; $settle; }
                 Ok(row)
             }
         }
@@ -1311,6 +1349,12 @@ macro_rules! typed_codec {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! row_codec {
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
+     { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!($ty, $bits, |$row| $key,
+            |$key_name| Self { $($key_field: $key_value,)* $($field: Default::default(),)+ },
+            { $($index => ($field): $kind $(@ $step)?),+ }, |$checked| $check, settle |$settled| $settle);
+    };
     ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
      { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr) => {
         $crate::typed_codec!($ty, $bits, |$row| $key,
@@ -1862,7 +1906,7 @@ native_list!(u64, 8);
 #[path = "rows/retired.rs"]
 mod retired;
 pub use retired::{
-    Retired, RetiredBool, RetiredBytes, RetiredI32, RetiredI64, RetiredKept, RetiredNested,
+    Retired, RetiredAccount, RetiredBool, RetiredI32, RetiredI64, RetiredKept, RetiredNested,
     RetiredOptionalI64, RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
 };
 #[path = "extended_rows.rs"]

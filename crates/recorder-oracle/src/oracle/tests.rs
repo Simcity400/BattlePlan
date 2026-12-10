@@ -3127,7 +3127,7 @@ fn player_oracle_compares_refreshed_fields_and_reports_header_limits() {
             id: i32::MIN,
             country: 102,
             flags: 0x81,
-            user: replay_data::rows::RetiredBytes,
+            user: Default::default(),
             name: b"different display".to_vec(),
         }]));
     saved.players = vec![

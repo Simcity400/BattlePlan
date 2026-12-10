@@ -6,7 +6,6 @@ use std::cell::RefCell;
 
 const GS: usize = 0x10000;
 const ROSTER: usize = 0x20000;
-const PLATFORM_USER: usize = 0x20;
 
 struct World {
     bytes: Vec<u8>,
@@ -56,7 +55,7 @@ impl World {
                 &(index % country_count + 1).to_le_bytes(),
             );
             world.put(address + chuman::FLAGS, &[index as u8]);
-            world.string(address + PLATFORM_USER, text, platform_len, index as u8);
+            world.string(address + chuman::PLATFORM_USER, text, platform_len, index as u8);
             world.string(
                 address + chuman::NAME,
                 text + platform_len + 1,
@@ -134,6 +133,8 @@ fn player_raw_fault_prefix_matches_direct_and_keeps_independent_controllers() {
         (first + engine_native_parts::chuman_layout::COUNTRY_TAG, 4),
         (first + chuman::FLAGS, 1),
         (first + chuman::NAME, 32),
+        (first + chuman::PLATFORM_USER, 32),
+        (world.heap + world.platform_len, 1),
         (name_source + 18, 1),
         (name_source, 18),
     ] {
@@ -184,7 +185,7 @@ fn player_raw_fault_prefix_matches_direct_and_keeps_independent_controllers() {
 }
 
 #[test]
-fn the_name_terminator_precedes_its_payload_the_platform_name_is_never_read_and_semantic_gates_stop_later_players() {
+fn the_name_terminator_precedes_its_payload_the_raw_log_holds_no_account_and_semantic_gates_stop_later_players() {
     let mut world = World::new(2, 2, 29);
     let memory = TraceMemory {
         memory: world.memory(),
@@ -209,13 +210,14 @@ fn the_name_terminator_precedes_its_payload_the_platform_name_is_never_read_and_
         .unwrap();
     assert!(name_terminator < name_payload);
     for player in 0..2 {
-        let header = ROSTER + player * engine_native_parts::chuman_layout::STRIDE + PLATFORM_USER;
+        let header = ROSTER + player * engine_native_parts::chuman_layout::STRIDE + chuman::PLATFORM_USER;
         let text = world.heap + player * (world.platform_len + 20);
-        for &(address, len) in reads.iter() {
-            let end = address + len;
-            assert!(end <= header || header + 32 <= address, "read {address:#x}+{len} touches a platform account header");
-            assert!(end <= text || text + world.platform_len + 1 <= address, "read {address:#x}+{len} touches a platform account name");
+        for span in &job.log.spans {
+            let end = span.addr + span.len as usize;
+            assert!(end <= header || header + 32 <= span.addr, "the raw log holds a platform account header");
+            assert!(end <= text || text + world.platform_len + 1 <= span.addr, "the raw log holds a platform account name");
         }
+        assert!(!reads.contains(&(text, world.platform_len)), "an account name of another length is never read");
     }
     drop(reads);
     drop(memory);

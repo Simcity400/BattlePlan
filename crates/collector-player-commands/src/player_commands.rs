@@ -271,7 +271,7 @@ impl Live {
                     names = names.max(
                         player
                             .name
-                            .len
+                            .map_or(0, |name| name.len)
                             .checked_add(tag.map_or(0, |tag| tag.len))
                             .ok_or_else(engine_allocation::oom)?,
                     );
@@ -500,7 +500,7 @@ impl Live {
                     } else {
                         previous_actor
                     };
-                    let text_len = player.name.len;
+                    let text_len = player.name.map_or(0, |name| name.len);
                     let tag =
                         native::country_tag(memory, self.base, producer.state, player.country)?;
                     let needed = text_len
@@ -513,7 +513,9 @@ impl Live {
                         .ok_or("command player allocation failed")?;
                     let bytes =
                         unsafe { std::slice::from_raw_parts_mut(reservation.bytes(), needed) };
-                    player.name.copy(memory, &mut bytes[..text_len])?;
+                    if let Some(name) = player.name {
+                        name.copy(memory, &mut bytes[..text_len])?;
+                    }
                     if let Some(tag) = tag {
                         tag.copy(memory, &mut bytes[text_len..])?;
                     }
@@ -525,7 +527,7 @@ impl Live {
                         country: player.country,
                         since_qpc: since,
                         at_qpc: time,
-                        name_len: player.name.len,
+                        name_len: text_len,
                         tag_len: tag.map_or(0, |tag| tag.len),
                     }));
                     *slot = CachedPlayer {
@@ -2505,7 +2507,9 @@ pub mod tests {
         let count = 12;
         let texts: Vec<(String, String)> = (0..count)
             .map(|index| {
-                if index % 2 == 0 {
+                if index == 0 {
+                    ("same".to_owned(), "same".to_owned())
+                } else if index % 2 == 0 {
                     (format!("u{index}"), format!("p{index}"))
                 } else {
                     (
@@ -2559,7 +2563,7 @@ pub mod tests {
             texts
                 .iter()
                 .enumerate()
-                .map(|(index, (_, name))| (index as i32 + 1, name.clone().into_bytes()))
+                .map(|(index, (account, name))| (index as i32 + 1, if account == name { Vec::new() } else { name.clone().into_bytes() }))
                 .collect::<Vec<_>>()
         );
         let producer = unsafe { &mut *live.producer.get() };

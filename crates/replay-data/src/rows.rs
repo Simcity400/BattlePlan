@@ -2548,23 +2548,27 @@ mod tests {
     }
 
     #[test]
-    fn a_players_row_recorded_with_a_platform_account_name_reads_without_it() {
-        let read = TableId::Players
-            .rows_from_wire_fields(&[7], TableId::Players.full_mask(), &mut |_, column| {
-                Ok(match column {
-                    0 => Field::U32(3),
-                    1 => Field::U8(1),
-                    2 => Field::Bytes(b"platform-account"),
-                    3 => Field::Bytes(b"Player"),
-                    _ => Field::U32(0),
-                })
-            })
-            .unwrap();
-        let TableRows::Players(rows) = read else { panic!("players rows") };
-        assert_eq!(
-            rows,
-            [PlayerRow { ordinal: 0.into(), id: 7, country: 3, flags: 1, user: RetiredBytes, name: b"Player".to_vec() }]
-        );
+    fn a_players_row_recorded_with_a_platform_account_name_reads_without_it_and_without_a_copied_name() {
+        let older = |account: &'static [u8], name: &'static [u8]| {
+            let fields = [Field::U32(3), Field::U8(1), Field::Bytes(account), Field::Bytes(name), Field::U32(0)];
+            let read = TableId::Players
+                .rows_from_wire_fields(&[7], TableId::Players.full_mask(), &mut |_, column| Ok(fields[column]))
+                .unwrap();
+            let TableRows::Players(mut rows) = read else { panic!("players rows") };
+            let mut wire = Vec::new();
+            for field in fields {
+                field.encode(&mut wire).unwrap();
+            }
+            let mut decoded = PlayerRow::decode_fields(7, &mut Decoder::new(&wire)).unwrap();
+            for row in [&mut rows[0], &mut decoded] {
+                assert!(row.user.take().is_none());
+            }
+            assert_eq!(rows[0].name, decoded.name);
+            decoded.name
+        };
+        assert_eq!(older(b"platform-account", b"Player"), b"Player");
+        assert_eq!(older(b"platform-account", b"platform-account"), b"");
+        assert_eq!(older(b"", b"Player"), b"Player");
     }
 
     #[test]
@@ -2576,7 +2580,7 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: u8::MAX,
-                user: RetiredBytes,
+                user: RetiredAccount::default(),
                 name: vec![0, 0xfe],
             },
         );

@@ -126,7 +126,7 @@ fn players(
             id: row.id,
             country: row.country,
             flags: row.flags,
-            user: replay_data::rows::RetiredBytes,
+            user: Default::default(),
             name: engine_allocation::owned_vec(engine_allocation::copy_vec(
                 &names[row.name_start..row.name_start + row.name_len],
             )),
@@ -942,7 +942,7 @@ mod tests {
                 id: i32::MIN,
                 country: u32::MAX,
                 flags: 0xa5,
-                user: replay_data::rows::RetiredBytes,
+                user: Default::default(),
                 name: vec![0xff, 0xfe],
             }]),
             TableRows::HumanControllers(vec![HumanControllerRow {
