@@ -739,6 +739,7 @@ mod tests {
 
     thread_local! {
         static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     }
 
     struct Sized;
@@ -758,7 +759,8 @@ mod tests {
         fn marks(_: &(), _: &f32, _: &u32, _: &Ctx<'_>, _: &mut Out<u8>) {}
 
         fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
-            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale, 20.0 * *rows as f32 * scale))
+            let drift = DRIFT.with(std::cell::Cell::get) * (scale - 1.0);
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, 20.0 * *rows as f32 * scale))
         }
 
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
@@ -839,5 +841,18 @@ mod tests {
         let zoomed = panel.fit();
         assert!(zoomed > 1.0 && *panel.layout().unwrap() == 1.5 * zoomed, "zoom multiplies the fit factor: {zoomed}");
         assert!(1.5 * zoomed * 300.0 <= panel.size().0, "zoomed content still fits");
+
+        DRIFT.with(|drift| drift.set(6.0));
+        let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (520.0, 300.0));
+        panel.set_body(Body::Picture);
+        panel.set_state(5);
+        panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        let (settled, solves, before) = (panel.fit(), panel.solves(), laid());
+        for _ in 0..5 {
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+        }
+        assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "content whose natural size rounds a pixel apart at a scale settles in the frame that changed, so the next unchanged frame re-lays nothing");
     }
 }

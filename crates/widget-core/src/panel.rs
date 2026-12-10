@@ -654,17 +654,19 @@ impl<F: Family> Panel<F> {
             None => 1.0,
         };
         self.refit(eased, cx);
-        let laid = self.lay(shows, body, cx);
+        let mut laid = self.lay(shows, body, cx);
         self.natural = self.natural_of(laid.as_ref());
-        let solved = match self.natural {
-            Some(natural) => rules.next(self.fit, rules.ideal(natural, room)),
-            None => 1.0,
-        };
-        if laid.is_none() || !self.refit(solved, cx) {
-            return laid;
+        for _ in 0..rules.kept {
+            let solved = match self.natural {
+                Some(natural) => rules.next(self.fit, rules.ideal(natural, room)),
+                None => 1.0,
+            };
+            if laid.is_none() || !self.refit(solved, cx) {
+                break;
+            }
+            laid = self.lay(shows, body, cx);
+            self.natural = self.natural_of(laid.as_ref());
         }
-        let laid = self.lay(shows, body, cx);
-        self.natural = self.natural_of(laid.as_ref());
         laid
     }
 
