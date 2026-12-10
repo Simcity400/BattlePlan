@@ -16,7 +16,7 @@ use crate::template;
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     "amount",
     CellKind::Value,
-    "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger, or not recorded when the month could not be read",
+    "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour, or not recorded when the month could not be read",
 )
 .label("Equipment")
 .unit("Items")
@@ -40,15 +40,15 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
-    version: 1,
+    version: 2,
     title: "Army equipment ledgers of each month the recording has seen",
     shape: Shape::Table,
-    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger or a month that could not be read",
+    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger, a month closed with nothing in the log for a slot held at its last hour, or a month that could not be read",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[LEDGER, STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; months before the branch began, and months the log held only in a gap, are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month whose last hour was read with no ledger entry for a slot held then is zero when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason; months before the branch began, months whose last hour was not read, and months the log held only in a gap, are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -284,7 +284,7 @@ impl EquipmentMonths {
             definitions: Arc::clone(&facts.definitions),
             ledger,
             by_group,
-            carried: Carried::new(Arc::clone(&facts.names), &COLUMNS),
+            carried: Carried::new(facts, &COLUMNS),
             armies: Armies::new(),
             headers: Mirror::default(),
             listed: IndexedEntries::default(),
@@ -407,7 +407,7 @@ impl EquipmentMonths {
                 rollup.unknown.entry((slot, month)).or_insert(UNWITNESSED);
             }
         }
-        self.carried.publish(hour, rollup.rows());
+        self.carried.publish(hour, rollup.rows(), held);
     }
 }
 

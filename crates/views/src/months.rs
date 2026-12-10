@@ -89,7 +89,7 @@ fn name_of(spec: &MonthTable<'_>, key: &str) -> TextValue {
     TextValue::from_option(Some(label), dataset::rows::reason(spec.absent))
 }
 
-fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
+fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
     let t = &state.table;
     let col = |key: &str| t.column(key);
     let name_col = col(NAME);
@@ -103,7 +103,7 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, last: i32) -> (Vec<
         if whole(t.cell(row, slot_col)).and_then(|s| u64::try_from(s).ok()) != Some(slot) {
             continue;
         }
-        let Some(month) = whole(t.cell(row, month_col)).and_then(|m| i32::try_from(m).ok()).filter(|&m| m <= last) else { continue };
+        let Some(month) = whole(t.cell(row, month_col)).and_then(|m| i32::try_from(m).ok()).filter(|&m| m <= last && month_last_hour(m) >= first) else { continue };
         let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(spec.absent)));
         months.push(month);
         let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
@@ -178,8 +178,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         b.empty(spec.absent);
         return b.build().map_err(|e| e.to_string());
     };
-    let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
-    let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
+    let (parts, months, unread) = parts_of(spec, state, slot, first, month_index(hour));
     match unread.filter(|_| parts.is_empty()) {
         Some(why) => b.empty_because(widget_data::body::STATE_NOT_RECORDED, &why),
         None => b.empty(spec.nothing),

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::definitions::Definitions;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
-use game_model::calendar::{month_index, month_last_hour};
+use game_model::calendar::{HOURS_PER_DAY, month_first_hour, month_index, month_last_hour};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Text, TextValue, Value};
@@ -25,7 +26,7 @@ pub const NAME: ColumnSpec = ColumnSpec::new(views::months::NAME, CellKind::Text
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     views::months::AMOUNT,
     CellKind::Value,
-    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it)",
+    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or not recorded when that cannot be vouched for",
 )
 .label("Manpower Lost")
 .unit("Casualties");
@@ -41,15 +42,15 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 1,
+    version: 2,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
-    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part",
+    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month closed with nothing in the log for a slot held at its last hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; months before the branch began, and months the log held only in a gap, are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month whose last hour was read with nothing in the log for a slot held then is one row with an empty part: zero when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason; months before the branch began, months whose last hour was not read, and months the log held only in a gap, are not listed",
 };
 
 pub const ARMY_INPUTS: [Input; 3] = [
@@ -83,6 +84,8 @@ const SOURCE_NOT_RECORDED: [&str; 3] = [
 const GROUP_NOT_READ: &str = "The army's army group was not read at this hour";
 const GROUP_UNNAMED: &str = "The army group's name was not read at this hour";
 const INDEPENDENT_LABEL: &str = "Independent armies";
+const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
+const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so a month the combat log holds nothing for may have had entries the game already deleted";
 pub const INDEPENDENT: u64 = 0;
 pub const UNRESOLVED: u64 = u64::MAX;
 pub const WHOLE_MONTH: u64 = u64::MAX - 1;
@@ -100,6 +103,16 @@ pub type Rows = BTreeMap<Id, (String, NameKey, Value)>;
 
 pub fn whole_value(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
+}
+
+pub fn empty_month(definitions: &Definitions) -> Value {
+    match definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS") {
+        Ok(months) if months >= 1 => Value::known(Fixed::ZERO),
+        Ok(months) => Value::NotRecorded(reason(&format!(
+            "NGame.COMBAT_LOG_MAX_MONTHS is {months}: the game deletes Combat Log entries before their month ends, so a month the log holds nothing for may have had some"
+        ))),
+        Err(_) => Value::NotRecorded(reason(RETENTION_UNREAD)),
+    }
 }
 
 pub fn text_cell(text: &str) -> Cell {
@@ -379,6 +392,7 @@ impl Armies {
 
 const KEPT_ROWS: u8 = handover::OWN + 1;
 const OPEN_ROWS: u8 = handover::OWN + 2;
+const READ_SINCE: u8 = handover::OWN + 5;
 
 type KeptRow = (String, NameKey, Value);
 
@@ -409,12 +423,16 @@ pub struct Carried {
     refused: bool,
     kept_open: bool,
     published: Option<i32>,
+    empty: Value,
+    since: Option<i32>,
+    told_since: Scalars,
+    told_since_kept: Scalars,
 }
 
 impl Carried {
-    pub fn new(names: Arc<Names>, columns: &[ColumnSpec]) -> Self {
+    pub fn new(facts: &Facts, columns: &[ColumnSpec]) -> Self {
         Self {
-            names,
+            names: Arc::clone(&facts.names),
             shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()),
             keyed: Keyed::default(),
             set: BTreeMap::new(),
@@ -424,6 +442,38 @@ impl Carried {
             refused: false,
             kept_open: false,
             published: None,
+            empty: empty_month(&facts.definitions),
+            since: None,
+            told_since: Scalars::default(),
+            told_since_kept: Scalars::default(),
+        }
+    }
+
+    fn since_record(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.since, |w, since| w.i64(i64::from(*since))))
+    }
+
+    fn import_since(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.since = None;
+        self.told_since.import();
+        self.told_since_kept.import();
+        for (_, bytes) in handover::of(records, READ_SINCE) {
+            self.since = handover::read("losses month totals' first read hour", bytes, |r| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)))?;
+        }
+        Ok(())
+    }
+
+    fn close_quiet_months(&mut self, month: i32, since: i32, held: impl Iterator<Item = u32>) {
+        let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
+        for slot in held {
+            if self.frozen.contains_key(&(slot, month)) || self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
+                continue;
+            }
+            let amount = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
+            let id = (slot, month, WHOLE_MONTH);
+            self.apply_row(id, "", whole_month_key(), amount.clone());
+            self.kept_rows.insert(id, (String::new(), whole_month_key(), amount));
+            self.frozen.insert((slot, month), ());
         }
     }
 
@@ -438,6 +488,9 @@ impl Carried {
 
     pub fn refuse(&mut self, why: Option<&str>) {
         self.refused = why.is_some();
+        if self.refused {
+            self.since = None;
+        }
         self.shown.refuse(why.map(Arc::from));
     }
 
@@ -451,9 +504,10 @@ impl Carried {
         self.set.insert(id, row);
     }
 
-    pub fn publish(&mut self, hour: i32, rows: Rows) {
+    pub fn publish(&mut self, hour: i32, rows: Rows, held: &Holding) {
         let current = month_index(hour);
         self.published = Some(current);
+        let since = *self.since.get_or_insert(hour);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
@@ -513,6 +567,7 @@ impl Carried {
                     }
                 }
             }
+            self.close_quiet_months(current, since, held.slots());
         }
     }
 
@@ -568,11 +623,13 @@ impl Carried {
     }
 
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
         self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.keyed.export(out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES, READ_SINCE])?;
+        self.import_since(records)?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.keyed.import(records)?;
@@ -582,13 +639,15 @@ impl Carried {
     }
 
     pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let since = self.told_since.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
         let keyed = self.keyed.changed(out);
-        shown && frozen && keyed
+        since && shown && frozen && keyed
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(READ_SINCE, 0), self.since_record().as_slice());
         if self.refused
             && let Some(blob) = self.open_blob()
         {
@@ -598,7 +657,8 @@ impl Carried {
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES])?;
+        handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES, READ_SINCE])?;
+        self.import_since(records)?;
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
         self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
         let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
@@ -627,11 +687,12 @@ impl Carried {
     }
 
     pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let since = self.told_since_kept.changed(handover::key(READ_SINCE, 0), self.since_record(), out);
         let frozen = self.frozen.changed_packed(handover::OWN, out, |_, _| {});
         let kept = self.kept_rows.changed_by_key(KEPT_ROWS, out, put_kept_row);
         let keep_open = self.refused && !self.open_rows.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
-        if !(frozen && kept) {
+        if !(since && frozen && kept) {
             return false;
         }
         if keep_open {
@@ -663,7 +724,7 @@ impl MonthTotals {
     pub fn new(facts: &Facts, by_group: bool) -> Self {
         Self {
             by_group,
-            carried: Carried::new(Arc::clone(&facts.names), &COLUMNS),
+            carried: Carried::new(facts, &COLUMNS),
             armies: Armies::new(),
             manpower: Mirror::default(),
             stale: true,
@@ -740,7 +801,7 @@ impl MonthTotals {
                 (id, (self.part_text(id.2), self.part_key(id.2), amount))
             })
             .collect();
-        self.carried.publish(hour, rows);
+        self.carried.publish(hour, rows, held);
     }
 }
 
