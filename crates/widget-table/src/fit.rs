@@ -105,11 +105,11 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
-    let mut forms: Vec<(Option<(bool, u8, i32)>, &widget_core::Value)> = Vec::new();
+    let mut forms: Vec<(Option<(Option<u32>, u8, i32)>, &widget_core::Value)> = Vec::new();
     for i in 0..model.rows.len() {
         let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
         let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
-        let form = widget_core::date::clock(hour).map(|d| (d.day >= 10, d.month, d.year));
+        let form = widget_core::date::clock(hour).map(|d| (d.day.checked_ilog10(), d.month, d.year));
         if !forms.iter().any(|(f, _)| *f == form) {
             forms.push((form, v));
         }
