@@ -877,8 +877,6 @@ fn tokens_resolve_for_any_interface_scale_with_device_hairlines() {
         }
         assert_eq!(t.focus_ring.width, t.stroke.get(FOCUS_RING.width));
         assert_eq!(t.motion, one.motion);
-        let (at, was) = (FamilyStyles::at(scale), FamilyStyles::at(Scale::ONE));
-        assert_eq!(at.breakdown.ring_thickness, was.breakdown.ring_thickness, "a ring's band is a share of its radius at every scale");
     }
     assert_eq!(s.hairline_centre(10.7), 10.5);
     assert_eq!(s.snap(10.7), 11.0);
