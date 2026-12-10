@@ -38,9 +38,9 @@ pub static DATASET: StreamDataset = StreamDataset {
     open: |_, _| Box::new(ResourceSeries(SubSeries::new(ABSENT, &RESOURCES, "Resources", net))),
 };
 
-fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Reading {
-    let (Some(special_total), Some(production_demand)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Reading::Missing(Arc::from(NOT_RECORDED)) };
-    Reading::Value(screen(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, 0).net)
+fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Option<Reading> {
+    let (Some(special_total), Some(production_demand)) = (rows.number(columns[0], row), rows.number(columns[1], row)) else { return Some(Reading::Missing(Arc::from(NOT_RECORDED))) };
+    Some(Reading::Value(screen(ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, 0).net))
 }
 
 pub struct ResourceSeries(SubSeries);

@@ -301,7 +301,13 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert!(matches!(side_series.dark(2), Some(ReadDark::Blind(why)) if why.contains("Tag holders")));
     assert!(matches!(side_series.dark(6), Some(ReadDark::Gap(_))));
     assert_eq!(superiority_sides::split_series_key(side_key(8, superiority_sides::KIND_COUNTRY, 6)), (8, superiority_sides::KIND_COUNTRY, 6));
-    assert_eq!(superiority_sides::series_key(8, superiority_sides::KIND_FACTION, 1 << 30), None, "an id wider than the key's room has no key");
+    let handle = (1 << 32) | 88;
+    assert_eq!(superiority_sides::series_key(8, superiority_sides::KIND_FACTION, handle).map(superiority_sides::split_series_key), Some((8, superiority_sides::KIND_FACTION, handle)), "a faction's id is the game's handle, generation above index, and has its own key, so a faction side never darkens the series");
+    assert_eq!(superiority_sides::series_key(8, superiority_sides::KIND_FACTION, 1 << 40), None, "an id wider than the key's room has no key");
+    let narrow = side_key(8, superiority_sides::KIND_COUNTRY, 6);
+    assert_eq!((narrow, superiority_sides::side_part(narrow)), ((8 << 32) | (2 << 30) | 6, (2 << 30) | 6), "an id that fits keeps the layout a version-1 form was written in, so such a form reads as it did");
+    let wide = side_key(8, superiority_sides::KIND_FACTION, handle);
+    assert_eq!(superiority_sides::split_series_key(superiority_sides::side_part(wide)), (0, superiority_sides::KIND_FACTION, handle), "a wide side's part keeps its kind and id");
 
     assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Tag holders")));
     assert!(side_hours[&3].missing.as_deref().is_some_and(|why| why.contains("War relations")));
@@ -798,8 +804,8 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
             out.set(series_key(9, KIND_REASON, 0).unwrap(), Reading::Missing(Arc::from("One or more sides had unrecorded scores")));
         }
     });
-    let pact_side = pact(0) & 0xFFFF_FFFF;
-    let lone_side = lone(0) & 0xFFFF_FFFF;
+    let pact_side = superiority_sides::side_part(pact(0));
+    let lone_side = superiority_sides::side_part(lone(0));
     let table = sides_table(&[(7, "f:7", "North Pact", pact_side, Paint::Series(3)), (7, "c:KQC", "Crestvale", lone_side, Paint::Series(2))]);
     let beside_of = |theatres: Option<Arc<State>>| {
         let mut sides = vec![Side::Read(holders_table(&[])), Side::Read(Arc::clone(&table)), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")]))))];

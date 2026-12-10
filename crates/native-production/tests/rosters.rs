@@ -49,9 +49,13 @@ fn identities() -> Identities {
     ids
 }
 
-struct SpriteDefs;
+struct SpriteDefs(Option<i32>);
 
 impl DefinitionSource for SpriteDefs {
+    fn game_start(&self) -> Result<i32, String> {
+        self.0.ok_or_else(|| "NGame.START_DATE is not defined".to_owned())
+    }
+
     fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
         Ok(None)
     }
@@ -331,11 +335,11 @@ fn campaign_of(loaded: bool) -> Campaign {
     };
     if loaded {
         let recording = dataset::testing::recording_runs(&[(0, 3), (3, 3)], |synthetic, run, ordinal| write(synthetic, 3 * run + ordinal, run));
-        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
+        let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
         return Campaign { recording, stretches: vec![(0, 0, 2), (1, 3, 5)], span: Span::new(0, 5).unwrap(), facts, witnessed: BTreeMap::new() };
     }
     let recording = recording(1, |synthetic, h| write(synthetic, h, 0));
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(None)))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 24, 27)], span: Span::new(0, 27).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -412,6 +416,9 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
     assert_eq!(cell(h0, &row_b, lines::OUTPUT.key), &Cell::Value(Value::known(Fixed::new(350_000, 5).unwrap())));
     assert!(matches!(cell(h0, &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")));
+    let base = campaign_of(false);
+    let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs(Some(game_model::calendar::HOUR_EPOCH + 24 * 10))))), ..base.facts.clone() }, ..base };
+    assert_eq!(cell(&states(&started, &lines::DATASET)[&0], &row_b, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(80))), "a line counted since the game's first hour, NGame.START_DATE, was counted its whole life: nothing was made before the game began");
     assert!(matches!(cell(h0, &row_b, lines::MIO.key), Cell::Text(TextValue::NotApplicable(_))));
 
     let row_zero = format!("KQB#1/{LINE_ZERO_COST}");

@@ -108,7 +108,8 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
 
     let h0 = &by_hour[&0];
     assert_eq!(h0.missing, None);
-    assert!(h0.table.position(&RowKey::from("PQQ#2")).is_none());
+    let zero = Cell::Value(Value::known(Fixed::new(0, 5).unwrap()));
+    assert_eq!((cell(h0, "PQQ#2", TAKEN_COL.key), cell(h0, "PQQ#2", DEALT_COL.key), cell(h0, "PQQ#2", "cause:1")), (&zero, &zero, &zero), "a held country AirLossTotals holds no row for lost and shot down nothing: a recorded zero, not absent");
     assert_eq!(cell(h0, "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
     assert_eq!(cell(h0, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
     assert_eq!(cell(h0, "KRR#0", "cause:1"), &Cell::Value(Value::known(Fixed::new(300_000, 5).unwrap())));
@@ -118,7 +119,7 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
     assert_eq!(stream.at(0, part_key(0, DEALT_PART)), Held::Value(200_000));
     assert_eq!(stream.at(0, part_key(1, TAKEN_PART)), Held::Value(100_000));
     assert_eq!(stream.at(0, part_key(1, DEALT_PART)), Held::Value(500_000));
-    assert_eq!(stream.at(0, part_key(2, TAKEN_PART)), Held::Absent);
+    assert_eq!(stream.at(0, part_key(2, TAKEN_PART)), Held::Value(0));
 
     assert!(project_bars(&Bind::paired(TAKEN_COL.key, DEALT_COL.key), &h0.table, 0).is_ok());
     assert!(project_bars(&Bind::stacked_pair(TAKEN_COL.key, DEALT_COL.key), &h0.table, 0).is_ok());
@@ -293,7 +294,7 @@ fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_ch
 
     let cause = states(&campaign, reg, &filtered("", "3")).remove(&0).unwrap();
     assert_eq!(cell(&cause, "KRR#0", TAKEN_COL.key), &known(400_000), "own losses to the chosen cause only");
-    assert!(cause.table.position(&RowKey::from("MNN#1")).is_none(), "a country with no losses to the chosen causes is absent, never zero");
+    assert_eq!(cell(&cause, "MNN#1", TAKEN_COL.key), &known(0), "a country with no losses to the chosen causes lost none to them");
     assert!(cause.table.column("cause:1").is_none() && cause.table.column("cause:3").is_some(), "only the chosen causes are drawn");
     let stream = series(&campaign, reg, &filtered("", "3"));
     assert_eq!(stream.at(0, part_key(0, TAKEN_PART)), Held::Value(400_000), "the dated lines count the chosen causes too");
@@ -366,10 +367,10 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN"), Arc::from("PQQ")]))])
         .unwrap();
     let m_only = project(&only_opts, h0, &dataset::rows::population(h0), &Beside::NONE, 0).unwrap();
-    assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ"]);
-    assert!(matches!(bar_cell(&m_only, "PQQ", bars_col::WHOLE), Cell::Value(Value::NotRecorded(_))));
+    assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ#2"]);
+    assert_eq!(bar_cell(&m_only, "PQQ#2", bars_col::WHOLE), &Cell::Value(Value::known(Fixed::new(0, 5).unwrap())), "a country that lost no aircraft draws a recorded zero");
     assert_eq!(bar_cell(&m_only, "MNN#1", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a country row with recorded losses opens its loss causes");
-    assert_eq!(bar_cell(&m_only, "PQQ", bars_col::ACTION), &Cell::Empty, "a country without recorded losses opens nothing");
+    assert_eq!(bar_cell(&m_only, "PQQ#2", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a recorded zero opens its causes, each zero, like any recorded row");
 }
 
 #[test]
@@ -425,9 +426,9 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
         .unwrap();
     let b0_absent = butterfly_fn(&only_absent_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
-    assert_eq!(bar_keys(&b0_absent), vec!["PQQ"]);
+    assert_eq!(bar_keys(&b0_absent), vec!["PQQ#2"]);
     assert_eq!(b0_absent.spec.0.foot.as_deref(), Some("Chosen Countries By Own Losses"));
-    assert!(matches!(bar_cell(&b0_absent, "PQQ", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == ABSENT));
+    assert_eq!(bar_cell(&b0_absent, "PQQ#2", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(0, 5).unwrap())), "a country with no air losses is a recorded zero, not absent");
 
     let h3 = &by_hour[&3];
     let pop3 = dataset::rows::population(h3);

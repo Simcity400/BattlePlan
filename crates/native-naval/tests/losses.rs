@@ -22,12 +22,13 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
+const ZRR: u32 = 102;
 const GAP: u32 = 8;
 
 fn facts() -> Facts {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
-    for (index, (tag, name)) in [(0, ("KRR", "Korrland")), (1, ("MNN", "Mennish"))] {
+    for (index, (tag, name)) in [(0, ("KRR", "Korrland")), (1, ("MNN", "Mennish")), (2, ("ZRR", "Zerran"))] {
         identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: None });
     }
     Facts { identities: Arc::new(identities), ..Facts::default() }
@@ -66,8 +67,8 @@ fn campaign() -> Campaign {
         if h == GAP {
             return;
         }
-        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
-        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"ZRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN), holder("ZRR", 2, 2, ZRR)]);
         if h == 6 {
             return;
         }
@@ -128,6 +129,9 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert_eq!(not_recorded(cell(h1, "KRR#0", "lost:convoys")), Some(CONVOYS_NOT_COUNTING));
     assert_eq!(not_recorded(cell(h1, "KRR#0", "lost")), Some(CONVOYS_NOT_COUNTING), "the sum of both kinds is not known while one is not counted");
     assert_eq!(stream.at(1, key(0, LOST, SHIPS)), Held::Value(3));
+    assert_eq!(cell(h1, "ZRR#2", "lost:ships"), &Cell::Value(Value::Zero), "a held country NavalLossTotals has no row for lost nothing while the kind is counted");
+    assert_eq!(not_recorded(cell(h1, "ZRR#2", "lost:convoys")), Some(CONVOYS_NOT_COUNTING), "and is not recorded while it is not");
+    assert_eq!(stream.at(1, key(2, LOST, SHIPS)), Held::Value(0));
     assert!(matches!(stream.at(1, key(0, LOST, BOTH)), Held::Missing(why) if why.as_ref() == CONVOYS_NOT_COUNTING));
     assert_eq!(h1.population.unplaced, 1, "losses of a country with no holder are not placed");
 
@@ -137,6 +141,10 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert_eq!(cell(h2, "KRR#0", "sunk"), &count(5));
     assert_eq!(cell(h2, "KRR#0", "sunk:convoys"), &count(5));
     assert_eq!(cell(h2, "MNN#1", "lost"), &count(5));
+    for column in ["lost", "sunk", "lost:ships", "lost:convoys", "sunk:ships", "sunk:convoys"] {
+        assert_eq!(cell(h2, "ZRR#2", column), &Cell::Value(Value::Zero), "{column}: a country with no losses while both kinds are counted is a recorded zero, not absent");
+    }
+    assert_eq!(stream.at(2, key(2, LOST, BOTH)), Held::Value(0));
     assert_eq!(stream.at(2, key(1, SUNK_BY, BOTH)), Held::Value(3));
     assert_eq!(stream.at(3, key(1, LOST, CONVOYS)), Held::Value(6));
     assert!(project_bars(&Bind::race("lost"), &h2.table, 2).is_ok());

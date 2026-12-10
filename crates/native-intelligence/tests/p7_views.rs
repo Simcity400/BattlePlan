@@ -177,6 +177,9 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     assert_eq!(side("KRR#0", "cap"), Some(Cell::Value(Value::known(Fixed::from(5)))), "out of its maximum");
     assert_eq!(side("MNN#1", "trailing"), Some(known_text("No Agency")), "a country that has not created its agency says so");
     assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No Agency")), "as does one with no agency row");
+    let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
+    assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
+    assert_eq!(said("KRR#0").speech(), "Operatives 3 of 5", "a spy still counts its operatives");
     assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Operatives"));
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();

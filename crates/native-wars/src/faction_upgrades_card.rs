@@ -177,9 +177,13 @@ mod tests {
     use super::*;
     use crate::faction_rules::{DATASET, SINCE_BEFORE, SINCE_UNRECORDED};
 
-    struct UpgradeDefs;
+    struct UpgradeDefs(Option<i32>);
 
     impl DefinitionSource for UpgradeDefs {
+        fn game_start(&self) -> Result<i32, String> {
+            self.0.ok_or_else(|| "NGame.START_DATE is not defined".to_owned())
+        }
+
         fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
         fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
         fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
@@ -304,7 +308,7 @@ mod tests {
         names.insert("ZZ_UPG_STEEL_NAME", "Hardened Steel");
         names.insert("ZZ_UPG_PLATE_NAME", "Composite Plate");
         names.insert("ZZ_GRP_ARMOR_NAME", "Armor Corps");
-        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs))), ..Facts::default() };
+        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(None)))), ..Facts::default() };
         let first = if second_minimum_first.is_some() { 5 } else { 0 };
         Campaign { facts, recording, stretches: vec![(0, first, 29), (0, 35, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
     }
@@ -340,6 +344,15 @@ mod tests {
         assert!(states[&65].table.position(&RowKey::from(format!("{fk}/rule#0").as_str())).is_some());
 
         dataset_fixtures::shapes::property(&camp, registration, &instance, 16).unwrap();
+
+        let started = Campaign { facts: Facts { definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs(Some(0))))), ..camp.facts }, ..campaign() };
+        let states = dataset_fixtures::states(&started, registration, &instance);
+        let since = |h: i32, row: &str| {
+            let t = &states[&h].table;
+            t.cell(t.position(&RowKey::from(row)).unwrap(), t.column("since").unwrap()).clone()
+        };
+        assert_eq!(since(5, &format!("{fk}/rule#0")), Cell::Value(Value::known(widget_data::Fixed::from(0))), "a rule held at the game's first hour, NGame.START_DATE, was held from it: nothing precedes it");
+        assert!(matches!(since(40, &format!("{fk}/rule#0")), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "a stretch after a gap still cannot date what it found held");
     }
 
     #[test]
