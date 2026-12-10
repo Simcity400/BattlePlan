@@ -560,8 +560,9 @@ impl Stream for BattlesLog {
             current_live.insert((combat, start), row);
         }
 
+        let stale = std::mem::take(&mut self.ends_stale);
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
-        if std::mem::take(&mut self.ends_stale) || ends.whole || ends.moved {
+        if stale || ends.whole || ends.moved {
             let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
             for (row, key) in ends.rows() {
                 let (combat, result_only, start) = decode_end_key(key);
@@ -605,7 +606,8 @@ impl Stream for BattlesLog {
             .filter(|&&(_, result_only, _)| !result_only)
             .map(|&(combat, _, start)| (combat, start))
             .collect();
-        let refresh_all = at.fresh
+        let refresh_all = stale
+            || at.fresh
             || battles.whole
             || battles.moved
             || combats.whole

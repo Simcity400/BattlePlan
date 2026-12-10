@@ -383,6 +383,24 @@ impl Plan {
         self.generate(covering, Some(seen))
     }
 
+    pub fn visit_covering(&self, covering: &Covering, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) {
+        let layout = self.layout();
+        let mut generated = Generated::new(covering);
+        for (index, (&first, run)) in layout.firsts.iter().zip(&self.runs).enumerate() {
+            generated.begin_run();
+            let mut synthetic = Synthetic::new(1, first).unwrap();
+            let mut journal = replay_journal::synthetic::JournalStore::empty();
+            journal.begin(first);
+            for (ordinal, (world, coverage)) in layout.worlds[index].iter().enumerate() {
+                let hour = first + ordinal as i32;
+                write(&mut synthetic, run, world, *coverage, ordinal);
+                generated.write(&mut synthetic, hour, true);
+                let store = synthetic.end_encoded(|manifest, sections| journal.apply(manifest, sections)).unwrap();
+                seen(store, index as u32, hour, run.hours[ordinal].recorded);
+            }
+        }
+    }
+
     fn generate(&self, covering: &Covering, seen: Option<&mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)>) -> Campaign {
         let layout = self.layout();
         let mut generated = Generated::new(covering);
@@ -745,30 +763,23 @@ fn sunk(hour: i32, rng: &mut Rng) -> SunkShipEntry {
     }
 }
 
-struct Generating {
-    table: TableId,
+struct TableShape {
     names: Vec<Vec<&'static str>>,
+    settable: Vec<usize>,
     set: u64,
     nullable: u64,
     links: u64,
     linked: bool,
     late: bool,
     blind: bool,
-    planned: u32,
-    sunk: Vec<SunkShipEntry>,
     log: bool,
-    rows: BTreeMap<u128, Vec<Val>>,
-    counter: u128,
-    refusal: Option<(Coverage, u8)>,
-    written: Option<(TableRows, Coverage)>,
-    snapshotted: bool,
     scripted: bool,
     added: bool,
-    at: (u64, i32),
 }
 
-impl Generating {
-    fn new(table: TableId) -> Self {
+fn table_shape(table: TableId) -> &'static TableShape {
+    static SHAPES: [std::sync::OnceLock<TableShape>; replay_data::rows::TABLE_COUNT] = [const { std::sync::OnceLock::new() }; replay_data::rows::TABLE_COUNT];
+    SHAPES[table.index()].get_or_init(|| {
         let kinds = table.schema();
         let key = if table.key_bits() == 0 { 0 } else { 1 };
         let mut set = 0u64;
@@ -789,25 +800,57 @@ impl Generating {
             }
         }
         let names: Vec<Vec<&'static str>> = (0..kinds.len()).map(|field| words(table.field_name(field).unwrap_or(""))).collect();
+        let settable: Vec<usize> = (0..names.len().min(64)).filter(|&field| set & (1u64 << field) != 0).collect();
         let linked = LINKED.contains(&table);
         let links = (0..kinds.len().min(64))
             .filter(|&field| linked && (names[field].iter().any(|word| LINK_WORDS.contains(word)) || (table == TableId::OperationCompletions && names[field] == ["id"])))
             .fold(0u64, |mask, field| mask | (1u64 << field));
-        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table) || filled::SCRIPTED.contains(&table), added: scripted::ADDED.contains(&table) || filled::ADDED.contains(&table), at: (0, 0) }
+        TableShape {
+            names,
+            settable,
+            set,
+            nullable,
+            links,
+            linked,
+            late: LATE.contains(&table),
+            blind: BLIND_EARLY.contains(&table),
+            log: is_log(table),
+            scripted: scripted::SCRIPTED.contains(&table) || filled::SCRIPTED.contains(&table),
+            added: scripted::ADDED.contains(&table) || filled::ADDED.contains(&table),
+        }
+    })
+}
+
+struct Generating {
+    table: TableId,
+    shape: &'static TableShape,
+    planned: u32,
+    sunk: Vec<SunkShipEntry>,
+    rows: BTreeMap<u128, Vec<Val>>,
+    counter: u128,
+    refusal: Option<(Coverage, u8)>,
+    written: Option<(TableRows, Coverage)>,
+    snapshotted: bool,
+    at: (u64, i32),
+}
+
+impl Generating {
+    fn new(table: TableId) -> Self {
+        Self { table, shape: table_shape(table), planned: 0, sunk: Vec::new(), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, at: (0, 0) }
     }
 
     fn field_value(&self, field: usize, kind: Kind, hour: i32, rng: &mut Rng) -> Val {
         let bit = if field < 64 { 1u64 << field } else { 0 };
-        if self.set & bit == 0 {
+        if self.shape.set & bit == 0 {
             return Val::Int(0);
         }
-        if self.links & bit != 0 {
+        if self.shape.links & bit != 0 {
             return Val::Int(i128::try_from(link(rng)).unwrap_or(1));
         }
-        if let Some(ruled) = ruled(self.table, &self.names[field], rng) {
+        if let Some(ruled) = ruled(self.table, &self.shape.names[field], rng) {
             return ruled;
         }
-        value(kind, &self.names[field], hour, self.nullable & bit != 0, rng)
+        value(kind, &self.shape.names[field], hour, self.shape.nullable & bit != 0, rng)
     }
 
     fn values(&self, hour: i32, rng: &mut Rng) -> Vec<Val> {
@@ -821,11 +864,11 @@ impl Generating {
 
     fn composed(&mut self, hour: i32, rng: &mut Rng) -> u128 {
         let bits = self.table.key_bits();
-        if self.log {
+        if self.shape.log {
             self.counter += 1;
         }
         let slot = u128::from(rng.below(4));
-        if self.linked
+        if self.shape.linked
             && let Some(key) = linked_key(self.table, rng, slot, hour, self.counter)
         {
             return fit_key(bits, key);
@@ -849,7 +892,7 @@ impl Generating {
         if self.table == TableId::DivisionEvents {
             return fit_key(bits, (u128::from(rng.below(3)) << 96) | (hour << 64) | self.counter);
         }
-        if self.log {
+        if self.shape.log {
             let y = if rng.chance(70) { hour } else { slot };
             return compose(bits, x, y, self.counter);
         }
@@ -879,14 +922,14 @@ impl Generating {
         };
         self.planned += 1;
         let early = self.planned <= EARLY;
-        if self.blind && early {
+        if self.shape.blind && early {
             self.refusal = Some((Coverage::NotRecorded, 1));
             changed = true;
         }
-        if self.scripted || self.added {
+        if self.shape.scripted || self.shape.added {
             self.at = (seed, hour);
         }
-        if self.scripted {
+        if self.shape.scripted {
             return true;
         }
         if self.table == TableId::SunkShips {
@@ -899,9 +942,9 @@ impl Generating {
             }
             return changed;
         }
-        if self.log {
+        if self.shape.log {
             self.rows.clear();
-            let appended = if self.linked && early { 1 + rng.below(2) } else { rng.below(3) };
+            let appended = if self.shape.linked && early { 1 + rng.below(2) } else { rng.below(3) };
             for _ in 0..appended {
                 let key = self.key(hour, &mut rng);
                 let values = self.values(hour, &mut rng);
@@ -909,7 +952,7 @@ impl Generating {
             }
             return true;
         }
-        if self.late && early {
+        if self.shape.late && early {
             return changed;
         }
         let born = if self.rows.is_empty() { 3 } else { u64::from(self.rows.len() < 6 && rng.chance(10)) };
@@ -928,12 +971,11 @@ impl Generating {
                 changed = true;
             }
         }
-        let settable: Vec<usize> = (0..self.names.len().min(64)).filter(|&field| self.set & (1u64 << field) != 0).collect();
-        if !settable.is_empty() {
+        if !self.shape.settable.is_empty() {
             let keys: Vec<u128> = self.rows.keys().copied().collect();
             for key in keys {
                 if rng.chance(15) {
-                    let field = rng.pick(&settable);
+                    let field = rng.pick(&self.shape.settable);
                     let kind = self.table.schema()[field];
                     let fresh = self.field_value(field, kind, hour, &mut rng);
                     if let Some(values) = self.rows.get_mut(&key)
@@ -952,7 +994,7 @@ impl Generating {
         if filled::SCRIPTED.contains(&self.table) {
             return filled::rows(self.table, self.at.0, self.at.1);
         }
-        if self.scripted {
+        if self.shape.scripted {
             return scripted::rows(self.table, self.at.0, self.at.1);
         }
         if self.table == TableId::SunkShips {
@@ -960,12 +1002,12 @@ impl Generating {
         }
         let keys: Vec<u128> = self.rows.keys().copied().collect();
         let values: Vec<&Vec<Val>> = self.rows.values().collect();
-        let rows = built(self.table, self.set, &keys, &values)
-            .or_else(|_| built(self.table, self.set & !self.nullable, &keys, &values))
+        let rows = built(self.table, self.shape.set, &keys, &values)
+            .or_else(|_| built(self.table, self.shape.set & !self.shape.nullable, &keys, &values))
             .or_else(|_| built(self.table, 0, &keys, &values))
             .unwrap_or_else(|_| TableRows::empty(self.table));
         let rows = distinct_slots(rows);
-        if self.added { filled::added(scripted::added(rows, self.at.0, self.at.1), self.at.0, self.at.1) } else { rows }
+        if self.shape.added { filled::added(scripted::added(rows, self.at.0, self.at.1), self.at.0, self.at.1) } else { rows }
     }
 }
 
@@ -1016,14 +1058,18 @@ impl Generated {
     fn write(&mut self, synthetic: &mut Synthetic, hour: i32, planned: bool) {
         for table in &mut self.tables {
             if planned {
-                let changed = table.evolve(self.seed, hour, self.quiet) || table.added;
+                let changed = table.evolve(self.seed, hour, self.quiet) || table.shape.added;
                 let coverage = table.refusal.map_or(Coverage::Complete, |(coverage, _)| coverage);
+                if !changed && !table.shape.log && table.snapshotted && coverage == Coverage::Complete {
+                    synthetic.table::<TagNameRow>(table.table, Input::Same { read: true, sample: Sample::FromReadBit }).unwrap();
+                    continue;
+                }
                 if changed || table.written.is_none() {
                     table.written = Some((table.rows(), coverage));
                 } else if let Some((_, held)) = &mut table.written {
                     *held = coverage;
                 }
-            } else if table.log {
+            } else if table.shape.log {
                 table.written = Some((TableRows::empty(table.table), Coverage::Complete));
             } else if table.snapshotted {
                 synthetic.table::<TagNameRow>(table.table, Input::Same { read: true, sample: Sample::FromReadBit }).unwrap();
@@ -1032,7 +1078,7 @@ impl Generated {
             let Some((rows, coverage)) = &table.written else { continue };
             let coverage = if planned { *coverage } else { Coverage::Complete };
             put_rows(synthetic, table.table, rows, coverage);
-            table.snapshotted = !planned;
+            table.snapshotted = !table.shape.log && coverage == Coverage::Complete;
         }
     }
 }

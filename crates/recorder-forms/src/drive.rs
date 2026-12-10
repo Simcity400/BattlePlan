@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -141,6 +141,21 @@ fn field_mask_of(cols: &[usize]) -> u64 {
     mask
 }
 
+const PARALLEL_ROWS: usize = 2048;
+
+fn fold_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(6);
+        (threads > 1).then(|| rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()).flatten()
+    })
+    .as_ref()
+}
+
+fn live_rows(store: &Store, tables: &[(TableId, Vec<usize>, bool)]) -> usize {
+    tables.iter().filter_map(|(table, ..)| store.table_state(table.index())).map(|state| state.live().count()).sum()
+}
+
 pub(crate) struct Driver {
     tables: Vec<(TableId, Vec<usize>, bool)>,
     maps: Vec<Vec<usize>>,
@@ -155,7 +170,7 @@ pub(crate) struct Driver {
     inputs: Option<StoreInputs>,
     before: Vec<Option<Status>>,
     held: Option<(Listings, Vec<Option<Status>>)>,
-    pool: Option<rayon::ThreadPool>,
+    parallel: bool,
 }
 
 impl Driver {
@@ -194,10 +209,6 @@ impl Driver {
         };
         let lends: Vec<bool> = registrations.iter().map(|registration| HOLDER_TABLES.iter().all(|holder| declares(registration, holder))).collect();
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
-        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(6);
-        let pool = (parallel && threads > 1 && registrations.len() >= 16).then(|| {
-            rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()
-        }).flatten();
         Driver {
             tables,
             maps,
@@ -212,7 +223,7 @@ impl Driver {
             inputs: None,
             before: Vec::new(),
             held: None,
-            pool,
+            parallel: parallel && registrations.len() >= 16,
         }
     }
 
@@ -285,7 +296,10 @@ impl Driver {
             let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting_with_masks(&self.holder_fields, &self.holder_field_masks), resumed);
             self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
         }
-        let out = if let Some(pool) = self.pool.as_ref().filter(|_| !fresh && !job_priority::is_background_thread()) {
+        let pool = (self.parallel && !fresh && !job_priority::is_background_thread() && live_rows(store, &self.tables) >= PARALLEL_ROWS)
+            .then(fold_pool)
+            .flatten();
+        let out = if let Some(pool) = pool {
             let context = job_priority::context();
             let inputs_slice = inputs.inputs();
             let before = &self.before;

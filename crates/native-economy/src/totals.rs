@@ -399,6 +399,7 @@ impl Fold for Totals {
             self.inner.hour(at);
         }
         let changed = self.inner.settle();
+        let keys_changed = self.inner.keys_mut().is_some_and(|keys| !keys.take_changed().is_empty());
         if let Some(why) = at.try_holders().and_then(|h| h.holding().refused()) {
             let why = why.to_owned();
             let ids = self.lower_all(at.hour, &why);
@@ -409,7 +410,7 @@ impl Fold for Totals {
             return;
         }
         let rebuilding = std::mem::take(&mut self.rebuilding);
-        if !changed && self.refused.is_none() && !at.fresh && !rebuilding {
+        if !changed && !keys_changed && self.refused.is_none() && !at.fresh && !rebuilding {
             return;
         }
         let refused = self.refused.take().is_some();
