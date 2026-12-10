@@ -1629,7 +1629,7 @@ fn reader_at(reader: &recording::Reader, line: &recording::Line, hour: Hour) -> 
 fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every_hour() {
     let forms = RecordedForms::new(Facts::default());
     let union: Vec<&crate::Recorded> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.carry == Carry::Union).collect();
-    assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "politics.idea-names"]));
+    assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "politics.idea-names", "research.technologies"]));
     let mut from_earlier = 0usize;
     for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
         for carried_join in [true, false] {

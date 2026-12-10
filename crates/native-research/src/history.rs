@@ -32,10 +32,10 @@ pub static HISTORY: Descriptor = Descriptor {
 
 pub static TECHNOLOGIES: Descriptor = Descriptor {
     name: "research.technologies",
-    version: 1,
+    version: 2,
     title: "Research technologies",
     shape: Shape::Table,
-    key: "#{tech_id} for every technology observed in ResearchAssignments from the stretch's first hour through the hour",
+    key: "#{tech_id} for every technology observed in ResearchAssignments along the whole line through the hour",
     columns: &[
         NAME,
         PAINT,
@@ -47,7 +47,7 @@ pub static TECHNOLOGIES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key",
+    missing: "Rows gather along the whole line, across gaps and loads, so a technology named in an earlier run keeps its name; the hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key",
 };
 
 const HISTORY_ASSIGNMENT_FIELDS: [&str; 7] = [
@@ -825,13 +825,6 @@ impl Technologies {
 
 impl Fold for Technologies {
     fn hour(&mut self, at: &Hour<'_>) {
-        if at.fresh {
-            self.seen.clear();
-            self.keyed.retain(|_| false);
-            self.shown.clear();
-            self.shown.refuse(None);
-            self.refused = false;
-        }
         let assignments = at.input(0);
         if !assignments.complete() {
             let why = format!("Research assignments are not known at this hour: {}", assignments.refusal(TableId::ResearchAssignments));
@@ -854,9 +847,6 @@ impl Fold for Technologies {
     }
 
     fn gap(&mut self, reason: &str) {
-        self.seen.clear();
-        self.keyed.retain(|_| false);
-        self.shown.clear();
         self.shown.refuse(Some(Arc::from(reason)));
         self.refused = true;
     }
@@ -1097,6 +1087,20 @@ pub(crate) mod tests {
         assert_eq!(s20.table.cell(r22, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
         assert_eq!(s20.table.cell(r33, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Coil Lattice"));
         assert!(states[&28].missing.is_some());
+    }
+
+    #[test]
+    fn a_technology_named_before_a_load_or_a_gap_keeps_its_name_after_it() {
+        let campaign = Campaign { stretches: vec![(0, 0, 20), (0, 21, 27), (0, 29, 29)], ..history_campaign() };
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&TECHNOLOGIES_DATASET), &TECHNOLOGIES.instance(TECHNOLOGIES.defaults()));
+        let named = |hour: i32, row: &str| {
+            let state = &states[&hour];
+            let at = state.table.position(&RowKey::from(row))?;
+            state.table.cell(at, state.table.column(NAME.key)?).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+        };
+        assert_eq!(named(25, "#22").as_deref(), Some("Optic Relay"), "the relay, last assigned before the load at hour 21, keeps its name after it");
+        assert_eq!(named(29, "#22").as_deref(), Some("Optic Relay"), "and after the hour the recording missed");
+        assert_eq!(named(29, "#33").as_deref(), Some("Coil Lattice"));
     }
 
     #[test]
