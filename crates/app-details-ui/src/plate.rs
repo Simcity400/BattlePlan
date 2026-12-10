@@ -4,7 +4,7 @@ pub fn plate(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: sce
     let mut material = tokens.material(scene_style::GlassSurface::Overlay);
     material.tint = tokens.colour(c.overlay_plate);
     material.flat_tint = material.tint;
-    material.edge = tokens.colour(c.overlay_edge);
+    material.edge = tokens.colour(c.overlay_line);
     material.highlight = tokens.colour(c.overlay_highlight);
     material.radius = radius;
     if elevated {

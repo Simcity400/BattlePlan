@@ -2153,13 +2153,12 @@
   "editButtonGap": 6,
   "dirtyDotSize": 6,
   "dirtyDotInset": 6,
-  "scrimOpacity": 0.5,
   "disabledOpacity": 0.42,
   "controlRadius": "radius-control",
   "chipRadius": "radius-chip",
   "overlayRadius": "radius-overlay",
   "roundRadius": "radius-round",
-  "tooltipRadius": "radius-panel",
+  "tooltipRadius": "radius-overlay",
   "buttonFont": "type-ui",
   "fieldFont": "type-body",
   "tabFont": "type-ui",
@@ -2402,10 +2401,6 @@
     "panel+overlayGround+errorBand"
    ]
   },
-  "scrimBand": {
-   "role": "surface-canvas",
-   "opacity": "scrimOpacity"
-  },
   "guideLine": "accent",
   "focusLine": "focus-ring",
   "dotBand": {
@@ -2497,7 +2492,7 @@
   "catalogueMinHeight": 280,
   "catalogueMaxHeight": 820,
   "catalogueInset": 24,
-  "catalogueRadius": "radius-panel",
+  "catalogueRadius": "radius-overlay",
   "catalogueSideWidth": 220,
   "catalogueSidePadX": 10,
   "catalogueSidePadY": 14,
@@ -3117,8 +3112,6 @@
   "settingsModalHeaderHeight": 48,
   "settingsModalHeaderPadX": 20,
   "modalElevation": "elevation-modal",
-  "modalEdgeLine": "hairline-strong",
-  "modalEdgeOpacity": 0.82,
   "settingsNavWidth": 248,
   "settingsNavCompactWidth": 184,
   "settingsNavPad": 12,

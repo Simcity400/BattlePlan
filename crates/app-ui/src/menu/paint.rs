@@ -54,10 +54,7 @@ impl Sheeted<'_> {
         let fade = |colour: scene_style::Colour| scene_style::Colour { alpha: colour.alpha * self.opacity, ..colour };
         material.tint = fade(tokens.colour(c.overlay_plate));
         material.flat_tint = material.tint;
-        material.edge = match self.elevation {
-            Some(_) => fade(tokens.colour(c.modal_edge_line).with_alpha(tokens.colour(c.modal_edge_line).alpha * c.modal_edge_opacity)),
-            None => fade(tokens.colour(c.overlay_edge)),
-        };
+        material.edge = fade(tokens.colour(c.overlay_line));
         material.highlight = fade(tokens.colour(c.overlay_highlight));
         material.radius = self.corner.map_or(0.0, |role| self.radius(role));
         if self.opacity < 1.0 {
@@ -298,7 +295,7 @@ impl Painter<'_> {
             }
             let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius, elevation: sheet.elevation };
             if let Some(scrim) = sheet.scrim {
-                out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(faded(at.ink(self.c.scrim_band), self.c.scrim_opacity)));
+                out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(at.ink(self.c.scrim_light_band)));
             }
             self.sheet(&mut out, n, &at, sheet);
         }

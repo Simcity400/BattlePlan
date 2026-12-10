@@ -336,6 +336,15 @@ pub fn panel_plate(kit: &Kit) -> egui::Frame {
         .shadow(shadow_of(&glass.shadow[0]))
 }
 
+pub fn floating_plate(kit: &Kit) -> egui::Frame {
+    let c = &kit.c;
+    egui::Frame::new()
+        .fill(chrome_controls::menu::plate(c, &kit.tokens))
+        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_line)))
+        .corner_radius(kit.radius(c.overlay_radius))
+        .shadow(shadow_of(&kit.tokens.material(scene_style::GlassSurface::Overlay).shadow[0]))
+}
+
 impl Kit {
     pub fn new(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
         Self { c: styles.chrome, tokens: tokens.clone(), bar: styles.frame.header_height, reduced, frame: styles.frame, density: Density::Regular, menu: metrics::menu(&styles.chrome, Density::Regular) }
@@ -1002,7 +1011,7 @@ pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rec
         .interactable(true)
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
-            panel_plate(kit)
+            floating_plate(kit)
                 .inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
