@@ -17,7 +17,7 @@ use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::division_log::event_status;
 use crate::division_name;
-use crate::template::{self, NO_TEMPLATE};
+use crate::template::{self, ICON_FIELDS, NAME_FIELDS, NO_TEMPLATE};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that last owned the division (its expeditionary owner when lent)").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that last owned the division").label("Flag");
@@ -63,7 +63,6 @@ const DIVISION_FIELDS: [&str; 4] = ["roster_owner", "expeditionary_owner", "temp
 const STATUS_FIELDS: [&str; 4] = ["name", "naming", "experience", "career_counter"];
 const HISTORY_FIELDS: [&str; 6] = ["available", "reason", "amount", "medal_token", "medal_definition", "medal_enabled"];
 const KILL_FIELDS: [&str; 2] = ["killed_raw", "incomplete_from"];
-const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
 const EVENT_FIELDS: [&str; 2] = ["disposition", "cause"];
 
 pub static DATASET: Dataset = Dataset {
@@ -77,7 +76,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
         Input { table: TableId::DivisionHistory, columns: &HISTORY_FIELDS, keyed: false },
         Input { table: TableId::DivisionKills, columns: &KILL_FIELDS, keyed: true },
-        Input { table: TableId::DivisionTemplates, columns: &["name", "name_key"], keyed: true },
+        Input { table: TableId::DivisionTemplates, columns: &NAME_FIELDS, keyed: true },
         Input { table: TableId::DivisionTemplateIcons, columns: &ICON_FIELDS, keyed: true },
         Input { table: TableId::DivisionEvents, columns: &EVENT_FIELDS, keyed: false },
         Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
@@ -498,7 +497,7 @@ impl DivisionChoices {
             history: HISTORY_FIELDS.map(|f| fold::column(TableId::DivisionHistory, f)),
             kills: KILL_FIELDS.map(|f| fold::column(TableId::DivisionKills, f)),
             bank: KillBank::default(),
-            template: ["name", "name_key"].map(|f| fold::column(TableId::DivisionTemplates, f)),
+            template: NAME_FIELDS.map(|f| fold::column(TableId::DivisionTemplates, f)),
             icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
             event: EVENT_FIELDS.map(|f| fold::column(TableId::DivisionEvents, f)),
             literal: fold::column(TableId::LexicalTokens, "literal"),
@@ -775,7 +774,7 @@ impl DivisionChoices {
             None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None, NameKey::Code(NO_FLAG)),
         };
         let unread_template = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]));
-        let (template_name, template_key) = match templates.find(u128::from(active.template)) {
+        let (template_name, template_key) = match templates.find(u128::from(active.template)).filter(|_| templates.complete()) {
             Some(slot) => {
                 let (name, key) = (templates.text(self.template[0], slot), templates.text(self.template[1], slot));
                 let tag = owner_tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
@@ -785,7 +784,7 @@ impl DivisionChoices {
             None if templates.complete() => unread_template(NO_TEMPLATE),
             None => unread_template(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates))),
         };
-        let icon_key = icons.find(u128::from(active.template)).map_or(NameKey::List(vec![NameKey::Code(NO_ICON)]), |slot| {
+        let icon_key = icons.find(u128::from(active.template)).filter(|_| icons.complete()).map_or(NameKey::List(vec![NameKey::Code(NO_ICON)]), |slot| {
             NameKey::List(vec![
                 NameKey::Id(icons.number(self.icon[0], slot).unwrap_or(0) as u64),
                 NameKey::Bytes(icons.text(self.icon[1], slot).unwrap_or_default().into()),
