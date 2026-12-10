@@ -263,7 +263,7 @@ fn paced(hours: &[(u64, bool, u64, u64)]) -> Campaign {
     }
     let last = i32::try_from(hours.len()).unwrap() - 1;
     let packet = command_packet(4, 7, 1, 1, 0, spans, |batch| {
-        batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", b"vex", 0)];
+        batch.actors = vec![command_actor(1, 300, "KRR", "Vexil", 0)];
         batch.events = events;
     });
     command_campaign(&[(0, last)], |_| Some(vec![(300, 5)]), &[command_session(7, 10)], &[packet], 4)
