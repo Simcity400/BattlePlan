@@ -113,6 +113,7 @@ pub enum Kind {
     Slot(Slot),
     Hidden(Ctl),
     Span,
+    Rail { scroll: f32, extent: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -921,6 +922,12 @@ fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
     false
 }
 
+fn rail_beside(region: Rect, (scroll, extent): (f32, f32), items: &mut Vec<Placed>) {
+    if extent > region.height() + 0.5 {
+        items.push(Placed { kind: Kind::Rail { scroll, extent }, rect: region, zone: Zone::Side, owner: None, parent: None, clip: None });
+    }
+}
+
 fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from: usize, contents: (f32, f32), scroll: &Scroll, laid: &mut Laid) {
     let c = b.c;
     let clip_of = |region: Rect, items: &[Placed], at: usize| items[at].clip.map_or(region, |clip| intersect(region, clip));
@@ -951,6 +958,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             }
             place(row, (x, y), (region.x1 - x, c.nav_child_height), Zone::Side, Some(clip), items);
         }
+        rail_beside(region, (offset, contents.0), items);
     }
     if contents.1 > 0.0
         && let Some(region_at) = region(items, from, Region::Library)
@@ -968,6 +976,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             }
             place(b.library_line(at, line), (region.x0, y), (region.width(), c.lib_row_height), Zone::Side, Some(clip), items);
         }
+        rail_beside(region, (offset, contents.1), items);
     }
 }
 
@@ -1325,6 +1334,12 @@ mod tests {
         assert!(scrolled.rect_of(Ctl::Line(0)).is_none_or(|rect| rect.height() < 1.0), "scrolled to the end, the first row is clipped away");
         assert!(scrolled.rect_of(Ctl::Line(199)).is_some_and(|rect| rect.y1 <= library.y1 + 0.5 && rect.height() > 1.0), "and the last row is shown");
         assert!(first.y0 >= library.y0 - 0.5);
+        let rails: Vec<Rect> = l.items.iter().filter(|placed| matches!(placed.kind, Kind::Rail { .. })).map(|placed| placed.rect).collect();
+        assert_eq!(rails, [pages, library], "each cut list shows the shared rail beside it");
+        let ten = model(Location::Analytics, 10, 3, false);
+        let zoomed = laid(&ten, (1024.0 / 1.75, 640.0 / 1.75), &Scroll::default());
+        let (pages, content) = zoomed.pages.expect("a pages region at 175 % in a 1024 by 640 window");
+        assert!(pages.height() >= content - 0.5 || zoomed.items.iter().any(|placed| matches!(placed.kind, Kind::Rail { .. }) && placed.rect == pages), "pages that do not all fit show a rail: {pages:?} of {content}");
         let short = laid(&m, (640.0, 400.0), &Scroll::default());
         let settings = short.rect_of(Ctl::Settings).expect("settings");
         assert!(settings.y1 <= 400.0, "a window too short for the lists' kept rows still shows Settings: {settings:?}");
