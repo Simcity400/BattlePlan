@@ -411,7 +411,7 @@ pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value
     if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
 }
 
-fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
+pub(crate) fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
     let whole = shown_whole(model, level).clone();
     let hidden = &model.spec.0.hidden;
     level
