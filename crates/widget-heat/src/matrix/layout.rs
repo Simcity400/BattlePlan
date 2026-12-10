@@ -556,6 +556,12 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     if self_shown(model) {
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
+    if census.none {
+        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.track_ground))));
+    }
+    if census.seen.not_applicable {
+        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Blank));
+    }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     Legend { states: legend::states(&census.seen, false), ramp, unit: None, entries, states_last: false, open: false }
 }
@@ -587,7 +593,7 @@ fn look_of(cell: &CellFacts<'_>, hidden: &[Arc<str>], now: &Census, next: Option
                     });
                     (CellLook::Ramp { t: Tween::new(t, to.unwrap_or(t)) }, shown)
                 }
-                (Shown::Withheld, _) => (CellLook::Empty, Shown::Withheld),
+                (Shown::Withheld, _) => (CellLook::Nothing, Shown::Withheld),
                 _ => (CellLook::Missing, Shown::Missing),
             }
         }
@@ -781,7 +787,8 @@ pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<B
         None => (Value::Zero, &[]),
     };
     let mut b = BreakdownBuilder::new(model.hour, Form::Parts, &drill.noun, model.spec.0.scale.format.clone());
-    b.title(&drill.title).whole(value.clone()).unit(&drill.unit).hierarchy(PAIR).basis(&format!("{}>{column}", row.as_str())).empty(facts::NOTHING);
+    b.title(&drill.title).whole(value.clone()).unit(&drill.unit).hierarchy(PAIR).basis(&format!("{}>{column}", row.as_str()));
+    b.empty_state(widget_core::body::nothing(facts::NONE_BETWEEN, [&value]));
     b.part(PAIR, Who::unpainted(TextValue::from_option(Some(&pair), widget_core::value::Reason::new(crate::matrix::model::NO_NAME).expect("a fixed reason"))), value).title(&format!("{pair} {}", drill.noun)).rest();
     let mut sorted: Vec<&Part> = parts.iter().collect();
     sorted.sort_by(|a, b| b.value.measured().cmp(&a.value.measured()).then_with(|| a.key.cmp(&b.key)));

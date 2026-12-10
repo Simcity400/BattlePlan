@@ -171,10 +171,12 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
     let cells = &d.layout.visible[0].cells;
-    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Empty), "nothing between a pair is an outline, never the lowest colour");
+    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is an outline, never the lowest colour, and a pair the reading does not apply to draws nothing");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
+    let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.track_ground))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
     assert!(!d.layout.legend.entries.iter().any(|e| e.label == crate::matrix::facts::OWN), "no Self key without a Self cell");
 }
 
@@ -960,6 +962,7 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
         .fact("ENG", "Operatives", text("Hans, Greta"))
         .fact_value("ENG", "Strength", unread(), Format::Integer);
     b.row("ENG", Head::named("ENG")).cell("FRA", Entry::value(known(1)));
+    b.row("FRA", Head::named("FRA")).cell("GER", Entry::value(Value::NotApplicable(reason("Not at war with each other")))).cell("ENG", Entry::value(Value::Zero));
     let m = b.build().unwrap();
     assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap(), *m, "the facts round-trip through bytes");
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(520.0, 260.0));
@@ -969,8 +972,12 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert_eq!((full.rows[0].label.as_str(), &full.rows[0].value), ("GER \u{2192} ENG", &TipValue::Figure("2".into())), "the cell's own value leads under its pair: {:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", full.rows);
-    let empty = tip("GER", "FRA").rows;
-    assert_eq!(empty.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::NOTHING], "an empty pair says so and nothing else: {empty:?}");
+    let empty = tip("FRA", "ENG").rows;
+    assert_eq!(empty.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::NONE_BETWEEN], "a pair known to hold none says so and nothing else: {empty:?}");
+    let apart = tip("FRA", "GER").rows;
+    assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
+    let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE_BETWEEN.to_owned(), widget_core::format::NOT_APPLICABLE_SPOKEN.to_owned()), "and speech tells the two apart");
     let own = tip("GER", "GER").rows;
     assert_eq!(own.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::OWN]);
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));

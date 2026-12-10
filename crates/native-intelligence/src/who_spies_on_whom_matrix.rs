@@ -18,7 +18,6 @@ pub const UNHELD: &str = "This country was not held at this hour.";
 const UNKNOWN_COL: &str = "unknown";
 const UNKNOWN_LABEL: &str = "Target not known";
 const TARGET_MISSING: &str = "An operative's target country is not known at this hour";
-const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
 const NAMES: &str = "Names";
 
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
@@ -235,7 +234,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {
                 Some((_, why)) => Value::NotRecorded(reason(why)),
-                None => Value::NotApplicable(reason(NO_OPERATIVES)),
+                None => Value::Zero,
             },
             Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
         };
@@ -270,7 +269,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                         }
                     }
                     None => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::Zero));
                     }
                 },
                 Axis::Unheld(_) => {
