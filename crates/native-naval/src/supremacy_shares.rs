@@ -27,7 +27,8 @@ pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
-const CAPTION_TEXT: &str = "Terrain-floored friendly share of naval dominance from the recording's content definitions";
+const MEASURED: &str = "Measured";
+const MEASURED_TEXT: &str = "Each side's naval dominance, with the enemy's counted at no less than the sea terrain's minimum, as the game counts control";
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const REGION_NAME_ABSENT: &str = "The naval.supremacy table holds no region name cell for this row";
@@ -274,10 +275,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ];
 
     let mut b = BarsBuilder::shares(hour, "Dominance share", Format::RecordedPercent, &parts);
-    b.unit("%").empty("No Active Sea Regions").status(CONTROL_LABEL);
-    if let Ok(caption) = Text::new(CAPTION_TEXT) {
-        b.caption(TextValue::Known(caption), None);
-    }
+    b.unit("Naval Dominance").empty("No Active Sea Regions").status(CONTROL_LABEL);
+    let measured = TextValue::Known(Text::new(MEASURED_TEXT).expect("a fixed sentence is text"));
     if unranked {
         b.unranked(UNRANKED_WHY);
     }
@@ -290,7 +289,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
         .readout(Readout::of(entry.readout))
-        .status(entry.control);
+        .status(entry.control)
+        .fact(MEASURED, measured.clone());
     }
     b.build().map_err(|e| e.to_string())
 }
