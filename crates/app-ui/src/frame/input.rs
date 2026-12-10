@@ -330,10 +330,56 @@ fn tooltip(ctl: Ctl) -> bool {
     matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
 }
 
-fn sense(ctl: Ctl) -> egui::Sense {
+fn sense(model: &Model, ctl: Ctl) -> egui::Sense {
     match ctl {
         Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
+        Ctl::Search => egui::Sense::CLICK,
+        Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Frame,
+    Over,
+    Tools,
+    Camera,
+    Overlays,
+}
+
+struct Stop {
+    ctl: Ctl,
+    rect: Rect,
+    side: bool,
+    owner: Owner,
+    sense: egui::Sense,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Band {
+    Side,
+    Title,
+    Line,
+}
+
+#[derive(Clone, Copy)]
+struct Reading(Band, f32, f32);
+
+impl Reading {
+    fn cmp_reading(self, other: Reading) -> std::cmp::Ordering {
+        self.0.cmp(&other.0).then(self.1.total_cmp(&other.1)).then(self.2.total_cmp(&other.2))
+    }
+}
+
+impl Stop {
+    fn reading(&self, line: Option<Rect>) -> Reading {
+        if self.side {
+            let y = if self.ctl == Ctl::Rail { f32::INFINITY } else { self.rect.y0 };
+            return Reading(Band::Side, y, self.rect.x0);
+        }
+        let below = line.is_some_and(|line| f32::midpoint(self.rect.y0, self.rect.y1) >= line.y0);
+        Reading(if below { Band::Line } else { Band::Title }, 0.0, self.rect.x0)
     }
 }
 
@@ -368,7 +414,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     caption_drag(ui, &laid, model, acts);
     let mut responses: Vec<(Ctl, egui::Response)> = Vec::new();
     let span = laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Tool(_) | Ctl::More)).map(|(.., rect, _)| rect).reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)));
-    let tools = span.map(|tools| {
+    let mut tools = span.map(|tools| {
         let mut group = ui.new_child(egui::UiBuilder::new().id_salt("frame map tools").max_rect(egui_rect(tools)));
         ctx.accesskit_node_builder(group.unique_id(), |node| {
             node.set_role(Role::Toolbar);
@@ -386,7 +432,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         (group, camera, overlays)
     });
-    let over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
+    let mut over = laid.scrim.map(|(full, _)| full).or(laid.side.filter(|_| laid.peeking)).map(|covered| {
         let id = egui::Id::new("frame sidebar over");
         let covered = egui_rect(covered);
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(covered.min).show(&ctx, |area| {
@@ -394,41 +440,61 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, id)).max_rect(ui.max_rect()))
     });
+    let mut stops: Vec<Stop> = Vec::new();
     for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
         if shown_rect.width() < 1.0 || shown_rect.height() < 1.0 {
             continue;
         }
-        let owner = match (ctl, &tools, &over) {
-            (_, _, Some(over)) if laid.items[at].zone == super::layout::Zone::Side => over,
-            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _)), _) => camera,
-            (Ctl::Tool(Tool::Overlays), Some((.., overlays)), _) => overlays,
-            (Ctl::Tool(_) | Ctl::More, Some((group, ..)), _) => group,
-            _ => &*ui,
+        let side = laid.items[at].zone == super::layout::Zone::Side;
+        let owner = match (ctl, side) {
+            (_, true) if over.is_some() => Owner::Over,
+            (Ctl::Tool(Tool::Camera(_)), _) => Owner::Camera,
+            (Ctl::Tool(Tool::Overlays), _) => Owner::Overlays,
+            (Ctl::Tool(_) | Ctl::More, _) => Owner::Tools,
+            _ => Owner::Frame,
         };
-        let response = owner.interact(egui_rect(shown_rect), id_of(ctl), sense(ctl));
         if skin.hover == super::layout::Hover::Glow {
             glowing.push(ctl);
         }
-        responses.push((ctl, response));
+        stops.push(Stop { ctl, rect: shown_rect, side, owner, sense: sense(model, ctl) });
     }
     for placed in &laid.items {
         if let Kind::Hidden(ctl) = placed.kind {
             let rect = placed.clip.map_or(placed.rect, |clip| super::layout::intersect(placed.rect, clip));
             if rect.width() >= 1.0 && rect.height() >= 1.0 {
-                let owner = over.as_ref().filter(|_| placed.zone == super::layout::Zone::Side).unwrap_or(&*ui);
-                responses.push((ctl, owner.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
+                let side = placed.zone == super::layout::Zone::Side;
+                stops.push(Stop { ctl, rect, side, owner: if side && over.is_some() { Owner::Over } else { Owner::Frame }, sense: egui::Sense::click() });
             }
         }
     }
-    if let (Some(timeline), Some(tl)) = (&model.timeline, laid.line) {
-        let geometry = Geometry::of(c, tl, frame.view(timeline), timeline.position);
-        let knob = geometry.knob_rect(c, tl, 1.0);
-        responses.push((Ctl::Date, ui.interact(egui_rect(knob), id_of(Ctl::Date), sense(Ctl::Date))));
-        timeline_loads(ui, kit, timeline, tl, &geometry);
+    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.position), timeline, tl));
+    if let Some((geometry, _, tl)) = &geometry {
+        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl, 1.0), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date) });
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
-        responses.push((Ctl::Rail, ui.interact(egui_rect(rail), id_of(Ctl::Rail), sense(Ctl::Rail)).on_hover_cursor(egui::CursorIcon::ResizeHorizontal)));
+        stops.push(Stop { ctl: Ctl::Rail, rect: rail, side: true, owner: Owner::Frame, sense: sense(model, Ctl::Rail) });
+    }
+    stops.sort_by(|a, b| a.reading(laid.line).cmp_reading(b.reading(laid.line)));
+    for stop in stops {
+        let owner: &mut egui::Ui = match (stop.owner, &mut tools, &mut over) {
+            (Owner::Over, _, Some(over)) => over,
+            (Owner::Camera, Some((_, camera, _)), _) => camera,
+            (Owner::Overlays, Some((.., overlays)), _) => overlays,
+            (Owner::Tools, Some((group, ..)), _) => group,
+            _ => &mut *ui,
+        };
+        let response = owner.interact(egui_rect(stop.rect), id_of(stop.ctl), stop.sense);
+        let response = if stop.ctl == Ctl::Rail { response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal) } else { response };
+        responses.push((stop.ctl, response));
+        if stop.ctl == Ctl::Search
+            && let Some(rect) = laid.slot(Slot::Search)
+        {
+            crate::chrome::search_slot(owner, kit, egui_rect(rect), shown.app, search, acts);
+        }
+    }
+    if let Some((geometry, timeline, tl)) = &geometry {
+        timeline_loads(ui, kit, timeline, *tl, geometry);
     }
     for (ctl, response) in &responses {
         if response.hovered() {
@@ -515,9 +581,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         look.hovered = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
+    body_stops(ui, kit, shown, &laid, acts);
     match over {
-        Some(mut over) => slots(&mut over, &laid, model, shown, kit, search, acts, &mut look),
-        None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
+        Some(mut over) => slots(&mut over, &laid, model, shown, kit, acts, &mut look),
+        None => slots(ui, &laid, model, shown, kit, acts, &mut look),
     }
     map_settings(&ctx, kit, shown, acts);
     scroll(ui, frame, &laid);
@@ -526,6 +593,66 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+pub fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
+    egui::Id::new(("frame widget stop", placement.0))
+}
+
+pub fn map_stop_id() -> egui::Id {
+    egui::Id::new("frame map stop")
+}
+
+fn body_stops(ui: &egui::Ui, kit: &Kit, shown: &Shown<'_>, laid: &Laid, acts: &mut Vec<Act>) {
+    use app_state::input::Surface;
+    use app_state::map::MapSurface;
+    let app = shown.app;
+    let ctx = ui.ctx();
+    let mut stops: Vec<(Surface, egui::Rect, &str)> = match app.location() {
+        Location::Analytics if crate::arrange::editing(app).is_none() && app.campaigns().shown().is_some() => {
+            let mut spots: Vec<_> = shown.spots.iter().map(|spot| (Surface::Widget(spot.placement), spot.rect, spot.title.as_str())).collect();
+            spots.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()).then(a.1.left().total_cmp(&b.1.left())));
+            spots
+        }
+        Location::Map if app.map_place() == Some(MapSurface::Page) => vec![(Surface::Map(0), egui_rect(laid.main), crate::chrome::CAMPAIGN_MAP)],
+        _ => Vec::new(),
+    };
+    stops.retain(|(_, rect, _)| rect.is_positive());
+    let held = match (app.input().focus(), app.map_place()) {
+        (Surface::Map(_), Some(MapSurface::Widget(placement))) => Some(Surface::Widget(placement)),
+        (Surface::Map(_), Some(MapSurface::Page)) => Some(Surface::Map(0)),
+        (Surface::Map(_) | Surface::Dashboard, _) => None,
+        (surface, _) => Some(surface),
+    };
+    let back = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.shift)));
+    for (surface, rect, title) in &stops {
+        let id = stop_id(*surface);
+        let response = ui.interact(*rect, id, egui::Sense::focusable_noninteractive());
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(Role::Group);
+            node.set_label(*title);
+        });
+        if response.gained_focus() && held != Some(*surface) {
+            acts.push(Act::KeysInto { into: *surface, back });
+        }
+    }
+    if let Some(surface) = held.filter(|surface| stops.iter().any(|(stop, ..)| stop == surface)) {
+        let id = stop_id(surface);
+        if !ctx.memory(|memory| memory.has_focus(id)) {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+    }
+    if held == Some(Surface::Map(0)) && kit_ui::keyboard_led(ctx) {
+        let layer = egui::LayerId::new(egui::Order::Foreground, map_stop_id());
+        ctx.layer_painter(layer).extend(chrome_controls::focus::ring_shapes(&kit.tokens, egui_rect(laid.main), egui::CornerRadius::ZERO, true));
+    }
+}
+
+fn stop_id(surface: app_state::input::Surface) -> egui::Id {
+    match surface {
+        app_state::input::Surface::Widget(placement) => widget_stop_id(placement),
+        _ => map_stop_id(),
+    }
 }
 
 fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
@@ -1248,14 +1375,10 @@ fn run_tool(shown: &Shown<'_>, tool: Tool, acts: &mut Vec<Act>) {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the egui slots inside the chrome take the layout and the shell's state")]
-fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, search: &mut String, acts: &mut Vec<Act>, look: &mut Look) {
+fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>, look: &mut Look) {
     let app_ref = shown.app;
-    if let Some(rect) = laid.slot(Slot::Search) {
-        crate::chrome::search_slot(ui, kit, egui_rect(rect), app_ref, search, acts);
-        if ui.memory(|memory| memory.has_focus(crate::chrome::search_id())) {
-            look.focused = Some(Ctl::Search);
-        }
+    if laid.slot(Slot::Search).is_some() && ui.memory(|memory| memory.has_focus(crate::chrome::search_id())) {
+        look.focused = Some(Ctl::Search);
     }
     if let Some(rect) = laid.slot(Slot::Update) {
         crate::update_entry::draw(ui, kit, egui_rect(rect), app_ref, acts);

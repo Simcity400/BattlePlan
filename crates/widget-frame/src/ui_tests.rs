@@ -546,6 +546,42 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
 }
 
 #[test]
+fn tab_reaches_the_panel_then_each_header_control_in_reading_order_and_enter_opens_the_one_it_rests_on() {
+    use widget_core::panel::KeyStop;
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    panel.focus(&cx, true);
+    let rings = |panel: &mut Panel<Dot>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.scene().draw_list().len()
+    };
+    let at_rest = rings(&mut panel);
+    let mut forward = Vec::new();
+    while panel.tab(false) {
+        forward.push(panel.keyed().expect("each tab that stays in the panel rests on a stop"));
+        assert!(rings(&mut panel) > at_rest, "the stop at {:?} is ringed", forward.last());
+    }
+    let controls = [FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu];
+    assert_eq!(forward, std::iter::once(KeyStop::Panel).chain(controls.map(KeyStop::Control)).collect::<Vec<_>>(), "the panel first, then its header controls left to right");
+    let xs: Vec<f32> = controls.iter().map(|control| point_on(&panel, &Target::Frame(*control)).x).collect();
+    assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "that order is the order they are drawn in: {xs:?}");
+    assert_eq!((panel.keyed(), rings(&mut panel)), (None, at_rest), "a tab past the last control leaves the panel to the page, unringed");
+    assert!(panel.tab(true), "shift-tab comes back in at the last control");
+    assert_eq!(panel.keyed(), Some(KeyStop::Control(FrameControl::Menu)));
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::Control(FrameControl::Menu)], "enter on the gear opens it as a click does");
+    assert!(panel.key(&cx, Nav::Down, Mods::default(), 0).is_empty(), "arrows on a header control do not reach the body");
+    panel.press(&cx, Point::new(300.0, 300.0), Button::Primary);
+    assert_eq!((panel.keyed(), rings(&mut panel)), (None, at_rest), "a pointer press puts the keyboard stop away");
+    assert!(panel.tab(false));
+    panel.focus(&cx, false);
+    assert_eq!(panel.keyed(), None, "losing focus forgets the stop");
+}
+
+#[test]
 fn the_menu_is_drawn_while_the_panel_is_pointed_at_or_focused_and_is_always_reachable() {
     crate::install();
     let k = kit();

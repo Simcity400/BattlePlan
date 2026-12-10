@@ -2403,6 +2403,14 @@ impl Shell {
                     self.redraw = true;
                 }
                 Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
+                Act::KeysInto { into, back } => {
+                    queue.push_back(AppEvent::Input(InputEvent::Focus(into)));
+                    if let Surface::Widget(placement) = into {
+                        self.widget_tab(placement, back);
+                        self.reveal_widget(placement);
+                    }
+                    self.redraw = true;
+                }
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
                 Act::StepDetail { id, key, by } => {
@@ -5675,6 +5683,22 @@ impl Shell {
             };
             self.routing.given.push(format!("{surface} {}", key.name()));
         }
+        if let egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } = &event
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && matches!(to, Surface::Widget(_) | Surface::Dashboard | Surface::Map(0 | 2))
+        {
+            let kept = match to {
+                Surface::Widget(placement) => self.widget_tab(placement, modifiers.shift),
+                _ => false,
+            };
+            if !kept {
+                self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                self.routing.chrome.push(event);
+            }
+            self.redraw = true;
+            return;
+        }
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(n) => {
@@ -5697,6 +5721,30 @@ impl Shell {
             Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
             Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
+        }
+    }
+
+    fn widget_tab(&mut self, placement: app_state::layout::PlacementId, back: bool) -> bool {
+        let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) else { return false };
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).withholding(self.withheld_details()).collecting(&collected);
+        let moved = self.dashboard.input(at, &cx, dashboard_engine::Input::Tab { back }).used;
+        self.redraw = true;
+        moved
+    }
+
+    fn reveal_widget(&mut self, placement: app_state::layout::PlacementId) {
+        let Some(rect) = self.seen.spots().iter().find(|spot| spot.placement == placement).map(|spot| spot.rect) else { return };
+        let view = self.central;
+        let by = if rect.top() < view.top() {
+            rect.top() - view.top()
+        } else if rect.bottom() > view.bottom() {
+            (rect.bottom() - view.bottom()).min(rect.top() - view.top())
+        } else {
+            0.0
+        };
+        if by != 0.0 {
+            self.chrome.scroll_by(by);
         }
     }
 

@@ -372,6 +372,7 @@ pub enum Act {
     ActivateWidget { placement: PlacementId, key: scene_marks::Key, stamp: u64 },
     StaleActivation,
     FocusWidget { placement: PlacementId },
+    KeysInto { into: app_state::input::Surface, back: bool },
     MapAccess(egui::accesskit::ActionRequest),
     ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
     StepDetail { id: app_state::details::DetailId, key: scene_marks::Key, by: i32 },

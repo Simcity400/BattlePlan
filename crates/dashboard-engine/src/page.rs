@@ -22,6 +22,7 @@ pub enum Input {
     Release(Point, Button),
     Wheel { at: Point, delta: Point, step: widget_core::Step },
     Key { nav: Nav, mods: Mods, time_ms: u64 },
+    Tab { back: bool },
     Focus(bool),
 }
 

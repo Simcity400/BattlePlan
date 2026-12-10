@@ -16,7 +16,26 @@ pub fn install() {
     widget_core::frame::register(FrameImpl {
         layout,
         marks: marks_erased,
+        ring: key_ring,
     });
+}
+
+fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, cx: &Ctx<'_>, out: &mut Out<()>) {
+    use widget_core::frame::KeyStop;
+    let chip = cx.radius(RadiusRole::Chip);
+    let (rect, radius, inset) = match stop {
+        KeyStop::Panel => (Rect::new(0.0, 0.0, l.width, l.height), cx.radius(cx.styles.frame.panel_radius), true),
+        KeyStop::Control(FrameControl::Back) => match l.back {
+            Some(rect) => (rect, chip, false),
+            None => return,
+        },
+        KeyStop::Control(control) => match l.measure.iter().chain(&l.controls).find(|placed| placed.control == control) {
+            Some(placed) => (placed.rect, chip, false),
+            None => return,
+        },
+    };
+    let paint = scene_controls::paint::Paint { c: &cx.styles.chrome, tokens: cx.tokens, scale: 1.0, opacity: 1.0 };
+    scene_controls::paint::ring(&mut out.b, &paint, Key::of(("frame", "key focus")), rect, radius, inset);
 }
 
 fn marks_erased(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, lit: bool, reduced: bool, cx: &Ctx<'_>, out: &mut Out<()>) {
