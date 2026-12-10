@@ -31,7 +31,7 @@ pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCE
 
 pub static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
-    version: 1,
+    version: 2,
     title: "Scoreboard measures by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot",
@@ -77,7 +77,7 @@ static SOURCES: [Source; 10] = [
     source(9, TableId::CountryNukeTotals, "total", "The nuclear weapon count was not recorded at this hour", By::Id, 0),
 ];
 
-const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+const UNSCALED: &str = "This figure is too large to show";
 pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a load is not counted";
 const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
 const PRODUCED_AT: usize = 4;
@@ -168,7 +168,7 @@ impl Measure {
 
     fn update(&mut self, input: &In<'_>, recovering: bool, holding: &Holding, dirty: &mut BTreeSet<u32>) -> bool {
         if !input.complete() {
-            let why = input.refusal(self.source.table);
+            let why = input.refusal();
             let flipped = self.refusal.as_deref() != Some(why.as_str());
             if flipped {
                 self.mark_all(holding, dirty);
@@ -369,10 +369,7 @@ impl Fold for Scoreboard {
         self.bank_produced(&produced, recovering || produced.whole || produced.moved);
         let listing = &self.measures[..LISTING];
         let why = holding.refused().map(str::to_owned).or_else(|| {
-            listing.iter().all(|m| m.refusal.is_some()).then(|| {
-                let reasons: Vec<&str> = listing.iter().filter_map(|m| m.refusal.as_deref()).collect();
-                format!("No scoreboard measure is known at this hour: {}", reasons.join("; "))
-            })
+            listing.iter().all(|m| m.refusal.is_some()).then(|| "No scoreboard measure is known at this hour".to_owned())
         });
         if let Some(why) = why {
             self.refuse(why);

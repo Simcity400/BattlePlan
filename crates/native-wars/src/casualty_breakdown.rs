@@ -34,7 +34,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 1,
+    version: 2,
     title: "Casualties breakdown",
     shape: Shape::Table,
     key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
@@ -152,8 +152,8 @@ fn place(previous: WarBucket, client: Option<&[(i32, WarBucket)]>, own: Option<&
 
 fn not_read(first: i32, last: Option<i32>) -> String {
     match last {
-        Some(last) => format!("The war tables were not read while these relations were fought, from {} to {}", format_day(first), format_day(last)),
-        None => format!("The war tables were not read while these relations were fought, from {}", format_day(first)),
+        Some(last) => format!("Wars were not recorded while these countries fought, from {} to {}", format_day(first), format_day(last)),
+        None => format!("Wars were not recorded while these countries fought, from {}", format_day(first)),
     }
 }
 
@@ -524,7 +524,7 @@ impl CasualtyBreakdownFold {
         let totals = at.input(TOTALS_INPUT);
         let mut dirty_ids = BTreeSet::new();
         if !totals.complete() {
-            let why = totals.refusal(TableId::CasualtyTotals);
+            let why = totals.refusal();
             let changed = self.totals_refusal.as_deref() != Some(why.as_str());
             self.totals_refusal = Some(why);
             return (changed, dirty_ids);
@@ -1057,11 +1057,11 @@ impl Fold for CasualtyBreakdownFold {
         let truncated_now = if lifetimes.complete() {
             None
         } else {
-            let refusal = lifetimes.refusal(TableId::CasualtyLifetimes);
+            let refusal = lifetimes.refusal();
             if refusal.contains("read only in part") {
                 Some(refusal)
             } else {
-                self.refuse(format!("War casualties were not recorded at this hour: {refusal}"));
+                self.refuse("War casualties were not recorded at this hour".to_owned());
                 return;
             }
         };
@@ -1619,9 +1619,9 @@ fn by_war(tag: &str, state: &State, pairs: &Pairs) -> Result<Parts, String> {
     Ok(out)
 }
 
-fn by_enemy(tag: &str, dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, String> {
+fn by_enemy(dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, String> {
     let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned())?;
-    let me = pairs.me.ok_or_else(|| format!("No country holds {tag} at this hour"))?;
+    let me = pairs.me.ok_or_else(|| "This country was not held at this hour".to_owned())?;
     let mut parts = Vec::new();
     for (&(from, to), value) in &read.pairs {
         let enemy = match (dealt, from == me, to == me) {
@@ -1666,7 +1666,7 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     let pairs = Pairs::of(beside, tag);
     let parts = if by_enemy_split {
         let whole = (!dealt).then(|| by_war(tag, state, &pairs).ok().map(|p| p.whole)).flatten().filter(|w| w.measured().is_some());
-        by_enemy(tag, dealt, whole, &pairs)?
+        by_enemy(dealt, whole, &pairs)?
     } else {
         by_war(tag, state, &pairs)?
     };

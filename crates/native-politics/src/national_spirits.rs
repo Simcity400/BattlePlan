@@ -12,8 +12,8 @@ use crate::ideas::{ACTIVE, ACTIVE_ART_AT, ACTIVE_DESCRIPTION_AT, HELD_BEFORE_AT,
 
 pub const CHOOSE: &str = "Choose a country to see its national spirits.";
 pub const NONE: &str = "No National Spirits";
-const NO_NAME: &str = "The dataset holds no name for this idea";
-const NO_SINCE: &str = "The dataset holds no start for this holding";
+const NO_NAME: &str = "This recording does not hold this idea's name";
+const NO_SINCE: &str = "When this was taken was not recorded";
 pub const SECTION: &str = "spirits";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];

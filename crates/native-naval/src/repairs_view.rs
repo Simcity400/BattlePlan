@@ -9,7 +9,7 @@ use crate::repairs::REPAIRS;
 use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, text, tree, value, who, withheld};
 
 pub const CHOOSE: &str = "Choose a country to see its dockyards.";
-const MISSING: &str = "The dataset holds no repair ports";
+const MISSING: &str = "Repair ports were not recorded";
 
 fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Option<String> {
     let mut parts = Vec::new();

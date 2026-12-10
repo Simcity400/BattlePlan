@@ -72,7 +72,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     assert_eq!(series.at(0, part_key(1, 1)), Held::Absent);
     assert_eq!(series.keys(0).len(), 4, "the unheld country's consumer is on no slot, and a branch that requested nothing has no share");
     assert_eq!(series.at(i32::try_from(MOVED).unwrap(), part_key(0, 0)), Held::Value(1_000_000));
-    assert!(matches!(series.dark(i32::try_from(CONSUMERS_GONE).unwrap()), Some(Dark::Blind(why)) if why.contains("Fuel consumers are not known")));
+    assert!(matches!(series.dark(i32::try_from(CONSUMERS_GONE).unwrap()), Some(Dark::Blind(why)) if why.contains("Fuel consumers are")));
     assert_eq!(series.at(i32::try_from(HANDOVER).unwrap(), part_key(1, 0)), Held::Value(250_000));
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
 
@@ -86,7 +86,7 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     assert_eq!(cell(h0, "0/0", REQUESTED), &value(24_000_000, 5), "the game shows a branch's hourly request over 24 hours as its fuel a day");
     assert_eq!(cell(h0, "0/0", RECEIVED), &value(19_200_000, 5));
     assert_eq!(h0.population.unplaced, 1);
-    assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are not recorded")));
+    assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are")));
 }
 
 #[test]

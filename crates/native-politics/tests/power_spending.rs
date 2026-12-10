@@ -679,12 +679,12 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     assert_eq!(cell(h5, "QRR#0/decisions", VALUE), &Cell::Value(Value::known(Fixed::from_i64(7_500_000, 5).unwrap())));
 
     let h6 = &by_hour[&6];
-    assert!(h6.missing.as_deref().is_some_and(|why| why.contains("coverage")));
+    assert!(h6.missing.as_deref().is_some_and(|why| why.contains("Political power spending is")));
 
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains("coverage")));
+    assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().to_lowercase().contains("political power spending")));
 
     let h8 = &by_hour[&8];
     assert!(h8.missing.is_some());
@@ -906,7 +906,7 @@ fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icon
     assert_eq!(named(h2, "KRR#0/advisors/advisor:synth_council"), known("Civic Council"), "an advisor is grouped under the idea category of its seat");
     let zyy = rows_of_owner(h2, "ZYY#1");
     let undefined = zyy.iter().copied().find(|k| k.starts_with("ZYY#1/decisions/")).expect("the undefined decision stays under its category");
-    assert!(matches!(cell(h2, undefined, COMPOSITION.key), Cell::Text(t) if t.text().is_some_and(|s| s.as_str().contains("not defined in the recording's content"))), "and says why it is not grouped");
+    assert!(matches!(cell(h2, undefined, COMPOSITION.key), Cell::Text(t) if t.text().is_some_and(|s| s.as_str().contains("not in the recording's game content"))), "and says why it is not grouped");
 
     let h3 = &by_hour[&3];
     let focus = rows_of_owner(h3, "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
@@ -930,7 +930,7 @@ fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icon
     let flat = rows_of_owner(&unread[&2], "KRR#0");
     assert!(flat.iter().any(|k| k.starts_with("KRR#0/decisions/") && !k.contains("decision:")), "without the recording's definitions an item stays under its category: {flat:?}");
     let focus = rows_of_owner(&unread[&3], "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
-    assert!(matches!(named(&unread[&3], focus), TextValue::NotRecorded(reason) if reason.as_str().contains("not opened")), "and a name its definition would give says why it is not given");
+    assert!(matches!(named(&unread[&3], focus), TextValue::NotRecorded(reason) if reason.as_str().contains("was not read")), "and a name its definition would give says why it is not given");
 }
 
 #[test]

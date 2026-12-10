@@ -10,13 +10,13 @@ use replay_data::rows::TableId;
 
 pub const ABSENT: &str = "The country is not a subject at this hour";
 pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
-pub const UNREADABLE: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
+pub const UNREADABLE: &str = "When a subject relation began or ended was not recorded at this hour";
 
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress through the subject's current autonomy tier in percent points, as the game's autonomy bar reads it from Autonomy's score and bounds: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100").label("Within Level").unit("%").decimals(3);
 
 pub static AUTONOMY: Descriptor = Descriptor {
     name: "diplomacy.autonomy",
-    version: 1,
+    version: 2,
     title: "Autonomy over time",
     shape: Shape::Series,
     key: "The subject's holder slot (the slot of world.countries' TAG#slot rows), resolved from the subject id Subjects holds through who holds each tag at the hour; a country has a value only while it is the subject of a relation that is not cancelled and not past its recorded end",
@@ -107,8 +107,8 @@ impl Default for AutonomySeries {
 
 impl AutonomySeries {
     fn reading(&self, subject: u32) -> Option<Reading> {
-        if let Some(why) = &self.scores_refused {
-            return Some(Reading::Missing(Arc::from(format!("Autonomy is not recorded at this hour: {why}"))));
+        if let Some(_) = &self.scores_refused {
+            return Some(Reading::Missing(Arc::from("Autonomy is not recorded at this hour".to_owned())));
         }
         let &[score, lower, upper] = self.scores.get(&u64::from(subject))?;
         let (Some(score), Some(lower), Some(upper)) = (score, lower, upper) else { return Some(Reading::Missing(Arc::from(NO_SCORE))) };
@@ -158,7 +158,7 @@ impl Stream for AutonomySeries {
             changed |= mirror(&mut self.scores, &scores, self.scores_refused.is_some(), read_scores);
             changed |= self.scores_refused.take().is_some();
         } else {
-            let why = scores.refusal(TableId::Autonomy);
+            let why = scores.refusal();
             if self.scores_refused.as_deref() != Some(why.as_str()) {
                 self.scores.clear();
                 self.scores_refused = Some(why);
@@ -170,7 +170,7 @@ impl Stream for AutonomySeries {
         if !relations.complete() {
             self.relations.clear();
             self.relations_known = false;
-            self.out.dark(Dark::Blind(Arc::from(format!("Subjects are not known at this hour: {}", relations.refusal(TableId::Subjects)))));
+            self.out.dark(Dark::Blind(Arc::from(relations.refused("Subjects are"))));
             return;
         }
         let columns = self.relation_columns;

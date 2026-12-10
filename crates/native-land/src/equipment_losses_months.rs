@@ -40,7 +40,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static EQUIPMENT_LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.equipment-losses-months",
-    version: 2,
+    version: 3,
     title: "Army equipment ledgers of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger, a month the log holds nothing for, for each slot held in it, or a month that could not be read",
@@ -83,10 +83,10 @@ pub static DATASET: Dataset = Dataset {
 
 pub const ENEMY_KIND: u8 = 5;
 const DECIMALS: u8 = 5;
-const NO_READ_YET: &str = "Combat Log equipment months of a country not read yet are unknown";
-const AFTER_READ: &str = "Combat Log equipment months written after their country's latest read are unknown";
-const UNWITNESSED: &str = "Combat Log equipment months whose rows the recording did not keep are unknown";
-const AMOUNT_UNRECORDED: &str = "A Combat Log equipment amount was not recorded";
+const NO_READ_YET: &str = "Equipment losses for months before this country was first read are not known";
+const AFTER_READ: &str = "Equipment losses written after this country was last read are not known";
+const UNWITNESSED: &str = "Equipment losses for months the recording did not keep are not known";
+const AMOUNT_UNRECORDED: &str = "An equipment loss amount was not recorded";
 const UNCLASSIFIED: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,7 +260,7 @@ fn resolve_type_part(
     }
     let archetype = || -> Result<String, String> {
         if !variants.complete() {
-            return Err(variants.refusal(TableId::VariantDefinitions));
+            return Err(variants.refusal());
         }
         let token = variants
             .find(u128::from(variant))
@@ -419,19 +419,19 @@ impl Fold for EquipmentMonths {
         let (variants, lexical) = (at.input(10), at.input(11));
         let own = self.ledger != Ledger::Enemy;
         let needed = [
-            (&links, TableId::CountryLinks, true),
-            (&orders, TableId::OrdersGroups, true),
-            (&groups, TableId::CombatLogGroups, true),
-            (&headers, TableId::CombatLogMonths, true),
-            (&listed, TableId::CombatLogEquipment, own),
-            (&dropped, TableId::CombatLogDropped, own),
-            (&reads, TableId::SliceReads, own),
-            (&enemy, TableId::CombatLogEnemyEquipment, !own),
+            (&links, true),
+            (&orders, true),
+            (&groups, true),
+            (&headers, true),
+            (&listed, own),
+            (&dropped, own),
+            (&reads, own),
+            (&enemy, !own),
         ];
-        for (input, table, wanted) in needed {
+        for (input, wanted) in needed {
             if wanted && !input.complete() {
                 if !self.refused || input.moved {
-                    self.refuse(&input.refusal(table));
+                    self.refuse(&input.refusal());
                 }
                 return;
             }

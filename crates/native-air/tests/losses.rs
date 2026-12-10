@@ -143,10 +143,10 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
     assert!(matches!(cell(h4, "KRR#0", TAKEN_COL.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
     assert!(matches!(stream.at(4, part_key(0, TAKEN_PART)), Held::Missing(why) if why.as_ref() == OVERFLOW_WHY));
 
-    assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Air loss totals")));
+    assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Air losses are")));
     assert!(by_hour[&5].table.column("cause:9").is_none(), "a refused hour heads only the proved causes, whatever unproved cause the hour before it showed, so it reads the same however it was reached");
     assert!(matches!(stream.dark(5), Some(Dark::Blind(_))));
-    assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
+    assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Countries are")));
     assert!(matches!(stream.dark(6), Some(Dark::Blind(_))));
 
     let h7 = &by_hour[&7];
@@ -444,7 +444,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
 
     let h5 = &by_hour[&5];
     let pop5 = dataset::rows::population(h5);
-    assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
+    assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air losses are"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

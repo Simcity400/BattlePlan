@@ -16,7 +16,7 @@ use crate::places::{STATE_COLUMNS, state_key, state_text};
 
 pub static PEACE_LOG: Descriptor = Descriptor {
     name: "diplomacy.peace-log",
-    version: 1,
+    version: 2,
     title: "Peace deals",
     shape: Shape::Log,
     key: "One occurrence for every peace settlement the recording captured as the game finalised a peace conference, born at the hour it was read; its child rows are the settlement's terms, one for each thing handed to one country",
@@ -50,7 +50,7 @@ pub const COUNTRY: usize = 8;
 pub const PEACE: &str = "Peace";
 pub const WHITE_PEACE: &str = "White peace";
 pub const NOT_CAPTURED: &str = "Not captured";
-pub const UNHELD: &str = "No slot holds this country at the settlement's hour";
+pub const UNHELD: &str = "This country was not held when the peace was settled";
 pub const NO_WINNER: &str = "The settlement lists no winner";
 pub const NO_LOSER: &str = "The settlement lists no loser";
 pub const NO_GIVER: &str = "The recording does not say which country gave this state up";
@@ -58,7 +58,7 @@ pub const SHIP_UNNAMED: &str = "The recording does not name the ship this term h
 pub const TERM_UNNAMED: &str = "The recording does not say what this term handed over";
 pub const WHITE_PEACE_TERMS: &str = "A white peace hands nothing over";
 pub const ONE_ROW: &str = "Not applicable to a single term";
-pub const UNREADABLE: &str = "The settlement's row is not recorded in full";
+pub const UNREADABLE: &str = "This peace settlement was not recorded in full";
 
 const FIELDS: [&str; 8] = ["hour", "winners", "losers", "actions", "transfers", "subjects", "failure", "omitted"];
 const SETTLEMENTS: usize = 2;
@@ -315,13 +315,12 @@ impl PeaceLog {
         let omitted = rows.number(omitted, slot)?;
         let hour = rows.number(hour, slot);
         let terms = if failure.is_some() || omitted != 0 || hour.is_none() {
-            let why = failure.unwrap_or_else(|| if hour.is_none() { "its hour was not recorded".to_owned() } else { "the capture's capacity was exceeded".to_owned() });
-            Err(format!("The settlement's terms were not captured (at least {omitted} parts unread): {why}"))
+            Err("The settlement's terms were not recorded in full".to_owned())
         } else {
             fn listed<T: NativeValue + Default>(rows: &In<'_>, column: usize, slot: u32) -> Result<T, String> {
                 match rows.opaque::<T>(column, slot) {
                     None => Ok(T::default()),
-                    Some(read) => read.map_err(|e| format!("The settlement's terms are not readable: {e}")),
+                    Some(read) => read.map_err(|_| "The settlement's terms could not be read from the recording".to_owned()),
                 }
             }
             listed::<Vec<SettledPeaceAction>>(rows, actions, slot)
@@ -406,7 +405,7 @@ impl Stream for PeaceLog {
         self.keyed.clear();
         let rows = at.input(SETTLEMENTS);
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(format!("Peace settlements are not known at this hour: {}", rows.refusal(TableId::PeaceSettlements)))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refused("Peace settlements are"))));
             return;
         }
         let holders = at.holders();

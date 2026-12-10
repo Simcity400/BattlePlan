@@ -64,12 +64,12 @@ pub static DATASET: Dataset = Dataset {
 
 const DETAILS_ABSENT: &str = "The organisation's size, funds and policy are not recorded at this hour";
 const NO_COOLDOWN: &str = "No policy cooldown";
-const POLICY_TOKEN_MISSING: &str = "Lexical tokens do not spell the selected policy";
-const ORG_UNPLACED: &str = "Some industrial organisations could not be placed on a country because no tag holds their country at this hour";
+const POLICY_TOKEN_MISSING: &str = "The selected policy's name was not recorded";
+const ORG_UNPLACED: &str = "Some industrial organisations could not be placed on a country at this hour";
 const OWNER_MISSING: &str = "The organisation's owner is not recorded at this hour";
-const ORG_KEY_MISSING: &str = "Lexical tokens do not spell the organisation's key";
+const ORG_KEY_MISSING: &str = "This organisation's name was not recorded";
 const ORG_NOT_FOUND: &str = "The organisation is not recorded at this hour";
-const BLANK_TEXT: &str = "The recording holds blank text here";
+const BLANK_TEXT: &str = "This text is blank in the recording";
 const TOO_LARGE: &str = "The figure is too large to show";
 
 pub(crate) fn stirred(input: &In<'_>) -> bool {
@@ -96,7 +96,7 @@ pub(crate) fn holder_tag<'a>(holders: &'a Holders, slot: u32) -> Option<&'a str>
 
 pub(crate) fn spell_token(lexical: &In<'_>, col: usize, token: u32) -> Result<Option<String>, String> {
     if !lexical.complete() {
-        return Err(lexical.refusal(TableId::LexicalTokens));
+        return Err(lexical.refusal());
     }
     let Some(slot) = lexical.find(u128::from(token)) else {
         return Ok(None);
@@ -104,7 +104,7 @@ pub(crate) fn spell_token(lexical: &In<'_>, col: usize, token: u32) -> Result<Op
     let Some(bytes) = lexical.text(col, slot).filter(|b| !b.is_empty()) else {
         return Ok(None);
     };
-    std::str::from_utf8(bytes).map(|s| Some(s.to_owned())).map_err(|_| format!("Lexical token {token} is not UTF-8"))
+    std::str::from_utf8(bytes).map(|s| Some(s.to_owned())).map_err(|_| "This name could not be read from the recording".to_owned())
 }
 
 pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<&str>, key: &str) -> TextValue {
@@ -258,7 +258,7 @@ pub(crate) fn organisation_identity(
     let source: NameSource<'_> = if owner_unknown {
         Err(OWNER_MISSING.to_owned())
     } else if !raw_name.is_empty() {
-        std::str::from_utf8(raw_name).map(|key| (key, owner_tag)).map_err(|_| "The organisation's name key is not UTF-8".to_owned())
+        std::str::from_utf8(raw_name).map(|key| (key, owner_tag)).map_err(|_| "This organisation's name could not be read from the recording".to_owned())
     } else {
         match &token {
             Ok(Some(key)) => Ok((key.as_str(), owner_tag)),
@@ -302,7 +302,7 @@ pub(crate) fn lookup_organisation(
     id: u64,
 ) -> OrgIdentity {
     if !orgs.complete() {
-        let why = orgs.refusal(TableId::IndustrialOrganisations);
+        let why = orgs.refusal();
         return OrgIdentity { name: TextValue::NotRecorded(reason(&why)), art: None, key: unread_org_key(&why) };
     }
     let Some(slot) = orgs.find(u128::from(id)) else {
@@ -424,7 +424,7 @@ impl Organisations {
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (links, lexical, orgs, details) = (at.input(LINKS), at.input(LEXICAL), at.input(ORGS), at.input(DETAILS));
-        let details_refusal = (!details.complete()).then(|| format!("Organisation sizes, funds and policies are not recorded at this hour: {}", details.refusal(TableId::IndustrialOrganisationDetails)));
+        let details_refusal = (!details.complete()).then(|| details.refused("Organisation sizes, funds and policies are"));
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
         let mut has_cooldown = false;
@@ -467,7 +467,7 @@ impl Organisations {
                 let traits = match details.u32s(d.unlocked, detail_slot) {
                     Some(Ok(list)) => Fixed::new(i128::try_from(list.len()).unwrap_or(i128::MAX), 0)
                         .map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
-                    Some(Err(err)) => Value::NotRecorded(reason(&format!("Unlocked traits do not decode: {err}"))),
+                    Some(Err(_)) => Value::NotRecorded(reason("Unlocked traits could not be read from the recording")),
                     None => Value::NotRecorded(reason(DETAILS_ABSENT)),
                 };
                 let policy = match details.number(d.policy, detail_slot).map(|p| p as u32) {
@@ -524,10 +524,10 @@ impl Fold for Organisations {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(LINKS, TableId::CountryLinks), (ORGS, TableId::IndustrialOrganisations)] {
+        for input in [LINKS, ORGS] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

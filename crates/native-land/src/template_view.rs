@@ -21,9 +21,9 @@ pub const DETAIL: &str = "game:division-designer";
 pub const SUBJECT: &str = "template:";
 
 const CHOOSE: &str = "Choose a country to see its templates.";
-const MISSING: &str = "The dataset holds no division templates";
-const OBSOLETE: &str = "Summary row for obsolete templates";
-const UNKNOWN: &str = "Summary row for templates with unrecorded status";
+const MISSING: &str = "Division templates were not recorded";
+const OBSOLETE: &str = "A group of obsolete templates has no stats of its own";
+const UNKNOWN: &str = "A group of templates whose status was not recorded has no stats of its own";
 pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
 const PRIORITY_SPRITE: &str = "GFX_division_priority_icon_strip";
 const DEFAULT_PRIORITY: i128 = 1;

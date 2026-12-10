@@ -156,7 +156,7 @@ fn bombing_totals_dataset_aggregates_air_causes_ignores_land_and_handles_unsuppo
     assert_eq!(cell(h5, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(15_000_000, 7).unwrap())));
 
     assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing totals")));
-    assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
+    assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Countries are")));
 
     let h8 = &by_hour[&8];
     assert_eq!(h8.missing, None);

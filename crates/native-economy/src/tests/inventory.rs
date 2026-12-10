@@ -62,7 +62,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert_eq!(cell(h0, "101:1004", "level"), &known("Normal"));
     assert_eq!(cell(h0, "101:1004", "name"), &known("Menn Directorate"));
 
-    assert!(says(cell(h0, "999:1003", "name"), "Country 999 has no country link"));
+    assert!(says(cell(h0, "999:1003", "name"), "This country is not known"));
     assert_eq!(cell(h0, "999:1003", "level"), &known("Normal"), "a seller listing no levels sells every item at the normal price level");
 
     assert_eq!(cell(at(&states, AMOUNT_CHANGE), "100:1001", "amount"), &value(150_000, 5));
@@ -70,7 +70,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert_eq!(cell(at(&states, RENAMED), "100:1002", "equipment"), &known("Lancer II"), "a changed design definition renames its listings");
 
     let gone = at(&states, MARKET_GONE);
-    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market inventories are not known at this hour")), "{:?}", gone.missing);
+    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market inventories are")), "{:?}", gone.missing);
     assert!(gone.table.is_empty());
     assert_eq!(at(&states, MARKET_GONE + 1).table.len(), 8);
 

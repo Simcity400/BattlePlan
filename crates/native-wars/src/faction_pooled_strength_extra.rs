@@ -11,7 +11,7 @@ use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, no_pool
 use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, UNLOCKS_STATUS_KEY, research_key};
 use crate::factions::{FACTION, FACTIONS};
 
-pub const NO_RESEARCH_POOL: &str = "The recording holds no research sharing pool for this faction at this hour: no research row, and no record of whether the pool was unlocked";
+pub const NO_RESEARCH_POOL: &str = "The faction's research sharing pool was not recorded at this hour, nor whether it was unlocked";
 pub const NO_DOCTRINES: &str = "No Shared Doctrines";
 const DOCTRINES_LABEL: &str = "Shared doctrines";
 const NO_NAME: &str = "The recording holds no name for this entry.";

@@ -15,7 +15,7 @@ use widget_data::model::{Cell, Table, Valid};
 
 use crate::nuclear_types::NUCLEAR_TYPES;
 
-pub const ABSENT: &str = "CountryNukeTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Nuclear weapons were not recorded for this country at this hour";
 
 pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear weapons the country holds").label("Nuclear Weapons").unit("Nukes");
 

@@ -214,7 +214,7 @@ impl Relations {
 
     fn update_reads(&mut self, reads_in: &fold::In<'_>) -> (bool, Vec<u32>) {
         if !reads_in.complete() {
-            let why = reads_in.refusal(TableId::SliceReads);
+            let why = reads_in.refusal();
             let changed = self.slice_refusal.as_deref() != Some(why.as_str()) || !self.slice_owners.is_empty();
             self.slice_owners.clear();
             self.slice_refusal = Some(why);
@@ -483,7 +483,7 @@ impl Fold for Relations {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!opinions_in.complete()).then(|| format!("Diplomatic opinions are not known at this hour: {}", opinions_in.refusal(TableId::RelationOpinions))));
+            .or_else(|| (!opinions_in.complete()).then(|| opinions_in.refused("Diplomatic opinions are")));
         if let Some(why) = why {
             self.refuse(why);
             return;
@@ -741,10 +741,10 @@ mod tests {
         assert_eq!(states[1].missing, None);
         assert_eq!(cell(&states[1], "0", COL_OPINION), &Cell::Value(Value::Zero));
         let slot2 = cell(&states[1], "2", COL_OPINION).value().expect("coverage value");
-        assert!(matches!(slot2, Value::NotRecorded(r) if r.as_str().contains("Slice reads not recorded")), "got {slot2:?}");
+        assert!(matches!(slot2, Value::NotRecorded(r) if r.as_str() == "This was not recorded at this hour"), "got {slot2:?}");
 
-        assert!(states[2].missing.as_deref().is_some_and(|m| m.contains("Relation opinions not recorded")), "got {:?}", states[2].missing);
-        assert!(states[3].missing.as_deref().is_some_and(|m| m.contains("Tag holders not recorded")), "got {:?}", states[3].missing);
+        assert!(states[2].missing.as_deref().is_some_and(|m| m.ends_with("not recorded at this hour")), "got {:?}", states[2].missing);
+        assert!(states[3].missing.as_deref().is_some_and(|m| m.contains("Countries are not recorded")), "got {:?}", states[3].missing);
         assert!(states[4].missing.is_some(), "gap hour is refused");
 
         assert_eq!(states[5].missing, None);
@@ -762,7 +762,7 @@ mod tests {
         let states = capture_states(&unheld, &DATASET, &instance);
         assert_eq!(states[0].missing, None);
         for (hour, state) in states.iter().enumerate().skip(1) {
-            assert!(state.missing.as_deref().is_some_and(|m| m.contains("Tag holders not recorded")), "hour {hour}: holders unrecorded hour after hour refuse every such hour, not only the first: {:?}", state.missing);
+            assert!(state.missing.as_deref().is_some_and(|m| m.contains("Countries are not recorded")), "hour {hour}: holders unrecorded hour after hour refuse every such hour, not only the first: {:?}", state.missing);
         }
     }
 }

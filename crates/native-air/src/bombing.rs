@@ -32,7 +32,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 1,
+    version: 2,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
@@ -86,7 +86,7 @@ fn state_columns() -> Vec<Column> {
 }
 
 fn known_text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 fn partial_text(value: &str, why: &str) -> TextValue {
@@ -158,7 +158,7 @@ impl StatePlace<'_> {
             return state_name(self.state, self.custom, self.owner, names, definitions);
         }
         match (template(self.state), self.unread) {
-            (TextValue::Known(name), Some(why)) => partial_text(name.as_str(), &format!("A custom name the state may carry is not known: {why}")),
+            (TextValue::Known(name), Some(_)) => partial_text(name.as_str(), "A custom name the state may carry is not known"),
             (other, _) => other,
         }
     }
@@ -432,7 +432,7 @@ impl Bombing {
 
     fn resolve_state_name(&mut self, states: &In<'_>, state: u32) -> (TextValue, NameKey) {
         let read = state != 0 && states.complete();
-        let refusal = (state != 0 && !states.complete()).then(|| states.refusal(TableId::States));
+        let refusal = (state != 0 && !states.complete()).then(|| states.refusal());
         let row = read.then(|| states.find(u128::from(state))).flatten();
         let missing = (read && row.is_none()).then(|| format!("Not in this recording: state {state} at this hour"));
         let place = StatePlace {
@@ -590,8 +590,8 @@ impl Fold for Bombing {
         let refusal = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!links.complete()).then(|| format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks))))
-            .or_else(|| (!bombing.complete()).then(|| format!("Bombing damage is not known at this hour: {}", bombing.refusal(TableId::BuildingBombingDamage))));
+            .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
+            .or_else(|| (!bombing.complete()).then(|| bombing.refused("Bombing damage is")));
         if let Some(why) = refusal {
             if self.seen_observed {
                 self.had_gap_before = true;

@@ -371,7 +371,7 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
     assert!(says(value(h4, "MNN#1"), "publication was missed"));
     assert!(matches!(cell(h4, "MNN#1", COMPOSITION.key), Cell::Text(_)), "and says why it is not split");
 
-    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Production totals")), "{:?}", by_hour[&REFUSED_HOUR].missing);
+    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")), "{:?}", by_hour[&REFUSED_HOUR].missing);
     assert!(by_hour[&7].missing.is_some(), "a gap hour is refused");
     assert_eq!(value(&by_hour[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "a new stretch reads the totals again");
 
@@ -466,12 +466,12 @@ fn construction_splits_new_buildings_and_repairs_by_building_type() {
     assert!(matches!(name(h2, "KRR#0/new/b13"), TextValue::NotRecorded(_)), "a token the recording does not spell is not named");
     assert!(says(value(h2, "MNN#1/new/b11"), "not recorded"));
     assert_eq!(h2.population.unplaced, 1);
-    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Construction spend")), "{:?}", by_hour[&REFUSED_HOUR].missing);
+    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")), "{:?}", by_hour[&REFUSED_HOUR].missing);
 
     let mut bare = self::campaign();
     bare.facts.definitions = Arc::new(Definitions::default());
     let bare_h2 = &states(&bare, &construction::DATASET, &[])[&2];
-    assert!(matches!(name(bare_h2, "KRR#0/new/railway"), TextValue::Partial { text, reason, .. } if text.as_str() == "Railways" && reason.as_str().contains("definitions")));
+    assert!(matches!(name(bare_h2, "KRR#0/new/railway"), TextValue::Partial { text, reason, .. } if text.as_str() == "Railways" && reason.as_str().contains("game content")));
 }
 
 fn loaded_campaign(missed: bool) -> Campaign {

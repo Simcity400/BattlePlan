@@ -33,7 +33,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holde
 
 pub static CLOCK_CHANGES: Descriptor = Descriptor {
     name: "players.clock-changes",
-    version: 1,
+    version: 2,
     title: "Pause and speed changes",
     shape: Shape::Table,
     key: "One row for every pause, unpause and game speed change the recording saw in the seven game days up to the hour (within the stretch), newest first, keyed by its session, real time and control",

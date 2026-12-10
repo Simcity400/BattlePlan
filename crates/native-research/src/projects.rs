@@ -53,7 +53,7 @@ const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
 pub static PROJECTS: Descriptor = Descriptor {
     name: "research.projects",
-    version: 1,
+    version: 2,
     title: "Special projects",
     shape: Shape::Table,
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
@@ -78,7 +78,7 @@ pub static PROJECTS: Descriptor = Descriptor {
 
 pub static PROJECT_HISTORY: Descriptor = Descriptor {
     name: "research.project-history",
-    version: 1,
+    version: 2,
     title: "Special project history",
     shape: Shape::History,
     key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded",
@@ -91,7 +91,7 @@ pub static PROJECT_HISTORY: Descriptor = Descriptor {
 
 pub static PROJECT_NAMES: Descriptor = Descriptor {
     name: "research.project-names",
-    version: 1,
+    version: 2,
     title: "Special project names",
     shape: Shape::Table,
     key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour",
@@ -429,7 +429,7 @@ fn resolve_project(names: &Names, definitions: &Definitions, tag: Option<&str>, 
         }
         Ok(None) => {
             let fallback = fallback_project_name(names, tag, token);
-            let why = format!("Special project {token} is absent from the recording's content definitions");
+            let why = "This special project is not in the recording's game content".to_owned();
             let name = match fallback {
                 TextValue::Known(t) => TextValue::Partial { text: t, reason: reason(&why), bound: Bound::Partial },
                 other => other,
@@ -449,7 +449,7 @@ fn resolve_project(names: &Names, definitions: &Definitions, tag: Option<&str>, 
 fn project_cells(names: &Names, definitions: &Definitions, tag: Option<&str>, spelled: Spelled<'_>) -> (TextValue, Cell, Cell) {
     match spelled {
         Spelled::Spelling(token) => resolve_project(names, definitions, tag, token),
-        Spelled::Unspelled(def_id) => (TextValue::NotRecorded(reason(&format!("Project definition {def_id} is not recorded in LexicalTokens"))), Cell::Empty, Cell::Empty),
+        Spelled::Unspelled(_) => (TextValue::NotRecorded(reason("This project's name was not recorded")), Cell::Empty, Cell::Empty),
         Spelled::Unread(why) => (TextValue::NotRecorded(reason(why)), Cell::Empty, Cell::Empty),
     }
 }
@@ -712,12 +712,12 @@ impl Projects {
             return (unread(UNKNOWN_PROGRAM_REF), Cell::Empty, none());
         }
         if !programs.complete() {
-            return (unread(&programs.refusal(TableId::ProjectPrograms)), Cell::Empty, none());
+            return (unread(&programs.refusal()), Cell::Empty, none());
         }
         let prog_id = (program_ref >> 32) as u32;
         used_programs.push(prog_id);
         let Some(p_slot) = programs.find(u128::from(prog_id)) else {
-            return (unread(&format!("Program {prog_id} was not recorded at this hour")), Cell::Empty, none());
+            return (unread("This programme was not recorded at this hour"), Cell::Empty, none());
         };
         let scientist = programs.number(self.program_col, p_slot).map(|v| v as u64).unwrap_or(0);
         if scientist == 0 {
@@ -729,27 +729,27 @@ impl Projects {
         let char_id = (scientist >> 32) as u32;
         used_chars.push(char_id);
         let name_key = if !characters.complete() {
-            unread(&characters.refusal(TableId::Characters))
+            unread(&characters.refusal())
         } else if let Some(c_slot) = characters.find(u128::from(char_id)) {
             match characters.text(self.character_cols[0], c_slot) {
                 Some(bytes) if !bytes.is_empty() => match std::str::from_utf8(bytes) {
                     Ok(saved) => NameKey::List(vec![NameKey::Code(SCIENTIST_SAVED), NameKey::Recorded(Arc::from(saved))]),
-                    Err(_) => unread("The scientist's recorded name key is not text"),
+                    Err(_) => unread("This scientist's name could not be read from the recording"),
                 },
                 _ => match characters.number(self.character_cols[1], c_slot).and_then(|v| u32::try_from(v).ok()).filter(|&tid| tid != 0) {
                     Some(tid) => {
                         used_tokens.push(tid);
                         match self.lexicon.spelling(tokens, tid) {
                             Ok(Some(script_token)) => NameKey::List(vec![NameKey::Code(SCIENTIST_SCRIPT), NameKey::Spelling(Arc::from(script_token))]),
-                            Ok(None) => unread(&format!("Scientist script token {tid} is not recorded in LexicalTokens")),
+                            Ok(None) => unread("This scientist's name was not recorded"),
                             Err(why) => unread(&why),
                         }
                     }
-                    None => unread("The scientist's character has no recorded name or script token"),
+                    None => unread("This scientist's name was not recorded"),
                 },
             }
         } else {
-            unread(&format!("Character {char_id} was not recorded"))
+            unread("This character was not recorded")
         };
         let art_key = if portraits.complete()
             && let Some(pr_slot) = portraits.find(u128::from(char_id))
@@ -910,9 +910,9 @@ impl Fold for Projects {
             .holding()
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!links.complete()).then(|| format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks))))
-            .or_else(|| (!slices.complete()).then(|| format!("Project read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads))))
-            .or_else(|| (!projects.complete()).then(|| format!("Special projects are not known at this hour: {}", projects.refusal(TableId::Projects))));
+            .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
+            .or_else(|| (!slices.complete()).then(|| slices.refused("Special projects are")))
+            .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
@@ -1371,15 +1371,15 @@ impl Stream for ProjectHistoryStream {
             return;
         }
         if !links.complete() {
-            self.dark(Dark::Blind(Arc::from(links.refusal(TableId::CountryLinks))));
+            self.dark(Dark::Blind(Arc::from(links.refusal())));
             return;
         }
         if !slices.complete() {
-            self.dark(Dark::Blind(Arc::from(slices.refusal(TableId::SliceReads))));
+            self.dark(Dark::Blind(Arc::from(slices.refusal())));
             return;
         }
         if !projects.complete() {
-            self.dark(Dark::Blind(Arc::from(projects.refusal(TableId::Projects))));
+            self.dark(Dark::Blind(Arc::from(projects.refusal())));
             return;
         }
         let was_dark = self.out.lit();
@@ -1561,7 +1561,7 @@ impl Fold for ProjectNames {
         let tokens = at.input(1);
         self.lexicon.hour(&tokens);
         if !projects.complete() {
-            let why = format!("Special projects are not known at this hour: {}", projects.refusal(TableId::Projects));
+            let why = projects.refused("Special projects are");
             self.shown.refuse(Some(Arc::from(why)));
             self.refused = true;
             return;
@@ -1935,7 +1935,7 @@ pub(crate) mod tests {
         assert_eq!(s24.table.cell(p1_done, col(s24, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_COMPLETED));
         assert_eq!(s24.table.cell(p1_done, col(s24, COL_COMPLETED_AT)).value().and_then(Value::measured), Some(Fixed::integer(20)));
 
-        assert_eq!(states[&35].missing.as_deref(), Some("Special projects are not known at this hour: Projects not recorded at this hour"));
+        assert_eq!(states[&35].missing.as_deref(), Some("Special projects are not recorded at this hour"));
     }
 
     use replay_journal::synthetic::stores;

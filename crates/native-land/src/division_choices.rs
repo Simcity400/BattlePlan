@@ -37,7 +37,7 @@ pub const COLUMNS: [ColumnSpec; 15] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVI
 
 pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
-    version: 1,
+    version: 2,
     title: "Division choices",
     shape: Shape::Table,
     key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures",
@@ -107,7 +107,7 @@ pub const DIVISION_OPTION: OptionSpec = OptionSpec {
 
 const ACTIVE_STATUS: &str = "Division is active on the map";
 const REMOVED_UNKNOWN: &str = "Division is no longer on the map; removal cause was not recorded";
-const NO_OWNER: &str = "No slot holds the division's country at this hour";
+const NO_OWNER: &str = "This division's country is not known at this hour";
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
 const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
 const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
@@ -178,7 +178,7 @@ fn kills_of(kills: &In<'_>, columns: [usize; 2], slot: u32) -> [i64; 2] {
 
 fn killed(bank: &KillBank, kills: &In<'_>, columns: [usize; 2], id: u64) -> Value {
     if !kills.complete() {
-        return Value::NotRecorded(reason(&format!("Enemy killed is not known at this hour: {}", kills.refusal(TableId::DivisionKills))));
+        return Value::NotRecorded(reason(&kills.refused("Enemy killed is")));
     }
     let now = kills.find(u128::from(id)).map_or([0; 2], |slot| kills_of(kills, columns, slot));
     match bank.total(&id, now) {
@@ -782,7 +782,7 @@ impl DivisionChoices {
                 (template::name(&self.names, owner_tag, name, key), template_key)
             }
             None if templates.complete() => unread_template(NO_TEMPLATE),
-            None => unread_template(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates))),
+            None => unread_template(&templates.refused("The division's template is")),
         };
         let icon_key = icons.find(u128::from(active.template)).filter(|_| icons.complete()).map_or(NameKey::List(vec![NameKey::Code(NO_ICON)]), |slot| {
             NameKey::List(vec![
@@ -799,7 +799,7 @@ impl DivisionChoices {
             None => division_name::ArmyName::Resolved(Err(if status.complete() {
                 "The division's status was not read at this hour".to_owned()
             } else {
-                format!("The division's status is not known at this hour: {}", status.refusal(TableId::DivisionStatus))
+                status.refused("The division's status is")
             })),
         };
         let army_key = army.key();
@@ -807,21 +807,21 @@ impl DivisionChoices {
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[3], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
-            None => Value::NotRecorded(reason(&format!("The division's casualties are not known at this hour: {}", status.refusal(TableId::DivisionStatus)))),
+            None => Value::NotRecorded(reason(&status.refused("The division's casualties are"))),
         };
         let experience_raw = match status_slot {
             Some(slot) => status.number(self.status[2], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
             None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
-            None => Err(format!("The division's experience is not known at this hour: {}", status.refusal(TableId::DivisionStatus))),
+            None => Err(status.refused("The division's experience is")),
         };
         let manpower_read = match land_inputs.find(u128::from(id)).filter(|&slot| land_inputs.witnessed(slot)) {
             Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
                 Some(Ok(parts)) => Ok(manpower_sum(parts.into_iter().map(|part| part.amount))),
-                Some(Err(why)) => Err(format!("Division manpower is unreadable: {why}")),
+                Some(Err(_)) => Err("Division manpower could not be read from the recording".to_owned()),
                 None => Err(MANPOWER_MISSING.to_owned()),
             },
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
-            None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
+            None => Err(land_inputs.refused("The division's manpower is")),
         };
         let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
         let level_key = match &level {
@@ -831,7 +831,7 @@ impl DivisionChoices {
             Value::Partial { value, .. } => NameKey::Id(u64::try_from(value.units()).unwrap_or(0)),
         };
         let (medals, awards_key) = if !history.complete() {
-            let why = format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory));
+            let why = history.refused("Division history is");
             (Value::NotRecorded(reason(&why)), awards_unread(&why))
         } else {
             match self.medals.get(&id) {
@@ -1000,7 +1000,7 @@ impl Fold for DivisionChoices {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!divisions.complete()).then(|| format!("Divisions are not known at this hour: {}", divisions.refusal(TableId::Divisions))));
+            .or_else(|| (!divisions.complete()).then(|| divisions.refused("Divisions are")));
         if let Some(why) = why {
             if !self.refused || divisions.moved || holders.moved {
                 self.refuse(&why);

@@ -167,7 +167,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert_eq!(cell(t2, "KRR#0/building:11/state:43", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Sunken Fen").unwrap())));
     assert!(matches!(
         bombing::state_template_name(99, &facts().names, &facts().definitions),
-        TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")
+        TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("game content")
     ));
     assert_eq!(cell(&dealt[&2], "MNN#1", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
 
@@ -191,7 +191,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     let t5 = &taken[&5];
     assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
 
-    assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Building bombing damage")));
+    assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing damage is")));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(MISSED_HOURS)

@@ -16,7 +16,7 @@ pub const FUEL_SCALE: Scale = Scale::Binary(FUEL_SCALE_BITS);
 
 const _: () = assert!(1_i64 << FUEL_SCALE_BITS == 32_768);
 
-pub const ABSENT: &str = "CountryFuel holds no row for this country at this hour";
+pub const ABSENT: &str = "Fuel was not recorded for this country at this hour";
 
 pub const FUEL_COL: ColumnSpec = ColumnSpec::new(
     "fuel",
@@ -157,7 +157,7 @@ impl Stream for Fuel {
             return;
         }
         if !fuel.complete() {
-            self.out.dark(Dark::Blind(Arc::from(fuel.refusal(TableId::CountryFuel))));
+            self.out.dark(Dark::Blind(Arc::from(fuel.refusal())));
             return;
         }
 

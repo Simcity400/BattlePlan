@@ -16,7 +16,7 @@ pub const NO_COUNTRY: &str = "Choose a country to see its faction's pools";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 pub const NO_MANPOWER: &str = "No Manpower Contributions";
 pub const NO_RESOURCES: &str = "This faction pools no resources yet";
-pub const NO_POOL: &str = "The recording holds no manpower pool for this faction at this hour: no contribution, and no record of whether the pool was unlocked";
+pub const NO_POOL: &str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked";
 const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 

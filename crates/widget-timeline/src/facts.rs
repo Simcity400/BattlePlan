@@ -102,7 +102,7 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
     }
 }
 
-const UNNAMED: &str = "The recording holds no name for this lane.";
+const UNNAMED: &str = "This recording does not hold this name.";
 
 impl LaneFacts<'_> {
     pub fn identity(&self) -> String {

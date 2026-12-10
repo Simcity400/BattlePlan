@@ -10,13 +10,13 @@ use widget_models::table::{Icon, TableBuilder, TableModel, TipLine, Who};
 use crate::decorated::{CASUALTIES, DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
 use crate::division_choices::{DIVISION_CHOICES_DESC, KILLED};
 
-const ABSENT: &str = "The dataset holds no value here for this division at this hour.";
-const MISSING: &str = "The dataset holds no decorated divisions";
+const ABSENT: &str = "Not recorded for this division at this hour";
+const MISSING: &str = "Decorated divisions were not recorded";
 const NO_AWARD_ART: &str = "Medal artwork was not recorded for this division";
 const UNNAMED_MEDAL: &str = "Unnamed medal";
 const AWARDED: &str = "Awarded";
-const NO_CHOICES: &str = "The divisions' service summaries, which hold their kills, were not read";
-const NOT_IN_CHOICES: &str = "The division's service summary, which holds its kills, has no row at this hour";
+const NO_CHOICES: &str = "Division kills were not read";
+const NOT_IN_CHOICES: &str = "This division's kills were not recorded at this hour";
 
 type Kills<'a> = Result<(&'a Table, usize), Reason>;
 

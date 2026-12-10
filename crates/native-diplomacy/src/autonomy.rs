@@ -17,11 +17,11 @@ pub const COL_LOWER: &str = "lower";
 pub const COL_UPPER: &str = "upper";
 pub const COL_PROGRESS: &str = "progress";
 
-pub const UNREADABLE_SUBJECT: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
+pub const UNREADABLE_SUBJECT: &str = "When a subject relation began or ended was not recorded at this hour";
 pub const NO_AUTONOMY_ROW: &str = "The game holds no autonomy level for this subject: its subject relation was applied without one";
 pub const NO_TIER: &str = "The subject's autonomy tier is not recorded at this hour";
 pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
-pub const NO_HOLDER: &str = "No held country slot matches this country id at this hour";
+pub const NO_HOLDER: &str = "This country is not known at this hour";
 
 pub static AUTONOMY_LEVELS: Descriptor = Descriptor {
     name: "diplomacy.autonomy-levels",
@@ -232,7 +232,7 @@ impl AutonomyLevels {
 
     fn update_autonomy(&mut self, autonomy_in: &fold::In<'_>) -> bool {
         if !autonomy_in.complete() {
-            let why = autonomy_in.refusal(TableId::Autonomy);
+            let why = autonomy_in.refusal();
             let changed = self.autonomy_refusal.as_deref() != Some(why.as_str()) || !self.autonomy.is_empty();
             self.autonomy.clear();
             self.autonomy_refusal = Some(why);
@@ -261,8 +261,8 @@ impl AutonomyLevels {
     }
 
     fn autonomy_cells(&self, subject_id: u32) -> [Cell; 6] {
-        if let Some(refusal) = &self.autonomy_refusal {
-            let why = reason(&format!("Autonomy is not recorded at this hour: {refusal}"));
+        if let Some(_) = &self.autonomy_refusal {
+            let why = reason("Autonomy is not recorded at this hour");
             return [
                 Cell::Text(TextValue::NotRecorded(why.clone())),
                 Cell::Text(TextValue::NotRecorded(why.clone())),
@@ -321,7 +321,7 @@ impl Fold for AutonomyLevels {
         let autonomy_changed = self.update_autonomy(&at.input(4));
 
         if !subjects_in.complete() {
-            self.refuse(format!("Subjects are not known at this hour: {}", subjects_in.refusal(TableId::Subjects)));
+            self.refuse(subjects_in.refused("Subjects are"));
             return;
         }
         if self.subjects.values().any(Option::is_none) {
@@ -532,12 +532,12 @@ mod tests {
         assert_eq!(cell(&states[3], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())), "a score past its tier's upper bound fills the bar and no more, as the game's ratio clamps");
 
         assert_eq!(states[4].missing, None, "missing Autonomy keeps subjects listed");
-        assert!(matches!(cell(&states[4], "9001>9002", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Autonomy not recorded")));
+        assert!(matches!(cell(&states[4], "9001>9002", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Autonomy is not")));
 
-        assert!(states[5].missing.as_deref().is_some_and(|m| m.contains("Subjects not recorded")), "got {:?}", states[5].missing);
+        assert!(states[5].missing.as_deref().is_some_and(|m| m.contains("Subjects are not recorded")), "got {:?}", states[5].missing);
 
         assert_eq!(states[6].missing, None, "missing TagHolders keeps subjects listed with slot not recorded");
-        assert!(matches!(cell(&states[6], "9001>9002", COL_SUBJECT_SLOT), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Tag holders not recorded")));
+        assert!(matches!(cell(&states[6], "9001>9002", COL_SUBJECT_SLOT), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Countries are not recorded")));
 
         assert!(states[7].missing.is_some(), "gap hour is refused");
         assert_eq!(states[8].missing, None);

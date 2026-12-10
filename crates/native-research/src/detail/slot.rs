@@ -593,7 +593,7 @@ impl SlotDetails {
 
     fn update_assignments(&mut self, table: &In<'_>, listing: bool, dirty: &mut BTreeSet<u32>, rebuild_all: &mut bool) {
         if !table.complete() {
-            let next = Err(format!("Research assignments are not recorded at this hour: {}", table.refusal(TableId::ResearchAssignments)));
+            let next = Err(table.refused("Research assignments are"));
             if self.assignments_status != next || !self.active_assignments.is_empty() {
                 self.active_assignments.clear();
                 self.assignments_status = next;
@@ -649,7 +649,7 @@ impl SlotDetails {
 
     fn update_modifiers(&mut self, table: &In<'_>, listing: bool, dirty: &mut BTreeSet<u32>, rebuild_all: &mut bool) {
         if !table.complete() {
-            let next = Err(format!("Research speed modifiers are not recorded at this hour: {}", table.refusal(TableId::ResearchModifiers)));
+            let next = Err(table.refused("Research speed modifiers are"));
             if self.modifiers_status != next || !self.modifiers.is_empty() {
                 self.modifiers.clear();
                 self.modifiers_status = next;
@@ -695,7 +695,7 @@ impl SlotDetails {
 
     fn update_bonuses(&mut self, table: &In<'_>, listing: bool, dirty: &mut BTreeSet<u32>, rebuild_all: &mut bool) {
         if !table.complete() {
-            let next = Err(format!("Applied research bonuses are not recorded at this hour: {}", table.refusal(TableId::ResearchAppliedBonuses)));
+            let next = Err(table.refused("Applied research bonuses are"));
             if self.bonuses_status != next || !self.bonuses.is_empty() {
                 self.bonuses.clear();
                 self.bonuses_status = next;
@@ -772,7 +772,7 @@ impl SlotDetails {
             }
         }
         if held.iter().any(|(owner, _)| self.slice_hour(slices, MODIFIERS_TABLE, *owner) != Some(read_hour)) {
-            return GrantInventory::unavailable("Research grants were not read with this country's slots");
+            return GrantInventory::unavailable("Research grants were not read with this country's research slots");
         }
         let refs: Vec<&ModifierInputRow> = held.iter().map(|(_, r)| *r).collect();
         match assemble_grants(&refs, |id| match self.lexicon.spelling(tokens, id) {
@@ -1044,7 +1044,7 @@ impl SlotDetails {
                 {
                     Ok(a)
                 }
-                _ => Err("This slot's active research assignment was not joined in ResearchAssignments".to_owned()),
+                _ => Err("This slot's current research was not recorded".to_owned()),
             },
         };
         match joined_assignment {
@@ -1084,7 +1084,7 @@ impl SlotDetails {
             Err(why) => Err(why.clone()),
             Ok(()) => {
                 if self.slice_hour(slices, MODIFIERS_TABLE, input.country) != Some(read_hour) {
-                    Err("Research speed modifiers were not read at the same hour as this slot".to_owned())
+                    Err("Research speed modifiers were not read at the same hour as this research slot".to_owned())
                 } else {
                     let shared: Vec<&ModifierInputRow> = self
                         .modifiers
@@ -1207,7 +1207,7 @@ impl SlotDetails {
             Err(why) => Err(why.clone()),
             Ok(()) => {
                 if self.slice_hour(slices, BONUSES_TABLE, input.country) != Some(read_hour) {
-                    Err("Applied research bonuses were not read at the same hour as this slot".to_owned())
+                    Err("Applied research bonuses were not read at the same hour as this research slot".to_owned())
                 } else {
                     let rows: Vec<AppliedBonusInput> = self
                         .bonuses
@@ -1251,10 +1251,10 @@ impl Fold for SlotDetails {
             .holding()
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!links.complete()).then(|| format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks))))
-            .or_else(|| (!coverage.complete()).then(|| format!("Research coverage is not known at this hour: {}", coverage.refusal(TableId::ResearchCoverage))))
-            .or_else(|| (!slices.complete()).then(|| format!("Research read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads))))
-            .or_else(|| (!inputs.complete()).then(|| format!("Research slots are not known at this hour: {}", inputs.refusal(TableId::ResearchInputs))));
+            .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
+            .or_else(|| (!coverage.complete()).then(|| coverage.refused("Research is")))
+            .or_else(|| (!slices.complete()).then(|| slices.refused("Research is")))
+            .or_else(|| (!inputs.complete()).then(|| inputs.refused("Research slots are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();

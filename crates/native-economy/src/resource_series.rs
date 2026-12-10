@@ -8,7 +8,7 @@ use replay_data::rows::TableId;
 
 use crate::sub_series::SubSeries;
 
-pub const ABSENT: &str = "CountryResources holds no row of this resource for this country at this hour";
+pub const ABSENT: &str = "This resource was not recorded for this country at this hour";
 pub const NOT_RECORDED: &str = "The resource's figures after special projects or its production demand were not recorded at this hour";
 
 pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand, rounded half away from zero")
@@ -17,7 +17,7 @@ pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whol
 
 pub static RESOURCE_SERIES: Descriptor = Descriptor {
     name: "economy.resource-series",
-    version: 1,
+    version: 2,
     title: "Resource balance over time",
     shape: Shape::Series,
     key: "(slot << 32) | resource: the holder's slot (the slot of world.holders' rows) and the resource's recorded id (ResourceDefinitions.id, the #id row of economy.resource-names)",

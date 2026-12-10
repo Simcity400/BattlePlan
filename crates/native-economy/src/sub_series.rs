@@ -5,7 +5,6 @@ use dataset::fold::{self, Holding, Hour, In, Input};
 use dataset::handover;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use replay_data::rows::TableId;
 use views::series::{part_key, split};
 
 pub type Read = fn(&In<'_>, u32, &[usize]) -> Option<Reading>;
@@ -13,7 +12,6 @@ pub type Read = fn(&In<'_>, u32, &[usize]) -> Option<Reading>;
 pub struct SubSeries {
     out: SeriesOut,
     holding: Holding,
-    table: TableId,
     what: &'static str,
     read: Read,
     columns: Vec<usize>,
@@ -25,7 +23,7 @@ pub struct SubSeries {
 impl SubSeries {
     pub fn new(absent: &str, input: &Input, what: &'static str, read: Read) -> Self {
         let columns = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-        Self { out: SeriesOut::new(absent), holding: Holding::default(), table: input.table, what, read, columns, rows: HashMap::new(), complete: false, shown: BTreeMap::new() }
+        Self { out: SeriesOut::new(absent), holding: Holding::default(), what, read, columns, rows: HashMap::new(), complete: false, shown: BTreeMap::new() }
     }
 
     fn dark(&mut self, dark: Dark) {
@@ -99,7 +97,7 @@ impl SubSeries {
             return;
         }
         if !table.complete() {
-            let why = format!("{} are not known at this hour: {}", self.what, table.refusal(self.table));
+            let why = format!("{} are not known at this hour: {}", self.what, table.refusal());
             self.dark(Dark::Blind(Arc::from(why)));
             return;
         }

@@ -131,7 +131,7 @@ impl Fold for Theatres {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(format!("Air theatres are not known at this hour: {}", table.refusal(TableId::AirTheatres)))));
+                self.shown.refuse(Some(Arc::from(table.refused("Air theatres are"))));
             }
             return;
         }
@@ -249,7 +249,7 @@ impl Fold for TheatreRegions {
             .into_iter()
             .chain((!members.rows().is_empty()).then_some((&wings, TableId::AirWings)))
             .find(|(input, _)| !input.complete())
-            .map(|(input, table)| format!("The regions of the air theatres are not known at this hour: {}", input.refusal(table)));
+            .map(|(input, _)| input.refused("The regions of the air theatres are"));
         if let Some(why) = incomplete {
             if !self.stale || self.shown.shown().missing.is_none() || groups.moved || members.moved || wings.moved {
                 self.refuse(why);

@@ -43,7 +43,7 @@ struct Run {
 const NOT_COVERED: &str = "The recording holds no country identities at this hour";
 const NO_TAG: &str = "The recording holds no identity for this country";
 const NOT_YET: &str = "The recording holds no identity for this country at this hour";
-const VACANT: &str = "No country holds this tag at this hour: the game keeps the slot for a dynamic country it has not created";
+const VACANT: &str = "This country did not exist at this hour";
 
 #[derive(Clone, Debug, Default)]
 pub struct Identities {

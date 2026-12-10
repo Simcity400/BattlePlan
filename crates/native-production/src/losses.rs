@@ -52,7 +52,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 1,
+    version: 2,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -115,7 +115,7 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const MISSED_HOURS: &str = "Losses in hours the recording did not read, at a gap or a load, are not counted";
+pub const MISSED_HOURS: &str = "Losses in hours not recorded are not counted";
 const SCALE: u8 = 5;
 const AMOUNT_SCALE: i128 = 100_000;
 const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
@@ -124,11 +124,11 @@ const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
 const TOO_LARGE: &str = "The sum is too large to show";
 const IN_COMBAT: &str = "COMBAT_LOG_LOSS_REASON_COMBAT";
 const BY_ATTRITION: &str = "COMBAT_LOG_LOSS_REASON_ATTRITION";
-const DESTRUCTION_NOT_COUNTING: &str = "Equipment destruction was not yet counting at this hour";
-const NO_DESTRUCTION_READ: &str = "Equipment destruction was not recorded at this hour";
-const DOMAIN_UNKNOWN: &str = "Equipment domain is not resolved for this destruction loss in Combat Log mode";
-const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so whether the game deleted Combat Log entries is unknown";
-const UNPLACED: &str = "Some equipment losses could not be placed on a country because no tag holds their country at this hour";
+const DESTRUCTION_NOT_COUNTING: &str = "Equipment losses were not yet counted at this hour";
+const NO_DESTRUCTION_READ: &str = "Equipment losses were not recorded at this hour";
+const DOMAIN_UNKNOWN: &str = "Whether this lost equipment was land, air or naval is not known";
+const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so whether it deleted older entries is not known";
+const UNPLACED: &str = "Some equipment losses could not be placed on a country at this hour";
 const NO_DESIGN: &str = "These losses name no design, so they have no production cost";
 const NO_CONVOY_DESIGN: &str = "No convoy design is recorded, so sunk convoys have no production cost";
 pub const CONVOYS_MIXED: &str = "The convoy designs fall in more than one production category";
@@ -304,17 +304,17 @@ fn destruction_label(cause: EquipmentDestructionCause) -> &'static str {
 fn plain_destruction_reason(text: &str) -> String {
     fn translate(part: &str) -> &str {
         match part {
-            EquipmentLossCoverageRow::DRAIN_WITHHELD => "Equipment destruction was withheld for this run",
-            EquipmentLossCoverageRow::DRAIN_SUPPLEMENTAL_NOT_RECORDED => "Equipment destruction coverage was not recorded",
-            EquipmentLossCoverageRow::DRAIN_OWNER_UNKNOWN => "Some destroyed equipment has no recorded country link",
-            EquipmentLossCoverageRow::DRAIN_NOT_RECORDED => "Equipment destruction was not recorded in this recording",
-            EquipmentLossCoverageRow::DRAIN_NOT_READ => "Equipment destruction was not read at this hour",
-            EquipmentLossCoverageRow::DRAIN_LOST => "Equipment destruction was not recorded at some hours",
-            EQUIPMENT_DESTRUCTION_PARTIAL_REASON => "Equipment destruction did not cover the full period from the start",
+            EquipmentLossCoverageRow::DRAIN_WITHHELD => "Equipment losses were not recorded in this part of the recording",
+            EquipmentLossCoverageRow::DRAIN_SUPPLEMENTAL_NOT_RECORDED => "Whether equipment losses were recorded in full is not known",
+            EquipmentLossCoverageRow::DRAIN_OWNER_UNKNOWN => "Some destroyed equipment could not be placed on a country",
+            EquipmentLossCoverageRow::DRAIN_NOT_RECORDED => "This recording does not hold equipment losses",
+            EquipmentLossCoverageRow::DRAIN_NOT_READ => "Equipment losses were not read at this hour",
+            EquipmentLossCoverageRow::DRAIN_LOST => "Equipment losses were not recorded at some hours",
+            EQUIPMENT_DESTRUCTION_PARTIAL_REASON => "Equipment losses were not counted for the whole of this period",
             other => other,
         }
     }
-    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment destruction was truncated and withheld for this run");
+    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment losses were read only in part and not recorded in this part of the recording");
     whole.split("; ").map(translate).collect::<Vec<_>>().join("; ")
 }
 
@@ -518,7 +518,7 @@ fn retention_refusal(mode: Mode, definitions: &Definitions) -> Option<String> {
         return None;
     }
     match definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS") {
-        Ok(months) if months < 1 => Some(format!("NGame.COMBAT_LOG_MAX_MONTHS is {months}: the game deletes Combat Log entries each day, so no land total can be kept")),
+        Ok(months) if months < 1 => Some("The game deletes Combat Log entries each day, so no land total can be kept".to_owned()),
         Ok(_) => None,
         Err(_) => Some(RETENTION_UNREAD.to_owned()),
     }
@@ -578,8 +578,8 @@ fn get_u32(r: &mut Reader<'_>) -> Result<u32, CodecError> {
     u32::try_from(r.uv()?).map_err(|_| CodecError::BadNumber)
 }
 
-fn unreadable(why: CodecError) -> String {
-    format!("The equipment losses state does not read: {why}")
+fn unreadable(_: CodecError) -> String {
+    "Equipment losses could not be read from the recording".to_owned()
 }
 
 pub struct Losses {
@@ -1219,7 +1219,7 @@ impl Losses {
         let destruction_withheld = run.withheld_from.is_some_and(|w| hour >= w);
         let destruction_counting = run.counted_from.is_some_and(|c| hour >= c);
         let destruction_reason = if destruction_withheld {
-            run.drain_issue.clone().or_else(|| Some("Equipment destruction table was withheld".to_owned()))
+            run.drain_issue.clone().or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))
         } else if !destruction_counting {
             run.drain_issue.clone().or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
         } else {
@@ -1261,7 +1261,7 @@ impl Losses {
                 }
                 match spell_token(lexical, self.fields.literal, token) {
                     Ok(Some(spelled)) => NameKey::Spelling(Arc::from(spelled.as_str())),
-                    Ok(None) => NameKey::Recorded(Arc::from(format!("Lexical tokens lack equipment type token {token}").as_str())),
+                    Ok(None) => NameKey::Recorded(Arc::from("This equipment type's name was not recorded".to_owned().as_str())),
                     Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
                 }
             })
@@ -1289,7 +1289,7 @@ impl Losses {
         let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
         let part = Arc::new(match spell_token(lexical, self.fields.literal, token) {
             Ok(Some(spelled)) => Part::looked(code, key, &self.names, &self.definitions, &spelled),
-            Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+            Ok(None) => Part::missing(code, key, "This equipment type's name was not recorded"),
             Err(why) => Part::missing(code, key, &why),
         });
         self.type_parts.insert(token, Arc::clone(&part));
@@ -1840,7 +1840,7 @@ impl Fold for Losses {
         let totals = at.input(TOTALS);
         if !totals.complete() {
             self.loss_bank.stale();
-            let why = totals.refusal(TableId::EquipmentLossTotals);
+            let why = totals.refusal();
             return self.refuse(&why);
         }
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));

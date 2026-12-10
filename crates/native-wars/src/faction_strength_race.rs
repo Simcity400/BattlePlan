@@ -12,7 +12,7 @@ use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_
 use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
-const NO_VALUE: &str = "The dataset holds no value for this faction at this hour";
+const NO_VALUE: &str = "Not recorded for this faction at this hour";
 pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(ember_row, 0, "known faction ranks before missing faction");
         assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
 
-        assert!(at_hour(101).unwrap_err().contains("action members"), "blind hour refuses with the table's reason");
+        assert!(at_hour(101).unwrap_err().ends_with("at this hour"), "blind hour refuses with the table's reason");
         assert_eq!(m10.spec.0.info, None, "no note under a factory count");
 
         let territory = |measure: &str| {

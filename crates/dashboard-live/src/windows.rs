@@ -10,7 +10,6 @@ use dataset::live::GAP;
 use dataset::stream::Dark;
 use dataset::Instance;
 use replay_columnar::manifest::Status;
-use replay_data::rows::TableId;
 use timeline::Span;
 use views::series::Kept;
 use views::{Base, Gain, Scope, Slice, Window};
@@ -295,27 +294,23 @@ pub struct Piece {
     pub kind: Kind,
 }
 
-fn unread(table: TableId) -> Kind {
-    Kind::Dark(Dark::Blind(Arc::from(refusal_of(table, Status::NotRecorded, None))))
+fn blind(status: Status) -> Kind {
+    Kind::Dark(Dark::Blind(Arc::from(refusal_of(status))))
 }
 
-fn blind(table: TableId, status: Status, reason: Option<&str>) -> Kind {
-    Kind::Dark(Dark::Blind(Arc::from(refusal_of(table, status, reason))))
-}
-
-pub fn pieces_of(standings: &recording::Standings, table: TableId) -> Vec<Piece> {
+pub fn pieces_of(standings: &recording::Standings) -> Vec<Piece> {
     standings
         .runs
         .iter()
         .map(|run| {
             let kind = match &run.stood {
                 recording::Stood::Gap(_) => Kind::Dark(Dark::Gap(Arc::from(GAP))),
-                recording::Stood::NotHeld { .. } => unread(table),
+                recording::Stood::NotHeld { .. } => blind(Status::NotRecorded),
                 recording::Stood::Held { run: held, standing } => match standing {
                     recording::Standing::Complete => Kind::Read(held.0),
-                    recording::Standing::Truncated { missing } => blind(table, Status::Truncated { missing: *missing }, None),
-                    recording::Standing::NotRecorded(_) => unread(table),
-                    recording::Standing::Unavailable(reason) | recording::Standing::Withheld(reason) => blind(table, Status::Unavailable { reason: 0 }, Some(reason)),
+                    recording::Standing::Truncated { missing } => blind(Status::Truncated { missing: *missing }),
+                    recording::Standing::NotRecorded(_) => blind(Status::NotRecorded),
+                    recording::Standing::Unavailable(_) | recording::Standing::Withheld(_) => blind(Status::Unavailable { reason: 0 }),
                 },
             };
             Piece { first: run.first, last: run.last, kind }

@@ -1747,7 +1747,7 @@ impl<'s> Countries<'s> {
             held[at] = match (row, source) {
                 (Some(row), Some(source)) => row.cells[source].clone(),
                 _ if spec == dataset::NAME.key || spec == dataset::TAG.key => {
-                    Shown::Text(TextValue::NotRecorded(dataset::fold::reason(&format!("No country holds {} at this hour, so its name is not known", key.as_str()))))
+                    Shown::Text(TextValue::NotRecorded(dataset::fold::reason("This country was not held at this hour, so its name is not known")))
                 }
                 _ => Shown::Empty,
             };

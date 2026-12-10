@@ -12,7 +12,7 @@ use crate::elections::ELECTIONS;
 const HOURS_PER_DAY: i128 = 24;
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &ELECTIONS, params: &[] }, views::series::LABELS];
-const MISSING: &str = "The dataset holds no election dates";
+const MISSING: &str = "Election dates were not recorded";
 const ABSENT: &str = "The recording holds no election schedule for this country at this hour.";
 const NON_POSITIVE_SPAN: &str = "The next election is not after the last election.";
 

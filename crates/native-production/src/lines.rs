@@ -31,7 +31,7 @@ const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categorie
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 3,
+    version: 4,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
@@ -287,7 +287,7 @@ impl ProductionLines {
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (lines, output, orgs, links, lexical) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL));
-        let output_refusal = (!output.complete()).then(|| format!("Units made are not recorded at this hour: {}", output.refusal(TableId::ProductionLineOutput)));
+        let output_refusal = (!output.complete()).then(|| output.refused("Units made are"));
         self.stale = output_refusal.is_some();
         let mut by_line: BTreeMap<u64, OutputSummary> = BTreeMap::new();
         if output_refusal.is_none() {
@@ -452,10 +452,10 @@ impl Fold for ProductionLines {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(LINKS, TableId::CountryLinks), (PROD_LINES, TableId::ProductionLines)] {
+        for input in [LINKS, PROD_LINES] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

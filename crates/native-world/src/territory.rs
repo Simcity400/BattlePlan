@@ -9,7 +9,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 use widget_models::bars::Bind;
 
-pub const ABSENT: &str = "TerritoryTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Territory was not recorded for this country at this hour";
 
 pub const STATES: ColumnSpec = ColumnSpec::new("states", CellKind::Value, "Territory measure counted for the country").label("States Controlled").unit("States");
 

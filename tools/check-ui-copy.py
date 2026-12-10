@@ -18,6 +18,14 @@ The sinks are the text of a menu row or note, an egui label or heading, a status
 or action, a sidebar note and a map HUD pill. A status's reason and details, a copy and a
 diagnostics report are not sinks: they are where technical text belongs. Exits 1 naming the file,
 line, sink and what was refused.
+
+A reason a player reads (ADR 1397) is written in the game's terms. The crates of REASON_SCANNED
+build the readings and their reasons, so there, outside test code, a sentence (a string literal
+that starts with a capital or a placeholder and holds a space) is refused when it names an identifier: a CamelCase
+word such as a table or type name, or a snake_case word such as a column key. A dataset's own
+documentation (a `ColumnSpec::new`, `Descriptor` or `ParamSpec`, and a `key`, `missing`, `meaning`
+or `title` field), an attribute, and the text of a panic, assertion, log line or `write!` are not
+reasons and are not read.
 """
 import argparse
 import importlib.util
@@ -52,6 +60,13 @@ CAUSES = frozenset("why error err e refused refusal problem technical cause os_e
 PLACEHOLDERS = re.compile(r"\b(?:TODO|FIXME|XXX|TBD|lorem ipsum)\b|\?\?\?", re.IGNORECASE)
 DEBUG = re.compile(r"\{[A-Za-z_0-9]*:[^}]*\?\}")
 NAMED_ARG = re.compile(r"\{([A-Za-z_][A-Za-z_0-9]*)(?::[^}]*)?\}")
+REASON_SCANNED = ("crates/dataset/src", "crates/views/src", "crates/widget-models/src", "crates/recorder-forms/src")
+REASON_CRATES = "native-"
+NOT_REASONS = frozenset("panic unreachable todo unimplemented assert assert_eq assert_ne debug_assert debug_assert_eq expect write writeln println eprintln format_args log trace debug info warn error".split())
+DOC_TYPES = frozenset({"ColumnSpec", "Descriptor", "ParamSpec"})
+DOC_FIELDS = frozenset({"key", "missing", "meaning", "title"})
+PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+IDENTIFIER = re.compile(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9]*_[A-Z0-9_]+)\b")
 
 
 def scanned(root):
@@ -122,6 +137,75 @@ def refusals(text):
     return out
 
 
+def reason_files(root):
+    paths = [root / entry for entry in REASON_SCANNED]
+    paths += sorted(path / "src" for path in (root / "crates").glob(Path(REASON_CRATES).name + "*") if path.is_dir())
+    for path in paths:
+        for file in sorted(path.glob("**/*.rs")):
+            relative = file.relative_to(root)
+            if LABELS.checked(relative):
+                yield relative
+
+
+def unread(tokens):
+    """Token spans that hold no reason: dataset documentation, attributes and the text of panics,
+    assertions, logs and writes."""
+    out = []
+    for i, (kind, value, _) in enumerate(tokens[:-1]):
+        after = tokens[i + 1][1]
+        if value == "#" and after == "[":
+            out.append((i, LABELS.closing(tokens, i + 1)))
+        elif kind != "ident":
+            continue
+        elif value in DOC_TYPES and after == "{":
+            out.append((i, LABELS.closing(tokens, i + 1)))
+        elif value in DOC_TYPES and after == "::" and i + 3 < len(tokens) and tokens[i + 3][1] == "(":
+            out.append((i, LABELS.closing(tokens, i + 3)))
+        elif value in DOC_FIELDS and after == ":" and i + 2 < len(tokens):
+            out.append((i, i + 2))
+        elif value in NOT_REASONS and after in ("!", "(") and tokens[i - 1][1] != "fn":
+            at = i + 2 if after == "!" else i + 1
+            if at < len(tokens) and tokens[at][1] in ("(", "[", "{"):
+                out.append((i, LABELS.closing(tokens, at)))
+    return out
+
+
+def reason_refusals(text):
+    """(line, identifier, sentence) for each sentence outside documentation, panics and tests that
+    names an identifier."""
+    tokens = LABELS.lex(text)
+    skip = LABELS.test_spans(text)
+    spans = unread(tokens)
+    out = []
+    for i, (kind, value, offset) in enumerate(tokens):
+        if kind != "string" or " " not in value.strip() or not (value[:1].isupper() or value[:1] == "{"):
+            continue
+        if any(x <= offset < y for x, y in skip) or any(x <= i <= y for x, y in spans):
+            continue
+        found = IDENTIFIER.search(PLACEHOLDER.sub("", value))
+        if found:
+            out.append((text.count("\n", 0, offset) + 1, found.group(), value))
+    return out
+
+
+def reason_files(root):
+    paths = [root / entry for entry in REASON_SCANNED]
+    paths += sorted(path / "src" for path in (root / "crates").glob(REASON_CRATES + "*") if path.is_dir())
+    for path in paths:
+        for file in sorted(path.glob("**/*.rs")):
+            relative = file.relative_to(root)
+            if LABELS.checked(relative):
+                yield relative
+
+
+def reason_scan(root):
+    lines = []
+    for relative in reason_files(root):
+        for line, word, _ in reason_refusals((root / relative).read_text(encoding="utf-8")):
+            lines.append(f"{relative.as_posix()}:{line}: a reason names {word!r}; say it in the game's terms (ADR 1397)")
+    return lines
+
+
 def scan(root):
     lines = []
     for relative in scanned(root):
@@ -135,7 +219,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    lines = scan(args.root)
+    lines = scan(args.root) + reason_scan(args.root)
     for line in lines:
         print(line)
     if lines:

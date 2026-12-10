@@ -108,7 +108,7 @@ const CHOICE_INPUTS: [Input; 3] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 2,
+    version: 3,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -138,7 +138,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 2,
+    version: 3,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -282,9 +282,9 @@ impl LookTracker {
         let missing = if tag.is_none() {
             Some("Decision country identity is unavailable at this hour".to_owned())
         } else if !appearance.complete() {
-            Some(format!("Country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance)))
+            Some(format!("Country appearance is unavailable ({})", appearance.refusal()))
         } else if !parties.complete() {
-            Some(format!("Political parties are unavailable ({})", parties.refusal(TableId::PoliticalParties)))
+            Some(format!("Political parties are unavailable ({})", parties.refusal()))
         } else {
             None
         };
@@ -341,7 +341,7 @@ pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
     };
     Some(vec![option_cell(&facts.definitions, Naming::fired(&facts.names, &facts.scripted, fired), &option)?])
 }
-const UNOPENED: &str = "Decision naming tables were not opened";
+const UNOPENED: &str = "Decision names were not read";
 
 fn optional_text(text: Option<&str>) -> NameKey {
     text.map_or(NameKey::Code(KEY_NONE), |text| NameKey::Recorded(Arc::from(text)))
@@ -718,7 +718,7 @@ pub(crate) fn resolve_event_title_art(definitions: &Definitions, naming: Naming<
             let art = event_art(ev.picture, short);
             (title, art)
         }
-        Ok(None) => (partial(token, "This event is absent from the recording's content"), Cell::Empty),
+        Ok(None) => (partial(token, "This event is not in the recording's game content"), Cell::Empty),
         Err(why) => (partial(token, &why), Cell::Empty),
     }
 }
@@ -726,7 +726,7 @@ pub(crate) fn resolve_event_title_art(definitions: &Definitions, naming: Naming<
 pub(crate) fn resolve_event_description(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Option<TextValue> {
     match definitions.event(token) {
         Ok(Some(ev)) => event_description(ev.description_key, naming),
-        Ok(None) => Some(TextValue::NotRecorded(reason("This event is absent from the recording's content"))),
+        Ok(None) => Some(TextValue::NotRecorded(reason("This event is not in the recording's game content"))),
         Err(why) => Some(TextValue::NotRecorded(reason(&why))),
     }
 }
@@ -741,7 +741,7 @@ pub(crate) fn resolve_event_title_description_art(definitions: &Definitions, nam
             (title, description, art)
         }
         Ok(None) => {
-            let why = "This event is absent from the recording's content";
+            let why = "This event is not in the recording's game content";
             (partial(token, why), Some(TextValue::NotRecorded(reason(why))), Cell::Empty)
         }
         Err(why) => (partial(token, &why), Some(TextValue::NotRecorded(reason(&why))), Cell::Empty),
@@ -756,12 +756,12 @@ pub(crate) fn resolve_event_option_at(definitions: &Definitions, naming: Naming<
             let fallback = format!("Option {}", index + 1);
             match key {
                 Ok(Some(key)) => naming.text(key),
-                Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+                Ok(None) => partial(&fallback, "This event option has no name in the recording's game content"),
                 Err(why) => partial(&fallback, why),
             }
         }
         Ok(Some(ev)) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", ev.option_keys.len()))),
-        Ok(None) => TextValue::NotRecorded(reason("This event is absent from the recording's content")),
+        Ok(None) => TextValue::NotRecorded(reason("This event is not in the recording's game content")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     })
 }
@@ -780,11 +780,11 @@ pub(crate) fn resolve_event_option(definitions: &Definitions, naming: Naming<'_>
     match definitions.event(token) {
         Ok(Some(ev)) => match ev.option_keys.get(index) {
             Some(Ok(Some(key))) => naming.text(key),
-            Some(Ok(None)) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+            Some(Ok(None)) => partial(&fallback, "This event option has no name in the recording's game content"),
             Some(Err(why)) => partial(&fallback, why),
-            None => partial(&fallback, &format!("Event {token} option {index} is absent from the recording's content")),
+            None => partial(&fallback, "This event option is not in the recording's game content"),
         },
-        Ok(None) => partial(&fallback, &format!("Event {token} is absent from the recording's content")),
+        Ok(None) => partial(&fallback, "This event is not in the recording's game content"),
         Err(why) => partial(&fallback, &why),
     }
 }
@@ -1307,13 +1307,13 @@ impl FeedLog {
         }
         let Some(id) = id else {
             return match recorded_slot {
-                Some(slot) => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held slot {slot} at this hour")))), None),
+                Some(_) => (Cell::Text(TextValue::NotRecorded(reason("This country was not held at this hour"))), None),
                 None => (Cell::Text(TextValue::NotRecorded(reason(none))), None),
             };
         };
         match self.holding.slots_of_id(id).find(|&slot| self.holding.held(slot)) {
             Some(slot) => (int(i64::from(slot)), Some(u64::from(slot))),
-            None => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held the recorded country {id} at this hour")))), None),
+            None => (Cell::Text(TextValue::NotRecorded(reason("This country was not held at this hour"))), None),
         }
     }
 
@@ -1701,7 +1701,7 @@ impl Stream for FeedLog {
             self.look.update_parties(parties);
         }
         let events = at.input(OWN);
-        let why = self.holding.refused().map(|why| format!("Who holds each tag is not known at this hour: {why}")).or_else(|| (!events.complete()).then(|| format!("Feed events are not known at this hour: {}", events.refusal(TableId::FeedEvents))));
+        let why = self.holding.refused().map(str::to_owned).or_else(|| (!events.complete()).then(|| events.refused("Events are")));
         if let Some(why) = why {
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();

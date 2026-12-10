@@ -29,7 +29,7 @@ pub const COLUMNS: [ColumnSpec; 10] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL,
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
-    version: 1,
+    version: 2,
     title: "Commander choices",
     shape: Shape::Table,
     key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures",
@@ -138,7 +138,7 @@ fn integer(n: i64) -> Value {
 
 const NOT_SERVING: &str = "This commander is not serving at this hour";
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
-const NO_OWNER: &str = "No slot holds the commander's country at this hour";
+const NO_OWNER: &str = "This commander's country is not known at this hour";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Remembered {
@@ -412,7 +412,7 @@ impl LeaderChoices {
         } else if let Some(prev) = self.remembered.get(&handle) {
             (prev.name.clone(), kept_part(0))
         } else {
-            unread_name(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters)))
+            unread_name(&characters.refused("The commander's name is"))
         };
         let (art, art_key) = match portrait_key(&at.input(4), self.portraits, leader.character, leader.kind) {
             Some(key) => (portrait_of(&key, "LD"), key),
@@ -481,7 +481,7 @@ impl Fold for LeaderChoices {
         for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
             dirty.insert(key as u64);
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

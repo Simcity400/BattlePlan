@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 1,
+    version: 2,
     title: "Raid log",
     shape: Shape::Log,
     key: "One occurrence for every raid episode observed in Raids within a stretch; a change of raider or backwards phase starts a new episode",
@@ -183,7 +183,7 @@ fn raid_type_cell(names: &Names, key: &NameKey) -> Option<Cell> {
                     },
                 }
             }
-            Spelled::Unspelled(token) => Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack raid type token {token}")))),
+            Spelled::Unspelled(_) => Cell::Text(TextValue::NotRecorded(reason("This raid type's name was not recorded"))),
             Spelled::Unread(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
         },
     })
@@ -514,7 +514,7 @@ impl RaidLog {
                 } else {
                     (None, None, None)
                 };
-                let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
+                let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal());
                 let query = PlaceQuery {
                     province: p,
                     rename: rename.map(<[u8]>::to_vec),
@@ -627,7 +627,7 @@ impl Stream for RaidLog {
         self.update_raids(&raids);
 
         if !self.raids_complete {
-            let why = format!("Raids are not known at this hour: {}", raids.refusal(TableId::Raids));
+            let why = raids.refused("Raids are");
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             let mut keys: Vec<u128> = self.open.keys().copied().collect();
             keys.sort_unstable();

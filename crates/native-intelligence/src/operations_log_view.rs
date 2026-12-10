@@ -25,7 +25,7 @@ pub const ROLE: OptionSpec = OptionSpec {
     label: "Country Role",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("target", "Target"), ("either", "Either")], default: "owner" },
 };
-const NOT_TEXT: &str = "The operations log holds no text here";
+const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
     let column = match options.choice(ROLE.name) {

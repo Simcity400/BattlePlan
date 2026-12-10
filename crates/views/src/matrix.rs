@@ -118,8 +118,8 @@ fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, f64>, String> 
         Some(Side::Without(why)) => return Err(why.to_string()),
         None => return Err(rank.none.to_owned()),
     };
-    if let Some(why) = &state.missing {
-        return Err(format!("Top countries cannot be ranked at this hour: {why}"));
+    if let Some(_) = &state.missing {
+        return Err("Top countries cannot be ranked at this hour".to_owned());
     }
     let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
     let mut out: HashMap<u64, f64> = HashMap::with_capacity(state.table.len());

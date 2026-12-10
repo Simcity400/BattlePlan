@@ -16,7 +16,7 @@ use crate::civil_wars::{CIVIL_WARS, READS_ANNEXATIONS, annexation_of, civil_war_
 
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Civil Wars", kind: OptionKind::Toggle { default: true } };
 pub const OUTCOME_UNSEEN: &str = "This civil war ended in hours the recording did not read in full, so who won is not known";
-pub const OUTCOME_UNREAD: &str = "This copy of the recording was prepared by an older BattlePlan that did not read who won its civil wars; opening it in BattlePlan prepares it again";
+pub const OUTCOME_UNREAD: &str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again";
 pub const ENDED_WITHOUT_ANNEXATION: &str = "Ended without annexation";
 pub const ENDED_UNWON: &str = "Ended";
 
@@ -70,7 +70,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
 }
 
 pub const TAG: &str = "Tag";
-const NO_TAG: &str = "No one country held this side's slot when it joined, so it has no tag here.";
+const NO_TAG: &str = "This side's country was not known when it joined.";
 
 fn side_tag(countries: &Labels, slot: u64, hour: i32) -> TextValue {
     match countries.tenancy().map(|t| (t, t.at(slot, hour))) {
@@ -513,7 +513,7 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:3")).is_some());
         assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
         let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
-        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")));
+        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held this")));
         let tag = |m: &TimelineModel, lane: &str, id: &str| m.runs.row(&run_key(lane, id)).map(|r| r.cells[widget_models::timeline::RUNS.len()].clone());
         assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(TAG), "a side's tag is a hover fact of its run");
         assert_eq!(tag(&model, "cw:1:1:s:1", "s:1"), Some(known("KQA")));

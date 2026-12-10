@@ -275,7 +275,7 @@ pub struct Marker {
     pub hour: i32,
 }
 
-pub const NOT_LISTED: &str = "The recording's listing at this hour does not hold this series.";
+pub const NOT_LISTED: &str = "This line was not recorded at this hour.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -1049,7 +1049,7 @@ pub struct Who {
     pub stroke: u8,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this series.";
+pub const NO_NAME: &str = "This recording does not hold this name.";
 
 pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
     (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))

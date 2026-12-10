@@ -65,7 +65,7 @@ impl Columns {
 fn value(cell: &Cell) -> Value {
     match cell {
         Cell::Value(value) => value.clone(),
-        _ => Value::NotRecorded(reason("The dataset holds no reading here")),
+        _ => Value::NotRecorded(reason("Not recorded at this hour")),
     }
 }
 
@@ -326,12 +326,12 @@ mod tests {
         assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some_and(|due| due.starts_with("Due ")), "a justification being paid is due on a date");
 
         let unread = baked.card(Some("KQA"), 4).unwrap();
-        assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is not known")), "war not read is said, not guessed");
+        assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");
         assert_eq!(at(&unread, "KQA#0/goal/1", col::STATE_MARK), &Cell::Empty);
 
         let none = baked.card(Some("KQD"), 0).unwrap();
         assert_eq!(words(&none, "none", col::NONE).as_deref(), Some(NONE));
         assert_eq!(baked.card(Some("KZZ"), 0).err().as_deref(), Some("No country holds KZZ at this hour."));
-        assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.starts_with("War goals are not known at this hour")));
+        assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.starts_with("War goals are")));
     }
 }

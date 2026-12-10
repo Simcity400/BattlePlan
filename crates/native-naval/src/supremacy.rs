@@ -27,21 +27,21 @@ pub const COL_CONTROL: &str = "control";
 pub const COL_OWN_SHIPS: &str = "own_ships";
 pub const COL_ENEMY_SHIPS: &str = "enemy_ships";
 
-pub const ABSENT: &str = "NavalRegionControl holds no active reading for this country and sea region at this hour";
-pub const EVERY_VIEWER_SHIPS: &str = "Mission-registered ships are counted only on a country's own region row";
+pub const ABSENT: &str = "Naval supremacy was not recorded for this country in this sea region at this hour";
+pub const EVERY_VIEWER_SHIPS: &str = "Ships on naval missions are counted only in the country's own sea regions";
 pub const CONTROL_OPERANDS_MISSING: &str = "Naval region control's operands were not recorded at this hour";
 pub const SHARE_OPERANDS_MISSING: &str = "Naval region share operands were not recorded at this hour";
 pub const OWN_MISSING: &str = "The viewer's own dominance score was not recorded at this hour";
 pub const NO_ACTIVITY: &str = "No naval activity";
-pub const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+pub const UNSCALED: &str = "This figure is too large to show";
 pub const SHARE_OUT_OF_RANGE: &str = "The computed naval dominance share is outside 0..=100%";
-pub const LEDGER_TASK_FORCES_MISSING: &str = "Naval mission ledger task forces were not recorded at this hour";
+pub const LEDGER_TASK_FORCES_MISSING: &str = "Task forces on naval missions were not recorded at this hour";
 pub const REFUSAL_NOT_TEXT: &str = "Naval region control recorded a refusal that is not valid text";
 pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was not recorded at this hour";
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
-    version: 1,
+    version: 2,
     title: "Naval supremacy by sea region",
     shape: Shape::Table,
     key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the game's naval control state (0 contested, 1 friendly, 2 enemy), for 1 the friendly and for 2 the hostile dominance score in hundred-thousandths",
@@ -188,7 +188,7 @@ pub(crate) fn resolve_region_name(region: u32, names: &Names, definitions: &Defi
             | TextValue::NotApplicable(reason)
             | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Ok(None) => partial_region_name(region, "This strategic region is not in the recording's game content"),
         Err(why) => partial_region_name(region, &why),
     }
 }
@@ -196,7 +196,7 @@ pub(crate) fn resolve_region_name(region: u32, names: &Names, definitions: &Defi
 fn resolve_minimum(region: u32, definitions: &Definitions) -> Result<i64, String> {
     match definitions.strategic_region(region) {
         Ok(Some(def)) => definitions.naval_terrain_minimum(def.naval_terrain.as_deref()),
-        Ok(None) => Err(format!("Naval terrain minimum for region {region} is unavailable: strategic region {region} is absent from recorded content")),
+        Ok(None) => Err("This sea region is not in the recording's game content".to_owned()),
         Err(why) => Err(why),
     }
 }
@@ -219,7 +219,7 @@ fn dec_tf(tf_ships: &mut HashMap<u64, i32>, tf: u64) {
 fn read_ledger(table: &In<'_>, col: usize, slot: u32) -> Result<Vec<u64>, String> {
     match table.u64s(col, slot) {
         Some(Ok(list)) => Ok(list),
-        Some(Err(e)) => Err(format!("Naval mission ledgers do not decode: {e}")),
+        Some(Err(_)) => Err("Naval missions could not be read from the recording".to_owned()),
         None => Err(LEDGER_TASK_FORCES_MISSING.to_owned()),
     }
 }
@@ -391,7 +391,7 @@ impl NavalSupremacy {
         if !table.complete() {
             self.ship_tf.clear();
             self.tf_ships.clear();
-            return set_err(&mut self.ships_ok, format!("Ships table unavailable: {}", table.refusal(TableId::Ships)));
+            return set_err(&mut self.ships_ok, String::from("Ships are not available at this hour"));
         }
         if self.needs_sync || table.whole || table.moved || self.ships_ok.is_err() {
             self.ship_tf.clear();
@@ -438,7 +438,7 @@ impl NavalSupremacy {
     fn update_ledgers(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.ledgers.clear();
-            return set_err(&mut self.ledgers_ok, format!("Naval mission ledgers unavailable: {}", table.refusal(TableId::NavalMissionLedgers)));
+            return set_err(&mut self.ledgers_ok, String::from("Naval missions are not available at this hour"));
         }
         if self.needs_sync || table.whole || table.moved || self.ledgers_ok.is_err() {
             self.ledgers.clear();
@@ -476,7 +476,7 @@ impl NavalSupremacy {
         if !table.complete() {
             self.country_slots.clear();
             self.slot_to_raw.clear();
-            return set_err(&mut self.countries_ok, format!("Countries table unavailable: {}", table.refusal(TableId::Countries)));
+            return set_err(&mut self.countries_ok, String::from("Countries are not available at this hour"));
         }
         if self.needs_sync || table.whole || table.moved || self.countries_ok.is_err() {
             self.country_slots.clear();
@@ -515,7 +515,7 @@ impl NavalSupremacy {
     fn update_links(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.raw_to_slot.clear();
-            return set_err(&mut self.links_ok, format!("Country links unavailable: {}", table.refusal(TableId::CountryLinks)));
+            return set_err(&mut self.links_ok, String::from("Countries are not available at this hour"));
         }
         if self.needs_sync || table.whole || table.moved || self.links_ok.is_err() {
             self.raw_to_slot.clear();
@@ -550,7 +550,7 @@ impl NavalSupremacy {
     fn update_relations(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.enemy_relations.clear();
-            return set_err(&mut self.relations_ok, format!("Air country relations unavailable: {}", table.refusal(TableId::AirCountryRelations)));
+            return set_err(&mut self.relations_ok, String::from("Air relations between countries are not available at this hour"));
         }
         if self.needs_sync || table.whole || table.moved || self.relations_ok.is_err() {
             self.enemy_relations.clear();
@@ -651,7 +651,7 @@ impl NavalSupremacy {
             let slot = if raw == 0 {
                 0
             } else {
-                *self.raw_to_slot.get(&raw).ok_or_else(|| format!("Enemy {raw} has no CountryLinks row"))?
+                *self.raw_to_slot.get(&raw).ok_or_else(|| "This enemy's country is not known".to_owned())?
             };
             if let Some(&owner_id) = self.slot_to_raw.get(&slot) {
                 total = total.wrapping_add(self.ledger_ships(owner_id, region)?);
@@ -740,8 +740,7 @@ impl Fold for NavalSupremacy {
 
         if !control.complete() {
             self.control.clear();
-            let refusal = control.refusal(TableId::NavalRegionControl);
-            let why = format!("Naval supremacy is not known at this hour: {refusal}");
+            let why = control.refused("Naval supremacy is");
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             if !self.refused || control.moved {
                 self.shown.clear();
@@ -1183,9 +1182,9 @@ mod tests {
         assert!(matches!(h0.table.cell(r_4_12, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
 
         let r_4_15 = h0.table.position(&RowKey::from("4>15")).expect("4>15 row");
-        assert!(matches!(h0.table.cell(r_4_15, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 15" && reason.as_str().contains("absent")));
+        assert!(matches!(h0.table.cell(r_4_15, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 15" && reason.as_str().contains("game content")));
         assert!(matches!(h0.table.cell(r_4_15, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Share roster incomplete")));
-        assert!(matches!(h0.table.cell(r_4_15, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
+        assert!(matches!(h0.table.cell(r_4_15, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
         assert!(matches!(h0.table.cell(r_4_15, col(COL_RATIO_FRIENDLY)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Share roster incomplete")));
         assert!(matches!(h0.table.cell(r_4_15, col(COL_OWN)), Cell::Value(Value::NotRecorded(r)) if r.as_str() == OWN_MISSING));
 
@@ -1194,13 +1193,13 @@ mod tests {
         let r1_4_7 = h1.table.position(&RowKey::from("4>7")).expect("h1 4>7");
         assert_eq!(h1.table.cell(r1_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_ENEMY)))));
         assert_eq!(h1.table.cell(r1_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(3))));
-        assert!(matches!(h1.table.cell(r1_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("AirCountryRelations") || r.as_str().contains("Air country relations")));
+        assert!(matches!(h1.table.cell(r1_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("AirCountryRelations") || r.as_str().contains("Air relations between countries")));
         let r1_4_19 = h1.table.position(&RowKey::from("4>19")).expect("h1 idle 4>19");
         assert!(matches!(h1.table.cell(r1_4_19, col(COL_SHARE)), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_ACTIVITY));
         assert!(matches!(h1.table.cell(r1_4_19, col(COL_CONTROL)), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_ACTIVITY));
 
         let h2 = &by_hour[&2];
-        assert!(h2.missing.as_deref().is_some_and(|why| why.contains("Naval region control")));
+        assert!(h2.missing.as_deref().is_some_and(|why| why.contains("Naval supremacy is")));
 
         let h3 = &by_hour[&3];
         assert_eq!(h3.missing, None);
@@ -1208,7 +1207,7 @@ mod tests {
         assert_eq!(h3.table.cell(r3_4_7, col(COL_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(76_628, 3).unwrap())), "zero raw enemy is floored by zz_shoals minimum 61_000");
         assert_eq!(h3.table.cell(r3_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_FRIENDLY)))));
         assert_eq!(h3.table.cell(r3_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(1))));
-        assert!(matches!(h3.table.cell(r3_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Enemy 50")));
+        assert!(matches!(h3.table.cell(r3_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("enemy's country is not known")));
 
         let h4 = &by_hour[&4];
         assert!(h4.missing.is_some());
@@ -1225,7 +1224,7 @@ mod tests {
         assert_eq!(series.at(0, series_key(4, 7)), Held::Value(i64::from(CONTROL_FRIENDLY)));
         assert_eq!(series.at(0, series_key(NavalRegionControlRow::EVERY_VIEWER, 9)), Held::Value(i64::from(CONTROL_CONTESTED)));
         assert!(matches!(series.at(0, series_key(4, 12)), Held::Missing(why) if why.contains("Dominance owner unresolved")));
-        assert!(matches!(series.at(0, series_key(4, 15)), Held::Missing(why) if why.contains("absent")));
+        assert!(matches!(series.at(0, series_key(4, 15)), Held::Missing(why) if why.contains("game content")));
         assert_eq!(series.at(1, series_key(4, 7)), Held::Value(i64::from(CONTROL_ENEMY)));
         assert_eq!(series.at(1, series_key(4, 19)), Held::Absent);
         assert_eq!(series.at(1, series_key(NavalRegionControlRow::EVERY_VIEWER, 9)), Held::Absent);
@@ -1251,9 +1250,9 @@ mod tests {
         let unopened = Campaign { facts: Facts::default(), ..campaign };
         let refused_h0 = &dataset_fixtures::states(&unopened, reg, &instance)[&0];
         let u_4_7 = refused_h0.table.position(&RowKey::from("4>7")).unwrap();
-        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str().contains("not opened")));
-        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
-        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str().contains("was not read")));
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("was not read")));
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("was not read")));
 
     }
 }

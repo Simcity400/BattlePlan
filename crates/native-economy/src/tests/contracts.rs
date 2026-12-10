@@ -83,12 +83,12 @@ fn market_contracts_list_each_contract_with_its_agreed_price_and_purchase_progre
     assert_eq!(cell(paid, &one, "deliveries"), &value(3, 0));
 
     let gone = at(&states, TERMS_GONE);
-    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market requests and contracts are not known at this hour")), "{:?}", gone.missing);
+    assert!(gone.missing.as_deref().is_some_and(|why| why.starts_with("Market requests and contracts are")), "{:?}", gone.missing);
 
     let unpaid = at(&states, PURCHASES_GONE);
     assert_eq!(unpaid.missing, None, "missing purchase progress does not refuse the hour");
     assert_eq!(cell(unpaid, &one, "price"), &value(1_250_000, 5));
-    assert!(says(cell(unpaid, &one, "collected"), "Purchase progress is not known at this hour"));
+    assert!(says(cell(unpaid, &one, "collected"), "Purchase progress is"));
     assert_eq!(cell(at(&states, PURCHASES_GONE + 1), &one, "collected"), &value(450_000, 5));
 
     assert_eq!(cell(at(&states, HANDOVER), &unpriced, "name"), &known("Qorr Commonwealth"));

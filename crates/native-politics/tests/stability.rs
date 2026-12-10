@@ -237,7 +237,7 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
     assert_eq!(read.at(8, key(0, STABILITY_PART)), Held::Value(54_000));
     assert!(matches!(read.at(8, key(0, WAR_SUPPORT_PART)), Held::Missing(why) if why.contains("War support")));
 
-    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.contains("Country stability")));
+    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
     assert!(matches!(read.dark(18), Some(Dark::Blind(_))));
     assert!(matches!(read.dark(21), Some(Dark::Gap(_))));
 

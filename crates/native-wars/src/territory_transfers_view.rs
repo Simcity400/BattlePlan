@@ -11,7 +11,7 @@ use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS
 pub const EMPTY: &str = "No Territory Transfers Yet";
 pub const EMPTY_PARTIAL: &str = "No Transfers Observed";
 const ABSENT: &str = "The recording holds no territory transfer figure for this country at this hour.";
-const MISSING: &str = "The dataset holds no territory transfers";
+const MISSING: &str = "Territory transfers were not recorded";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const TOP: OptionSpec = OptionSpec {

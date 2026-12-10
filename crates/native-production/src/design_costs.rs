@@ -201,7 +201,7 @@ impl DesignCosts {
         let totals = at.input(totals);
         if !totals.complete() {
             self.bank.stale();
-            let why = totals.refusal(TableId::ProductionTotals);
+            let why = totals.refusal();
             if self.unread.as_ref() != Some(&why) {
                 self.unread = Some(why);
                 changed.all = true;

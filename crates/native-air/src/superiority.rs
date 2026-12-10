@@ -23,17 +23,17 @@ pub const COL_FRIENDLY: &str = "friendly";
 pub const COL_ENEMY: &str = "enemy";
 pub const COL_SHARE: &str = "share";
 
-pub const ABSENT: &str = "RaidAirScores holds no active reading for this country and region at this hour";
+pub const ABSENT: &str = "Air superiority was not recorded for this country in this region at this hour";
 pub const NEGATIVE_SCORE: &str = "The recorded air superiority score is negative, so it is not shown as a score";
 pub const SCORE_MISSING: &str = "The air superiority score was not recorded at this hour";
-pub const SHARED_SLOT: &str = "More than one of this country's link ids holds air superiority scores in this region at this hour, so which reading is the country's is not known";
-pub const UNSCALED: &str = "The recorded air superiority score does not fit a number the table can show";
+pub const SHARED_SLOT: &str = "This country has more than one air superiority score in this region at this hour, so which is its own is not known";
+pub const UNSCALED: &str = "This air superiority score is too large to show";
 const NO_ACTIVITY: &str = "No air activity";
-const UNPLACED_WHY: &str = "Some air superiority scores belong to a country id with no CountryLinks row at this hour, so they cannot be placed on a country";
+const UNPLACED_WHY: &str = "Some air superiority scores could not be placed on a country at this hour";
 
 pub static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
-    version: 1,
+    version: 2,
     title: "Air superiority by region",
     shape: Shape::Table,
     key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the friendly share in basis points (0..=10000), for 1 the friendly score and for 2 the enemy score in hundred-thousandths",
@@ -345,9 +345,9 @@ impl Fold for AirSuperiority {
         let links = at.input(LINKS_AT);
 
         let why = if !scores.complete() {
-            Some(format!("Air superiority is not known at this hour: {}", scores.refusal(TableId::RaidAirScores)))
+            Some(scores.refused("Air superiority is"))
         } else if !links.complete() {
-            Some(format!("Air superiority scores cannot be placed on countries at this hour: {}", links.refusal(TableId::CountryLinks)))
+            Some(String::from("Air superiority scores cannot be placed on countries at this hour"))
         } else {
             None
         };

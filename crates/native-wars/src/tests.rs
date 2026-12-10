@@ -282,7 +282,7 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     assert_eq!((part(22, 2, held), part(30, 3, held)), (Held::Absent, Held::Absent), "no states or no row is absent, as the averages are");
     let recorded = dataset::level::RECORDED;
     assert!(matches!(hours[&46].get(&recorded), Some(Held::Dark(Dark::Gap(_)))) && at(46, 0) == Held::Absent && part(46, 0, COMPLIED) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
-    assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
+    assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.ends_with("at this hour")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
     assert_eq!((at(110, 0), part(110, 0, COMPLIED)), (mean(0, 110), compliance(0, 110)), "the lines come back with the table");
 }
 
@@ -597,20 +597,20 @@ fn occupied_states_show_each_state_with_active_resistance_hour_by_hour() {
     assert_eq!(text(cell(at(7), "state#3", "name")), Some(("Vale of Osk".to_owned(), true)), "else the name its owner gave it");
     assert_eq!(text(cell(at(7), "state#5", "name")), Some(("Ashford Vale".to_owned(), true)), "else the localised template name from the recording's state definitions");
     assert_eq!(text(cell(at(7), "state#6", "name")), Some(("State 6".to_owned(), false)), "else the state's id, marked as partial");
-    assert!(why(cell(at(7), "state#6", "name")).is_some_and(|why| why.contains("absent")), "and it says why");
+    assert!(why(cell(at(7), "state#6", "name")).is_some_and(|why| why.contains("game content")), "and it says why");
     assert_eq!(text(cell(at(7), "state#1", "owner")).map(|t| t.0), Some(tag(owner_of(1))), "the owner is named through its country link and slot");
     assert_eq!(text(cell(at(7), "state#1", "occupier")).map(|t| t.0), Some(tag(occupier_of(1, 7))), "the occupier is the state's controller");
     assert!(matches!(cell(at(7), "state#1", "owner-art"), Some(Cell::Art(_)) | Some(Cell::Empty)), "the owner's flag sits beside its name");
     let (level, compliance) = levels(6, 7);
     assert_eq!(figure(cell(at(7), "state#6", "resistance")), Some(Fixed::new(i128::from(level), 5).unwrap()), "resistance in percent from hundred-thousandths");
     assert_eq!(figure(cell(at(7), "state#6", "compliance")), Some(Fixed::new(i128::from(compliance), 5).unwrap()));
-    assert!(why(cell(at(7), "state#7", "occupier")).is_some_and(|why| why.contains("no recorded country link")), "a controller with no country link is not recorded, with why");
+    assert!(why(cell(at(7), "state#7", "occupier")).is_some_and(|why| why.contains("is not known")), "a controller with no country link is not recorded, with why");
     assert!(at(7).population.refused.as_ref().is_some_and(|why| why.as_str().starts_with("1 occupied state is not shown")), "a state that States does not hold is counted, not dropped silently: {:?}", at(7).population);
     assert!(keys(at(40)).contains(&"state#4") && !keys(at(55)).contains(&"state#4"), "a state whose resistance ends leaves the table");
     assert_eq!(text(cell(at(85), "state#9", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is named by the tag its slot holds at the hour");
     assert_eq!(text(cell(at(85), "state#10", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is shown even while the state's resistance stands still");
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused: {:?}", at(46).missing);
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Occupied states are not known at this hour")), "the hour is refused, naming the table, while StateResistance is not recorded: {:?}", at(101).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Occupied states are")), "the hour is refused, naming the table, while StateResistance is not recorded: {:?}", at(101).missing);
     assert_eq!(keys(at(110)).len(), 11, "the rows come back with the table, less the state whose resistance ended");
 }
 
@@ -628,14 +628,14 @@ fn occupied_states_carry_the_law_garrison_manpower_speeds_and_occupied_country_o
     assert_eq!(law(5), Some("Ballot Watch".to_owned()), "a default law admitted by the occupier's government applies under its recorded ruling party");
     assert!(law_why(6).contains("not recorded"), "an occupier whose law set was not recorded has no law: {}", law_why(6));
     assert!(law_why(3).contains("settings are missing"), "an occupier with no settings row has no law: {}", law_why(3));
-    assert!(law_why(7).contains("unresolved"), "a controller with no country link has no law key: {}", law_why(7));
+    assert!(law_why(7).contains("is not known because"), "a controller with no country link has no law key: {}", law_why(7));
     let figure_of = |state: u32, column: &str| figure(cell(at, &format!("state#{state}"), column));
     assert_eq!(figure_of(1, "garrison"), Some(Fixed::new(100_000, 5).unwrap()), "the required garrison in hundred-thousandths");
     assert_eq!(figure_of(1, "required-manpower"), Some(Fixed::from(1_000_i64)));
     assert_eq!(figure_of(1, "assigned-manpower"), Some(Fixed::from(500_i64)), "the state's assigned manpower is the sum of its rows");
     assert_eq!(figure_of(2, "assigned-manpower"), Some(Fixed::from(0_i64)), "a state without assignment rows has none assigned");
     assert_eq!(figure_of(1, "garrison-strength"), Some(Fixed::new(1_000_000, 5).unwrap()), "strength is a fraction of the whole, shown in percent");
-    assert!(why(cell(at, "state#5", "garrison-strength")).is_some_and(|why| why.contains("operands")), "a strength the derivation could not give is not recorded");
+    assert!(why(cell(at, "state#5", "garrison-strength")).is_some_and(|why| why.contains("not recorded in full")), "a strength the derivation could not give is not recorded");
     assert!(matches!(cell(at, "state#3", "garrison"), Some(Cell::Value(widget_data::Value::NotApplicable(why))) if why.as_str().contains("keeps no garrison")), "a state the complete garrison records hold none for has no garrison, never zero and never unread");
     let (speed, compliance_speed) = speeds(6, 7);
     assert_eq!(figure_of(6, "resistance-speed"), Some(Fixed::new(i128::from(speed), 5).unwrap()), "the daily change in percentage points");

@@ -13,7 +13,7 @@ use widget_models::bars::{BarsModel, Bind, Parts};
 use widget_data::model::{Cell, Table, Valid};
 
 pub const DETAIL: &str = "naval:management";
-pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
+pub const ABSENT: &str = "Navy figures were not recorded for this country at this hour";
 pub const DECIMALS: u8 = 5;
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole").label("Ships").unit("Ships").decimals(DECIMALS);

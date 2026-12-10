@@ -105,8 +105,8 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const UNPLACED: &str = "Some templates are not listed: their country has no recorded link, or no slot holds it, at this hour";
-pub const UNLINKED_DIVISION: &str = "Fielded counts are unknown: a division of this country has a country with no recorded link";
+pub const UNPLACED: &str = "Some templates are not listed because their country is not known at this hour";
+pub const UNLINKED_DIVISION: &str = "Fielded counts are not known because a division's country is not known at this hour";
 pub const MODEL_UNREADABLE: &str = "Template composition could not be read at capture";
 const NOT_COUNTED: &str = "The template's division count was not recorded at this hour";
 const NOT_READ: &str = "The template's composition and settings were not read at this hour";
@@ -264,9 +264,9 @@ impl Templates {
 
     fn fielded(&self, at: &Hour<'_>, slot: u32, template: u64) -> Value {
         let (counts, by) = (at.input(COUNTS), at.input(BY_TEMPLATE));
-        for (table, id) in [(&counts, TableId::DivisionEquipmentCounts), (&by, TableId::DivisionEquipmentByTemplate)] {
+        for table in [&counts, &by] {
             if !table.complete() {
-                return Value::NotRecorded(reason(&format!("Divisions were not counted at this hour: {}", table.refusal(id))));
+                return Value::NotRecorded(reason(&String::from("Divisions were not counted at this hour")));
             }
         }
         if counts.find(count_key(slot, self.side)).is_some_and(|row| counts.number(self.unresolved, row).unwrap_or(0) != 0) {
@@ -282,7 +282,7 @@ impl Templates {
         let unit = |cell: &TemplateSubunit, support: bool| {
             let name = match template::literal(lexical, self.literal, cell.token) {
                 Ok(key) => self.names.text(&key),
-                Err(why) => TextValue::NotRecorded(reason(&format!("Sub-unit names are not known: {why}"))),
+                Err(_) => TextValue::NotRecorded(reason("Sub-unit names are not known")),
             };
             Unit { name, count: cell.count, support }
         };
@@ -311,7 +311,7 @@ impl Templates {
         let fielded = self.fielded(at, slot, template);
         let not = |why: &str| (TextValue::NotRecorded(reason(why)), Value::NotRecorded(reason(why)));
         let read = icons.find(u128::from(template)).filter(|_| icons.complete());
-        let unread = if icons.complete() { NOT_READ.to_owned() } else { format!("{NOT_READ}: {}", icons.refusal(TableId::DivisionTemplateIcons)) };
+        let unread = if icons.complete() { NOT_READ.to_owned() } else { format!("{NOT_READ}: {}", icons.refusal()) };
         let unread_parts = |why: &str| [TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why)), TextValue::NotRecorded(reason(why))];
         let (battalions, width, settings) = match read {
             None => (unread_parts(&unread), Value::NotRecorded(reason(&unread)), Err(unread.clone())),
@@ -321,7 +321,7 @@ impl Templates {
                 } else {
                     match icons.opaque::<TemplateGrids>(self.icon[4], row) {
                         None => unread_parts("The template's composition was not recorded at this hour"),
-                        Some(Err(e)) => unread_parts(&format!("The template's composition does not decode: {e}")),
+                        Some(Err(_)) => unread_parts("The template's composition could not be read from the recording"),
                         Some(Ok(grids)) => {
                             let units = self.units(&lexical, &grids);
                             let whole = composition(&units);
@@ -333,7 +333,7 @@ impl Templates {
                 let width = icons.number(self.icon[3], row).and_then(|raw| Fixed::from_i64(raw, 5).ok()).map_or_else(|| Value::NotRecorded(reason(NO_WIDTH)), Value::known);
                 let settings = match icons.opaque::<Option<Arc<TemplateSettings>>>(self.icon[6], row) {
                     None => Err(NO_SETTINGS.to_owned()),
-                    Some(Err(e)) => Err(format!("The template's settings do not decode: {e}")),
+                    Some(Err(_)) => Err("The template's settings could not be read from the recording".to_owned()),
                     Some(Ok(None)) => Err(REFUSED_SETTINGS.to_owned()),
                     Some(Ok(Some(settings))) => Ok(settings),
                 };
@@ -401,7 +401,7 @@ impl Fold for Templates {
         let holding = held.holding();
         let (holders, links, roster) = (at.input(0), at.input(LINKS), at.input(ROSTER));
         let why = holding.refused().map(str::to_owned).or_else(|| {
-            [(links, TableId::CountryLinks), (roster, TableId::DivisionTemplates)].into_iter().find(|(table, _)| !table.complete()).map(|(table, id)| format!("Division templates are not known at this hour: {}", table.refusal(id)))
+            [(links, TableId::CountryLinks), (roster, TableId::DivisionTemplates)].into_iter().find(|(table, _)| !table.complete()).map(|(table, _)| table.refused("Division templates are"))
         });
         if let Some(why) = why {
             if !self.refused || links.moved || roster.moved || holders.moved {

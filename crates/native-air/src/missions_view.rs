@@ -11,8 +11,8 @@ use crate::missions::{MISSIONS, WINGS};
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its air missions.";
-const MISSING: &str = "The dataset holds no air mission readings";
-const ABSENT: &str = "The dataset holds no value here for this region at this hour.";
+const MISSING: &str = "Air missions were not recorded";
+const ABSENT: &str = "Not recorded for this region at this hour";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)

@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 12] = tree::categorised(REPAIRED);
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "production.repairs",
-    version: 1,
+    version: 2,
     title: "Dockyard repairs",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the equipment type (TAG#slot/type) and the design under it (TAG#slot/type/design), with \"Unattributed\" for repair the recording did not split by design",
@@ -161,7 +161,7 @@ impl Repairs {
     fn count(&mut self, at: &Hour<'_>) -> BTreeSet<u32> {
         let rates = at.input(RATES);
         if !rates.complete() {
-            let why = rates.refusal(TableId::DockyardRepairRates);
+            let why = rates.refusal();
             return gap_all(&mut self.held, &why);
         }
         let mut dirty = BTreeSet::new();

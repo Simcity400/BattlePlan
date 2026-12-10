@@ -159,17 +159,10 @@ impl Axis {
         }
     }
 
-    fn refusal(self, why: String) -> String {
+    fn subject(self) -> &'static str {
         match self {
-            Axis::Region | Axis::Cause => format!("Air losses are not known at this hour: {why}"),
-            Axis::Strategic => format!("Strategic regions are not known at this hour: {why}"),
-        }
-    }
-
-    fn table(self) -> TableId {
-        match self {
-            Axis::Region | Axis::Cause => TableId::AirLossTotals,
-            Axis::Strategic => TableId::WeatherRegions,
+            Axis::Region | Axis::Cause => "Air losses are",
+            Axis::Strategic => "Strategic regions are",
         }
     }
 }
@@ -250,7 +243,7 @@ impl Fold for LossChoices {
             if !self.stale || self.shown.shown().missing.is_none() || table.moved {
                 self.forget();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(self.axis.refusal(table.refusal(self.axis.table())))));
+                self.shown.refuse(Some(Arc::from(table.refused(self.axis.subject()))));
             }
             return;
         }

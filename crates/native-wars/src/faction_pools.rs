@@ -77,12 +77,12 @@ pub const RESEARCH_STATUS_KEY: &str = "pool/research";
 pub const DOCTRINE_STATUS_KEY: &str = "pool/doctrine";
 pub const LOCKED: &str = "This faction has not unlocked its manpower pool at this hour";
 pub const RESEARCH_LOCKED: &str = "This faction has not unlocked its research sharing pool at this hour";
-pub const NO_RESEARCH_ROW: &str = "Faction research sharing has no row at this hour";
+pub const NO_RESEARCH_ROW: &str = "Faction research sharing was not recorded at this hour";
 const NO_RESERVED: &str = "Country zero has no unique reserved name";
-const RESERVED_NOT_UTF8: &str = "The reserved country's tag is not UTF-8";
-const NO_DEFINITION: &str = "This resource slot has no recorded definition at this hour";
-const DISAGREES: &str = "This resource slot's token disagrees with its recorded definition";
-const NO_DOCTRINE_SPELLING: &str = "The doctrine's token has no recorded spelling";
+const RESERVED_NOT_UTF8: &str = "The reserved country's name could not be read from the recording";
+const NO_DEFINITION: &str = "This resource's definition was not recorded at this hour";
+const DISAGREES: &str = "This resource does not match its recorded definition";
+const NO_DOCTRINE_SPELLING: &str = "This doctrine's name was not recorded";
 const UNSCALED: &str = "The recorded amount does not fit a number the chart can show";
 
 pub(crate) fn reject_scripted(value: TextValue, what: &str) -> TextValue {
@@ -184,7 +184,7 @@ impl FactionPools {
     fn member(&self, read: &Read<'_>, raw: u32) -> [Cell; 4] {
         if raw == 0 {
             if !read.reserved.complete() {
-                return missing_who(&read.reserved.refusal(TableId::ReservedCountryNaming));
+                return missing_who(&read.reserved.refusal());
             }
             let rows = read.reserved.rows();
             if rows.len() != 1 {
@@ -209,21 +209,21 @@ impl FactionPools {
             return missing_who(why);
         }
         if !read.links.complete() {
-            return missing_who(&read.links.refusal(TableId::CountryLinks));
+            return missing_who(&read.links.refusal());
         }
         let Some(slot) = link(&read.links, self.fields.canonical, raw) else {
-            return missing_who(&format!("Country {raw} has no link at this hour"));
+            return missing_who("This country is not known at this hour");
         };
         match read.held.country(slot) {
             Some(country) => country.cells.clone(),
-            None => missing_who(&format!("No country holds slot {slot} at this hour")),
+            None => missing_who("This country was not held at this hour"),
         }
     }
 
     fn resource(&self, read: &Read<'_>, resolved: &BTreeMap<u32, ResolvedResource>, ordinal: u32, token: Option<i64>) -> [Cell; 4] {
         let paint = Cell::Paint(Paint::Series((ordinal % 256) as u8));
         if !read.definitions.complete() {
-            return [Cell::Text(TextValue::NotRecorded(reason(&read.definitions.refusal(TableId::ResourceDefinitions)))), paint, Cell::Empty, Cell::Empty];
+            return [Cell::Text(TextValue::NotRecorded(reason(&read.definitions.refusal()))), paint, Cell::Empty, Cell::Empty];
         }
         let Some(definition) = read.definitions.find(u128::from(ordinal)) else {
             return [Cell::Text(TextValue::NotRecorded(reason(NO_DEFINITION))), paint, Cell::Empty, Cell::Empty];
@@ -236,14 +236,14 @@ impl FactionPools {
                 let art = entry.art().map_or(Cell::Empty, Cell::Art);
                 [Cell::Text(entry.name.clone()), Cell::Paint(entry.paint()), art, Cell::Empty]
             }
-            None => [Cell::Text(TextValue::NotRecorded(reason(&self.resource_defs.missing_reason(ordinal)))), paint, Cell::Empty, Cell::Empty],
+            None => [Cell::Text(TextValue::NotRecorded(reason(self.resource_defs.missing_reason()))), paint, Cell::Empty, Cell::Empty],
         }
     }
 
     fn doctrine(&self, read: &Read<'_>, token: Option<i64>) -> [Cell; 4] {
         let named = (|| -> Result<String, String> {
             if !read.tokens.complete() {
-                return Err(read.tokens.refusal(TableId::LexicalTokens));
+                return Err(read.tokens.refusal());
             }
             let spelled = token
                 .and_then(|t| u32::try_from(t).ok())
@@ -302,7 +302,7 @@ impl FactionPools {
         let mut rows = BTreeMap::new();
         let unlocks_complete = unlocks.complete();
         if !unlocks_complete {
-            let why = format!("Faction pool unlocks are not known at this hour: {}", unlocks.refusal(TableId::FactionUnlocks));
+            let why = unlocks.refused("Faction pool unlocks are");
             rows.insert(
                 STATUS_UNLOCKS_ID,
                 (
@@ -312,7 +312,7 @@ impl FactionPools {
             );
         }
         if !manpower.complete() {
-            let why = format!("Faction manpower pool is not known at this hour: {}", manpower.refusal(TableId::FactionManpower));
+            let why = manpower.refused("Faction manpower pool is");
             rows.insert(
                 STATUS_MANPOWER_ID,
                 (
@@ -354,7 +354,7 @@ impl FactionPools {
             }
         }
         if !resources.complete() {
-            let why = format!("Faction resources pool is not known at this hour: {}", resources.refusal(TableId::FactionResources));
+            let why = resources.refused("Faction resources pool is");
             rows.insert(
                 STATUS_RESOURCES_ID,
                 (
@@ -378,7 +378,7 @@ impl FactionPools {
             }
         }
         if !research.complete() {
-            let why = format!("Faction research pool is not known at this hour: {}", research.refusal(TableId::FactionResearch));
+            let why = research.refused("Faction research pool is");
             rows.insert(
                 STATUS_RESEARCH_ID,
                 (
@@ -427,9 +427,9 @@ impl FactionPools {
                             rows.insert(u128::from(faction) << 40 | 4 << 32 | u128::from(idx), (RowKey::new(format!("{faction_key}/{RESEARCH_POOL}#{idx}")), cells));
                         }
                     }
-                    Some(Err(err)) => {
+                    Some(Err(_)) => {
                         let mut cells = vec![text(&faction_key), text(RESEARCH_POOL)];
-                        cells.extend(missing_who(&format!("Research sharing member list could not be decoded: {err}")));
+                        cells.extend(missing_who("The research sharing members could not be read from the recording"));
                         cells.extend([Cell::Empty, Cell::Empty]);
                         rows.insert(u128::from(faction) << 40 | 4 << 32, (RowKey::new(format!("{faction_key}/{RESEARCH_POOL}#0")), cells));
                     }
@@ -438,7 +438,7 @@ impl FactionPools {
             }
         }
         if !doctrine.complete() {
-            let why = format!("Faction doctrine pool is not known at this hour: {}", doctrine.refusal(TableId::FactionDoctrine));
+            let why = doctrine.refused("Faction doctrine pool is");
             rows.insert(
                 STATUS_DOCTRINE_ID,
                 (

@@ -61,7 +61,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 2,
+    version: 3,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -117,7 +117,7 @@ const PARTIES: usize = 14;
 const COST_MODIFIER_INDEX: u128 = 0x26;
 const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
 const OTHER_CATEGORY: &str = "notIdentified";
-const COVERAGE_NOT_RECORDED: &str = "Spending coverage was not recorded";
+const COVERAGE_NOT_RECORDED: &str = "Whether all political power spending was recorded is not known";
 const COVERAGE_INCOMPLETE: &str = "Spending was not recorded whole";
 const ITEM_ABSENT: &str = "Its item was not among the power items read when it was charged";
 const COST_NOT_RECORDED: &str = "Some payment costs were not recorded";
@@ -173,7 +173,7 @@ fn state_columns() -> Vec<Column> {
 }
 
 fn known_text(value: &str) -> TextValue {
-    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 fn fixed5(raw: i128) -> Value {
@@ -1072,7 +1072,7 @@ impl PowerSpending {
 
     fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
         if !tokens.complete() {
-            return Err(tokens.refusal(TableId::LexicalTokens));
+            return Err(tokens.refusal());
         }
         let Some(slot) = tokens.find(u128::from(token_id)) else { return Ok(None) };
         match utf8_nonempty(tokens.text(self.fields.lexical, slot)) {
@@ -1083,26 +1083,26 @@ impl PowerSpending {
 
     fn target_name(&self, links: &In<'_>, holders: &Holders, raw_country: u32, hour: i32) -> Said {
         if !links.complete() {
-            return Said::missing(&links.refusal(TableId::CountryLinks));
+            return Said::missing(&links.refusal());
         }
         let Some(link_slot) = links.find(u128::from(raw_country)) else {
-            return Said::missing("Target country link was not recorded");
+            return Said::missing("The target country was not recorded");
         };
         let Some(canonical_slot) = links.number(self.fields.link, link_slot).map(|v| v as u32) else {
-            return Said::missing("Target country slot was not recorded");
+            return Said::missing("The target country was not recorded");
         };
         match holders.country(canonical_slot) {
             Some(country) => Said::country(country, hour),
-            None => Said::missing("Target country has no holder at this hour"),
+            None => Said::missing("The target country was not held at this hour"),
         }
     }
 
     fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> Said {
         if !characters.complete() {
-            return Said::missing(&characters.refusal(TableId::Characters));
+            return Said::missing(&characters.refusal());
         }
         let Some(slot) = characters.find(u128::from(char_id)) else {
-            return Said::missing("Character row was not recorded");
+            return Said::missing("This character was not recorded");
         };
         match utf8_nonempty(characters.text(self.fields.character[0], slot)) {
             Ok(Some(saved)) => return Said::looked(&self.names, saved),
@@ -1116,12 +1116,12 @@ impl PowerSpending {
                 Err(why) => return Said::missing(&why),
             }
         }
-        Said::missing("Character name key was not recorded")
+        Said::missing("This character's name was not recorded")
     }
 
     fn organisation_name(&self, orgs: &In<'_>, tokens: &In<'_>, reference: u64) -> Said {
         if !orgs.complete() {
-            return Said::missing(&orgs.refusal(TableId::IndustrialOrganisations));
+            return Said::missing(&orgs.refusal());
         }
         let Some(slot) = orgs.find(u128::from(reference)) else {
             return Said::missing("Industrial organisation was not recorded");
@@ -1143,14 +1143,14 @@ impl PowerSpending {
 
     fn modifier_name(&self, modifiers: &In<'_>) -> Said {
         if !modifiers.complete() {
-            return Said::missing(&modifiers.refusal(TableId::ModifierDefinitions));
+            return Said::missing(&modifiers.refusal());
         }
         let Some(slot) = modifiers.find(COST_MODIFIER_INDEX) else {
             return Said::missing("Daily cost modifier definition was not recorded");
         };
         let key = match utf8_nonempty(modifiers.text(self.fields.modifier[0], slot)) {
             Ok(Some(k)) => k,
-            Ok(None) => return Said::missing("Daily cost modifier key was not recorded"),
+            Ok(None) => return Said::missing("What this daily cost pays for was not recorded"),
             Err(why) => return Said::missing(why),
         };
         let arg = match utf8_nonempty(modifiers.text(self.fields.modifier[1], slot)) {
@@ -1182,7 +1182,7 @@ impl PowerSpending {
         match (cause, category_id) {
             (Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout), "decisions") => {
                 let token = token.ok_or("The decision was not recorded")?;
-                let decision = self.definitions.decision(token)?.ok_or_else(|| format!("Decision {token} is not defined in the recording's content, so it is not grouped by its category"))?;
+                let decision = self.definitions.decision(token)?.ok_or_else(|| "This decision is not in the recording's game content, so it is not grouped by category".to_owned())?;
                 Ok(Some((format!("decision:{}", decision.category), Said::looked(&self.names, &decision.category))))
             }
             (Some(PowerCause::Advisor | PowerCause::AdvisorRemoval), "advisors") => {
@@ -1190,7 +1190,7 @@ impl PowerSpending {
                     Some(seat) => seat.to_owned(),
                     None => {
                         let token = token.ok_or("The advisor's role was not recorded")?;
-                        self.definitions.idea(token)?.ok_or_else(|| format!("Advisor role {token} is not defined in the recording's content, so it is not grouped by its seat"))?.slot
+                        self.definitions.idea(token)?.ok_or_else(|| "This advisor role is not in the recording's game content, so it is not grouped by seat".to_owned())?.slot
                     }
                 };
                 let key = self.definitions.idea_category(&seat)?.unwrap_or(seat);
@@ -1209,23 +1209,23 @@ impl PowerSpending {
         match cause? {
             PowerCause::Focus => Some(match self.definitions.focus(token) {
                 Ok(Some(focus)) => looked(&focus.name_key),
-                Ok(None) => unnamed(format!("Focus {token} is not defined in the recording's content")),
+                Ok(None) => unnamed("This focus is not in the recording's game content".to_owned()),
                 Err(why) => unnamed(why),
             }),
             PowerCause::Idea => {
                 let Some(tag) = self.country_tag(holders, holder) else {
                     return Some(match self.definitions.idea(token) {
                         Ok(Some(idea)) if idea.name_key.is_some() => looked(idea.name_key.as_deref().unwrap_or(token)),
-                        Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
-                        Ok(Some(_)) => unnamed(format!("Idea {token}: country identity is unavailable at action hour")),
+                        Ok(None) => unnamed("This idea is not in the recording's game content".to_owned()),
+                        Ok(Some(_)) => unnamed("This idea's name depends on its country, which is not known at that hour".to_owned()),
                         Err(why) => unnamed(why),
                     });
                 };
                 if !appearance.complete() {
                     return Some(match self.definitions.idea(token) {
                         Ok(Some(idea)) if idea.name_key.is_some() => looked(idea.name_key.as_deref().unwrap_or(token)),
-                        Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
-                        Ok(Some(_)) => unnamed(format!("Idea {token}: country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance))),
+                        Ok(None) => unnamed("This idea is not in the recording's game content".to_owned()),
+                        Ok(Some(_)) => unnamed("This idea's name depends on its country's look, which is not known at that hour".to_owned()),
                         Err(why) => unnamed(why),
                     });
                 }
@@ -1242,35 +1242,35 @@ impl PowerSpending {
                 Some(match self.definitions.idea_name(query) {
                     Ok(Some(IdeaName::Key(key))) => looked(&key),
                     Ok(Some(IdeaName::Generated(text))) => Said::known(&text),
-                    Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
+                    Ok(None) => unnamed("This idea is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
                 })
             }
             PowerCause::LeaderTrait => {
                 let Some(tag) = self.country_tag(holders, holder) else {
-                    return Some(unnamed(format!("Leader trait {token}: country identity is unavailable at action hour")));
+                    return Some(unnamed("This trait's name depends on its country, which is not known at that hour".to_owned()));
                 };
                 Some(match self.definitions.leader_trait_name_key(token, tag) {
                     Ok(Some(key)) => looked(&key),
-                    Ok(None) => unnamed(format!("Leader trait {token} is not defined in the recording's content")),
+                    Ok(None) => unnamed("This trait is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
                 })
             }
             PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => {
                 let Some(tag) = self.country_tag(holders, holder) else {
-                    return Some(unnamed(format!("Decision {token}: country identity is unavailable at action hour")));
+                    return Some(unnamed("This decision's name depends on its country, which is not known at that hour".to_owned()));
                 };
                 if !appearance.complete() {
-                    return Some(unnamed(format!("Decision {token}: country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance))));
+                    return Some(unnamed("This decision's name depends on its country's look, which is not known at that hour".to_owned()));
                 }
                 if !parties.complete() {
-                    return Some(unnamed(format!("Decision {token}: political parties are unavailable ({})", parties.refusal(TableId::PoliticalParties))));
+                    return Some(unnamed("This decision's name depends on the ruling party, which is not known at that hour".to_owned()));
                 }
                 let (cosmetic_tag, _, _) = self.country_appearance(holders, &appearance, holder, tag);
                 let ruling_group = self.ruling_group(holders, holder);
                 Some(match self.definitions.decision_name_key(token, tag, &cosmetic_tag, ruling_group) {
                     Ok(Some(key)) => looked(&key),
-                    Ok(None) => unnamed(format!("Decision {token} is not defined in the recording's content")),
+                    Ok(None) => unnamed("This decision is not in the recording's game content".to_owned()),
                     Err(why) => unnamed(why),
                 })
             }
@@ -1288,8 +1288,8 @@ impl PowerSpending {
                     category_paint: None,
                     kind: None,
                     item_key: None,
-                    item_name: Said::missing(&items.refusal(TableId::PowerItems)),
-                    note: Some(items.refusal(TableId::PowerItems)),
+                    item_name: Said::missing(&items.refusal()),
+                    note: Some(items.refusal()),
                 },
                 false,
             );
@@ -1443,7 +1443,7 @@ impl PowerSpending {
                 Some(char_id) => self.character_name(&characters, &tokens, char_id),
                 None => match &token_res {
                     Ok(Some(tok)) => Said::looked(&self.names, tok),
-                    Ok(None) => Said::missing("No character or item token was recorded for this spending item"),
+                    Ok(None) => Said::missing("What this was spent on was not recorded"),
                     Err(why) => Said::missing(why),
                 },
             }
@@ -1456,12 +1456,12 @@ impl PowerSpending {
                 if key.is_ascii() {
                     Said::looked(&self.names, &key.to_ascii_uppercase())
                 } else {
-                    Said::missing("Scripted diplomatic action key is not ASCII")
+                    Said::missing("This diplomatic action's name could not be read from the recording")
                 }
             } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
                 Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
             } else {
-                Said::missing("Diplomatic action token is not identified")
+                Said::missing("This diplomatic action is not one the recording names")
             };
             base.appended(target)
         } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok)) {
@@ -1473,7 +1473,7 @@ impl PowerSpending {
         } else {
             let base = match &token_res {
                 Ok(Some(tok)) => Said::looked(&self.names, tok),
-                Ok(None) => target.clone().unwrap_or_else(|| Said::missing("No item token was recorded for this spending item")),
+                Ok(None) => target.clone().unwrap_or_else(|| Said::missing("What this was spent on was not recorded")),
                 Err(why) => Said::missing(why),
             };
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
@@ -1698,7 +1698,7 @@ impl Fold for PowerSpending {
 
         if rebuilding {
             if !coverage.complete() {
-                let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
+                let why = coverage.refused("Political power spending is");
                 self.refuse(&why);
                 return;
             }
@@ -1780,11 +1780,11 @@ impl Fold for PowerSpending {
             return;
         }
 
-        let gain_table_gap = (!gains.complete()).then(|| gains.refusal(TableId::PowerSpendGains));
+        let gain_table_gap = (!gains.complete()).then(|| gains.refusal());
 
         if !coverage.complete() {
             self.cov_ready = false;
-            let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
+            let why = coverage.refused("Political power spending is");
             let slots: Vec<u32> = self.holders.keys().copied().collect();
             for slot in slots {
                 self.touch_coverage(slot, |hs| {
@@ -1800,9 +1800,9 @@ impl Fold for PowerSpending {
         }
 
         let spend_table_gap = if !payments.complete() {
-            Some(payments.refusal(TableId::PowerSpendPayments))
+            Some(payments.refusal())
         } else if !days.complete() {
-            Some(days.refusal(TableId::PowerSpendDays))
+            Some(days.refusal())
         } else {
             None
         };

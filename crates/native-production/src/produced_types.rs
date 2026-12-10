@@ -31,7 +31,7 @@ const LOOKED: usize = 7;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
-    version: 1,
+    version: 2,
     title: "Equipment types produced",
     shape: Shape::Table,
     key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)",
@@ -124,8 +124,8 @@ fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &Na
                 let category = definitions.equipment_category(archetype).and_then(|token| Category::of_type(token.as_deref(), false));
                 (Cell::Text(name), Cell::Art(art), category)
             }
-            Spelled::Unspelled(token) => {
-                let why = format!("Lexical tokens lack equipment type token {token}");
+            Spelled::Unspelled(_) => {
+                let why = "This equipment type's name was not recorded".to_owned();
                 (Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), "Equipment")), Err(why))
             }
             Spelled::Unread(why) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Art(equipment(EquipmentIcon::Unresolved(why), "Equipment")), Err(why.to_owned())),
@@ -253,7 +253,7 @@ impl Fold for ProducedTypes {
         let (values, lexical) = (at.input(VALUES), at.input(LEXICAL));
         if !values.complete() {
             self.bank.stale();
-            let why = values.refusal(TableId::ProducedValues);
+            let why = values.refusal();
             return self.refuse(&why);
         }
         self.bank.fresh();

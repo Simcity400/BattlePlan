@@ -54,7 +54,7 @@ const TOO_LARGE: &str = "The sum is too large to show";
 pub(crate) type Id = (u32, u64, u64, u64);
 
 pub(crate) fn known_text(text: &str) -> TextValue {
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 pub(crate) fn ic(raw: i128) -> Value {

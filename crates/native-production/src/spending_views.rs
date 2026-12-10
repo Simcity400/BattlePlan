@@ -665,7 +665,7 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let tag = options.country(COUNTRY.name).ok_or(BUILDING_CHOOSE)?;
     let slot = match views::series::Labels::of(beside).slots(tag).as_slice() {
         [slot] => *slot,
-        [] => return Err(format!("No country holds {tag} at this hour")),
+        [] => return Err("This country was not held at this hour".to_owned()),
         many => return Err(format!("{tag} is held by {} countries at this hour; choose one of them", many.len())),
     };
     let (to, part, parent, name, paint) = (t.column(views::pairs::TO), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(PAINT.key));

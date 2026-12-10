@@ -15,7 +15,7 @@ pub const CHOOSE: &str = "Choose a country to see its national focus.";
 pub const NONE: &str = "No National Focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
-const NOT_A_ROW: &str = "The dataset holds no reading here";
+const NOT_A_ROW: &str = "Not recorded at this hour";
 pub const COMPLETED_SECTION: &str = "completed";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];

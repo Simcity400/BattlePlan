@@ -168,7 +168,7 @@ fn proximity_line(names: &Names, definitions: &Definitions, offset: i32, order: 
     })();
     let name = match title {
         Ok(title) => names.text_with("trait_bonus_leader_default_proximity_offset", &[("NAME", Arg::Text(&names.label(title)))]),
-        Err(why) => TextValue::NotRecorded(reason(&format!("Where the commander stands is set by the game's defines, which are not readable: {why}"))),
+        Err(_) => TextValue::NotRecorded(reason("Where the commander stands could not be read from the recording's game content")),
     };
     Line::written(order, name, integer(i64::from(offset)), Tone::Neutral)
 }
@@ -278,7 +278,7 @@ impl ValuesFold {
                 Some(why) => Cell::Text(TextValue::NotRecorded(reason(why))),
                 None => Cell::Empty,
             };
-            let trait_type = values.trait_type.as_deref().map_or_else(|| TextValue::NotApplicable(reason("The trait's definition gives no trait_type")), known);
+            let trait_type = values.trait_type.as_deref().map_or_else(|| TextValue::NotApplicable(reason("This trait's definition gives it no type")), known);
             let mut row = vec![Cell::Empty; TRAIT_COLUMNS.len()];
             row[1] = Cell::Text(known(ROW_TRAIT));
             row[2] = Cell::Text(known(&values.token));

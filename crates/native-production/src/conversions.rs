@@ -79,12 +79,12 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Conversions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some conversion lines are not listed: their country has no recorded link, or no slot holds it, at this hour";
+pub const UNPLACED: &str = "Some conversion lines are not listed because their country is not known at this hour";
 pub const NO_SPENDING: &str = "Spending was not recorded";
 pub const INEXACT: &str = "Inexact output history";
 pub const ENDED: &str = "The line has ended";
 pub const EARLIER: &str = "Shown on the line's current source";
-pub const NO_ROW: &str = "ProductionLineConversions holds no row for this converted output";
+pub const NO_ROW: &str = "This conversion's output was not recorded";
 const TOO_LARGE: &str = "The figure is too large to show";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -193,11 +193,11 @@ impl Conversions {
     fn read(&mut self, at: &Hour<'_>) {
         let (output, sources) = (at.input(OUTPUT), at.input(SOURCES));
         if !output.complete() {
-            self.stale = Some(format!("Conversions are shown as last read: {}", output.refusal(TableId::ProductionLineOutput)));
+            self.stale = Some(String::from("Conversions are shown as last read"));
             return;
         }
         self.stale = None;
-        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(sources.refusal(TableId::ProductionLineConversions)));
+        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(sources.refusal()));
         let c = &self.cols;
         for (row, key) in output.rows() {
             if output.number(c.purpose, row) != Some(i64::from(OutputPurpose::Converted.raw())) {
@@ -286,7 +286,7 @@ impl Conversions {
                 match lines.find(u128::from(line)).and_then(|row| lines.number(self.cols.active, row)) {
                     Some(active) => Value::known(Fixed::from(active)),
                     None if lines.complete() => Value::NotApplicable(reason(ENDED)),
-                    None => Value::NotRecorded(reason(&lines.refusal(TableId::ProductionLines))),
+                    None => Value::NotRecorded(reason(&lines.refusal())),
                 }
             };
             let key = format!("{}/t{archetype}/v{target}/l{line}/{}", country.key.as_str(), source.key());
@@ -346,7 +346,7 @@ impl Fold for Conversions {
         }
         let links = at.input(LINKS);
         if !links.complete() {
-            let why = links.refusal(TableId::CountryLinks);
+            let why = links.refusal();
             return self.refuse(&why);
         }
         let others = [LINES, LEXICAL, ARCHETYPES, LINKS].iter().any(|&input| stirred(&at.input(input)));

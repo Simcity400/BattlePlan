@@ -61,7 +61,7 @@ const ACTIVE_COL: usize = 8;
 
 pub static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
-    version: 1,
+    version: 2,
     title: "War contributions",
     shape: Shape::Table,
     key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour",
@@ -139,14 +139,14 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const NO_GROUP: &str = "No group the game lists matches this war's sides, so its contributions are not recorded";
-pub const AMBIGUOUS_LEDGER: &str = "Ambiguous directional participation ledger";
-pub const MISSING_LEDGER: &str = "Directional participation ledger not recorded";
-pub const AMBIGUOUS_HISTORY: &str = "Ambiguous participation delivery history";
-pub const NO_ORIENTATION: &str = "The war relation this war is represented by is not known, so which side attacks is not recorded";
+pub const AMBIGUOUS_LEDGER: &str = "Which side each contribution went to is not clear in the recording";
+pub const MISSING_LEDGER: &str = "Which side each contribution went to was not recorded";
+pub const AMBIGUOUS_HISTORY: &str = "Which side each delivery went to is not clear in the recording";
+pub const NO_ORIENTATION: &str = "Which side attacks in this war is not recorded";
 
 pub fn factors(facts: &Facts) -> Result<Factors, String> {
     let [industry_given, fuel_given, industry_received, fuel_received] = LEND_LEASE_FACTORS;
-    let factor = |name: &str| facts.definitions.define_fixed5(LEND_LEASE_SECTION, name).map_err(|why| format!("The lend-lease factor {name} is not in the recording's defines: {why}"));
+    let factor = |name: &str| facts.definitions.define_fixed5(LEND_LEASE_SECTION, name).map_err(|_| "A lend-lease rule is not in the recording's game content".to_owned());
     Ok(Factors { industry_given: factor(industry_given)?, fuel_given: factor(fuel_given)?, industry_received: factor(industry_received)?, fuel_received: factor(fuel_received)? })
 }
 
@@ -240,7 +240,7 @@ impl WarContributions {
         let canonical = self.reader.canonical();
         let rows = at.input(PARTICIPATION_INPUT);
         if !rows.complete() {
-            return Err(rows.refusal(TableId::WarParticipation));
+            return Err(rows.refusal());
         }
         let n = |input: &In<'_>, column: usize, row: u32| input.number(column, row).ok_or(war_view::CELL_NOT_RECORDED);
         let p = self.participation;
@@ -271,7 +271,7 @@ impl WarContributions {
         }
         let deliveries = at.input(HISTORY_INPUT);
         if !deliveries.complete() {
-            return Err(deliveries.refusal(TableId::WarLendLeaseHistories));
+            return Err(deliveries.refusal());
         }
         let h = self.history;
         let mut histories = HashMap::new();
@@ -395,9 +395,9 @@ impl Fold for WarContributions {
         }
         let read = match self.reader.read(at) {
             Ok(read) => read,
-            Err(why) => {
+            Err(_) => {
                 self.end_all_active();
-                self.refuse(format!("War contributions are not known at this hour: {why}"));
+                self.refuse("War contributions are not known at this hour".to_owned());
                 return;
             }
         };

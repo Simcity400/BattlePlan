@@ -399,7 +399,7 @@ impl LaneHead {
     }
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this lane.";
+pub const NO_NAME: &str = "This recording does not hold this name.";
 
 pub struct LanesBuilder {
     hour: i32,

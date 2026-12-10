@@ -13,7 +13,7 @@ fn ic() -> Format {
 }
 
 pub const CHOOSE: &str = "Choose a country to see its refits.";
-const MISSING: &str = "The dataset holds no refits";
+const MISSING: &str = "Refits were not recorded";
 
 pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;

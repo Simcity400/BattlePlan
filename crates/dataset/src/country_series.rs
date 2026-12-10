@@ -173,7 +173,6 @@ pub struct Declared {
     series: CountrySeries,
     out: SeriesOut,
     at: usize,
-    table: TableId,
     columns: Vec<(usize, Option<usize>)>,
     holding: Holding,
     readings: HashMap<(u32, usize), Reading>,
@@ -190,7 +189,6 @@ impl Declared {
             series,
             out: SeriesOut::new(series.absent),
             at: series.inputs.len() - 1,
-            table,
             columns: series.parts.iter().map(|part| (fold::column(table, part.value), part.reasons.map(|r| fold::column(table, r.column)))).collect(),
             holding: Holding::default(),
             readings: HashMap::new(),
@@ -310,7 +308,7 @@ impl Stream for Declared {
             return;
         }
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(self.table))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {

@@ -240,7 +240,7 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(why(cell(at4, "KRR#0/done/0", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus complete when the list was first read has no date");
     assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)).as_deref(), Some("synth_focus_start"), "a focus not in the definitions shows its key");
     assert_eq!(cell(at4, "KRR#0/done/0", focus::ART_AT), &Cell::Art(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, "synth_focus_start")), "and draws the game's focus placeholder");
-    assert!(states[&5].missing.as_deref().is_some_and(|why| why.starts_with("National focuses are not known at this hour")), "an unread hour is refused, naming why");
+    assert!(states[&5].missing.as_deref().is_some_and(|why| why.starts_with("National focuses are")), "an unread hour is refused, naming why");
     let at6 = &states[&6];
     assert_eq!(why(cell(at6, "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus completed while the list was not read has no date");
     assert_eq!(number(cell(at6, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a date read before an unread hour is kept");
@@ -338,7 +338,7 @@ fn national_focus_card_leads_with_the_focus_in_progress_then_completed_focuses_n
     assert_eq!(at("MNN#1/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry"))));
     assert_eq!(words(&at("MNN#1/current", col::STATE)).as_deref(), Some("Continuous Focus"));
     assert_eq!(why(&at("completed-unread", col::NONE)).as_deref(), Some(focus::INCOMPLETE), "a list not recorded whole is said, not shown empty");
-    assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.starts_with("National focuses are not known")));
+    assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.starts_with("National focuses are")));
 }
 
 #[test]

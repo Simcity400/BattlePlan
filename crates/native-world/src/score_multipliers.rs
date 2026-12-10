@@ -36,7 +36,7 @@ pub static SCORE_MULTIPLIERS: Descriptor = Descriptor {
 const FIELDS: [&str; 6] = ["total_raw", "army_raw", "navy_raw", "air_raw", "industry_raw", "land_raw"];
 const ROW: &str = "multipliers";
 const UNREAD: &str = "The recording holds no value for this multiplier at this hour";
-const UNSCALED: &str = "The recorded multiplier does not fit a number the table can show";
+const UNSCALED: &str = "This multiplier is too large to show";
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &SCORE_MULTIPLIERS,
@@ -83,7 +83,7 @@ impl Fold for Multipliers {
         let table = at.input(0);
         if !table.complete() {
             if !self.refused || table.moved {
-                self.refuse(&format!("Game score multipliers are not known at this hour: {}", table.refusal(TableId::GameScoreMultipliers)));
+                self.refuse(&table.refused("Game score multipliers are"));
             }
             return;
         }

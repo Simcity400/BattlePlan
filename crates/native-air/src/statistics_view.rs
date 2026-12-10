@@ -117,7 +117,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
         let Some(region) = u32_cell(state.table.cell(row, region_col)) else { continue };
         let name = match state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
-            _ => TextValue::NotRecorded(reason("The air.statistics table holds no region name for this row")),
+            _ => TextValue::NotRecorded(reason("This recording does not hold this region's name")),
         };
         let ours = non_negative(state.table.cell(row, ours_col));
         let enemy = non_negative(state.table.cell(row, enemy_col));

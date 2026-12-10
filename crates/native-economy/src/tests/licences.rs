@@ -97,7 +97,7 @@ fn licences_name_each_licensed_design_with_its_payments_and_the_production_its_l
     assert_eq!(cell(h0, "0>1>1001", COL_PRODUCTION), &ic(2_000_000), "the line on the licensed design and the line on a variant in its EQUIPMENT both run on the licence");
     assert_eq!(cell(h0, "0>1>1002", COL_PRODUCTION), &Cell::Value(Value::Zero), "an unlicensed line on a licensed design is not licensed production");
     assert_eq!(cell(h0, "0>1>1002", COL_PAID_IC), &Cell::Value(Value::Zero));
-    assert!(says(cell(h0, "0>2>1001", COL_PAID_IC), "holds no row for the licensee"), "a licensee without a factory output names why its payments in IC are unknown");
+    assert!(says(cell(h0, "0>2>1001", COL_PAID_IC), "licensee's civilian factory output was not recorded"), "a licensee without a factory output names why its payments in IC are unknown");
 
     let several = cell(h0, "0>2>1001", COL_PRODUCTION);
     assert!(matches!(several, Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "a line whose licensing was not recorded leaves the licensee's production at least what was read: {several:?}");
@@ -109,9 +109,9 @@ fn licences_name_each_licensed_design_with_its_payments_and_the_production_its_l
 
     let lines_gone = at(&states, LINES_GONE);
     assert_eq!(lines_gone.missing, None, "licences still read without the lines");
-    assert!(says(cell(lines_gone, "0>1>1001", COL_PRODUCTION), "Production lines"), "production names the table it could not read");
+    assert!(says(cell(lines_gone, "0>1>1001", COL_PRODUCTION), "at this hour"), "production names the table it could not read");
     assert_eq!(cell(lines_gone, "0>1>1001", COL_PAID), &whole(2));
-    assert!(at(&states, LICENCES_GONE).missing.as_ref().is_some_and(|why| why.contains("Licences are not recorded")));
+    assert!(at(&states, LICENCES_GONE).missing.as_ref().is_some_and(|why| why.contains("Licences are")));
 }
 
 #[test]

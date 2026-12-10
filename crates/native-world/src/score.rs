@@ -9,7 +9,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::{CountryGameScoreRow, TableId};
 use views::series::part_key;
 
-pub const ABSENT: &str = "CountryGameScores holds no row for this country at this hour";
+pub const ABSENT: &str = "Game scores were not recorded for this country at this hour";
 
 pub const PART_TOTAL: u32 = 0;
 pub const PART_ARMY: u32 = 1;
@@ -126,7 +126,7 @@ impl Stream for ScoreSeries {
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::CountryGameScores))));
+            self.out.dark(Dark::Blind(Arc::from(rows.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {

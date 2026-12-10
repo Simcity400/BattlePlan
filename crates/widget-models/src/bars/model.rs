@@ -198,7 +198,7 @@ pub struct Who {
     pub art: Option<Art>,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
     let mut model = model.into_model();

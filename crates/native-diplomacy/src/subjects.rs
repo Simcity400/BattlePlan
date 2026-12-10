@@ -9,7 +9,7 @@ use replay_data::rows::TableId;
 
 pub static SUBJECTS: Descriptor = Descriptor {
     name: "diplomacy.subjects",
-    version: 1,
+    version: 2,
     title: "Subject relations",
     shape: Shape::History,
     key: "The overlord's and the subject's holder slots as world.countries keys them (overlord << 32 | subject), resolved from the country ids Subjects holds through who holds each tag at the hour; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own",
@@ -24,7 +24,7 @@ const INPUTS: [Input; 3] = [HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: T
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &SUBJECTS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open };
 
-pub const UNREADABLE: &str = "Subjects holds a relation whose start, end or cancellation is not recorded at this hour";
+pub const UNREADABLE: &str = "When a subject relation began or ended was not recorded at this hour";
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(Subjects::default())
@@ -151,7 +151,7 @@ impl Stream for Subjects {
         self.holding.update(&at.input(0), &at.input(1));
         let pairs = at.input(2);
         if !pairs.complete() {
-            self.dark(Dark::Blind(Arc::from(pairs.refusal(TableId::Subjects))));
+            self.dark(Dark::Blind(Arc::from(pairs.refusal())));
             return;
         }
         if let Some(why) = self.holding.refused() {

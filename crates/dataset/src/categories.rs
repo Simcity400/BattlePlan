@@ -70,7 +70,7 @@ impl Category {
         Self::ORDER
             .into_iter()
             .find(|category| category.token().eq_ignore_ascii_case(token))
-            .ok_or_else(|| format!("The equipment type's production category {token} is not one of the six the production screen groups equipment by"))
+            .ok_or_else(|| "This equipment's production category is not one the production screen groups by".to_owned())
     }
 
     pub fn of_type(token: Option<&str>, capital: bool) -> Result<Option<Self>, String> {
@@ -99,7 +99,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [FACTORY, CATEGORY, CATEGORY_ART, CATEGORY_
 pub const TEXT_KEYS: [&str; 3] = [FACTORY.key, CATEGORY.key, CATEGORY_KEY.key];
 
 fn known(text: &str) -> TextValue {
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 pub fn cells(names: &Names, category: &Result<Option<Category>, String>) -> [Cell; 4] {

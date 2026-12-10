@@ -49,9 +49,9 @@ pub const NO_MEASURE: &str = "This goal has no progress measure";
 pub const DONE: &str = "A completed goal holds no progress";
 pub const DROPPED: &str = "A cancelled goal holds no progress";
 const NO_TOKEN: &str = "The recording names no definition for this goal";
-const NO_SPELLING: &str = "The goal's token has no recorded spelling";
+const NO_SPELLING: &str = "This goal's name was not recorded";
 const NO_NAME: &str = "The goal's definition in the recording's content gives it no name";
-const UNSCALED: &str = "The recorded progress does not fit a number the table can show";
+const UNSCALED: &str = "This progress is too large to show";
 pub const NO_MANIFEST: &str = "The faction holds no manifest";
 const MANIFEST_UNRECORDED: &str = "The faction's manifest was not recorded at this hour";
 const MANIFEST: u128 = 3;
@@ -164,7 +164,7 @@ impl FactionGoals {
                 };
                 (name, term, description)
             }
-            Ok(None) => (unnamed(&format!("Faction goal {spelling} is not in the recording's content")), Cell::Empty, Description::Shown(Cell::Empty)),
+            Ok(None) => (unnamed("This faction goal is not in the recording's game content"), Cell::Empty, Description::Shown(Cell::Empty)),
             Err(why) => (unnamed(&why), Cell::Empty, Description::Shown(Cell::Empty)),
         };
         let art = match self.definitions.faction_goal_icon(spelling) {
@@ -184,7 +184,7 @@ impl FactionGoals {
             Description::Shown(cell) => cell,
             Description::Scripted { goal, text } => match self.scripted.expand(Scope::Faction(faction), hour, &goal, &text) {
                 Ok(shown) => Text::new(shown.trim()).map_or(Cell::Empty, |shown| Cell::Text(TextValue::Known(shown))),
-                Err(why) => Cell::Text(TextValue::NotRecorded(reason(&format!("Faction goal {goal:?} description: {why}")))),
+                Err(_) => Cell::Text(TextValue::NotRecorded(reason("This faction goal's description is not known"))),
             },
         }
     }
@@ -206,7 +206,7 @@ impl Fold for FactionGoals {
         }
         if !goals.complete() {
             if !self.refused || goals.moved {
-                self.refuse(&format!("Faction goals are not known at this hour: {}", goals.refusal(TableId::FactionGoalEntries)));
+                self.refuse(&goals.refused("Faction goals are"));
             }
             return;
         }
@@ -246,7 +246,7 @@ impl Fold for FactionGoals {
                 None => Err(MANIFEST_UNRECORDED.to_owned()),
             })).collect()
         } else {
-            let why = format!("Faction goal statuses are not known at this hour: {}", status.refusal(TableId::FactionGoalStatus));
+            let why = status.refused("Faction goal statuses are");
             let mut factions: Vec<u64> = rows.keys().map(|entry| (entry >> 40) as u64).collect();
             factions.dedup();
             factions.into_iter().map(|faction| (faction, Err(why.clone()))).collect()

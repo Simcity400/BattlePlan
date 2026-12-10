@@ -18,7 +18,7 @@ pub static FACTIONS: Descriptor = Descriptor {
 
 pub static FACTION_HISTORY: Descriptor = Descriptor {
     name: "wars.faction-history",
-    version: 1,
+    version: 2,
     title: "Faction membership history",
     shape: Shape::History,
     key: "Each member country's canonical holder slot as key, with the 64-bit recorded faction id as lane and id 1 while faction leader (ordinal 0) or 0 while member",
@@ -33,7 +33,7 @@ pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a fa
 
 pub static FACTION_NAMES: Descriptor = Descriptor {
     name: "wars.faction-names",
-    version: 1,
+    version: 2,
     title: "Faction names",
     shape: Shape::Table,
     key: "faction#id for every faction seen since the branch began (holding its latest name even after dissolution), and faction#id/at/n for its n-th distinct historical name run",

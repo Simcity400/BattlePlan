@@ -726,8 +726,8 @@ impl Fold for CasualtyTotals {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!lifetimes.complete()).then(|| format!("Casualties are not known at this hour: {}", lifetimes.refusal(TableId::CasualtyLifetimes))))
-            .or_else(|| (!input.complete()).then(|| format!("Casualties are not known at this hour: {}", input.refusal(TableId::CasualtyTotals))));
+            .or_else(|| (!lifetimes.complete()).then(|| lifetimes.refused("Casualties are")))
+            .or_else(|| (!input.complete()).then(|| input.refused("Casualties are")));
         if let Some(why) = why {
             self.refuse(why);
             return;

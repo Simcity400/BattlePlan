@@ -478,7 +478,7 @@ pub struct Who {
     pub sub: Option<TextValue>,
 }
 
-pub const NO_NAME: &str = "The recording holds no name for this row.";
+pub const NO_NAME: &str = "This recording does not hold this name";
 
 impl Who {
     pub fn new(name: TextValue) -> Self {

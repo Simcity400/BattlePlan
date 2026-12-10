@@ -27,7 +27,7 @@ const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> Co
 
 pub static MONTHS: Descriptor = Descriptor {
     name: "production.spending-months",
-    version: 1,
+    version: 2,
     title: "Production spending by month",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)",
@@ -771,10 +771,10 @@ impl Counting {
             let why = why.to_owned();
             return Err(self.darken(why));
         }
-        for (input, table) in [(TOTALS, TableId::ProductionTotals), (COUNTRIES, TableId::ProductionCountryTotals), (COVERAGE, TableId::ProductionCoverage)] {
+        for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
-                return Err(self.darken(read.refusal(table)));
+                return Err(self.darken(read.refusal()));
             }
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);

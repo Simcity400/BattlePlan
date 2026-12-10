@@ -19,7 +19,7 @@ const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const TOP_BAR: &str = "all.top-bar";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
-const MISSING: &str = "The scoreboard's tables hold no such column";
+const MISSING: &str = "This column is not on the scoreboard";
 const NO_NAME: &str = "The recording holds no name for this country.";
 const NO_COLUMNS: &str = "Choose at least one column to show on the scoreboard.";
 
@@ -248,7 +248,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
         cells.extend(factories.cells(key));
         cells.extend(measures.iter().map(|&column| state.table.cell(at, column).clone()));
         cells.extend(casualties.cells(key));
-        out.push(row.key.clone(), cells).map_err(|e| format!("The scoreboard could not join its tables: {e:?}"))?;
+        out.push(row.key.clone(), cells).map_err(|_| "The scoreboard could not be put together at this hour".to_owned())?;
         seen.insert(key);
     }
     let mut extra: Vec<&str> = factories.rows.keys().chain(casualties.rows.keys()).copied().filter(|key| !seen.contains(key)).collect();
@@ -259,7 +259,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
         cells.extend(factories.cells(key));
         cells.extend(std::iter::repeat_n(Cell::Empty, measures.len()));
         cells.extend(casualties.cells(key));
-        out.push(RowKey::from(key), cells).map_err(|e| format!("The scoreboard could not join its tables: {e:?}"))?;
+        out.push(RowKey::from(key), cells).map_err(|_| "The scoreboard could not be put together at this hour".to_owned())?;
     }
     Ok(State::new(out))
 }
@@ -349,7 +349,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
         r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
     }
     for tag in &found.missing {
-        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
+        let none = reason(&format!("More than one country is listed for {tag} at this hour."));
         let mut r = b.row(tag).who(first, views::common::unheld_who(beside, tag, &none));
         for &(_, _, id) in &built {
             r = r.value(id, Value::NotRecorded(none.clone()));

@@ -18,7 +18,7 @@ const OPTIONS: &[OptionSpec] = &[COUNTRY, EFFICIENCY_BAR];
 const READS: &[Read] = &[Read { dataset: &LINES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its production lines.";
 const ABSENT: &str = "The recording holds no reading for this production line at this hour.";
-const MISSING: &str = "The dataset holds no production line readings";
+const MISSING: &str = "Production lines were not recorded";
 const EMPTY: &str = "No Production Lines";
 
 fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

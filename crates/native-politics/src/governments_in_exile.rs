@@ -12,7 +12,7 @@ use crate::exiles::EXILES;
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }];
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
-const MISSING: &str = "The dataset holds no exile readings";
+const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
 const NO_NAME: &str = "The recording holds no name for this country.";
 

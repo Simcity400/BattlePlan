@@ -15,7 +15,7 @@ use crate::market::FIXED5;
 const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Market Contracts";
-const NOT_A_FIGURE: &str = "The ledger holds no figure here";
+const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::countries(&LEDGER, "country", options, CHOSEN.name)

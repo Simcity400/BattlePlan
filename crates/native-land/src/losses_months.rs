@@ -13,8 +13,8 @@ pub const GROUND_PART: u32 = 0;
 pub const AIR_PART: u32 = 1;
 pub const NAVY_PART: u32 = 2;
 
-pub const ABSENT: &str = "No country held this slot at this hour";
-const DATE_NOT_RECORDED: &str = "A combat log manpower row had no recorded date at this hour";
+pub const ABSENT: &str = "This country was not held at this hour";
+const DATE_NOT_RECORDED: &str = "A manpower loss had no recorded date at this hour";
 const GROUND_NOT_RECORDED: &str = "Ground manpower losses were not recorded at this hour";
 const AIR_NOT_RECORDED: &str = "Air manpower losses were not recorded at this hour";
 const NAVY_NOT_RECORDED: &str = "Navy manpower losses were not recorded at this hour";
@@ -45,7 +45,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
-    version: 1,
+    version: 2,
     title: "Army manpower losses by month and source",
     shape: Shape::Series,
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
@@ -243,15 +243,15 @@ impl Stream for LossesMonths {
         self.out.begin(at.hour);
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        for (input, table) in [
-            (&links, TableId::CountryLinks),
-            (&orders, TableId::OrdersGroups),
-            (&groups, TableId::CombatLogGroups),
-            (&manpower, TableId::CombatLogManpower),
+        for input in [
+            &links,
+            &orders,
+            &groups,
+            &manpower,
         ] {
             if !input.complete() {
                 self.reset_inputs();
-                self.out.dark(Dark::Blind(Arc::from(input.refusal(table))));
+                self.out.dark(Dark::Blind(Arc::from(input.refusal())));
                 return;
             }
         }

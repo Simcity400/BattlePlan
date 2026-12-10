@@ -61,7 +61,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(TemplateEquipment::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
 };
 
-pub const UNPLACED: &str = "Some templates' division equipment is not listed: no slot holds their country at this hour";
+pub const UNPLACED: &str = "Some templates' division equipment is not listed because their country is not known at this hour";
 const NO_DIVISIONS: &str = "Divisions not recorded";
 const NO_MANPOWER: &str = "Manpower not recorded";
 const NO_STRENGTH: &str = "Strength not recorded";
@@ -204,7 +204,7 @@ impl Fold for TemplateEquipment {
             }
         }
         let why = holding.refused().map(str::to_owned).or_else(|| {
-            [(counts, TableId::DivisionEquipmentCounts), (by, TableId::DivisionEquipmentByTemplate)].into_iter().find(|(table, _)| !table.complete()).map(|(table, id)| format!("Division equipment was not recorded at this hour: {}", table.refusal(id)))
+            [(counts, TableId::DivisionEquipmentCounts), (by, TableId::DivisionEquipmentByTemplate)].into_iter().find(|(table, _)| !table.complete()).map(|(table, _)| table.refused("Division equipment was"))
         });
         if let Some(why) = why {
             if !self.refused || counts.moved || by.moved || holders.moved {

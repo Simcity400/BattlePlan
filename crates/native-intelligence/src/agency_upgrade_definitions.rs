@@ -57,7 +57,7 @@ fn columns() -> Vec<Column> {
 }
 
 fn key_text(key: &str) -> TextValue {
-    Text::new(key).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason("The definition has an empty key")), TextValue::Known)
+    Text::new(key).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason("This upgrade has no name in the recording's game content")), TextValue::Known)
 }
 
 fn whole(n: usize) -> Cell {

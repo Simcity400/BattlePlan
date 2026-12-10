@@ -29,7 +29,7 @@ pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so wh
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
-    version: 2,
+    version: 3,
     title: "Faction upgrades and rules",
     shape: Shape::Table,
     key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
@@ -257,7 +257,7 @@ fn kind_text(names: &Names, definitions: &Definitions, kind: u8, spelled: Spelle
         _ => spelled_text(spelled, "Faction upgrade", |spelling| {
             let resolved = match definitions.faction_upgrade_name_key(spelling) {
                 Ok(Some(key)) => names.text(&key),
-                Ok(None) => FactionRules::partial_spelling(spelling, &format!("Faction upgrade {spelling} is not in the recording's content")),
+                Ok(None) => FactionRules::partial_spelling(spelling, "This faction upgrade is not in the recording's game content"),
                 Err(why) => FactionRules::partial_spelling(spelling, &why),
             };
             reject_scripted(resolved, &format!("Faction upgrade {spelling}"))
@@ -269,7 +269,7 @@ fn programme_text(names: &Names, definitions: &Definitions, spelled: Spelled<'_>
     spelled_text(spelled, "Shared project", |spelling| {
         let resolved = match definitions.special_project(spelling, country_tag) {
             Ok(Some(info)) => names.text(&info.name_key),
-            Ok(None) => FactionRules::partial_spelling(spelling, &format!("Shared project definition {spelling} is absent from recorded content")),
+            Ok(None) => FactionRules::partial_spelling(spelling, "This shared project is not in the recording's game content"),
             Err(why) => FactionRules::partial_spelling(spelling, &why),
         };
         reject_scripted(resolved, &format!("Shared project {spelling}"))
@@ -297,12 +297,12 @@ fn sub_key(code: u8, parts: impl IntoIterator<Item = NameKey>) -> NameKey {
 fn group_label(names: &Names, definitions: &Definitions, spelled: Spelled<'_>) -> LabelPart {
     let spelling = match spelled {
         Spelled::Spelling(spelling) => spelling,
-        Spelled::Unspelled(group) => return LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), reason(&format!("Faction upgrade group token {group} has no recorded spelling"))),
+        Spelled::Unspelled(_) => return LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), reason("This faction upgrade group's name was not recorded")),
         Spelled::Unread(why) => return LabelPart::Degraded(GROUP_UNRECORDED.to_owned(), reason(why)),
     };
     let resolved = match definitions.faction_upgrade_group_name_key(spelling) {
         Ok(Some(key)) => reject_scripted(names.text(&key), &format!("Faction upgrade group {spelling}")),
-        Ok(None) => FactionRules::partial_spelling(spelling, &format!("Faction upgrade group {spelling} is not in the recording's content")),
+        Ok(None) => FactionRules::partial_spelling(spelling, "This faction upgrade group is not in the recording's game content"),
         Err(why) => FactionRules::partial_spelling(spelling, &why),
     };
     match resolved {
@@ -326,7 +326,7 @@ fn member_key(held: &Holders, slot: u32) -> NameKey {
                 _ => unread("No country name recorded"),
             },
         },
-        None => unread(&format!("No country holds slot {slot} at this hour")),
+        None => unread("This country was not held at this hour"),
     }
 }
 
@@ -467,7 +467,7 @@ impl FactionRules {
     fn programme_name(&self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
         let unread = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(PROGRAMME), NameKey::Recorded(Arc::from(why))]));
         if !pp.complete() {
-            let (name, key) = unread(&pp.refusal(TableId::ProjectPrograms));
+            let (name, key) = unread(&pp.refusal());
             return Some((None, name, key));
         }
         let prog_id = (reference >> 32) as u32;
@@ -481,7 +481,7 @@ impl FactionRules {
             return Some((None, name, key));
         };
         if !projects.complete() {
-            let (name, key) = unread(&projects.refusal(TableId::Projects));
+            let (name, key) = unread(&projects.refusal());
             return Some((None, name, key));
         }
         let proj_key = (u128::from(owner) << 32) | u128::from(active);
@@ -494,7 +494,7 @@ impl FactionRules {
             return Some((None, name, key));
         }
         let Some(def_id) = projects.number(self.fields.proj_def, proj_row).and_then(|v| u32::try_from(v).ok()) else {
-            let (name, key) = unread("Shared programme's project definition token is not recorded");
+            let (name, key) = unread("This shared programme's project was not recorded");
             return Some((None, name, key));
         };
         let found = self.lexicon.spelling(tokens, def_id);
@@ -586,22 +586,22 @@ impl Fold for FactionRules {
                 );
             }
         } else {
-            let why = format!("The faction's rules were not read at this hour: {}", rules_in.refusal(TableId::FactionRules));
+            let why = String::from("The faction's rules were not read at this hour");
             let (name, name_key) = not_recorded(&why);
             rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(name), Cell::Empty, Cell::Empty], NameKey::List(vec![name_key, sub_key(SUB_NONE, [])])));
         }
 
         let mut upgrade_refusal: Option<String> = None;
-        let mut note_unread = |table: &In<'_>, id: TableId| {
+        let mut note_unread = |table: &In<'_>| {
             if !table.complete() && upgrade_refusal.is_none() {
-                upgrade_refusal = Some(format!("The faction's upgrades were not read whole at this hour: {}", table.refusal(id)));
+                upgrade_refusal = Some(String::from("The faction's upgrades were not read in full at this hour"));
             }
         };
-        note_unread(&doc_in, TableId::FactionDoctrine);
-        note_unread(&prog_in, TableId::FactionPrograms);
-        note_unread(&min_in, TableId::FactionMinimumUpgrades);
-        note_unread(&acc_in, TableId::FactionAccounts);
-        note_unread(&owner_in, TableId::FactionAccountOwners);
+        note_unread(&doc_in);
+        note_unread(&prog_in);
+        note_unread(&min_in);
+        note_unread(&acc_in);
+        note_unread(&owner_in);
 
         let prog_ok = prog_in.complete();
         let prog_full = prog_ok && pp_in.complete() && proj_in.complete();
@@ -664,9 +664,9 @@ impl Fold for FactionRules {
                 let Some(acc_row) = acc_in.find(u128::from(account) << 64) else { continue };
                 let (groups, tokens) = match (acc_in.u32s(self.fields.acc_groups, acc_row), acc_in.u32s(self.fields.acc_tokens, acc_row)) {
                     (Some(Ok(groups)), Some(Ok(tokens))) => (groups, tokens),
-                    (Some(Err(err)), _) | (_, Some(Err(err))) => {
+                    (Some(Err(_)), _) | (_, Some(Err(_))) => {
                         if upgrade_refusal.is_none() {
-                            upgrade_refusal = Some(format!("Member upgrade list could not be decoded: {err}"));
+                            upgrade_refusal = Some("The faction members' upgrades could not be read from the recording".to_owned());
                         }
                         continue;
                     }

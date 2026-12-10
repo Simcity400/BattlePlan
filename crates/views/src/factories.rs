@@ -123,11 +123,11 @@ fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Bes
     let table = &state.table;
     let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;
     let mode = o.choice(MODE.name);
-    let total = table.column(&format!("all.{mode}")).ok_or("The dataset holds no factory totals")?;
+    let total = table.column(&format!("all.{mode}")).ok_or("Factory totals were not recorded")?;
     let spec = &table.columns()[total];
     let mut b = BarsBuilder::race(hour, &spec.label, spec.format.clone());
     for (slot, group) in FACTORY_GROUPS.iter().enumerate() {
-        let column = table.column(&format!("{group}.{mode}")).ok_or("The dataset holds no factory group")?;
+        let column = table.column(&format!("{group}.{mode}")).ok_or("This factory group was not recorded")?;
         let label = &table.columns()[column].label;
         let name = TextValue::from_option(Some(&**label).filter(|label| *label != DASH), Reason::new("The recording holds no name for this factory group.").expect("fixed reason"));
         let value = table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(Reason::new("not recorded").expect("fixed reason")));

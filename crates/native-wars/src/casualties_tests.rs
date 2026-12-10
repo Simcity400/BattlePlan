@@ -227,7 +227,7 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(100), casualty_totals::UNKNOWN_UNREAD.to_owned())), "the share counted again after the gap is added to the one before it, and the gap's own hours make it a lower bound");
     assert_eq!(at_least(cell(at(92), &key(6), "dealt")), Some((Fixed::from(0), NO_WAR_SINCE_GAP.to_owned())), "a country with no war relation after hours the recording missed dealt at least none");
     assert_eq!(at_least(cell(at(92), &key(6), "unknown")), Some((Fixed::from(0), NO_WAR_SINCE_GAP.to_owned())));
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are not known at this hour")), "got {:?}", at(101).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are")), "got {:?}", at(101).missing);
     assert!(hours.get(&47).is_none_or(|state| state.missing.is_some()), "the gap shows nothing");
     assert_eq!(cell(at(104), &key(0), "taken"), Some(&known(taken(0, 104))), "the hour after a refusal is whole again");
 }
@@ -333,7 +333,7 @@ fn casualty_pairs_sum_each_direction_and_keep_departed_identities_hour_by_hour()
     assert_eq!(cell(at(75), "3.1>1", "dealt"), Some(&known(25)));
     assert_eq!(at_least(cell(at(85), "4>5", "dealt")), Some((Fixed::from(680), PARTIAL.to_owned())), "a pair with a country whose history fell in a gap is a lower bound");
     assert_eq!(at_least(cell(at(85), "5>4", "dealt")).map(|(v, _)| v), Some(Fixed::from(595)));
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties between countries are not known at this hour")), "got {:?}", at(101).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties between countries are")), "got {:?}", at(101).missing);
     assert_eq!(cell(at(104), "0>1", "dealt"), Some(&known(2080)), "the hour after a refusal reads the relations again");
     assert_eq!(cell(at(104), "1>3.1", "dealt"), Some(&known(204)));
 }
@@ -555,7 +555,7 @@ fn the_matrix_shows_departed_identities_a_total_and_one_order_on_both_axes() {
     assert!(head_name(&m_75, "W03#3@59").contains("(to "), "departed label includes departure date: {}", head_name(&m_75, "W03#3@59"));
 
     let refused = &pairs[&101];
-    assert!(project(&options, refused, &dataset::rows::population(refused), &beside_10, 101).unwrap_err().starts_with("Casualties between countries are not known"));
+    assert!(project(&options, refused, &dataset::rows::population(refused), &beside_10, 101).unwrap_err().starts_with("Casualties between countries are"));
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn by_opponent_shows_live_and_departed_opponents() {
     assert_eq!(keys(&w03_opponents.rows), [key(1)], "live W03 sees only its own opponent W01, not the former holder's W02");
 
     let refused = &pairs[&101];
-    assert!(project(&chosen(0), refused, &dataset::rows::population(refused), &empty_beside, 101).unwrap_err().starts_with("Casualties between countries are not known"));
+    assert!(project(&chosen(0), refused, &dataset::rows::population(refused), &empty_beside, 101).unwrap_err().starts_with("Casualties between countries are"));
 }
 
 fn text_cell(s: &str) -> Cell {

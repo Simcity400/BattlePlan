@@ -12,7 +12,7 @@ use replay_data::rows::TableId as RecordedTable;
 use replay_frame::branches::BranchStart;
 use replay_recording::control::ControlRecord;
 
-pub const GAP_REASON: &str = "No session of this branch was recorded at this hour";
+pub const GAP_REASON: &str = "This hour was not recorded";
 
 #[derive(Clone, Debug, Default)]
 pub struct Records {
@@ -211,15 +211,12 @@ fn push_run(runs: &mut Vec<(i32, Placement)>, hour: i32, placement: Placement) {
     runs.push((hour, placement));
 }
 
-const TITLE: &str = "Country links";
-
 fn refusal(standing: &Standing) -> Option<String> {
     match standing {
         Standing::Complete => None,
-        Standing::Truncated { missing } => Some(format!("{TITLE} read only in part at this hour ({missing} rows not read)")),
-        Standing::NotRecorded(_) | Standing::Withheld(_) => Some(format!("{TITLE} not recorded at this hour")),
-        Standing::Unavailable(reason) if !reason.is_empty() => Some(format!("{TITLE} not available at this hour: {reason}")),
-        Standing::Unavailable(_) => Some(format!("{TITLE} not available at this hour")),
+        Standing::Truncated { .. } => Some("Countries were read only in part at this hour".to_owned()),
+        Standing::NotRecorded(_) | Standing::Withheld(_) => Some("Countries were not recorded at this hour".to_owned()),
+        Standing::Unavailable(_) => Some("Countries were not available at this hour".to_owned()),
     }
 }
 
@@ -264,8 +261,8 @@ fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[
             continue;
         }
         match read_stretch(reader, line, raws, first, last) {
-            Err(error) => {
-                let reason = format!("{TITLE} could not be read: {error}");
+            Err(_) => {
+                let reason = "Countries could not be read from the recording".to_owned();
                 for entry in &mut runs {
                     push_run(entry, first, Placement::Unplaced(reason.clone()));
                 }
@@ -276,7 +273,7 @@ fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[
                     let refused = match stood {
                         Some(Stood::Held { standing, .. }) => refusal(standing),
                         Some(Stood::Gap(_)) => Some(GAP_REASON.to_owned()),
-                        Some(Stood::NotHeld { .. }) | None => Some(format!("{TITLE} not recorded at this hour")),
+                        Some(Stood::NotHeld { .. }) | None => Some("Countries were not recorded at this hour".to_owned()),
                     };
                     match refused {
                         Some(reason) => {
@@ -285,10 +282,10 @@ fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[
                             }
                         }
                         None => {
-                            for ((&raw, entry), points) in raws.iter().zip(&mut runs).zip(&points) {
+                            for (entry, points) in runs.iter_mut().zip(&points) {
                                 let placement = match at_hour(points, hour).and_then(slot_of) {
                                     Some(slot) => Placement::Placed(slot),
-                                    None => Placement::Unplaced(format!("Country {raw} has no country link at this hour")),
+                                    None => Placement::Unplaced("This country is not known at this hour".to_owned()),
                                 };
                                 push_run(entry, hour, placement);
                             }

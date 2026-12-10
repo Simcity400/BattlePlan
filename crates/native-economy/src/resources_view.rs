@@ -12,7 +12,7 @@ use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PR
 use crate::trade_view::chosen_slot;
 
 pub const NO_COUNTRY: &str = "Choose a country to see its resource balance";
-pub const NO_ROW: &str = "No row of this resource was recorded for this country at this hour";
+pub const NO_ROW: &str = "This resource was not recorded for this country at this hour";
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];

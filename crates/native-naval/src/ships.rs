@@ -93,8 +93,8 @@ fn found(input: &In<'_>, id: u64) -> Option<u32> {
     input.find(u128::from(id)).filter(|&row| input.witnessed(row))
 }
 
-fn missing(input: &In<'_>, table: TableId) -> String {
-    if input.complete() { NOT_IN_RECORDING.to_owned() } else { input.refusal(table) }
+fn missing(input: &In<'_>) -> String {
+    if input.complete() { NOT_IN_RECORDING.to_owned() } else { input.refusal() }
 }
 
 pub fn text(bytes: &[u8], why: &str) -> TextValue {
@@ -201,7 +201,7 @@ impl Look {
     pub fn ship(&self, at: &Hour<'_>, holders: &Holders, designs: &mut Designs, id: u64) -> Ship {
         let (ships, models) = (at.input(self.first), at.input(self.first + 1));
         let Some(row) = found(&ships, id) else {
-            let why = missing(&ships, TableId::Ships);
+            let why = missing(&ships);
             let gone = || not_recorded(&why);
             return Ship {
                 name: gone(),

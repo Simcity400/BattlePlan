@@ -24,7 +24,7 @@ const ONE: i64 = 100_000;
 
 pub static CIVILIAN_USE: Descriptor = Descriptor {
     name: "production.civilian-use",
-    version: 1,
+    version: 2,
     title: "Civilian factory use",
     shape: Shape::Table,
     key: "?>slot>part: the holder slot of the country whose civilian factories are in use, and the part, 0 for the country's whole",
@@ -191,7 +191,7 @@ fn factories(raw: i64) -> Value {
 }
 
 fn text(name: &str) -> TextValue {
-    Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+    Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
 
 fn leaves(nodes: &[ModifierBreakdownNode]) -> Vec<&ModifierBreakdownNode> {
@@ -237,7 +237,7 @@ impl CivilianUse {
         } else {
             match table.opaque::<CivilianFactorySinks>(self.sinks, slot) {
                 Some(Ok(sinks)) => Sinks::Read(sinks),
-                Some(Err(why)) => Sinks::Unreadable(format!("The recorded civilian factory sinks could not be read: {why}")),
+                Some(Err(_)) => Sinks::Unreadable("Civilian factory use could not be read from the recording".to_owned()),
                 None => Sinks::Unrecorded,
             }
         };
@@ -246,12 +246,12 @@ impl CivilianUse {
 
     fn building(&self, lexical: &In<'_>, token: u32) -> Option<NameKey> {
         if !lexical.complete() {
-            return missing(&lexical.refusal(TableId::LexicalTokens));
+            return missing(&lexical.refusal());
         }
         match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
             Some(Ok(spelling)) => Some(NameKey::List(vec![NameKey::Code(BUILDING), NameKey::Spelling(Arc::from(spelling))])),
-            Some(Err(_)) => missing("The building type token is not UTF-8"),
-            None => missing(&format!("Lexical tokens lack building type token {token}")),
+            Some(Err(_)) => missing("This building's name could not be read from the recording"),
+            None => missing("This building's name was not recorded"),
         }
     }
 
@@ -293,8 +293,7 @@ impl CivilianUse {
 
     fn construction_rows(&self, sinks: &CivilianFactorySinks, used: i64, lexical: &In<'_>, rows: &mut Vec<Row>) {
         if !sinks.construction_failure.is_empty() {
-            let why = String::from_utf8_lossy(&sinks.construction_failure);
-            rows.push(unsplit(0, &format!("The construction lines could not be read: {why}"), used * ONE));
+            rows.push(unsplit(0, "Construction could not be read from the recording", used * ONE));
             return;
         }
         let read: i64 = sinks.construction.iter().map(|entry| i64::from(entry.factories)).sum();
@@ -323,8 +322,7 @@ impl CivilianUse {
 
     fn project_rows(&self, sinks: &CivilianFactorySinks, allocated: i64, rows: &mut Vec<Row>) {
         if !sinks.projects_failure.is_empty() {
-            let why = String::from_utf8_lossy(&sinks.projects_failure);
-            rows.push(unsplit(3, &format!("The national project sources could not be read: {why}"), allocated * ONE));
+            rows.push(unsplit(3, "National projects could not be read from the recording", allocated * ONE));
             return;
         }
         let sources = leaves(&sinks.projects);
@@ -415,7 +413,7 @@ impl Fold for CivilianUse {
         }
         let table = at.input(FACTORY_INPUT);
         if !table.complete() {
-            return self.refuse(format!("Civilian factory use is not known at this hour: {}", table.refusal(TableId::CountryFactories)));
+            return self.refuse(table.refused("Civilian factory use is"));
         }
         let lexical = at.input(LEXICAL);
         let mut all = self.refused.take().is_some() || at.fresh || table.whole || table.moved || held.whole() || held.renamed() || stirred(&lexical);

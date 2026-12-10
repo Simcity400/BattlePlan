@@ -65,9 +65,9 @@ const LINKS: usize = FIRST + 3;
 const STAT_FIELDS: [&str; 4] = ["values[9]", "values[5]", "values[4]", "organisation"];
 const ORG_FIELDS: [&str; 4] = ["owner", "token", "name", "icon"];
 const NO_MIO: &str = "No design company built this design";
-const NO_STATS_ROW: &str = "The design's stats, which name its design company, are not recorded at this hour";
-const NOT_CACHED: &str = "The game holds no cached value of this stat for the design at this hour";
-const SHIP_SPEED: &str = "A ship's speed is kept outside the game's cached stat lanes, and the recording holds it only for designs with named bonuses";
+const NO_STATS_ROW: &str = "This design's stats and design company were not recorded at this hour";
+const NOT_CACHED: &str = "The game held no value of this stat for this design at this hour";
+const SHIP_SPEED: &str = "This recording holds ship speed only for designs with named bonuses";
 const SPEED_LANE: usize = 2;
 
 const INPUTS: [Input; 19] = [
@@ -104,7 +104,7 @@ pub static DATASET: Dataset = Dataset {
 const COUNTRY_FLAG: usize = 2;
 const COUNTRY_TAG: usize = 3;
 const TYPE_MISSING: &str = "Equipment type not recorded";
-const UNPLACED: &str = "Some equipment designs could not be placed on a country because no tag holds their creator at this hour";
+const UNPLACED: &str = "Some equipment designs could not be placed on a country at this hour";
 
 pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize, token_id: u32) -> TextValue {
     if token_id == 0 {
@@ -112,7 +112,7 @@ pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize
     }
     match spell_token(lexical, literal_col, token_id) {
         Ok(Some(spelled)) => names.text(&spelled),
-        Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token_id}"))),
+        Ok(None) => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     }
 }
@@ -137,7 +137,7 @@ fn customisable(input: &In<'_>) -> BTreeSet<u64> {
 
 fn stat_value(stats: &In<'_>, column: usize, variant: u64) -> Value {
     if !stats.complete() {
-        return Value::NotRecorded(reason(&stats.refusal(TableId::VariantStats)));
+        return Value::NotRecorded(reason(&stats.refusal()));
     }
     match stats.find(u128::from(variant)).and_then(|slot| stats.number(column, slot)) {
         Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
@@ -200,8 +200,8 @@ impl EquipmentDesigns {
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
         let customised = match (modules.complete(), upgrades.complete()) {
             (true, true) => Ok(customisable(&modules).union(&customisable(&upgrades)).copied().collect::<BTreeSet<u64>>()),
-            (false, _) => Err(modules.refusal(TableId::VariantModules)),
-            (_, false) => Err(upgrades.refusal(TableId::VariantUpgrades)),
+            (false, _) => Err(modules.refusal()),
+            (_, false) => Err(upgrades.refusal()),
         };
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
@@ -238,7 +238,7 @@ impl EquipmentDesigns {
             }
             let organisation = if stats.complete() { stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
             let (mio, mio_art) = match organisation {
-                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal(TableId::VariantStats))), None),
+                None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None),
                 None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None),
                 Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None),
                 Some(id) => {
@@ -271,10 +271,10 @@ impl Fold for EquipmentDesigns {
             let why = why.to_owned();
             return self.refuse(&why);
         }
-        for (input, table) in [(DEFINITIONS, TableId::VariantDefinitions), (FIRST + 3, TableId::CountryLinks)] {
+        for input in [DEFINITIONS, FIRST + 3] {
             let read = at.input(input);
             if !read.complete() {
-                let why = read.refusal(table);
+                let why = read.refusal();
                 return self.refuse(&why);
             }
         }

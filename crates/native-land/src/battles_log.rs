@@ -54,7 +54,7 @@ const NO_PLACE: &str = "Battle province not recorded";
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "land.battles-log",
-    version: 1,
+    version: 2,
     title: "Land battles",
     shape: Shape::Log,
     key: "One occurrence per land battle (combat, start_hour), born when first observed in LandBattles or LandBattleEnds and amended as casualties, sides, divisions and the outcome arrive",
@@ -543,12 +543,12 @@ impl Stream for BattlesLog {
         }
         if !battles.complete() {
             self.ends_stale = true;
-            self.out.dark(Dark::Blind(Arc::from(battles.refusal(TableId::LandBattles))));
+            self.out.dark(Dark::Blind(Arc::from(battles.refusal())));
             return;
         }
         if !ends.complete() {
             self.ends_stale = true;
-            self.out.dark(Dark::Blind(Arc::from(ends.refusal(TableId::LandBattleEnds))));
+            self.out.dark(Dark::Blind(Arc::from(ends.refusal())));
             return;
         }
         self.out.lit();

@@ -262,15 +262,15 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
 
     let h5 = &by_hour[&5];
     assert_eq!(h5.missing, None);
-    assert!(matches!(cell(h5, "ace#101", WING.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("Air wings")));
-    assert!(matches!(cell(h5, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("Air wings")));
+    assert!(matches!(cell(h5, "ace#101", WING.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
+    assert!(matches!(cell(h5, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
 
     let h6 = &by_hour[&6];
     assert_eq!(cell(h6, "ace#101", WING.key), &Cell::Text(TextValue::Known(Text::new("Zeqq First Wing").unwrap())));
-    assert!(matches!(cell(h6, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("Wing equipment")));
+    assert!(matches!(cell(h6, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
 
-    assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Air aces")));
-    assert!(by_hour[&8].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
+    assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Aces are")));
+    assert!(by_hour[&8].missing.as_deref().is_some_and(|why| why.contains("Countries are")));
 
     let h9 = &by_hour[&9];
     assert_eq!(h9.missing, None);

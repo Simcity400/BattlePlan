@@ -426,7 +426,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert!(matches!(cell(h0, &row_zero, lines::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Inexact")));
 
     let h4 = &by_hour[&(BASE_HOUR + 4)];
-    assert!(h4.missing.as_deref().is_some_and(|m| m.contains("Production lines")), "missing ProductionLines refuses the hour");
+    assert!(h4.missing.as_deref().is_some_and(|m| m.ends_with("at this hour")), "missing ProductionLines refuses the hour");
     let h5 = &by_hour[&(BASE_HOUR + 5)];
     assert!(h5.missing.is_none(), "missing ProductionLineOutput keeps line rows and marks Produced not recorded");
     assert!(matches!(cell(h5, &row_a, lines::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Units made")));
@@ -487,13 +487,13 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!(cell(h0, &carbine_key, designs::EQUIPMENT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq carbine").unwrap())));
     assert_eq!(cell(h0, &carbine_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Current").unwrap())));
     assert_eq!(cell(h0, &cannon_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Current").unwrap())));
-    assert!(matches!(cell(h0, &unknown_key, designs::EQUIPMENT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("token 99")));
+    assert!(matches!(cell(h0, &unknown_key, designs::EQUIPMENT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("name was not recorded")));
 
     let h2 = &by_hour[&(BASE_HOUR + 2)];
     assert_eq!(cell(h2, &cannon_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Obsolete").unwrap())));
 
     let h3 = &by_hour[&(BASE_HOUR + 3)];
-    assert!(h3.missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+    assert!(h3.missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
 
     assert_eq!(cell(h0, &carbine_key, designs::CUSTOMISABLE.key), &Cell::Value(Value::known(Fixed::from(1))), "a design with module rows can be customised");
     assert_eq!(cell(h0, &cannon_key, designs::CUSTOMISABLE.key), &Cell::Value(Value::known(Fixed::from(1))), "so can a design with upgrade rows");
@@ -561,17 +561,17 @@ fn every_designs_stats_come_from_its_stat_cache_and_lanes_and_name_what_is_not_r
     assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Bite").unwrap())), "the stat is named through the recording's localisation");
     assert_eq!(cell(h0, &format!("KQA#0/{CARBINE}/zq_stat_4"), design_stats::STAT.key), &Cell::Text(TextValue::Known(Text::new("zq_stat_4").unwrap())), "an unlocalised stat shows its keyword");
     assert_eq!(carbine("zq_stat_77"), &Cell::Value(Value::known(Fixed::from_i64(1_250_000, 5).unwrap())), "build cost is the VariantStats lane");
-    assert!(matches!(carbine("zq_stat_65"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("withheld")), "a withheld lane is not recorded, never zero");
+    assert!(matches!(carbine("zq_stat_65"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("could not be checked")), "a withheld lane is not recorded, never zero");
     let cannon = |keyword: &str| cell(h0, &format!("KQA#0/{CANNON}/{keyword}"), design_stats::VALUE.key);
-    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no stat cache")), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
-    assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no VariantStats row")));
+    assert!(matches!(cannon("zq_stat_3"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This design's stats were not recorded"), "a design recorded without its stat cache is not recorded: {:?}", cannon("zq_stat_3"));
+    assert!(matches!(cannon("zq_stat_77"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("stats were not recorded at this hour")));
     assert_eq!(h0.table.rows().iter().filter(|row| row.key.as_str().starts_with(&format!("KQA#0/{CARBINE}/"))).count(), 78, "one row for every stat");
-    assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+    assert!(by_hour[&(BASE_HOUR + 3)].missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
     let lane = VariantStatsRow::LANE_STATS[0];
     let plain = |stat: u32| cell(h0, &format!("KQB#1/{PLAIN}/zq_stat_{stat}"), design_stats::VALUE.key);
     assert!(matches!(plain(lane), Cell::Value(Value::NotApplicable(why)) if why.as_str() == designs::UNLISTED), "a stat the game holds as zero is one its production tooltip does not list: {:?}", plain(lane));
     assert_eq!(plain(77), &Cell::Value(Value::Zero), "the tooltip lists the build cost on its own line even at zero");
-    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no stat cache")), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
+    assert!(matches!(plain(3), Cell::Value(Value::NotRecorded(why)) if why.as_str() == "This design's stats were not recorded"), "a stat outside the lanes of a design with no stat cache is not recorded, never zero: {:?}", plain(3));
     let h6 = &by_hour[&(BASE_HOUR + 6)];
     assert_eq!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_3"), design_stats::VALUE.key), &Cell::Value(Value::known(Fixed::from_i64(325_000, 5).unwrap())), "the stat cache stands without VariantStats");
     assert!(matches!(cell(h6, &format!("KQA#0/{CARBINE}/zq_stat_77"), design_stats::VALUE.key), Cell::Value(Value::NotRecorded(_))), "a lane is not recorded while VariantStats is not complete");
@@ -614,10 +614,10 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert_eq!(cell(h24, &foundry_key, organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(2))), "cooldown counts down by one day after 24 hours");
 
     let h4 = &by_hour[&(BASE_HOUR + 4)];
-    assert!(h4.missing.as_deref().is_some_and(|m| m.contains("Industrial organisations")));
+    assert!(h4.missing.as_deref().is_some_and(|m| m.ends_with("at this hour")));
     let h5 = &by_hour[&(BASE_HOUR + 5)];
     assert!(h5.missing.is_none());
-    assert!(matches!(cell(h5, &foundry_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Industrial organisation details")));
+    assert!(matches!(cell(h5, &foundry_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Organisation sizes, funds and policies are")));
 
     let view = &organisations_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial Organisations", "Economy", "Table"));

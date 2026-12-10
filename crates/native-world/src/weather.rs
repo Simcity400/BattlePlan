@@ -27,9 +27,9 @@ pub const SANDSTORM: i64 = 5;
 pub const BLIZZARD: i64 = 6;
 
 pub const COL_CONDITION: &str = "condition";
-pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
+pub const ABSENT: &str = "Weather was not recorded for this region at this hour";
 pub const FLAGS_MISSING: &str = "The region's weather condition flags were not recorded at this hour";
-pub const REGION_MISSING: &str = "Recorded strategic region definitions do not name this region";
+pub const REGION_MISSING: &str = "This region is not in the recording's game content";
 
 pub const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial naming why").label("Region");
 pub const UNUSED_PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "Not used by this dataset: always empty, as a strategic region has no recorded colour").label("Colour");
@@ -39,7 +39,7 @@ pub const CONDITION: ColumnSpec = ColumnSpec::new(COL_CONDITION, CellKind::Value
 
 pub static WEATHER: Descriptor = Descriptor {
     name: "world.weather",
-    version: 1,
+    version: 2,
     title: "Weather by strategic region",
     shape: Shape::Table,
     key: "One row per strategic region in WeatherRegions, keyed #<region id>, with its localised region name and dominant weather condition; its companion series is keyed by region id and holds the condition code",
@@ -211,7 +211,7 @@ impl Fold for RegionalWeather {
         self.series.begin(at.hour);
         let regions = at.input(0);
         if !regions.complete() {
-            let why: Arc<str> = Arc::from(regions.refusal(TableId::WeatherRegions));
+            let why: Arc<str> = Arc::from(regions.refusal());
             self.shown.clear();
             self.shown.refuse(Some(Arc::clone(&why)));
             self.series.dark(Dark::Blind(why));
@@ -520,8 +520,8 @@ mod tests {
         assert_eq!(series.at(5, 20), Held::Value(SANDSTORM));
         assert_eq!(series.at(7, 10), Held::Value(BLIZZARD), "blizzard takes priority over snow and light rain");
 
-        assert!(states[&8].missing.as_deref().is_some_and(|why| why.contains("Weather regions not recorded")));
-        assert!(matches!(series.dark(8), Some(Dark::Blind(why)) if why.contains("Weather regions not recorded")));
+        assert!(states[&8].missing.as_deref().is_some_and(|why| why.ends_with("not recorded at this hour")));
+        assert!(matches!(series.dark(8), Some(Dark::Blind(why)) if why.ends_with("not recorded at this hour")));
         assert_eq!(series.at(12, 30), Held::Absent, "deleted region disappears from series");
         assert!(states[&12].table.position(&RowKey::from("#30")).is_none(), "deleted region disappears from table");
         assert!(states[&14].missing.is_some(), "session gap refuses table");

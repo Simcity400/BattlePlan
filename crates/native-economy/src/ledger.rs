@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 1,
+    version: 2,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",
@@ -93,7 +93,7 @@ pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
 pub const NO_DESIGN: &str = "A delivery's design was not recorded";
 pub const NO_AMOUNT: &str = "A delivery's amount was not recorded";
 pub const NO_PAYMENT_AMOUNT: &str = "A payment's amount was not recorded";
-pub const NO_EQUIPMENT: &str = "Contract equipment was not recorded";
+pub const NO_EQUIPMENT: &str = "The equipment in this contract was not recorded";
 pub const NO_TERMS: &str = "The contract's terms were not recorded at its start";
 pub const NO_DELIVERIES: &str = "No deliveries yet";
 pub const NO_PAYMENTS: &str = "No payments yet";
@@ -844,7 +844,7 @@ impl Stream for Ledger {
         let events = at.input(OWN);
         let terms = at.input(OWN + 1);
         if !events.complete() {
-            let why = format!("Market events are not known at this hour: {}", events.refusal(TableId::MarketEvents));
+            let why = events.refused("Market events are");
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();
             return;

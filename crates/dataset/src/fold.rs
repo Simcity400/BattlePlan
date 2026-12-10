@@ -37,21 +37,22 @@ pub fn column(table: TableId, name: &str) -> usize {
     (0..table.field_count()).find(|&f| table.field_name(f) == Some(name)).unwrap_or_else(|| panic!("{table:?} has no field {name}"))
 }
 
-pub fn refusal_of(table: TableId, status: Status, reason: Option<&str>) -> String {
-    let title = {
-        let words = table.words();
-        let mut chars = words.chars();
-        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+pub const COUNTRIES_ARE: &str = "Countries are";
+pub const HOLDERS_UNKNOWN: &str = "Which country held this is not known at these hours";
+
+pub const THIS_WAS: &str = "This was";
+
+pub fn refusal_of(status: Status) -> String {
+    refused_as(THIS_WAS, status)
+}
+
+pub fn refused_as(subject: &str, status: Status) -> String {
+    let state = match status {
+        Status::Truncated { .. } => widget_data::missing::AT_HOUR_IN_PART,
+        Status::Complete | Status::NotRecorded => widget_data::missing::AT_HOUR_NOT_RECORDED,
+        Status::Unavailable { .. } => widget_data::missing::AT_HOUR_NOT_AVAILABLE,
     };
-    match status {
-        Status::Complete => String::new(),
-        Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
-        Status::NotRecorded => format!("{title} not recorded at this hour"),
-        Status::Unavailable { .. } => match reason.filter(|r| !r.is_empty()) {
-            Some(reason) => format!("{title} not available at this hour: {reason}"),
-            None => format!("{title} not available at this hour"),
-        },
-    }
+    format!("{subject} {state}")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -310,8 +311,12 @@ impl<'a> In<'a> {
         !self.src.witnessed().is_empty()
     }
 
-    pub fn refusal(&self, table: TableId) -> String {
-        refusal_of(table, self.src.status(), self.src.reason())
+    pub fn refusal(&self) -> String {
+        refusal_of(self.src.status())
+    }
+
+    pub fn refused(&self, subject: &str) -> String {
+        refused_as(subject, self.src.status())
     }
 
     pub fn rows(&self) -> Vec<(u32, u128)> {
@@ -413,7 +418,7 @@ pub(crate) fn visit(rows: usize) {
 
 const UNKNOWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
-const UNKNOWN_REASONS: [&str; 3] = ["Countries was not complete at these hours", "CountryLinks was not complete at these hours", "Countries and CountryLinks were not complete at these hours"];
+const UNKNOWN_REASONS: [&str; 3] = ["Countries were not recorded in full at these hours", "Which country each tag belonged to was not recorded in full at these hours", "Countries and which country each tag belonged to were not recorded in full at these hours"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
@@ -545,7 +550,7 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
-        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal(TableId::TagHolders)));
+        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal()));
         if holders.quiet() {
             return changed;
         }
@@ -593,8 +598,9 @@ impl Holding {
         changed
     }
 
-    pub fn refusal(why: &str) -> String {
-        format!("Who holds each tag is not known at this hour: {why}")
+    pub fn refusal(refused: &str) -> String {
+        let state = refused.strip_prefix(THIS_WAS).map_or(refused, str::trim_start);
+        format!("{COUNTRIES_ARE} {state}")
     }
 
     pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
@@ -649,7 +655,7 @@ impl Holding {
 
     pub fn unresolved(&self) -> Option<String> {
         if let Some((&reason, _)) = self.unknown.first_key_value() {
-            return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or("No holder is known at these hours").to_owned());
+            return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or(HOLDERS_UNKNOWN).to_owned());
         }
         self.unresolved.first_key_value().map(|(number, _)| format!("Who holds {} is not known at this hour", self.tags.get(number).map_or("a tag", |t| &**t)))
     }

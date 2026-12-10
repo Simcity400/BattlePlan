@@ -60,13 +60,13 @@ impl Stream for FactionHistory {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
         let (members, links) = (at.input(MEMBERS_AT), at.input(LINKS_AT));
-        let inputs = [(&members, TableId::FactionMembers), (&links, TableId::CountryLinks)];
-        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
-            self.dark(Dark::Blind(Arc::from(table.refusal(*id))));
+        let inputs = [&members, &links];
+        if let Some(table) = inputs.iter().find(|table| !table.complete()) {
+            self.dark(Dark::Blind(Arc::from(table.refusal())));
             return;
         }
         let was_dark = self.out.lit();
-        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved);
+        let quiet = inputs.iter().all(|table| table.quiet() && !table.moved);
         if quiet && !was_dark {
             return;
         }

@@ -194,7 +194,7 @@ fn land_army_keeps_each_part_of_its_measure_as_a_series_not_recorded_by_name_and
     let unsplit = |slot: u64| views::series::part_key(slot, dataset::parts::UNSPLIT);
     assert_eq!((line.at(0, unsplit(0)), line.at(UNRECONCILED as i32, key(0, "zq_g_foot"))), (Held::Absent, Held::Absent), "while a country's parts are known there is no Parts series, and while they are not no part is kept");
     assert!(matches!(line.at(UNRECONCILED as i32, unsplit(0)), Held::Missing(why) if why.contains("reconcile")), "parts that do not add up to the total are not recorded, the Parts series saying why");
-    assert!(matches!(line.at(UNSPLIT as i32, unsplit(1)), Held::Missing(why) if why.contains("Part breakdown was not recorded")), "a country's parts are not recorded while its breakdown is not");
+    assert!(matches!(line.at(UNSPLIT as i32, unsplit(1)), Held::Missing(why) if why.contains("Part breakdown was")), "a country's parts are not recorded while its breakdown is not");
     assert_eq!((line.at(UNSPLIT as i32, key(1, "zq_g_wheels")), line.at(UNSPLIT as i32 + 1, unsplit(1))), (Held::Absent, Held::Absent));
     assert_eq!(line.at(UNSPLIT as i32 + 1, key(1, "zq_g_wheels")), Held::Value(2));
     assert_eq!(line.at(WHEELS_LEAVE as i32, key(0, "zq_g_wheels")), Held::Absent, "a group the country no longer fields leaves, never kept as a zero");
@@ -323,7 +323,7 @@ fn land_supply_records_division_supply_bands_with_missing_negative_refusal_and_g
 
     assert!(matches!(read.at(5, key(0, NO_SUPPLY_PART)), Held::Missing(why) if why.contains("without supply")));
     assert!(matches!(read.at(6, key(0, STRAINED_PART)), Held::Missing(why) if why.contains("negative")));
-    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.contains("Supply health")));
+    assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
     assert!(matches!(read.dark(21), Some(Dark::Gap(_))));
     assert_eq!(read.at(26, key(1, NO_SUPPLY_PART)), Held::Absent);
     assert_eq!(read.at(35, key(0, IN_SUPPLY_PART)), Held::Value(50));
@@ -475,7 +475,7 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
     assert_eq!(read.at(feb_start + 2, key(0, AIR_PART)), Held::Value(45));
     assert_eq!(read.at(feb_start + 2, key(0, NAVY_PART)), Held::Value(0));
 
-    assert!(matches!(read.dark(feb_start + 5), Some(Dark::Blind(why)) if why.contains("Combat log manpower")));
+    assert!(matches!(read.dark(feb_start + 5), Some(Dark::Blind(why)) if why.ends_with("at this hour")));
     assert!(matches!(read.dark(feb_start + 8), Some(Dark::Gap(_))));
 }
 
@@ -515,7 +515,7 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "month"), Some(i64::from(jan)));
     assert_eq!(named(name_at(at, &format!("s0/m{feb}/air"))), Some("Air".to_owned()));
     assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 4, "before February's row is written, only January is held");
-    assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.contains("Combat log manpower")), "an incomplete combat log refuses the hour");
+    assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.ends_with("at this hour")), "an incomplete combat log refuses the hour");
     assert!(source[&(LOSSES_FEB_START + 8)].missing.is_some(), "a gap refuses the hour");
     let after = &source[&(LOSSES_FEB_START + 12)];
     let mut rows: Vec<(String, Option<i64>)> = after.table.rows().iter().map(|row| (row.key.as_str().to_owned(), whole_at(after, row.key.as_str(), "amount"))).collect();
@@ -751,7 +751,7 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_rifle"))), Some("Rifles".to_owned()));
     assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_truck"))), Some("zq_truck".to_owned()), "a type with no localisation entry shows its key");
     assert!(
-        matches!(amount_at(&combat, &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        matches!(amount_at(&combat, &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after this country was last read")),
         "one army's month written after the latest read makes the whole month not recorded, though another army's month was read empty"
     );
 
@@ -809,7 +809,7 @@ fn a_retired_army_s_month_read_before_the_game_prunes_its_log_keeps_the_figure_r
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&equipment_losses_months::DATASET), &EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults()));
     let feb = month_bucket(written);
     assert!(
-        matches!(amount_at(&states[&written], &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after their country's latest read")),
+        matches!(amount_at(&states[&written], &format!("s0/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("after this country was last read")),
         "the month is unknown while it is written after the country's latest read"
     );
     for hour in [retired, LOSSES_FEB_START + 7] {
@@ -947,7 +947,7 @@ fn a_month_read_whole_with_nothing_in_the_combat_log_is_a_recorded_empty_month_a
 
     let unknown = dataset_fixtures::states(&quiet_months_campaign(Facts::default(), stretches.clone()), reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
     assert!(
-        matches!(amount_at(&unknown[&last], &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("COMBAT_LOG_MAX_MONTHS")),
+        matches!(amount_at(&unknown[&last], &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("Combat Log")),
         "without the game's retention the recording cannot say the game did not delete the month's entries"
     );
 

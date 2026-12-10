@@ -19,7 +19,7 @@ pub const SUCCEEDED: u32 = 1;
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 2,
+    version: 3,
     title: "Raid tally by country",
     shape: Shape::Series,
     key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded",
@@ -178,7 +178,7 @@ impl Stream for Raids {
         self.holding.update(&at.input(1), &at.input(2));
         let rows = at.input(0);
         if !rows.complete() {
-            let why = rows.refusal(TableId::Raids);
+            let why = rows.refusal();
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
             self.broke(&why);
             return;

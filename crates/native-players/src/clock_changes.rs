@@ -10,7 +10,7 @@ use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, TIME};
 
 pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
 pub const EMPTY_DETAIL: &str = "This table lists the seven game days up to the hour shown. The Campaign Clock counts every pause and speed change since the stretch began.";
-const NOT_STORED: &str = "The table holds no value here";
+const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
 

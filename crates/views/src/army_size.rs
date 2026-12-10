@@ -131,12 +131,12 @@ const fn look(shown: &'static [Shown], sort: &'static str, missing: &'static str
 
 fn table_look(options: &Options) -> TableLook {
     match options.choice(MEASURE.name) {
-        "divisions" => look(&[Shown::Figure("divisions"), Shown::Family(PART)], "divisions", "The dataset holds no division counts"),
-        "battalions" => look(&[Shown::Figure("battalions"), Shown::Family(PART)], "battalions", "The dataset holds no line battalion counts"),
-        "support" => look(&[Shown::Figure("support"), Shown::Family(PART)], "support", "The dataset holds no support company counts"),
-        "strength" => look(&[Shown::Figure("strength"), Shown::Family(PART)], "strength", "The dataset holds no army strength"),
-        "equipment" => look(&[Shown::Figure("equipment"), Shown::Family(PART)], "equipment", "The dataset holds no equipment value"),
-        _ => look(&[Shown::Figure("manpower"), Shown::Family(PART)], "manpower", "The dataset holds no fielded manpower"),
+        "divisions" => look(&[Shown::Figure("divisions"), Shown::Family(PART)], "divisions", "Division counts were not recorded"),
+        "battalions" => look(&[Shown::Figure("battalions"), Shown::Family(PART)], "battalions", "Line battalion counts were not recorded"),
+        "support" => look(&[Shown::Figure("support"), Shown::Family(PART)], "support", "Support company counts were not recorded"),
+        "strength" => look(&[Shown::Figure("strength"), Shown::Family(PART)], "strength", "Army strength was not recorded"),
+        "equipment" => look(&[Shown::Figure("equipment"), Shown::Family(PART)], "equipment", "Equipment value was not recorded"),
+        _ => look(&[Shown::Figure("manpower"), Shown::Family(PART)], "manpower", "Fielded manpower was not recorded"),
     }
 }
 

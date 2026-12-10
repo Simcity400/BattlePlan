@@ -27,20 +27,20 @@ pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
 pub const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
-pub const NO_SLOT: &str = "No holder slot holds this country id at this hour";
-pub const MANY_SLOTS: &str = "More than one holder slot holds this country id at this hour";
+pub const NO_SLOT: &str = "This country is not known at this hour";
+pub const MANY_SLOTS: &str = "More than one country matches this one at this hour, so which is meant is not known";
 pub const MISSING_DATE: &str = "The threat source's creation date was not recorded";
 pub const MISSING_AMOUNT: &str = "The threat source's contribution was not recorded";
 pub const UNSCALED: &str = "The recorded threat contribution does not fit the stored scale";
 pub const MISSING_REASON: &str = "The threat source's reason was not recorded";
-pub const INVALID_UTF8: &str = "The threat source's reason is not valid UTF-8";
-pub const UNSUPPORTED_CONTROL: &str = "The threat source's reason holds formatting control bytes that plain text cannot show";
+pub const INVALID_UTF8: &str = "This threat's cause could not be read from the recording";
+pub const UNSUPPORTED_CONTROL: &str = "This threat's cause holds characters that cannot be shown";
 pub const BLANK_REASON: &str = "The threat source's reason is blank after stripping formatting codes";
-const NOT_A_FIGURE: &str = "The threat log holds no figure here";
+const NOT_A_FIGURE: &str = "Not recorded";
 
 pub static THREAT_EVENTS: Descriptor = Descriptor {
     name: "world.threat-events",
-    version: 1,
+    version: 2,
     title: "Threat events",
     shape: Shape::Log,
     key: "One occurrence for each threat source incarnation recorded in ThreatSources, born when first listed and amended when its final contribution changes or it leaves the list",
@@ -304,7 +304,7 @@ impl Stream for ThreatEvents {
         let sources = at.input(2);
         if !sources.complete() {
             self.blind_since.get_or_insert(at.hour);
-            self.out.dark(Dark::Blind(sources.refusal(TableId::ThreatSources).into()));
+            self.out.dark(Dark::Blind(sources.refusal().into()));
             return;
         }
         self.out.lit();

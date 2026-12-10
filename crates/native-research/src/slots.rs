@@ -31,9 +31,9 @@ pub const STATUS_IDLE: &str = "Idle";
 pub const NO_COVERAGE: &str = "No research read covers this hour";
 pub const NO_READ: &str = "No research read of this country is recorded";
 pub const NO_READ_BY_HOUR: &str = "No research read of this country is recorded by this hour";
-pub const SLOTS_SPLIT_READ: &str = "This country's research slots were not read together";
-pub const SLOTS_UNREAD: &str = "The research read of these slots is not recorded";
-pub const SLOTS_INVALID: &str = "The research read of these slots cannot be observed";
+pub const SLOTS_SPLIT_READ: &str = "This country's research slots were not read at the same hour";
+pub const SLOTS_UNREAD: &str = "Research in these slots was not recorded";
+pub const SLOTS_INVALID: &str = "Research in these slots could not be read";
 pub const PROGRESS_NOT_RECORDED: &str = "Research progress was not recorded";
 pub const DAYS_LEFT_NOT_RECORDED: &str = "Days left estimate was not recorded";
 pub const IDLE_NOT_APPLICABLE: &str = "Slot is idle";
@@ -1489,10 +1489,10 @@ impl Fold for Slots {
             .holding()
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!links.complete()).then(|| format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks))))
-            .or_else(|| (!coverage.complete()).then(|| format!("Research coverage is not known at this hour: {}", coverage.refusal(TableId::ResearchCoverage))))
-            .or_else(|| (!slices.complete()).then(|| format!("Research read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads))))
-            .or_else(|| (!inputs.complete()).then(|| format!("Research slots are not known at this hour: {}", inputs.refusal(TableId::ResearchInputs))));
+            .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
+            .or_else(|| (!coverage.complete()).then(|| coverage.refused("Research is")))
+            .or_else(|| (!slices.complete()).then(|| slices.refused("Research is")))
+            .or_else(|| (!inputs.complete()).then(|| inputs.refused("Research slots are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
         assert!(matches!(s0.table.cell(kqb, col(COL_STATUS)), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == NO_COVERAGE));
 
         let refused = &states[&(start + 49)];
-        assert!(refused.missing.as_deref().is_some_and(|m| m.contains("Research coverage")));
+        assert!(refused.missing.as_deref().is_some_and(|m| m.contains("Research is")));
 
         let summary = ModSummary { total_bonus_raw: 20_000, year: 1938, ahead_factor_raw: 200_000, minimum_speed_raw: 10_000 };
         let epoch_hour = 43_800_000 + 1937 * 8760;

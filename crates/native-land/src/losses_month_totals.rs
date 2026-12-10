@@ -42,7 +42,7 @@ pub const STACK: ParamSpec = ParamSpec {
 
 pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     name: "land.losses-month-totals",
-    version: 2,
+    version: 3,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
@@ -75,7 +75,7 @@ pub static DATASET: Dataset = Dataset {
     open: |instance, facts| fold::lent(MonthTotals::new(facts, instance.params.get(STACK.name) == Some("army-group")), facts, DATASET.inputs),
 };
 
-const DATE_NOT_RECORDED: &str = "A combat log manpower row had no recorded date at this hour";
+const DATE_NOT_RECORDED: &str = "A manpower loss had no recorded date at this hour";
 const SOURCE_NOT_RECORDED: [&str; 3] = [
     "Ground manpower losses were not recorded at this hour",
     "Air manpower losses were not recorded at this hour",
@@ -86,7 +86,7 @@ const GROUP_UNNAMED: &str = "The army group's name was not read at this hour";
 const INDEPENDENT_LABEL: &str = "Independent armies";
 const LAST_HOUR_UNREAD: &str = "The month's last hour was not read, so whether the combat log held anything for it is not known";
 const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
-const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so a month the combat log holds nothing for may have had entries the game already deleted";
+const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so a month with no entries may have had some the game already deleted";
 pub const INDEPENDENT: u64 = 0;
 pub const UNRESOLVED: u64 = u64::MAX;
 pub const WHOLE_MONTH: u64 = u64::MAX - 1;
@@ -110,9 +110,7 @@ pub fn whole_value(v: i64) -> Value {
 pub fn empty_month(definitions: &Definitions) -> Value {
     match definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS") {
         Ok(months) if months >= 1 => Value::known(Fixed::ZERO),
-        Ok(months) => Value::NotRecorded(reason(&format!(
-            "NGame.COMBAT_LOG_MAX_MONTHS is {months}: the game deletes Combat Log entries before their month ends, so a month the log holds nothing for may have had some"
-        ))),
+        Ok(_) => Value::NotRecorded(reason("The game deletes Combat Log entries before their month ends, so a month with no entries may have had some")),
         Err(_) => Value::NotRecorded(reason(RETENTION_UNREAD)),
     }
 }
@@ -831,10 +829,10 @@ impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        for (input, table) in [(&links, TableId::CountryLinks), (&orders, TableId::OrdersGroups), (&groups, TableId::CombatLogGroups), (&manpower, TableId::CombatLogManpower)] {
+        for input in [&links, &orders, &groups, &manpower] {
             if !input.complete() {
                 if !self.refused || input.moved {
-                    self.refuse(&input.refusal(table));
+                    self.refuse(&input.refusal());
                 }
                 return;
             }

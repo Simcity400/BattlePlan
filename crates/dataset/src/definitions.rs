@@ -515,7 +515,7 @@ pub trait DefinitionSource: Send + Sync {
 
     fn game_start(&self) -> Result<i32, String> {
         let text = self.define_text("NGame", "START_DATE")?;
-        game_start_hour(&text).ok_or_else(|| format!("NGame.START_DATE {text:?} is not a game date"))
+        game_start_hour(&text).ok_or_else(|| "The game's start date in the recording's game content is not a date".to_owned())
     }
 
     fn leader_skill_cost(&self, _skill: i32, _category: i32) -> Result<Option<i32>, String> {
@@ -767,7 +767,7 @@ pub struct Definitions {
     pictures: Option<Arc<ChoosePicture>>,
 }
 
-pub const NOT_OPENED: &str = "The recording's content definitions were not opened for this bake";
+pub const NOT_OPENED: &str = "The recording's game content was not read";
 
 impl Default for Definitions {
     fn default() -> Self {
@@ -864,7 +864,7 @@ impl Definitions {
         }
         match self.terrain("ocean")? {
             Some(terrain) => Ok(terrain.minimum_seazone_dominance),
-            None => Err("Naval terrain and ocean fallback are absent from recorded content".to_owned()),
+            None => Err("The game's naval terrain is not in the recording's game content".to_owned()),
         }
     }
 
@@ -1214,7 +1214,7 @@ impl Lexicon {
         let Some(slot) = tokens.find(u128::from(token)) else { return Ok(None) };
         match tokens.text(crate::fold::column(TableId::LexicalTokens, "literal"), slot) {
             None | Some([]) => Ok(None),
-            Some(text) => std::str::from_utf8(text).map(Some).map_err(|_| format!("Lexer token {token} is not UTF-8")),
+            Some(text) => std::str::from_utf8(text).map(Some).map_err(|_| "This name could not be read from the recording".to_owned()),
         }
     }
 
@@ -1242,7 +1242,7 @@ impl Lexicon {
 }
 
 fn refusal(tokens: &In<'_>) -> String {
-    format!("The lexer's tokens are not known at this hour: {}", tokens.refusal(TableId::LexicalTokens))
+    tokens.refused("Names are")
 }
 
 const STATE_NAME_NOT_TEXT: &str = "The state's recorded name is not text";
@@ -1270,7 +1270,7 @@ pub fn state_template_name(state: u32, names: &crate::Names, definitions: &Defin
             },
             Err(why) => partial_state_name(state, &why),
         },
-        Ok(None) => partial_state_name(state, &format!("State {state} is absent from the recording's content definitions")),
+        Ok(None) => partial_state_name(state, "This state is not in the recording's game content"),
         Err(why) => partial_state_name(state, &why),
     }
 }
@@ -1301,10 +1301,10 @@ fn partial_place(shown: String, why: &str) -> widget_data::TextValue {
 pub fn province_region_name(province: u32, names: &crate::Names, definitions: &Definitions) -> Result<String, String> {
     let region_id = match definitions.province_strategic_region(province)? {
         Some(id) => id,
-        None => return Err(format!("Province {province} is absent from the recording's strategic regions")),
+        None => return Err("This province is not in the recording's game content".to_owned()),
     };
     let Some(region) = definitions.strategic_region(region_id)? else {
-        return Err(format!("Strategic region {region_id} for province {province} is absent from the recording's content definitions"));
+        return Err("This province's strategic region is not in the recording's game content".to_owned());
     };
     if region.name_key.is_empty() {
         return Err(format!("Strategic region {region_id} has no name key in the recording's content"));
@@ -1576,7 +1576,7 @@ mod tests {
         let started = |text: &'static str| Definitions::with_source(Arc::new(Started(Some(text)))).game_start();
         assert_eq!(started("1936.1.1.12"), Ok(60_759_371), "the vanilla start is the hour a campaign begins at");
         assert_eq!(started("1939.8.14"), game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1939, month: 8, day: 14, hour: 1 }).ok_or_else(String::new), "a date without an hour is its first hour");
-        assert!(started("soon").is_err_and(|why| why.contains("START_DATE")), "a define that is not a date is refused by name");
+        assert!(started("soon").is_err_and(|why| why.contains("start date")), "a define that is not a date is refused by name");
         assert!(Definitions::with_source(Arc::new(Started(None))).game_start().is_err(), "an unknown start is not guessed");
     }
 
@@ -1597,49 +1597,49 @@ mod tests {
         }));
         assert_eq!(without_ocean.naval_terrain_minimum(Some("zz_shoals")), Ok(25_000));
         let err = without_ocean.naval_terrain_minimum(None).unwrap_err();
-        assert!(err.contains("ocean"), "{err}");
+        assert!(err.contains("naval terrain is not in"), "{err}");
 
         let unopened = Definitions::default();
-        assert!(unopened.strategic_region(1).unwrap_err().contains("not opened"));
-        assert!(unopened.define_i32("NOperatives", "ZZ_ABSENT").unwrap_err().contains("not opened"));
-        assert!(unopened.ideology("zz_solar").unwrap_err().contains("not opened"));
-        assert!(unopened.power_balance("zz_bop").unwrap_err().contains("not opened"));
-        assert!(unopened.sub_unit("zz_unit").unwrap_err().contains("not opened"));
-        assert!(unopened.equipment_archetype("zz_eq").unwrap_err().contains("not opened"));
-        assert!(unopened.air_archetype_order("zz_air").unwrap_err().contains("not opened"));
-        assert!(unopened.equipment_type_icon("zz_eq", None).unwrap_err().contains("not opened"));
-        assert!(unopened.gui_button_tooltip("zz_win", "zz_btn").unwrap_err().contains("not opened"));
-        assert!(unopened.leader_trait_name_key("zz_trait", "ZZA").unwrap_err().contains("not opened"));
-        assert!(unopened.decision_name_key("zz_dec", "ZZA", "", "").unwrap_err().contains("not opened"));
-        assert!(unopened.faction_goal_icon("zz_goal").unwrap_err().contains("not opened"));
-        assert!(unopened.gui_icon_sprite("zz_win", "zz_icon").unwrap_err().contains("not opened"));
-        assert!(unopened.leader_trait_required("zz_trait").unwrap_err().contains("not opened"));
-        assert!(unopened.country_name_with(&[NamingLook { tag: "ZZA".into(), ..NamingLook::default() }], "_ADJ").unwrap_err().contains("not opened"));
-        assert!(unopened.war_goal_name_prefix("zz_claim").unwrap_err().contains("not opened"));
-        assert!(unopened.event("zz.1").unwrap_err().contains("not opened"));
-        assert!(unopened.decision_icon("zz_dec").unwrap_err().contains("not opened"));
-        assert!(unopened.division_name_group(b"ZZ_GROUP", 1, true).unwrap_err().contains("not opened"));
-        assert!(unopened.medal(1, "zz_medal").unwrap_err().contains("not opened"));
-        assert!(unopened.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS").unwrap_err().contains("not opened"));
-        assert!(unopened.province_strategic_region(1).unwrap_err().contains("not opened"));
-        assert!(unopened.province_state(1).unwrap_err().contains("not opened"));
-        assert!(unopened.focus_details("zz_focus", false, None).unwrap_err().contains("not opened"));
-        assert!(unopened.idea_categories().unwrap_err().contains("not opened"));
-        assert!(unopened.idea_category_info("zz_cat").unwrap_err().contains("not opened"));
-        assert!(unopened.idea_icon("zz_idea", None, None).unwrap_err().contains("not opened"));
-        assert!(unopened.idea_description_key("zz_idea").unwrap_err().contains("not opened"));
-        assert!(unopened.character_info("zz_char").unwrap_err().contains("not opened"));
-        assert!(unopened.advisor_character("zz_adv").unwrap_err().contains("not opened"));
-        assert!(unopened.research_folders().unwrap_err().contains("not opened"));
-        assert!(unopened.technology_details("zz_tech", None).unwrap_err().contains("not opened"));
-        assert!(unopened.doctrine_folders().unwrap_err().contains("not opened"));
-        assert!(unopened.doctrine_folder("zz_folder").unwrap_err().contains("not opened"));
-        assert!(unopened.doctrine_grand("zz_grand").unwrap_err().contains("not opened"));
-        assert!(unopened.doctrine_track_name_key("zz_grand", 0).unwrap_err().contains("not opened"));
-        assert!(unopened.doctrine_sub("zz_sub").unwrap_err().contains("not opened"));
-        assert!(unopened.special_project("zz_sp", None).unwrap_err().contains("not opened"));
-        assert!(unopened.faction_upgrade_name_key("zz_upg").unwrap_err().contains("not opened"));
-        assert!(unopened.faction_upgrade_group_name_key("zz_grp").unwrap_err().contains("not opened"));
+        assert!(unopened.strategic_region(1).unwrap_err().contains("was not read"));
+        assert!(unopened.define_i32("NOperatives", "ZZ_ABSENT").unwrap_err().contains("was not read"));
+        assert!(unopened.ideology("zz_solar").unwrap_err().contains("was not read"));
+        assert!(unopened.power_balance("zz_bop").unwrap_err().contains("was not read"));
+        assert!(unopened.sub_unit("zz_unit").unwrap_err().contains("was not read"));
+        assert!(unopened.equipment_archetype("zz_eq").unwrap_err().contains("was not read"));
+        assert!(unopened.air_archetype_order("zz_air").unwrap_err().contains("was not read"));
+        assert!(unopened.equipment_type_icon("zz_eq", None).unwrap_err().contains("was not read"));
+        assert!(unopened.gui_button_tooltip("zz_win", "zz_btn").unwrap_err().contains("was not read"));
+        assert!(unopened.leader_trait_name_key("zz_trait", "ZZA").unwrap_err().contains("was not read"));
+        assert!(unopened.decision_name_key("zz_dec", "ZZA", "", "").unwrap_err().contains("was not read"));
+        assert!(unopened.faction_goal_icon("zz_goal").unwrap_err().contains("was not read"));
+        assert!(unopened.gui_icon_sprite("zz_win", "zz_icon").unwrap_err().contains("was not read"));
+        assert!(unopened.leader_trait_required("zz_trait").unwrap_err().contains("was not read"));
+        assert!(unopened.country_name_with(&[NamingLook { tag: "ZZA".into(), ..NamingLook::default() }], "_ADJ").unwrap_err().contains("was not read"));
+        assert!(unopened.war_goal_name_prefix("zz_claim").unwrap_err().contains("was not read"));
+        assert!(unopened.event("zz.1").unwrap_err().contains("was not read"));
+        assert!(unopened.decision_icon("zz_dec").unwrap_err().contains("was not read"));
+        assert!(unopened.division_name_group(b"ZZ_GROUP", 1, true).unwrap_err().contains("was not read"));
+        assert!(unopened.medal(1, "zz_medal").unwrap_err().contains("was not read"));
+        assert!(unopened.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS").unwrap_err().contains("was not read"));
+        assert!(unopened.province_strategic_region(1).unwrap_err().contains("was not read"));
+        assert!(unopened.province_state(1).unwrap_err().contains("was not read"));
+        assert!(unopened.focus_details("zz_focus", false, None).unwrap_err().contains("was not read"));
+        assert!(unopened.idea_categories().unwrap_err().contains("was not read"));
+        assert!(unopened.idea_category_info("zz_cat").unwrap_err().contains("was not read"));
+        assert!(unopened.idea_icon("zz_idea", None, None).unwrap_err().contains("was not read"));
+        assert!(unopened.idea_description_key("zz_idea").unwrap_err().contains("was not read"));
+        assert!(unopened.character_info("zz_char").unwrap_err().contains("was not read"));
+        assert!(unopened.advisor_character("zz_adv").unwrap_err().contains("was not read"));
+        assert!(unopened.research_folders().unwrap_err().contains("was not read"));
+        assert!(unopened.technology_details("zz_tech", None).unwrap_err().contains("was not read"));
+        assert!(unopened.doctrine_folders().unwrap_err().contains("was not read"));
+        assert!(unopened.doctrine_folder("zz_folder").unwrap_err().contains("was not read"));
+        assert!(unopened.doctrine_grand("zz_grand").unwrap_err().contains("was not read"));
+        assert!(unopened.doctrine_track_name_key("zz_grand", 0).unwrap_err().contains("was not read"));
+        assert!(unopened.doctrine_sub("zz_sub").unwrap_err().contains("was not read"));
+        assert!(unopened.special_project("zz_sp", None).unwrap_err().contains("was not read"));
+        assert!(unopened.faction_upgrade_name_key("zz_upg").unwrap_err().contains("was not read"));
+        assert!(unopened.faction_upgrade_group_name_key("zz_grp").unwrap_err().contains("was not read"));
     }
 
     #[test]
@@ -1725,8 +1725,8 @@ mod tests {
         assert_eq!(state_name(11, None, None, &names, &defs), widget_data::TextValue::Known(widget_data::Text::new("ZZ_UNLOCALISED").unwrap()), "a state whose name key has no entry is shown by the key, as the game shows it");
         assert_eq!(state_name(11, None, None, &crate::Names::default(), &defs), widget_data::TextValue::Known(widget_data::Text::new("ZZ_UNLOCALISED").unwrap()), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(state_name(12, None, None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
-        assert!(matches!(state_name(99, None, None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
-        assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
+        assert!(matches!(state_name(99, None, None, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("game content")));
+        assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("was not read")));
     }
 
     #[test]
@@ -1788,12 +1788,12 @@ mod tests {
         assert_eq!(province_name(ProvinceNameQuery { province: 20, ..Default::default() }, &names, &defs), known("Zed Valley"));
         assert_eq!(province_name(ProvinceNameQuery { province: 20, state: Some(10), state_custom: Some(b"Custom Vale"), ..Default::default() }, &names, &defs), known("Custom Vale"));
         assert_eq!(province_name(ProvinceNameQuery { province: 30, ..Default::default() }, &names, &defs), known("Solvik Sound"));
-        assert!(matches!(province_name(ProvinceNameQuery { province: 99, ..Default::default() }, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
+        assert!(matches!(province_name(ProvinceNameQuery { province: 99, ..Default::default() }, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Province 99" && reason.as_str().contains("game content")));
 
         assert_eq!(sea_zone_name(30, &names, &defs), known("Solvik Sound"));
         assert_eq!(sea_zone_name(31, &names, &defs), known("ZZ_SEA_UNLOC"), "a sea zone whose region name key has no entry is shown by the key, as the game shows it");
         assert_eq!(sea_zone_name(31, &crate::Names::default(), &defs), known("ZZ_SEA_UNLOC"), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(sea_zone_name(32, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 32" && reason.as_str().contains("multiple")));
-        assert!(matches!(sea_zone_name(99, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("absent")));
+        assert!(matches!(sea_zone_name(99, &names, &defs), widget_data::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("game content")));
     }
 }

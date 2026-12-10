@@ -62,7 +62,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 2,
+    version: 3,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -123,11 +123,11 @@ impl Filter {
     }
 }
 
-pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
-pub const MISSED_AT_LOAD: &str = "Air losses in hours the recording missed or read only in part are not counted";
+pub const ABSENT: &str = "Air losses were not recorded for this country at this hour";
+pub const MISSED_AT_LOAD: &str = "Air losses in hours not recorded or read only in part are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
-pub const OVERFLOW_WHY: &str = "Air loss total overflowed or was not recorded at this hour";
-const UNPLACED_WHY: &str = "Some air loss totals could not be placed on a country because who holds a tag is not known at this hour";
+pub const OVERFLOW_WHY: &str = "This air loss total was not recorded or is too large to show";
+const UNPLACED_WHY: &str = "Some air losses could not be placed on a country at this hour";
 
 const PROVED_CAUSES: [u32; 6] = [1, 2, 3, 4, 5, 6];
 const LINKS: usize = 4;
@@ -620,9 +620,9 @@ impl Fold for AirLosses {
         let why = holding
             .refused()
             .map(str::to_owned)
-            .or_else(|| (!table.complete()).then(|| format!("Air losses are not known at this hour: {}", table.refusal(TableId::AirLossTotals))));
+            .or_else(|| (!table.complete()).then(|| table.refused("Air losses are")));
         if let Some(why) = why {
-            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::AirLossTotals)) };
+            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal()) };
             self.series.dark(Dark::Blind(dark));
             if !self.refused || table.moved || holders_in.moved {
                 let proved = proved(&self.filter);

@@ -235,7 +235,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
         }
         let name = match state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
-            _ => TextValue::NotRecorded(reason("The air.superiority table holds no region name for this row")),
+            _ => TextValue::NotRecorded(reason("This recording does not hold this region's name")),
         };
         let friendly = value_cell(state.table.cell(row, friendly_col));
         let enemy = value_cell(state.table.cell(row, enemy_col));
@@ -359,7 +359,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         }
         let region_name = match sides_state.table.cell(row, name_col) {
             Cell::Text(text) => text.clone(),
-            _ => TextValue::NotRecorded(reason("The air.superiority-sides table holds no region name for this row")),
+            _ => TextValue::NotRecorded(reason("This recording does not hold this region's name")),
         };
         let side_key = sides_state
             .table

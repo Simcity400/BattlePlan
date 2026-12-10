@@ -54,5 +54,38 @@ class Refusals(unittest.TestCase):
         self.assertTrue(lines[0].startswith("crates/app-ui/src/notices.rs:2: wrapped is handed the cause 'why'"), lines[0])
 
 
+REASONS = """pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
+pub const KEPT: &str = "Air losses were not recorded for this country at this hour";
+pub const COLUMN: ColumnSpec = ColumnSpec::new("taken", CellKind::Value, "Own losses read from AirLossTotals");
+pub static LOSSES: Descriptor = Descriptor { name: "air.losses", missing: "The hour is refused while TagHolders is not complete" };
+fn read(table: &In<'_>) -> Value {
+    let trait_type = reason("The trait's definition gives no trait_type");
+    let ok = reason(&format!("Air losses for {country} were not recorded"));
+    debug_assert!(table.complete(), "TagHolders must be complete here");
+    Value::NotRecorded(reason(&format!("{name} has no row in CountryLinks")))
+}
+#[cfg(test)]
+mod tests {
+    const PINNED: &str = "ArmyTotals holds no row for this slot at this hour";
+}
+"""
+
+
+class Reasons(unittest.TestCase):
+    def test_a_sentence_naming_an_identifier_is_refused_and_documentation_panics_placeholders_and_tests_are_not(self):
+        found = [(line, word) for line, word, _ in uc.reason_refusals(REASONS)]
+        self.assertEqual(found, [(1, "AirLossTotals"), (6, "trait_type"), (9, "CountryLinks")])
+
+    def test_a_reason_crate_is_scanned_by_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "crates" / "native-air" / "src" / "losses.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text(REASONS, encoding="utf-8")
+            lines = uc.reason_scan(root)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("crates/native-air/src/losses.rs:1: a reason names 'AirLossTotals'"), lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()

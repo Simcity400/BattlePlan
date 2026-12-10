@@ -17,7 +17,7 @@ use crate::service_record::{self, KIND_REMOVED, SERVICE_RECORD};
 use crate::template;
 
 pub const CHOOSE: &str = "Choose Division";
-const MISSING_CELL: &str = "The service record holds no reading here";
+const MISSING_CELL: &str = "Not recorded at this hour";
 const MISSING_SUMMARY: &str = "land.division-choices is missing a required column";
 
 pub const SHOW_OPTION: OptionSpec = OptionSpec {

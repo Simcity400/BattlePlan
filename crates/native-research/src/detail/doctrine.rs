@@ -11,7 +11,7 @@ use crate::doctrine::{
 
 pub const DETAIL: &str = "research:doctrine";
 
-pub const NOT_A_TRACK: &str = "That row names no doctrine track";
+pub const NOT_A_TRACK: &str = "This is not a doctrine track";
 pub const TRACK_ABSENT: &str = "The doctrine track is not recorded at this hour";
 pub const NO_SUBDOCTRINE: &str = "No subdoctrine is chosen on this track";
 pub const STEPS_ABSENT: &str = "The mastery steps are not recorded";

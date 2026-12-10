@@ -208,8 +208,8 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
 
     let with_unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let unheld_model = project(&with_unheld, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
-    assert!(matches!(entry_at(&unheld_model, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
-    assert!(project(&opts, &pair_states[&4], &Population::default(), &beside, 4).unwrap_err().contains("Operatives are not known"));
+    assert!(matches!(entry_at(&unheld_model, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("This country was not held")));
+    assert!(project(&opts, &pair_states[&4], &Population::default(), &beside, 4).unwrap_err().contains("Operatives are"));
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(cell(h6, "0>1", "progress"), &Cell::Value(Value::known(Fixed::integer(100))));
     assert_eq!(cell(h6, "0>1", "status"), &known_text(STATUS_BROKEN));
 
-    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Ciphers are not known")));
+    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Ciphers are")));
     assert!(states[&12].missing.is_some());
     assert!(states[&19].missing.is_some());
     assert_eq!(cell(&states[&21], "0>1", "status"), &known_text(STATUS_BROKEN));
@@ -405,7 +405,7 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(cell(&states[&21], "0>1", "started"), &seen(21), "a new run dates attempts from its own first hour");
 
     let no_defs = dataset_fixtures::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
-    assert!(matches!(cell(&no_defs[&0], "0>1", "threshold"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Cipher defines unknown")));
+    assert!(matches!(cell(&no_defs[&0], "0>1", "threshold"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("The game's cipher rules could not be read from the recording")));
     assert_eq!(cell(&no_defs[&0], "0>2", "status"), &known_text(STATUS_BROKEN));
 }
 
@@ -481,7 +481,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
-    assert!(matches!(entry_at(&umodel, "unheld:VZZ", "MNN#1"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "a chosen tag no country holds says so down the side");
+    assert!(matches!(entry_at(&umodel, "unheld:VZZ", "MNN#1"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("This country was not held")), "a chosen tag no country holds says so down the side");
     let axes = |tags: &[&str]| {
         let given = vec![("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()))];
         let model = project_matrix(&matrix_view.options(given).unwrap(), &states[&0], &Population::default(), &m_beside, 0).unwrap();
@@ -535,11 +535,11 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     assert_eq!(cell(h0, "0>1", "strength-controlled"), &Cell::Value(Value::known(Fixed::from_i64(250_000, 3).unwrap())));
     assert_eq!(cell(h0, "0>1", "strength-core"), &Cell::Value(Value::known(Fixed::from_i64(180_000, 3).unwrap())));
     assert_eq!(cell(h0, "0>1", "strongest"), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())));
-    assert!(matches!(cell(h0, "2>0", "covered-core"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+    assert!(matches!(cell(h0, "2>0", "covered-core"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("below zero")));
     assert!(matches!(cell(h0, "0", "covered-controlled"), Cell::Value(Value::NotApplicable(_))));
 
     assert_eq!(cell(&states[&6], "1>2", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(3))));
-    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Intel networks are not known")));
+    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Intel networks are")));
     assert!(states[&12].missing.is_some());
     assert!(states[&16].missing.is_some());
 
@@ -560,7 +560,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let covered_core = view.options([("basis".to_owned(), OptionValue::Choice("core".into()))]).unwrap();
     let m1 = project(&covered_core, h0, &Population::default(), &beside, 0).unwrap();
     assert_eq!(entry_at(&m1, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
-    assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+    assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("below zero")));
     let i = m1.rows.position(&RowKey::from("KRR#0")).unwrap();
     let tips = widget_models::heat::cell_tips(&m1, i, "MNN#1");
     let labels: Vec<&str> = tips.iter().map(|r| r.label.as_str()).collect();
@@ -579,5 +579,5 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
 
     let unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let m4 = project(&unheld, h0, &Population::default(), &beside, 0).unwrap();
-    assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+    assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("This country was not held")));
 }

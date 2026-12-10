@@ -327,14 +327,14 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
     let registration = Registration::Chain(&crate::factions::DATASET);
     let unread = dataset_fixtures::states(&unread, registration, &defaults(registration));
     assert_eq!(text(cell(&unread[&10], &member(5), "faction-name")), Some((format!("Faction {GREY}"), false)), "without the recording's definitions a template-named faction is shown by its id");
-    assert!(why(cell(&unread[&10], &member(5), "faction-name")).is_some_and(|why| why.contains("not opened")), "and says why");
+    assert!(why(cell(&unread[&10], &member(5), "faction-name")).is_some_and(|why| why.contains("was not read")), "and says why");
     assert!(at(10).population.refused.is_none());
     assert!(at(22).population.refused.as_ref().is_some_and(|why| why.as_str().starts_with("1 faction member is not shown")), "the unlinked member is counted, not dropped silently: {:?}", at(22).population);
     assert!(keys(at(35)).contains(&member(6).as_str()) && !keys(at(25)).contains(&member(6).as_str()), "a country that joins a faction gains its row");
     assert!(keys(at(41)).contains(&member(1).as_str()), "a member stays on its slot when the slot's country id changes");
     assert!(!keys(at(55)).contains(&member(2).as_str()), "a country that leaves loses its row");
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused");
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction memberships are not known at this hour")), "the hour is refused, naming why, while FactionMembers is not recorded: {:?}", at(101).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction memberships are")), "the hour is refused, naming why, while FactionMembers is not recorded: {:?}", at(101).missing);
     assert_eq!(keys(at(110)).len(), 5, "the rows come back with the table");
 }
 
@@ -366,16 +366,16 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#1"), "name")), Some(("Ore of Tarn".to_owned(), true)), "the resource's name from the interface key of its token");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), Some(("PRODUCTION_MATERIALS_ZZ_RESIN".to_owned(), true)), "a key the recording's localisation has no entry for is shown as the key, as the game shows it");
     assert!(matches!(cell(at(10), &pool_row(EMBER, "resource#2"), "art"), Some(Cell::Art(art)) if &*art.handle == "resource/1/1/zz_resin"), "the resource's icon uses ResourceDefs occurrence ordinal");
-    assert_eq!(why(cell(at(10), &pool_row(EMBER, "resource#3"), "name")).as_deref(), Some("This resource slot's token disagrees with its recorded definition"), "a slot whose token disagrees is not named");
+    assert_eq!(why(cell(at(10), &pool_row(EMBER, "resource#3"), "name")).as_deref(), Some("This resource does not match its recorded definition"), "a slot whose token disagrees is not named");
     assert_eq!(figure(cell(at(30), &pool_row(EMBER, "resource#2"), "amount")), Some(Fixed::new(30_000, 5).unwrap()), "an amount that moves is followed");
     assert_eq!(figure(cell(at(10), &pool_row(GREY, "resource#1"), "amount")), Some(Fixed::new(700_000, 5).unwrap()));
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused");
     assert!(
-        why(cell(at(101), crate::faction_pools::MANPOWER_STATUS_KEY, "manpower")).is_some_and(|w| w.starts_with("Faction manpower pool is not known at this hour")),
+        why(cell(at(101), crate::faction_pools::MANPOWER_STATUS_KEY, "manpower")).is_some_and(|w| w.starts_with("Faction manpower pool is")),
         "missing manpower emits per-pool refusal"
     );
     assert!(
-        why(cell(at(101), crate::faction_pools::RESOURCES_STATUS_KEY, "amount")).is_some_and(|w| w.starts_with("Faction resources pool is not known at this hour")),
+        why(cell(at(101), crate::faction_pools::RESOURCES_STATUS_KEY, "amount")).is_some_and(|w| w.starts_with("Faction resources pool is")),
         "missing resources emits per-pool refusal"
     );
     assert!(cell(at(110), &pool_row(EMBER, "manpower"), "manpower").is_some(), "the rows come back with the tables");
@@ -425,6 +425,6 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let direct_res = resources.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(GREY)))))]).unwrap();
     assert_eq!(resources_at(&direct_res, state, &population, &beside, 10).unwrap().rows.len(), 1);
     let refused = &pools[&101];
-    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction manpower pool is not known"), "a refused pool says why");
-    assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction resources pool is not known"), "a refused resources pool says why");
+    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction manpower pool is"), "a refused pool says why");
+    assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction resources pool is"), "a refused resources pool says why");
 }

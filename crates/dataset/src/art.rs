@@ -366,7 +366,7 @@ mod tests {
         let err = equipment_type(&defs, "zq_broken", None, "Broken");
         assert_eq!(parse(&err.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved("sprite catalogue refused"))));
         let unopened = equipment_type(&Definitions::default(), "zq_rifle_kit", None, "Rifle kit");
-        assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("not opened")));
+        assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("was not read")));
     }
 
     #[test]

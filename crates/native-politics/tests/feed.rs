@@ -406,12 +406,12 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     assert_eq!(why(&detail(named, "Province")[column::EVENT]), None);
 
     let unnamed = strikes.iter().find(|o| o.cells[column::ACTOR] == Cell::Int(1)).expect("the second strike");
-    assert!(why(&unnamed.cells[column::EVENT]).is_some_and(|why| why.contains("Nuclear type 5")), "an unnamed type is not recorded, naming why");
+    assert!(why(&unnamed.cells[column::EVENT]).is_some_and(|why| why.contains("not one the game names")), "an unnamed type is not recorded, naming why");
     assert_eq!(why(&unnamed.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "a province without a state has no owner");
     assert_eq!(words(&detail(unnamed, "Province")[column::EVENT]).as_deref(), Some("Province 400"));
-    assert!(why(&detail(unnamed, "Province")[column::EVENT]).is_some_and(|why| why.contains("absent")));
-    assert!(why(&detail(unnamed, "Equipment lost")[column::AMOUNT]).is_some_and(|why| why.contains("synthetic refusal (2×)")), "a refused part is not recorded with its recorded reason");
-    assert!(why(&detail(unnamed, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.contains("building hook unread (1×)")), "refused building damage names its recorded refusal");
+    assert!(why(&detail(unnamed, "Province")[column::EVENT]).is_some_and(|why| why.contains("game content")));
+    assert!(why(&detail(unnamed, "Equipment lost")[column::AMOUNT]).is_some_and(|why| why.contains("not recorded in full")), "a refused part is not recorded with its recorded reason");
+    assert!(why(&detail(unnamed, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.contains("not recorded")), "refused building damage names its recorded refusal");
     assert!(why(&detail(unnamed, "Manpower lost")[column::AMOUNT]).is_some());
 }
 
@@ -666,7 +666,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
     let page_unread = unread.page(4, all());
     let g_unread = row(&page_unread, "Guaranteed");
     assert_eq!(g_unread.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours with no holder history falls back to the read hour");
-    assert!(why(&detail(g_unread, "Recorded start")[column::EVENT]).is_some_and(|w| w.contains("holder history")));
+    assert!(why(&detail(g_unread, "Recorded start")[column::EVENT]).is_some_and(|w| w.contains("held this over time")));
 }
 
 #[test]

@@ -199,7 +199,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 b.meter(key, who, Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone())).sub(slot_label);
             }
             _ => {
-                let why = reason("Research slot status was not recorded");
+                let why = reason("This research slot's status was not recorded");
                 b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why)).sub(slot_label);
             }
         }
