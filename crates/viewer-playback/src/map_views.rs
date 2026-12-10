@@ -188,6 +188,7 @@ pub struct CounterView {
     pub visibility: viewer_foundation::mode_visibility::Visibility,
     pub raid_details: Option<(u32, Arc<viewer_raids::map::raids::tooltips::Details>)>,
     pub raid_hovered: Option<u32>,
+    pub pointed_province: Option<u32>,
 }
 
 impl CounterView {
@@ -229,6 +230,7 @@ impl CounterView {
             visibility: Default::default(),
             raid_details: None,
             raid_hovered: None,
+            pointed_province: None,
         }
     }
 }

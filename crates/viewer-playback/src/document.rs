@@ -789,6 +789,14 @@ impl PreparedOverlay {
         self.counter_view.raid_hovered = hovered;
     }
 
+    pub fn pointed_province(&self) -> Option<u32> {
+        self.counter_view.pointed_province
+    }
+
+    pub fn set_pointed_province(&mut self, province: Option<u32>) {
+        self.counter_view.pointed_province = province;
+    }
+
     pub fn set_counter_view(&mut self, view: CounterView) {
         self.counter_view = view;
     }
@@ -1105,7 +1113,7 @@ impl PreparedOverlay {
         let context = &Context { resources: &gui, windows: &windows, viewport: logical, time: Some(time) };
         let mut scratch = Batch::default();
         if pools.labels {
-            self.labels.draw_scheduled(context, &dirty, label_view);
+            self.labels.draw_scheduled(context, &dirty, self.counter_view.pointed_province, label_view);
         }
         if pools.raids {
             let mut raid_report = self.native_raids.report.clone();
@@ -1200,6 +1208,7 @@ impl PreparedOverlay {
         let native_raids = &self.native_raids;
         let raid_details = self.counter_view.raid_details.clone();
         let raid_hovered = self.counter_view.raid_hovered;
+        let pointed_province = self.counter_view.pointed_province;
         let native_intel = &self.native_intel;
         let labels = &self.labels;
         let resource_icons = &self.laid_icons.resource_icons;
@@ -1260,7 +1269,7 @@ impl PreparedOverlay {
                     };
                     let (_, labels_owner) = owner_profile.measure("labels", || {
                         let _span = viewer_runtime::profiling::span("d_labels");
-                        labels.draw_scheduled(context, &dirty, label_view);
+                        labels.draw_scheduled(context, &dirty, pointed_province, label_view);
                     });
                     let modes_profile = viewer_runtime::profiling::span("d_modes");
                     let (raid_quads, raids_owner) = owner_profile.measure("raids", || {

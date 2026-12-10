@@ -5909,19 +5909,24 @@ impl Viewer {
             }
             return Ok(());
         }
-        let hovered_name_province = point
-            .filter(|_| !document.content.game_strategic_names)
-            .and_then(|point| {
-                pick(
-                    &camera,
-                    point.map(|v| v * ui_scale),
-                    pixels,
-                    &document.map,
-                    document.assets.heightmap_texels(),
-                )
-                .ok()
-                .flatten()
-            });
+        let pointed_province = point.and_then(|point| {
+            pick(
+                &camera,
+                point.map(|v| v * ui_scale),
+                pixels,
+                &document.map,
+                document.assets.heightmap_texels(),
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(prepared) = self.prepared_overlay.as_mut()
+            && prepared.pointed_province() != pointed_province
+        {
+            prepared.set_pointed_province(pointed_province);
+            self.overlay_fraction = None;
+        }
+        let hovered_name_province = pointed_province.filter(|_| !document.content.game_strategic_names);
         let hovered_name_region = hovered_name_province
             .map(|province| document.content.counters.region(province).unwrap_or(0));
         let names_mode = self.shown_mode();
