@@ -1601,6 +1601,17 @@ pub(crate) struct FrameInputs<'a> {
     pub motion: &'a crate::frame::motion::Motion,
 }
 
+fn place_names(app: &App) -> Option<(String, String)> {
+    match app.location() {
+        Location::Analytics => {
+            let document = app.pages().document();
+            document.pages.iter().find(|page| page.id == document.shown).map(|page| (ANALYTICS.to_owned(), page.label.clone()))
+        }
+        Location::Map => Some((String::new(), CAMPAIGN_MAP.to_owned())),
+        Location::Settings(section) => Some((SETTINGS.to_owned(), crate::settings_page::section_label(section).to_owned())),
+    }
+}
+
 fn current_page(app: &App) -> Option<usize> {
     let document = app.pages().document();
     (app.page() == Location::Analytics && app.campaigns().shown().is_some()).then(|| document.pages.iter().position(|page| page.id == document.shown)).flatten()
@@ -1704,7 +1715,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         update: crate::update_entry::of(app.update().state()).is_some(),
     });
     let settings_page = false;
-    let breadcrumb: Option<(String, String)> = None;
+    let breadcrumb = side.is_none().then(|| place_names(app)).flatten();
     let sample = app.sample();
     let transport = (!settings_page && open).then(|| {
         let (first, last) = app.playback().extent().map_or((0, 0), |extent| (extent.first, extent.last));
@@ -2724,6 +2735,29 @@ mod tests {
             let press = centre_of(&nodes, action).unwrap_or_else(|| panic!("{action} is shown: {nodes:?}"));
             assert!(drive.click(&shown, press).contains(&Act::app(AppEvent::Campaign(role, event))), "{action} acts on the failed campaign");
         }
+    }
+
+    #[test]
+    fn with_the_sidebar_out_of_view_the_title_bar_names_the_place_shown() {
+        let crumb = |app: &App, size: (f32, f32)| {
+            shown_for!(app, shown);
+            let mut drive = Drive::new(size);
+            drive.settle(&shown);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1));
+            shell_model(&drive.ctx, &drive.kit, &shown, screen, (&mut drive.frame, ""), 0.05).bar.breadcrumb
+        };
+        let mut app = listed_app(&["alpha"], &[]);
+        assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
+        assert_eq!(crumb(&app, (1600.0, 900.0)), None, "the docked sidebar already names the page");
+        let page = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).map(|page| page.label.clone()).expect("a shown page");
+        assert_eq!(crumb(&app, (800.0, 600.0)), Some((ANALYTICS.to_owned(), page.clone())), "a closed overlay sidebar leaves the bar to name the page");
+        let Act::App(event) = sidebar_shown(&app, false) else { panic!("a settings change is an app event") };
+        assert!(app.step(*event).applied());
+        assert_eq!(crumb(&app, (1600.0, 900.0)), Some((ANALYTICS.to_owned(), page)), "and so does a hidden one");
+        assert!(app.step(AppEvent::Go(Location::Map)).applied());
+        assert_eq!(crumb(&app, (1600.0, 900.0)), Some((String::new(), CAMPAIGN_MAP.to_owned())));
+        assert!(app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))).applied());
+        assert_eq!(crumb(&app, (1600.0, 900.0)), Some((SETTINGS.to_owned(), crate::settings_page::section_label(app_state::app::Section::Folders).to_owned())));
     }
 
     #[test]

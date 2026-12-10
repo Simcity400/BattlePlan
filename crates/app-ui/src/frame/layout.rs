@@ -553,8 +553,10 @@ impl Builder<'_> {
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
         let mut left = vec![collapse];
         if let Some((first, last)) = &bar.breadcrumb {
-            left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
-            left.push(self.chevron(true));
+            if !first.is_empty() && !model.narrow {
+                left.push(self.text(first, c.bar_chip_font, Ink::Quiet));
+                left.push(self.chevron(true));
+            }
             left.push(self.text(last, c.bar_chip_font, Ink::Text));
         }
         if let Some(chip) = &bar.country {
