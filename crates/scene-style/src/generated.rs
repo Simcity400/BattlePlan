@@ -6058,7 +6058,7 @@ impl MeterStyle {
         end_overhang: 4.0,
         chip_owner_width: 132.0,
         chip_owner_min_width: 420.0,
-        chip_names_min_width: 1050.0,
+        chip_names_min_width: 960.0,
         chip_date_min_width: 380.0,
         chip_gap: 14.0,
         chevron_size: 14.0,
