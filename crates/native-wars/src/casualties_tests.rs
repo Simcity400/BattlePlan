@@ -12,7 +12,7 @@ use widget_data::{Bound, Fixed, Value};
 use widget_models::heat::Entry;
 
 use crate::casualty_pairs::{self, NOT_AT_WAR};
-use crate::casualty_totals::{self, PARTIAL, UNKNOWN_NOT_RECORDED};
+use crate::casualty_totals::{self, NO_WAR_SINCE_GAP, PARTIAL, UNKNOWN_NOT_RECORDED};
 
 #[derive(Clone, Copy)]
 pub struct Variant {
@@ -212,18 +212,21 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert_eq!(cell(ten, &key(0), "unknown"), Some(&known(0)), "a recorded zero is zero");
     assert!(ten.table.column("total").is_none(), "taken and dealt are two views of the same losses, so no figure adds them");
     assert_eq!(cell(ten, &key(0), "last-hour"), Some(&Cell::Empty), "a live country has no departure hour");
-    assert!(ten.table.position(&RowKey::from(key(7).as_str())).is_none(), "a country with no casualty total is absent, never zero");
+    for column in ["taken", "dealt", "unknown"] {
+        assert_eq!(cell(ten, &key(7), column), Some(&known(0)), "a country never at war while the branch missed no hour took and dealt none: {column}");
+    }
     assert_eq!(not_recorded(cell(at(22), &key(1), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED));
     assert_eq!(cell(at(22), &key(1), "taken"), Some(&known(taken(1, 22))), "an unrecorded unknown share leaves the known totals");
     assert_eq!(cell(at(55), &key(0), "taken"), Some(&known(taken(0, 55))), "a relation that ended before the gap stays counted after it");
-    assert!(at(65).table.position(&RowKey::from(key(3).as_str())).is_none(), "the slot's new holder has no war relation yet, so no total");
+    assert_eq!(at_least(cell(at(65), &key(3), "taken")), Some((Fixed::from(0), NO_WAR_SINCE_GAP.to_owned())), "the slot's new holder has no war relation yet, and the branch missed hours, so at least none");
     assert_eq!(cell(at(75), &key(3), "taken"), Some(&known(taken(3, 75))), "live holder keeps its own totals under TAG#slot");
     assert_eq!(cell(at(75), &key(3), "last-hour"), Some(&Cell::Empty));
     assert_eq!(cell(at(65), "W03#3@59", "taken"), Some(&known(summed((3, old_three(ORDINARY)), 65).1)), "departed holder keeps its own totals under TAG#slot@last");
     assert_eq!(cell(at(65), "W03#3@59", "last-hour"), Some(&known(59)), "departed holder carries its last witnessed hour");
     assert_eq!(at_least(cell(at(85), &key(5), "taken")), Some((Fixed::from(taken(5, 85)), PARTIAL.to_owned())), "history lost in a gap makes the totals lower bounds");
     assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(100), casualty_totals::UNKNOWN_UNREAD.to_owned())), "the share counted again after the gap is added to the one before it, and the gap's own hours make it a lower bound");
-    assert!(at(92).table.position(&RowKey::from(key(6).as_str())).is_none(), "a country with no war relation is absent, never zero");
+    assert_eq!(at_least(cell(at(92), &key(6), "dealt")), Some((Fixed::from(0), NO_WAR_SINCE_GAP.to_owned())), "a country with no war relation after hours the recording missed dealt at least none");
+    assert_eq!(at_least(cell(at(92), &key(6), "unknown")), Some((Fixed::from(0), NO_WAR_SINCE_GAP.to_owned())));
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are not known at this hour")), "got {:?}", at(101).missing);
     assert!(hours.get(&47).is_none_or(|state| state.missing.is_some()), "the gap shows nothing");
     assert_eq!(cell(at(104), &key(0), "taken"), Some(&known(taken(0, 104))), "the hour after a refusal is whole again");
