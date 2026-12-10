@@ -67,7 +67,7 @@ pub const MODS: &str = "Mods";
 pub const ART: &str = "Art";
 pub const RECORDED_WITH: &str = "Recorded With";
 pub const OLDER_RECORDING: &str = "Older recording";
-pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
+pub use app_base::map::OPEN_FOLDER_SETTINGS;
 pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const SHOW_MORE: &str = "Show More";
 
@@ -758,8 +758,8 @@ impl Chrome {
             }
             ui.scope_builder(egui::UiBuilder::new().max_rect(central).id_salt("pop-out map"), |ui| egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
                 Some(app_state::map::MapView::Failed { why, .. }) => {
-                    let shown = chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, TRY_AGAIN, why);
-                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, kit_ui::Disclosure::Inline, Act::RetryMap, &mut acts);
+                    let (shown, recover) = map_failure(shown.app, why);
+                    failure_plate(ui, &kit, egui::Id::new("pop-out map failed"), &shown, kit_ui::Disclosure::Inline, recover, &mut acts);
                 }
                 Some(app_state::map::MapView::Creating { .. }) | None => {
                     opening_plate(ui, &kit, egui::Id::new("pop-out map creating"));
@@ -2254,11 +2254,12 @@ fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Sta
 }
 
 pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
-    if app.folders().game.is_none() {
-        (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, OPEN_FOLDER_SETTINGS, why), Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))
-    } else {
-        (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, TRY_AGAIN, why), Act::RetryMap)
-    }
+    let recovery = crate::map::recovery(app.folders().game.is_some(), why);
+    let act = match recovery {
+        crate::map::Recovery::Folders => Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))),
+        crate::map::Recovery::Retry => Act::RetryMap,
+    };
+    (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, recovery.label(), why), act)
 }
 
 fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {

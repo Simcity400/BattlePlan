@@ -3687,7 +3687,7 @@ impl Shell {
 
     fn follow_map_tiles(&mut self) {
         for tile in self.dashboard.map_tiles() {
-            let body = crate::popout::tile_body(self.app.map_shows(MapSurface::Widget(tile)), self.app.map().state(), self.app.map().closed());
+            let body = crate::popout::tile_body(self.app.map_shows(MapSurface::Widget(tile)), self.app.map().state(), self.app.map().closed(), self.app.folders().game.is_some());
             self.dashboard.set_map_body(tile, body);
         }
     }

@@ -484,16 +484,16 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
 }
 
 #[test]
-fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carries_on() {
+fn a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on() {
     app_shell::install();
     let run = Run::new("map");
     let recording = run.recording("campaign");
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), json!({ "until": { "label": app_shell::chrome::OPEN_FOLDER_SETTINGS, "frames": 6000 } }), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::OPEN_FOLDER_SETTINGS }), frames(3), json!({ "snapshot": run.path("pressed.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
     assert_eq!(map["app"]["map"]["state"], "failed", "{:#}", map["app"]["map"]);
-    assert!(labels(&map).iter().any(|label| label == app_shell::chrome::TRY_AGAIN));
-    assert_eq!(run.snapshot("retried.json")["map"]["opened"], 2, "pressing Try again makes the map again");
+    assert!(!labels(&map).iter().any(|label| label == app_shell::chrome::TRY_AGAIN), "a wrong game folder is not offered Try Again");
+    assert_eq!(run.snapshot("pressed.json")["app"]["location"], json!({ "Settings": "Folders" }), "its recovery opens the folder settings");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
@@ -508,7 +508,7 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
         app(json!({ "Load": recording })),
         json!("settle"),
         app(json!({ "Go": "Map" })),
-        json!({ "until": { "label": app_shell::chrome::TRY_AGAIN, "frames": 6000 } }),
+        json!({ "until": { "label": app_shell::map::COULD_NOT_OPEN, "frames": 6000 } }),
         json!({ "full-screen": true }),
         frames(3),
         json!("settle"),

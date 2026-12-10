@@ -13,6 +13,8 @@ pub struct Config {
     pub user_dir: PathBuf,
 }
 
+pub const MISSING_USER: &str = "This Paradox user folder doesn’t exist.";
+
 pub const MISSING_GAME: &str = if cfg!(windows) {
     "Choose the game folder that contains hoi4.exe."
 } else {
@@ -73,7 +75,7 @@ impl Config {
             return Err(invalid(MISSING_GAME));
         }
         if !self.user_dir.is_dir() {
-            return Err(invalid("This Paradox user folder doesn’t exist."));
+            return Err(invalid(MISSING_USER));
         }
         Ok(ResolveOptions {
             game_dir: self.game_dir.clone(),
