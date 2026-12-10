@@ -884,6 +884,14 @@
   "nameSampleCount": 16,
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "selectedEdgeMark": {
+   "role": "accent",
+   "on": [
+    "panel",
+    "selectedBand"
+   ]
+  },
   "primaryInk": {
    "role": "text-primary",
    "on": [
