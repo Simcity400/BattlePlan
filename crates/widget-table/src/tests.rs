@@ -3378,6 +3378,19 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
     assert_eq!(cell_node.value.as_ref().map(|v| v.printed.as_str()), Some(long_name));
     let tip = crate::family::tooltip(&m, &tight.layout, &TableTarget::Row(RowKey::from("r1"))).unwrap();
     assert_eq!(tip.title, long_name, "the pinned name column titles its row's tooltip in full");
+
+    let under = "Mechanized Equipment Of The Second Pattern";
+    let mut t = TableBuilder::new(60_759_360);
+    let equipment = t.who("equipment", "Equipment").grow().pinned().id();
+    let count = t.text("count", "Count").id();
+    let mut named = crate::model::Who::named("CHEAP F");
+    named.sub = Some(widget_core::TextValue::from_option(Some(under), widget_core::Reason::new("No sub.").unwrap()));
+    t.row("r1").who(equipment, named).label(count, "1");
+    let m = t.build().unwrap().into_model();
+    let laid = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
+    let cx = widget_core::Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
+    let under_w = cx.text.width(under, &cx.ty(kit.styles.table.sub_font));
+    assert!(laid.layout.fit.natural >= under_w + kit.styles.table.media_art_w.min(kit.styles.table.flag_w), "a name's second line counts toward the table's natural width: {} < {under_w}", laid.layout.fit.natural);
 }
 
 #[test]

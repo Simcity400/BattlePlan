@@ -3,6 +3,7 @@ use widget_core::Ctx;
 use widget_core::fit::longest_indices;
 use widget_core::format::widest_sample;
 use widget_core::value::Text;
+use widget_core::TextValue;
 
 use crate::cells::day_of;
 use crate::choices::Choices;
@@ -75,7 +76,7 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     for i in 0..n {
         let len = match model.rows.cell(i, column) {
             TableCell::Text(tv, note) => tv.text().map_or(0, |t| t.as_str().len()) + note.as_ref().map_or(0, |t| t.as_str().len()),
-            TableCell::Who(w) => w.name.text().map_or(0, |t| t.as_str().len()) + w.note.as_ref().map_or(0, |t| t.as_str().len()),
+            TableCell::Who(w) => (w.name.text().map_or(0, |t| t.as_str().len()) + w.note.as_ref().map_or(0, |t| t.as_str().len())).max(w.sub.as_ref().and_then(TextValue::text).map_or(0, |t| t.as_str().len())),
             TableCell::Status(s) => s.word.text().map_or(0, |t| t.as_str().len()),
             TableCell::Hour(v) => usize::from(v.measured().is_some()),
             _ => 0,
@@ -96,8 +97,9 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
             }
             TableCell::Who(w) => {
                 let main = w.name.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name));
-                let sub = w.note.as_ref().map_or(0.0, |s| st.bar_gap + cx.text.width(s.as_str(), &cx.ty(st.note_font)));
-                main + sub
+                let note = w.note.as_ref().map_or(0.0, |s| st.bar_gap + cx.text.width(s.as_str(), &cx.ty(st.note_font)));
+                let under = w.sub.as_ref().and_then(TextValue::text).map_or(0.0, |s| cx.text.width(s.as_str(), &cx.ty(st.sub_font)));
+                (main + note).max(under)
             }
             TableCell::Status(s) => s.word.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name)),
             TableCell::Hour(v) => day_of(v).map_or(0.0, |d| cx.text.width(&d, &figure)),
@@ -331,7 +333,11 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         .collect();
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
-    let natural = total(&widths);
+    let pad2 = st.cell_pad_x + st.cell_pad_x;
+    let natural = rank_w + edges + widths.iter().map(|&(c, w)| {
+        let l = model.look(c);
+        if l.grow && l.kind.text_like() && set(c).is_none() { w.max((desired_content(model, c, cx) + pad2).ceil()) } else { w }
+    }).sum::<f32>();
     let mut shown = widths;
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
         for (c, w) in &mut shown {
