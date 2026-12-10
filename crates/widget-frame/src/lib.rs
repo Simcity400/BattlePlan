@@ -63,8 +63,8 @@ fn country_art_size(c: &CountryChip, form: Form, cx: &Ctx<'_>) -> Option<(f32, f
 
 fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
     match mark {
-        Mark::Dot | Mark::Ring => f.live_dot_size,
-        Mark::Clock => f.time_icon_size,
+        Mark::Dot => f.live_dot_size,
+        Mark::Glyph(_) => f.time_icon_size,
         Mark::Spinner => f.spinner_size,
         Mark::None => 0.0,
     }
@@ -664,15 +664,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                             }
                             out.b.rect(key.child("dot"), *r, &RectStyle::fill(dot_ink).radius(r.width()));
                         }
-                        Some(Mark::Ring) => {
-                            out.b.rect(
-                                key.child("ring"),
-                                *r,
-                                &RectStyle::fill(Color::TRANSPARENT).radius(r.width()).stroke(f.pinned_dot_stroke, cx.ink(f.time_mark)),
-                            );
-                        }
-                        Some(Mark::Clock) => {
-                            icons::draw(out, key.child("clock"), *r, Icon::Clock, cx.ink(f.time_mark));
+                        Some(Mark::Glyph(icon)) => {
+                            icons::draw(out, key.child("mark"), *r, icon, cx.ink(f.time_mark));
                         }
                         Some(Mark::Spinner) => {
                             let c = r.centre();

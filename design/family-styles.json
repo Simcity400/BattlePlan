@@ -184,7 +184,6 @@
   "timePadRight": 8,
   "timeGap": 6,
   "timeIconSize": 12,
-  "pinnedDotStroke": 1.5,
   "timeMark": {
    "role": "text-secondary",
    "on": [
