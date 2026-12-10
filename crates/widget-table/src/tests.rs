@@ -2662,6 +2662,31 @@ fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
     kept_case(spec, &changes, false, (866.4529, 300.5839), 12653678487387617808).unwrap();
 }
 
+#[test]
+fn a_wheel_up_and_across_keeps_the_room_across_it_started_with() {
+    let spec = KSpec {
+        rows: vec![
+            KRow { id: 0, a: Value::NotRecorded(reason("Not recorded here")), b: Value::Zero, t: Value::Zero, name: " Aaaaa ".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 1, a: Value::Zero, b: known(9), t: Value::Pending(reason("Reading")), name: "sOpLQRv A  ".into(), parent: None, group: Some(0), total: false, reveal: Some(1026), open: true, hour: None, alias: 0, pane: 0, bar: Some(81) },
+        ],
+        hour: 1000, gaps: vec![(1034, 1051)], sorted: Some(false), grouped: false, ranks: 2, top: None, shape: 1, paned: true, followed: None, track_b: false, cols: vec!['a', 'b', 't'],
+    };
+    let changes = vec![
+        (KStep::DropColumn, vec![]),
+        (KStep::Shrink, vec![]),
+        (KStep::Grow, vec![]),
+        (KStep::Open(9149656959236422994), vec![]),
+        (KStep::Flip, vec![]),
+        (KStep::Bar(663781062603774271, Some(96)), vec![KPoke::Wheel(234.46721, -48.73456)]),
+        (KStep::Shrink, vec![]),
+        (KStep::Cells(vec![(6079832187406724583, Value::Pending(reason("Reading"))), (10211230855957508786, known(3942020)), (16030336884009234365, known(-2028511)), (16906008223622274527, Value::Pending(reason("Reading")))]), vec![]),
+        (KStep::Nothing, vec![]),
+        (KStep::Theme, vec![KPoke::Move(0.98441464, 0.41076398)]),
+        (KStep::Cells(vec![(11139898082206205811, known(-4022337)), (13943264565825833629, known(-3959142)), (5748078260612775999, Value::NotApplicable(reason("No navy"))), (9135975685519298063, known(-2420030))]), vec![KPoke::Key(3)]),
+    ];
+    kept_case(spec, &changes, true, (306.58963, 438.46863), 6353418026581028934).unwrap();
+}
+
 fn tv(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).unwrap())
 }
