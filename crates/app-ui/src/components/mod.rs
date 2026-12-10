@@ -5,6 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
+use widget_core::tooltip::{Line, State, Why};
 use widget_core::{TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
@@ -1162,6 +1163,10 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
     }
 }
 
+fn said(why: &Why) -> &str {
+    chrome_controls::status::short_reason(why.reason.as_str()).filter(|&reason| reason != widget_core::value::NO_VALUE).unwrap_or(why.state.words())
+}
+
 pub fn tooltip_origin_above(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     use scene_style::ChromeTooltipAlign;
     let x = match c.tooltip_align {
@@ -1236,8 +1241,20 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
                 m.space(c.tooltip_rule_below);
             }
+            for why in &tip.said_once {
+                if matches!(why.state, State::NotRecorded | State::Partial) {
+                    widget_core::missing::met_as(&tip.title, why.reason.as_str(), why.reason.cause(), tip.hour);
+                }
+            }
             m.column(c.tooltip_row_gap, |m| {
-                for row in &lines {
+                for line in &lines {
+                    let row = match line {
+                        Line::Row(row) => row,
+                        Line::Why(why) => {
+                            m.wrapped(said(why), TypeRole::Label, c.overlay_quiet_ink);
+                            continue;
+                        }
+                    };
                     if row.divider {
                         m.space(c.tooltip_mark_gap);
                         m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
@@ -1435,6 +1452,43 @@ mod tests {
         }
         assert!(!crate::menu::sheets(&ctx).is_empty(), "the hover card is drawn");
         assert!(!any_popover_open(&ctx), "a hover card or tooltip takes no pointer, so it must not route the next move away from the widgets");
+    }
+
+    #[test]
+    fn a_hover_card_draws_the_reason_behind_a_stateful_value_once_and_the_state_in_words_when_the_reason_is_not_fit_to_show() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(100.0, 300.0), egui::vec2(600.0, 30.0));
+        let why = |text: &str| widget_core::Reason::from(text);
+        let gap = "Part of this period was not recorded; its orders and minutes are both left out.";
+        let casualties = "Casualties were not recorded for this country.";
+        let rows = vec![
+            widget_core::TipRow::new("Casualties Dealt", TipValue::NotRecorded(why(casualties))),
+            widget_core::TipRow::new("Actions", TipValue::Partial { figure: "171".into(), reason: why(gap) }),
+            widget_core::TipRow::new("Played", TipValue::Partial { figure: "0:08:26".into(), reason: why(gap) }),
+            widget_core::TipRow::new("Fleet", TipValue::NotRecorded(why("fleet.ships[3]"))),
+        ];
+        let tip = Tooltip::new("Imperial Japan", None, rows, scene_marks::Rect::new(100.0, 300.0, 700.0, 330.0));
+        for frame in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("stateful card"), &tip, anchor, screen, Some(egui::pos2(300.0, 315.0))));
+            out.textures_delta.clear();
+        }
+        let texts: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
+        assert_eq!(drawn(casualties), 1, "a not-recorded value's reason is drawn on the card: {texts:?}");
+        assert_eq!(drawn(gap), 1, "a reason two adjacent values share is drawn once, under both: {texts:?}");
+        assert_eq!(drawn(widget_core::body::STATE_NOT_RECORDED), 1, "a reason not fit to show is said as the state in words: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and its text stays in the log: {texts:?}");
     }
 
     #[test]

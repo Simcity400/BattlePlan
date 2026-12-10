@@ -358,7 +358,11 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
-    assert_eq!(tip.lines().len(), tip.rows.len(), "so the card has one line a side");
+    let lines: Vec<String> = tip.lines().into_iter().map(|line| match line {
+        widget_core::tooltip::Line::Row(r) => r.label,
+        widget_core::tooltip::Line::Why(why) => why.reason.as_str().to_owned(),
+    }).collect();
+    assert_eq!(lines, [tip.rows[0].label.clone(), "Left coverage missing".to_owned(), tip.rows[1].label.clone(), "Right coverage missing".to_owned()], "so the card has one line a side, each with its own reason under it");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {

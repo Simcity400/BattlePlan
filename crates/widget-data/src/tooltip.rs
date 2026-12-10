@@ -53,6 +53,51 @@ impl TipValue {
             other => other,
         }
     }
+
+    pub fn why(&self) -> Option<Why> {
+        let (state, reason) = match self {
+            TipValue::Figure(_) | TipValue::Text(_) => return None,
+            TipValue::Partial { reason, .. } => (State::Partial, reason),
+            TipValue::NotRecorded(reason) => (State::NotRecorded, reason),
+            TipValue::NotApplicable(reason) => (State::NotApplicable, reason),
+            TipValue::Pending(reason) => (State::Pending, reason),
+        };
+        Some(Why { state, reason: reason.clone() })
+    }
+}
+
+pub const STATE_NOT_APPLICABLE: &str = "Not Applicable";
+pub const STATE_PENDING: &str = "Pending";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum State {
+    NotRecorded,
+    Partial,
+    NotApplicable,
+    Pending,
+}
+
+impl State {
+    pub fn words(self) -> &'static str {
+        match self {
+            State::NotRecorded => crate::body::STATE_NOT_RECORDED,
+            State::Partial => crate::frame::PART_NOT_RECORDED,
+            State::NotApplicable => STATE_NOT_APPLICABLE,
+            State::Pending => STATE_PENDING,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Why {
+    pub state: State,
+    pub reason: Reason,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Row(TipRow),
+    Why(Why),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,13 +158,18 @@ pub struct Tooltip {
     pub hour: Option<i32>,
     pub pinned: bool,
     pub rows: Vec<TipRow>,
+    pub said_once: Vec<Why>,
     pub note: Option<String>,
     pub anchor: Rect,
 }
 
 impl Tooltip {
     pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
-        Self { title: title.into(), art: None, sub: None, keys: None, hour, pinned: false, rows, note: None, anchor }
+        Self { title: title.into(), art: None, sub: None, keys: None, hour, pinned: false, rows, said_once: Vec::new(), note: None, anchor }
+    }
+
+    pub fn said_once(self, said_once: Vec<Why>) -> Self {
+        Self { said_once, ..self }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
@@ -138,14 +188,24 @@ impl Tooltip {
         Self { note, ..self }
     }
 
-    pub fn lines(&self) -> Vec<TipRow> {
-        self.rows
-            .iter()
-            .flat_map(|row| {
-                let exact = row.exact.as_ref().map(|e| TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) });
-                std::iter::once(TipRow { exact: None, ..row.clone() }).chain(exact)
-            })
-            .collect()
+    pub fn lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            lines.push(Line::Row(TipRow { exact: None, ..row.clone() }));
+            if let Some(e) = &row.exact {
+                lines.push(Line::Row(TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) }));
+            }
+            let why = row.value.why();
+            if why.is_some() && self.rows.get(at + 1).and_then(|next| next.value.why()) != why {
+                lines.extend(why.map(Line::Why));
+            }
+        }
+        for why in &self.said_once {
+            if lines.last() != Some(&Line::Why(why.clone())) {
+                lines.push(Line::Why(why.clone()));
+            }
+        }
+        lines
     }
 
     pub fn row_hour(&self, row: &TipRow) -> Option<i32> {
@@ -174,7 +234,14 @@ mod tests {
         let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
         assert_eq!(TipRow::of("Alpha", eighth.text()).exact, None, "nor does a share");
         let tip = Tooltip::new("t", None, vec![short, full], Rect::new(0.0, 0.0, 1.0, 1.0));
-        let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
+        let lines: Vec<(String, TipValue)> = tip
+            .lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                super::Line::Row(r) => Some((r.label, r.value)),
+                super::Line::Why(_) => None,
+            })
+            .collect();
         assert_eq!(lines, [("IC".to_owned(), TipValue::Figure("632K IC".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("632,068 IC".into())), ("IC".to_owned(), TipValue::Figure("632,068 IC".into()))], "the full figure sits under its own row");
     }
 
