@@ -13,7 +13,7 @@ pub struct Config {
     pub user_dir: PathBuf,
 }
 
-const MISSING_GAME: &str = if cfg!(windows) {
+pub const MISSING_GAME: &str = if cfg!(windows) {
     "Choose the game folder that contains hoi4.exe."
 } else {
     "Choose the game folder that contains hoi4.exe or hoi4."

@@ -145,8 +145,8 @@ pub fn golden(name: &str, shot: &Shot) {
         return;
     }
     let want = Shot::read_png(&path).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", path.display()));
-    let d = shot.compare(&want, 8).expect("golden has the same size");
-    if d.over > 0.005 || d.mean > 0.6 {
+    let d = shot.compare_to_golden(&want).expect("golden has the same size");
+    if !d.is_raster_noise() {
         let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
         shot.write_png(&failed).expect("write actual");
         panic!("{name} differs from its golden: {d:?}; actual written to {}", failed.display());
