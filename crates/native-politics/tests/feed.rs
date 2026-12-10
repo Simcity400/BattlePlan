@@ -52,7 +52,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok((token == "synth_dec_dam").then(|| definitions::Decision { category: "synth_cat_civic".to_owned() }))
+        Ok((token == "synth_dec_dam").then(|| definitions::Decision { category: "synth_cat_civic".to_owned(), state_in_title: false }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {

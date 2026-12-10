@@ -9,7 +9,7 @@ use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::tenures::{Tenures, unique};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
 use game_model::decisions::{self, CostAccumulator, CostReading, CurrencyCost, Lifecycle};
 use game_model::factions as faction_rules;
 use game_model::guarantees;
@@ -27,6 +27,7 @@ use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::feed_logs::{self, APPEARANCE_FIELDS, DecodedHistory, HISTORY_FIELDS, HistoryReader, LookTracker, NO_DESCRIPTION, NO_TOKEN, PARTY_FIELDS};
+use crate::occurrence::{self, Naming};
 
 pub mod code {
     pub const WAR_DECLARED: u8 = 0;
@@ -78,7 +79,7 @@ const NO_COUNTRY: &str = "Country was not recorded in the countries table at thi
 const PROJECTS_TABLE: u32 = TableId::Projects.index() as u32;
 const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
-const FEED_FIELDS: [&str; 30] = [
+const FEED_FIELDS: [&str; 32] = [
     "hour",
     "read_hour",
     "kind",
@@ -109,6 +110,8 @@ const FEED_FIELDS: [&str; 30] = [
     "refusals",
     "failure",
     "presentation",
+    "scopes",
+    "numeric_target",
 ];
 const STRIKE_FIELDS: [&str; 12] = [
     "hour",
@@ -175,7 +178,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 1,
+    version: 2,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -440,6 +443,7 @@ fn dating(read: i32, dated: Option<i32>, at_read: &[Option<&str>; 2], at_start: 
 
 struct Context<'f> {
     names: &'f Names,
+    scripted: &'f Scripted,
     definitions: &'f Definitions,
     tenures: &'f Tenures,
 }
@@ -485,17 +489,22 @@ impl Context<'_> {
             return Some((TextValue::decode(&mut Reader::new(bytes)).ok()?, Cell::Empty));
         }
         let (names, definitions) = (self.names, self.definitions);
-        Some(match key.list() {
+        let (said, fired) = match key.list() {
+            [NameKey::Code(code @ (words::EVENT | words::DECISION | words::OPTION | words::DESCRIPTION)), said, fired] => (vec![NameKey::Code(*code), said.clone()], occurrence::fired(fired)?),
+            other => (other.to_vec(), None),
+        };
+        let naming = Naming::fired(names, self.scripted, fired.as_ref());
+        Some(match said.as_slice() {
             [NameKey::Code(words::NO_ITEM)] => (TextValue::NotApplicable(reason(NO_ITEM)), Cell::Empty),
             [NameKey::Code(words::EVENT), token] => match optional_of(token)? {
                 Some(token) => {
-                    let resolved = feed_logs::resolve_event(definitions, names, token);
+                    let resolved = feed_logs::resolve_event(definitions, naming, token);
                     (resolved.title, resolved.art)
                 }
                 None => (TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Empty),
             },
             [NameKey::Code(words::DECISION), decision] => {
-                let (name, _, art) = feed_logs::decision_cells(definitions, names, decision)?;
+                let (name, _, art) = feed_logs::decision_cells(definitions, naming, decision)?;
                 (name, art)
             }
             [NameKey::Code(words::WINDOW), title, picture] => {
@@ -518,15 +527,15 @@ impl Context<'_> {
                 Cell::Text(text) => (text, Cell::Empty),
                 _ => return None,
             },
-            [NameKey::Code(words::OPTION), option] => match feed_logs::option_cell(definitions, names, option)? {
+            [NameKey::Code(words::OPTION), option] => match feed_logs::option_cell(definitions, naming, option)? {
                 Cell::Text(text) => (text, Cell::Empty),
                 _ => return None,
             },
             [NameKey::Code(words::DESCRIPTION), NameKey::Spelling(token)] => {
-                (feed_logs::resolve_event(definitions, names, token).description.unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
+                (feed_logs::resolve_event(definitions, naming, token).description.unwrap_or_else(|| TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Empty)
             }
             [NameKey::Code(words::NOT_OFFERED), NameKey::Spelling(token), NameKey::Id(ordinal), NameKey::Id(count)] => {
-                let shown = match feed_logs::resolve_event(definitions, names, token).options {
+                let shown = match feed_logs::resolve_event(definitions, naming, token).options {
                     Ok(authored) if authored.len() as u64 == *count => authored.into_iter().nth(usize::try_from(*ordinal).ok()?)?,
                     Ok(authored) => TextValue::NotRecorded(reason(&format!("The recording's content gives this event {} options where its window was built with {count}", authored.len()))),
                     Err(why) => TextValue::NotRecorded(reason(&why)),
@@ -543,7 +552,7 @@ impl Context<'_> {
 pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
     match key.list() {
         [_, said] => match said.list() {
-            [NameKey::Code(words::EVENT), token] => optional_of(token).flatten().is_some_and(|token| feed_logs::event_hidden(&facts.definitions, token)),
+            [NameKey::Code(words::EVENT), token, ..] => optional_of(token).flatten().is_some_and(|token| feed_logs::event_hidden(&facts.definitions, token)),
             _ => false,
         },
         _ => false,
@@ -552,7 +561,7 @@ pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [date, said] = key?.list() else { return None };
-    let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
     let (text, art) = context.words(said)?;
     Some(Named::Cells(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Text(text), art]))
 }
@@ -564,7 +573,7 @@ pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
 }
 
 pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
-    let context = Context { names: &facts.names, definitions: &facts.definitions, tenures: &facts.tenures };
+    let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
     Some(vec![Cell::Text(context.words(key)?.0)])
 }
 
@@ -917,6 +926,8 @@ struct FeedFields {
     refusals: usize,
     failure: usize,
     presentation: usize,
+    scopes: usize,
+    numeric_target: usize,
 }
 
 impl FeedFields {
@@ -953,6 +964,8 @@ impl FeedFields {
             refusals: f("refusals"),
             failure: f("failure"),
             presentation: f("presentation"),
+            scopes: f("scopes"),
+            numeric_target: f("numeric_target"),
         }
     }
 }
@@ -1045,6 +1058,7 @@ impl DerivedFields {
 pub struct Feed {
     out: LogOut,
     names: Arc<Names>,
+    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     show_hidden: bool,
     tenures: Arc<Tenures>,
@@ -1145,6 +1159,7 @@ impl Feed {
         Self {
             out: LogOut::new(&FEED_LOG),
             names: Arc::clone(&facts.names),
+            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             show_hidden: facts.show_hidden,
             tenures: Arc::clone(&facts.tenures),
@@ -1188,7 +1203,7 @@ impl Feed {
     }
 
     fn context(&self) -> Context<'_> {
-        Context { names: &self.names, definitions: &self.definitions, tenures: &self.tenures }
+        Context { names: &self.names, scripted: &self.scripted, definitions: &self.definitions, tenures: &self.tenures }
     }
 
     fn within(&self, hour: i32, now: i32) -> bool {
@@ -1560,13 +1575,17 @@ impl Feed {
         let actor_id = n(f.actor_id).and_then(|id| u32::try_from(id).ok()).filter(|&id| id != 0);
         let mut details = Vec::new();
         let (event, parties) = if decision {
-            let aimed = match n(f.country_target).filter(|&id| id != 0) {
+            let country_target = n(f.country_target).filter(|&id| id != 0);
+            let title_target = country_target.map(|id| self.party(None, Some(id), "The recording names no target country").slot());
+            let aimed = match country_target {
                 Some(id) => self.party(None, Some(id), "The recording names no target country"),
                 None => target,
             };
             let aimed = if aimed.slot().is_some() && aimed == actor { Party::Nobody } else { aimed };
             let look = token.as_ref().map(|_| self.look.decision_look(&self.holding, appearance, parties_in, actor.slot(), actor_id));
-            let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref())]);
+            let state_target = n(f.numeric_target).is_some_and(|state| state > 0);
+            let scope = feed_logs::decision_scope(&self.definitions, token.as_deref(), actor.slot(), title_target, state_target);
+            let event = code(words::DECISION, [feed_logs::decision_key(token.as_deref(), look.as_ref()), occurrence::decision_key(date, scope)]);
             if let Some(token) = &token {
                 details.push(Detail::named(date, "Decision category", code(words::CATEGORY, [spelling(token)])));
             }
@@ -1609,14 +1628,16 @@ impl Feed {
             }
             (event, [actor, aimed])
         } else if kind == code::EVENT_OPTION {
-            details.push(Detail::named(date, "Chosen option", code(words::OPTION, [feed_logs::option_key(token.as_deref(), n(f.option))])));
-            (code(words::EVENT, [optional(token.as_deref())]), [actor, Party::Nobody])
+            let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
+            details.push(Detail::named(date, "Chosen option", code(words::OPTION, [feed_logs::option_key(token.as_deref(), n(f.option)), fired.clone()])));
+            (code(words::EVENT, [optional(token.as_deref()), fired]), [actor, Party::Nobody])
         } else {
+            let fired = occurrence::event_key(date, occurrence::scopes(events, f.scopes, at).as_deref(), &self.holding);
             if let Some(token) = &token {
-                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token)])));
+                details.push(Detail::named(date, "Description", code(words::DESCRIPTION, [spelling(token), fired.clone()])));
             }
             let receiver = if target == Party::Nobody { actor } else { target };
-            (code(words::EVENT, [optional(token.as_deref())]), [receiver, Party::Nobody])
+            (code(words::EVENT, [optional(token.as_deref()), fired]), [receiver, Party::Nobody])
         };
         let involved = involved(parties.iter().map(Party::slot));
         Occurrence { details, ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }

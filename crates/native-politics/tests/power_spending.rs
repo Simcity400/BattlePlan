@@ -101,7 +101,7 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border").then(|| definitions::Decision { category: "synth_cat_works".to_owned() }))
+        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border").then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
     }
 
     fn focus(&self, token: &str) -> Result<Option<definitions::Focus>, String> {

@@ -25,6 +25,7 @@ pub mod idea_timelines;
 pub mod focus;
 pub mod national_focus;
 pub mod feed_logs;
+mod occurrence;
 pub mod feed_log_views;
 pub mod feed;
 pub mod feed_view;

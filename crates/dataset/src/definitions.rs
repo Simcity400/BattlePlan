@@ -17,6 +17,7 @@ pub struct Idea {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub category: String,
+    pub state_in_title: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
