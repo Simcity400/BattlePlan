@@ -132,6 +132,8 @@ pub fn fuel_text(raw: i64) -> String {
     Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).map_or_else(|_| raw.to_string(), |value| value.to_string())
 }
 
+pub const UNLISTED_LEVEL: i32 = 1;
+
 pub fn price_level(level: i32) -> TextValue {
     match level {
         0 => text("Low"),
