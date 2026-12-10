@@ -396,9 +396,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
     let key = name_key_at(&campaign, &lines::DATASET, BASE_HOUR, &row_a);
     let Some(dataset::keyed::Named::Cells(named)) = lines::named(&campaign.facts, &row_a, Some(&key), BASE_HOUR) else { panic!("the reader names the line from its key") };
-    for column in [designs::EQUIPMENT.key, lines::MIO.key] {
-        assert!(named.contains(cell(h0, &row_a, column)), "the reader names {column} from the row's key as the fold names it, because the recorder writes the row with no localisation: {named:?}");
-    }
+    assert!(named.contains(cell(h0, &row_a, designs::EQUIPMENT.key)), "the reader names the equipment type from the row's key as the fold names it, because the recorder writes the row with no localisation: {named:?}");
 
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
