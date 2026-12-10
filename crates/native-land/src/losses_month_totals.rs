@@ -26,7 +26,7 @@ pub const NAME: ColumnSpec = ColumnSpec::new(views::months::NAME, CellKind::Text
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
     views::months::AMOUNT,
     CellKind::Value,
-    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or not recorded when that cannot be vouched for",
+    "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for",
 )
 .label("Manpower Lost")
 .unit("Casualties");
@@ -45,12 +45,12 @@ pub static LOSSES_MONTH_TOTALS: Descriptor = Descriptor {
     version: 2,
     title: "Army manpower losses of each month the recording has seen",
     shape: Shape::Table,
-    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month closed with nothing in the log for a slot held at its last hour",
+    key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[STACK],
-    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month whose last hour was read with nothing in the log for a slot held then is one row with an empty part: zero when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason; months before the branch began, months whose last hour was not read, and months the log held only in a gap, are not listed",
+    missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed",
 };
 
 pub const ARMY_INPUTS: [Input; 3] = [
@@ -84,6 +84,7 @@ const SOURCE_NOT_RECORDED: [&str; 3] = [
 const GROUP_NOT_READ: &str = "The army's army group was not read at this hour";
 const GROUP_UNNAMED: &str = "The army group's name was not read at this hour";
 const INDEPENDENT_LABEL: &str = "Independent armies";
+const LAST_HOUR_UNREAD: &str = "The month's last hour was not read, so whether the combat log held anything for it is not known";
 const READ_LATE: &str = "The combat log was not read from the month's first day, so an army that fought in it and was disbanded before the recording read it may be missing";
 const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so a month the combat log holds nothing for may have had entries the game already deleted";
 pub const INDEPENDENT: u64 = 0;
@@ -96,6 +97,7 @@ const GROUP_UNNAMED_NAME: u8 = 5;
 const WHOLE_MONTH_NAME: u8 = 6;
 const EQUIPMENT_TYPE_NAME: u8 = 7;
 const UNCLASSIFIED_NAME: u8 = 8;
+const QUIET_NAME: u8 = 9;
 
 pub type Id = (u32, i32, u64);
 pub type Group = (u32, i32);
@@ -159,7 +161,7 @@ pub fn name_cell(names: &Names, key: &NameKey) -> Option<Cell> {
         NameKey::Code(INDEPENDENT_NAME) => text_cell(INDEPENDENT_LABEL),
         NameKey::Code(GROUP_NOT_READ_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_NOT_READ))),
         NameKey::Code(GROUP_UNNAMED_NAME) => Cell::Text(TextValue::NotRecorded(reason(GROUP_UNNAMED))),
-        NameKey::Code(WHOLE_MONTH_NAME) => Cell::Empty,
+        NameKey::Code(WHOLE_MONTH_NAME | QUIET_NAME) => Cell::Empty,
         NameKey::Spelling(raw) => match names.get(raw) {
             Ok(Some(localised)) => text_cell(&clean_text(localised.as_bytes()).unwrap_or_else(|| raw.to_string())),
             _ => text_cell(raw),
@@ -463,17 +465,42 @@ impl Carried {
         Ok(())
     }
 
-    fn close_quiet_months(&mut self, month: i32, since: i32, held: impl Iterator<Item = u32>) {
+    fn drop_row(&mut self, id: Id) {
+        if let Some(row) = self.set.remove(&id) {
+            self.shown.remove(id);
+            self.keyed.forget(&row);
+        }
+        self.open_rows.remove(&id);
+        self.kept_rows.remove(&id);
+    }
+
+    fn quiet_id(&self, id: Id) -> bool {
+        self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1 == NameKey::Code(QUIET_NAME))
+    }
+
+    fn add_quiet(&mut self, rows: &mut Rows, month: i32, since: i32, held: &Holding) {
+        let quiet = NameKey::Code(QUIET_NAME);
+        let ended: Vec<Id> = self.open_rows.iter().filter(|(id, entry)| entry.1 == quiet && (id.1 < month || !held.held(id.0))).map(|(&id, _)| id).collect();
+        for id in ended {
+            if id.1 == month {
+                self.drop_row(id);
+            } else if let Some(entry) = self.open_rows.remove(&id) {
+                let entry = if entry.2.exact().is_some() { (entry.0, entry.1, Value::NotRecorded(reason(LAST_HOUR_UNREAD))) } else { entry };
+                self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                self.kept_rows.insert(id, entry);
+            }
+        }
         let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
-        for slot in held {
-            if self.frozen.contains_key(&(slot, month)) || self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
+        let amount = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
+        for slot in held.slots() {
+            let (group, id) = ((slot, month), (slot, month, WHOLE_MONTH));
+            if self.frozen.contains_key(&group) || rows.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
                 continue;
             }
-            let amount = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
-            let id = (slot, month, WHOLE_MONTH);
-            self.apply_row(id, "", whole_month_key(), amount.clone());
-            self.kept_rows.insert(id, (String::new(), whole_month_key(), amount));
-            self.frozen.insert((slot, month), ());
+            if self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).any(|(&held_id, _)| held_id != id || !self.quiet_id(id)) {
+                continue;
+            }
+            rows.insert(id, (String::new(), quiet.clone(), amount.clone()));
         }
     }
 
@@ -504,10 +531,11 @@ impl Carried {
         self.set.insert(id, row);
     }
 
-    pub fn publish(&mut self, hour: i32, rows: Rows, held: &Holding) {
+    pub fn publish(&mut self, hour: i32, mut rows: Rows, held: &Holding) {
         let current = month_index(hour);
         self.published = Some(current);
         let since = *self.since.get_or_insert(hour);
+        self.add_quiet(&mut rows, current, since, held);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
         for (&(slot, month, _), (_, _, amount)) in &rows {
             if !self.frozen.contains_key(&(slot, month)) {
@@ -523,12 +551,7 @@ impl Carried {
         for &(slot, month) in live.keys() {
             let stale: Vec<Id> = self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).map(|(id, _)| *id).filter(|id| !rows.contains_key(id)).collect();
             for id in stale {
-                if let Some(row) = self.set.remove(&id) {
-                    self.shown.remove(id);
-                    self.keyed.forget(&row);
-                }
-                self.open_rows.remove(&id);
-                self.kept_rows.remove(&id);
+                self.drop_row(id);
             }
         }
         for ((slot, month, part), (part_text, key, amount)) in rows {
@@ -567,7 +590,6 @@ impl Carried {
                     }
                 }
             }
-            self.close_quiet_months(current, since, held.slots());
         }
     }
 

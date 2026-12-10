@@ -506,15 +506,15 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     let mut expected: Vec<(String, Option<i64>)> = [(jan, "ground", 1488), (jan, "air", 988), (jan, "navy", 908), (feb, "ground", 310), (feb, "air", 45), (feb, "navy", 0)]
         .into_iter()
         .map(|(month, part, amount)| (format!("s0/m{month}/{part}"), Some(amount)))
-        .chain([(format!("s1/m{jan}/"), None)])
+        .chain([(format!("s1/m{jan}/"), None), (format!("s1/m{feb}/"), None)])
         .collect();
     expected.sort();
-    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts; a country with nothing in a month the recording began late in is not recorded for it");
+    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts; a country with nothing in a month the recording began late in is not recorded for it, and its month in progress has a row of its own");
     assert!(matches!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("first day")));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "slot"), Some(0));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "month"), Some(i64::from(jan)));
     assert_eq!(named(name_at(at, &format!("s0/m{feb}/air"))), Some("Air".to_owned()));
-    assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 3, "before February's row is written, only January is held");
+    assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 4, "before February's row is written, only January is held");
     assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.contains("Combat log manpower")), "an incomplete combat log refuses the hour");
     assert!(source[&(LOSSES_FEB_START + 8)].missing.is_some(), "a gap refuses the hour");
     let after = &source[&(LOSSES_FEB_START + 12)];
@@ -528,7 +528,7 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert_eq!(whole_at(at, &format!("s0/m{jan}/{northern}"), "amount"), Some(515), "an army's three sources add up under its army group");
     assert_eq!(whole_at(at, &format!("s0/m{feb}/{northern}"), "amount"), Some(355));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/unresolved"), "amount"), Some(2869), "armies whose group was never read, one with an unread parent and one with no order, share their own bucket");
-    assert_eq!(at.table.rows().len(), 4, "the three army-group rows and MNN's January, as by source");
+    assert_eq!(at.table.rows().len(), 5, "the three army-group rows and MNN's two months, as by source");
     assert_eq!(named(name_at(at, &format!("s0/m{jan}/{northern}"))), Some("Northern Group".to_owned()));
     assert!(matches!(name_at(at, &format!("s0/m{jan}/unresolved")), Some(TextValue::NotRecorded(_))), "the unread army group has no name, never a guess");
 }
@@ -744,7 +744,7 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     let combat = at("combat", "type");
     assert!(combat.missing.is_none(), "{:?}", combat.missing);
     let keys: Vec<&str> = combat.table.rows().iter().map(|row| row.key.as_str()).collect();
-    assert_eq!(keys.len(), 4, "{keys:?}");
+    assert_eq!(keys.len(), 5, "{keys:?}");
     assert_eq!(amount_at(&combat, &format!("s1/m{jan}/")), items(0), "a country whose log held nothing for a month read from its first day lost nothing in it");
     assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_rifle")), items(250_000), "a listed row and a kept dropped row of another army add up by type");
     assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_truck")), items(250_000));
@@ -763,15 +763,15 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     let enemy = at("enemy", "type");
     assert_eq!(amount_at(&enemy, &format!("s0/m{jan}/unclassified")), items(300_000), "the enemy ledger reads the enemy rows of its month's ordinal");
     assert!(matches!(name_at(&enemy, &format!("s0/m{jan}/unclassified")), Some(TextValue::NotRecorded(_))), "a design with no equipment type is unclassified, never guessed");
-    assert_eq!(enemy.table.rows().len(), 2);
+    assert_eq!(enemy.table.rows().len(), 4, "the enemy rows, and each country's months with nothing in the ledger");
 
     let recovered = at("recovered", "type");
     let keys: Vec<&str> = recovered.table.rows().iter().map(|row| row.key.as_str()).collect();
-    assert_eq!(keys, [format!("s0/m{jan}/"), format!("s1/m{jan}/")], "a ledger the log holds no month of lists each closed month as empty, and the open month not at all");
-    assert_eq!((amount_at(&recovered, &format!("s0/m{jan}/")), amount_at(&recovered, &format!("s1/m{jan}/"))), (items(0), items(0)));
+    assert_eq!(keys, [format!("s0/m{jan}/"), format!("s0/m{feb}/"), format!("s1/m{jan}/"), format!("s1/m{feb}/")], "a ledger the log holds no month of lists each month read as empty, the month in progress so far");
+    assert!(keys.iter().all(|key| amount_at(&recovered, key) == items(0)));
     let attrition = at("attrition", "type");
     assert!(attrition.missing.is_none());
-    assert_eq!(attrition.table.rows().len(), 2);
+    assert_eq!(attrition.table.rows().len(), 4);
 }
 
 #[test]
@@ -924,19 +924,26 @@ fn a_month_read_whole_with_nothing_in_the_combat_log_is_a_recorded_empty_month_a
     assert!(at.missing.is_none(), "{:?}", at.missing);
     let mut keys: Vec<&str> = at.table.rows().iter().map(|row| row.key.as_str()).collect();
     keys.sort_unstable();
-    let mut expected = [format!("s0/m{jan}/ground"), format!("s0/m{jan}/air"), format!("s0/m{jan}/navy"), format!("s1/m{jan}/"), format!("s0/m{mar}/"), format!("s1/m{mar}/")];
+    let mut expected = [format!("s0/m{jan}/ground"), format!("s0/m{jan}/air"), format!("s0/m{jan}/navy"), format!("s1/m{jan}/")]
+        .into_iter()
+        .chain([feb, mar, apr].into_iter().flat_map(|month| [format!("s0/m{month}/"), format!("s1/m{month}/")]))
+        .collect::<Vec<_>>();
     expected.sort_unstable();
-    assert_eq!(keys, expected, "February's last hour was not read, so it is not listed; April is in progress and its log holds nothing yet");
+    assert_eq!(keys, expected, "every month from the first, to the one in progress");
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "amount"), Some(420));
     assert_eq!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::known(Fixed::ZERO)), "a country whose log held nothing at the last hour of a month read from its first day lost nothing in it");
     for slot in [0, 1] {
         assert!(
+            matches!(amount_at(at, &format!("s{slot}/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("last hour was not read")),
+            "slot {slot}: February's last hour was not read, so nothing so far does not say nothing in the month"
+        );
+        assert!(
             matches!(amount_at(at, &format!("s{slot}/m{mar}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("first day")),
             "slot {slot}: March was read only from after its first day, so an army disbanded in the gap may be missing; it is not recorded, never zero"
         );
+        assert_eq!(amount_at(at, &format!("s{slot}/m{apr}/")), Some(widget_data::Value::known(Fixed::ZERO)), "slot {slot}: April, read from its first day, has nothing so far");
     }
-    assert!(states[&(feb_close - 10)].table.row(&RowKey::new(format!("s1/m{jan}/"))).is_some(), "a quiet month is listed from the hour it closes");
-    assert!(states[&(month_last_hour(jan) - 1)].table.row(&RowKey::new(format!("s1/m{jan}/"))).is_none(), "and not before");
+    assert_eq!(amount_at(&states[&(feb_close - 10)], &format!("s1/m{feb}/")), Some(widget_data::Value::known(Fixed::ZERO)), "while February runs, nothing so far reads as zero so far");
 
     let unknown = dataset_fixtures::states(&quiet_months_campaign(Facts::default(), stretches.clone()), reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
     assert!(
