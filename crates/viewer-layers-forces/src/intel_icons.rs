@@ -39,6 +39,12 @@ pub fn ours(frame: &DecodedFrame, choice: &perspective::Choice) -> io::Result<u3
     perspective::viewer(frame, &links, &tags, &choice.country).map(|(ours, _)| ours)
 }
 
+fn panicked(hour: Hour, why: &str) -> IntelIcons {
+    let mut icons = IntelIcons::default();
+    icons.report.reasons.insert(format!("the evaluation at hour {hour} panicked: {why}"), 1);
+    icons
+}
+
 #[derive(Clone, Debug)]
 pub struct FailedView {
     pub failure: HeadFailure,
@@ -99,7 +105,8 @@ impl Open {
                     }
                 };
                 let started = Instant::now();
-                let (icons, missed) = discovering(|| evaluate.icons(&job.frame, &job.choice));
+                let (icons, missed) = discovering(|| viewer_runtime::errors::caught(|| evaluate.icons(&job.frame, &job.choice)));
+                let icons = icons.unwrap_or_else(|why| panicked(job.frame.hour, &why));
                 let failures: Arc<[FailedView]> = if job.failures.is_empty() {
                     Arc::from([])
                 } else {
