@@ -12,10 +12,13 @@ use widget_data::value::Reason;
 use widget_data::{Text, TextValue};
 use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
-use crate::civil_wars::{CIVIL_WARS, civil_war_a, civil_war_b};
+use crate::civil_wars::{CIVIL_WARS, READS_ANNEXATIONS, annexation_of, civil_war_a, civil_war_b};
 
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Civil Wars", kind: OptionKind::Toggle { default: true } };
-pub const OUTCOME_NOT_RECORDED: &str = "Civil war outcome is not recorded: annexation events are not read by this history stream yet";
+pub const OUTCOME_UNSEEN: &str = "This civil war ended in hours the recording did not read in full, so who won is not known";
+pub const OUTCOME_UNREAD: &str = "This copy of the recording was prepared by an older BattlePlan that did not read who won its civil wars; opening it in BattlePlan prepares it again";
+pub const ENDED_WITHOUT_ANNEXATION: &str = "Ended without annexation";
+pub const ENDED_UNWON: &str = "Ended";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
 const READS: &[Read] = &[Read { dataset: &CIVIL_WARS, params: &[] }, HOLDERS];
@@ -76,17 +79,46 @@ fn side_tag(countries: &Labels, slot: u64, hour: i32) -> TextValue {
     }
 }
 
-fn war_title(lead_name: TextValue) -> TextValue {
-    match lead_name {
-        TextValue::Known(text) => match Text::new(format!("Civil war in {}", text.as_str())) {
+fn worded(name: TextValue, words: impl Fn(&str) -> String) -> TextValue {
+    match name {
+        TextValue::Known(text) => match Text::new(words(text.as_str())) {
             Ok(joined) => TextValue::Known(joined),
             Err(_) => TextValue::Known(text),
         },
-        TextValue::Partial { text, reason, bound } => match Text::new(format!("Civil war in {}", text.as_str())) {
+        TextValue::Partial { text, reason, bound } => match Text::new(words(text.as_str())) {
             Ok(joined) => TextValue::Partial { text: joined, reason, bound },
             Err(_) => TextValue::Partial { text, reason, bound },
         },
         other => other,
+    }
+}
+
+fn war_title(lead_name: TextValue) -> TextValue {
+    worded(lead_name, |name| format!("Civil war in {name}"))
+}
+
+fn known(words: &str) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(UNREASONED)), TextValue::Known)
+}
+
+fn outcome(episode: &Episode, annexations: &[(u32, u32, i32)], countries: &Labels) -> TextValue {
+    if episode.unseen {
+        return TextValue::NotRecorded(reason(OUTCOME_UNSEEN));
+    }
+    if !episode.reads_annexations {
+        return TextValue::NotRecorded(reason(OUTCOME_UNREAD));
+    }
+    let side = |slot: u32| episode.sides.iter().find(|side| side.slot == slot);
+    let out: BTreeSet<u32> = annexations
+        .iter()
+        .filter(|&&(annexer, annexed, hour)| side(annexer).is_some() && side(annexed).is_some_and(|side| side.first <= hour && hour <= side.last.saturating_add(1)))
+        .map(|&(_, annexed, _)| annexed)
+        .collect();
+    let remaining: Vec<u32> = episode.order.iter().copied().filter(|slot| !out.contains(slot)).collect();
+    match remaining.as_slice() {
+        _ if out.is_empty() => known(ENDED_WITHOUT_ANNEXATION),
+        [winner] => worded(countries.who_at(u64::from(*winner), episode.last).0, |name| format!("Won by {name}")),
+        _ => known(ENDED_UNWON),
     }
 }
 
@@ -97,6 +129,7 @@ struct Episode {
     ongoing: bool,
     held_before: bool,
     unseen: bool,
+    reads_annexations: bool,
     order: Vec<u32>,
     sides: Vec<SideEntry>,
 }
@@ -136,7 +169,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let mut replay = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
-    let runs = replay.shown(first).runs;
+    let (annexed, runs): (Vec<Run>, Vec<Run>) = replay.shown(first).runs.into_iter().partition(|run| annexation_of(run.key).is_some());
+    let annexations: Vec<(u32, u32, i32)> = annexed.iter().filter_map(|run| annexation_of(run.key).map(|(annexer, annexed)| (annexer, annexed, run.start))).collect();
 
     let mut listings = Vec::with_capacity(runs.len());
     let mut meta: HashMap<(u32, u32, i32), Run> = HashMap::with_capacity(runs.len());
@@ -169,6 +203,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         }
         let held_before = group_runs.iter().filter(|(l, _)| l.first == war_first).all(|(_, r)| r.held_before);
         let unseen = !ongoing && group_runs.iter().filter(|(l, _)| l.last == war_last).all(|(_, r)| r.unseen);
+        let reads_annexations = group_runs.iter().all(|(_, r)| r.id == READS_ANNEXATIONS);
         let lead = order.first().copied().unwrap_or(0);
         let id = episode_id(war_first, lead);
         let sides = order
@@ -181,7 +216,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
                 SideEntry { slot, first: side_first, last: side_last, ongoing: side_ongoing, held_before: side_held_before, unseen: side_unseen }
             })
             .collect();
-        episodes.push(Episode { id, first: war_first, last: war_last, ongoing, held_before, unseen, order, sides });
+        episodes.push(Episode { id, first: war_first, last: war_last, ongoing, held_before, unseen, reads_annexations, order, sides });
     }
 
     episodes.sort_by(|a, b| (!a.ongoing).cmp(&(!b.ongoing)).then_with(|| Reverse(a.first).cmp(&Reverse(b.first))).then_with(|| a.id.cmp(&b.id)));
@@ -207,16 +242,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let (lead_name, lead_paint, lead_art) = countries.who_at(u64::from(lead), episode.first);
         let lead_paint = data_paint(lead_paint);
         let title = war_title(lead_name);
-        let sub = if episode.ongoing {
-            TextValue::Known(Text::new(format!("Ongoing \u{00b7} {} sides", episode.sides.len())).expect("a fixed status"))
-        } else {
-            TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED))
-        };
-        let outcome = if episode.ongoing {
-            TextValue::Known(Text::new("Ongoing").expect("a fixed status"))
-        } else {
-            TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED))
-        };
+        let outcome = if episode.ongoing { known("Ongoing") } else { outcome(&episode, &annexations, &countries) };
+        let sides = episode.sides.len();
+        let sub = worded(outcome.clone(), |status| format!("{status} \u{00b7} {sides} sides"));
 
         let mut group = b.group(&war_key, title.clone()).sub(sub).outcome(outcome).opens(episode.ongoing);
         if let Some(paint) = lead_paint {
@@ -321,7 +349,101 @@ mod tests {
     use widget_models::timeline::{Kind, L, kind_of, run_key};
 
     use super::*;
-    use crate::civil_wars::civil_war_key;
+    use crate::civil_wars::{READS_ANNEXATIONS, annexation_key, civil_war_key};
+
+    fn history(hours: i32, each: impl Fn(i32, &mut HistoryOut)) -> (Arc<Window>, Vec<(i32, Gain)>) {
+        let mut out = HistoryOut::new();
+        let mut decoder = Decoder::default();
+        let gains: Vec<(i32, Gain)> = (0..=hours)
+            .map(|hour| {
+                out.begin(hour);
+                each(hour, &mut out);
+                let mut bytes = Vec::new();
+                if hour == 0 {
+                    out.take(&mut Vec::new());
+                    out.seed(&mut bytes);
+                } else {
+                    out.take(&mut bytes);
+                }
+                (hour, Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+            })
+            .collect();
+        (Window::new(views::Base::History { from: 0 }, 0, hours, gains.clone()), gains)
+    }
+
+    fn known(s: &str) -> Cell {
+        Cell::Text(TextValue::Known(Text::new(s).unwrap()))
+    }
+
+    fn four_countries() -> State {
+        let mut countries = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        for (key, name, tag, paint) in [("KQA#1", "Qarn Union", "KQA", 1), ("KQB#2", "Bexmark", "KQB", 2), ("KQC#3", "Zedland", "KQC", 3), ("KQD#4", "Vexia", "KQD", 4)] {
+            countries.push(RowKey::from(key), vec![known(name), Cell::Paint(Paint::Series(paint)), Cell::Art(Art::new(format!("flag/{tag}"), tag)), known(tag)]).unwrap();
+        }
+        State::new(countries)
+    }
+
+    #[test]
+    fn an_ended_civil_war_is_won_by_the_side_that_annexed_every_other_and_says_so_when_none_was_annexed() {
+        let (window, _) = history(8, |hour, out| {
+            if hour == 6 {
+                out.dark(Dark::Gap(Arc::from("No session of this branch was recorded at this hour")));
+                return;
+            }
+            out.lit();
+            let mut listing = |key: u64, lane: u64, hours: std::ops::RangeInclusive<i32>| {
+                if hours.contains(&hour) {
+                    out.present(key, lane, READS_ANNEXATIONS, hour == *hours.start());
+                } else {
+                    out.absent(key);
+                }
+            };
+            listing(civil_war_key(1, 2), 1, 1..=2);
+            listing(civil_war_key(1, 3), 1, 1..=3);
+            listing(civil_war_key(2, 3), 2, 1..=2);
+            listing(civil_war_key(4, 9), 4, 4..=5);
+            for (at, annexer, annexed) in [(3, 1, 2), (4, 1, 3)] {
+                if hour == at {
+                    out.present(annexation_key(annexer, annexed), u64::from(annexer), 0, true);
+                } else {
+                    out.absent(annexation_key(annexer, annexed));
+                }
+            }
+        });
+        let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&four_countries(), 0)))];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+        let model = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window, through: 8 }, &beside, 8).unwrap();
+        let lane = |key: &str| model.lanes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("lane {key}"));
+        let text = |key: &str, column: L| model.lanes.cell(lane(key), column.at()).text().cloned();
+        let known_text = |s: &str| Some(TextValue::Known(Text::new(s).unwrap()));
+        assert_eq!(text("cw:1:1", L::Outcome), known_text("Won by Qarn Union"), "the side that annexed both others won");
+        assert_eq!(text("cw:1:1", L::Sub), known_text("Won by Qarn Union · 3 sides"));
+        assert!(model.lanes.position(&RowKey::from("cw:0:1")).is_none() && model.lanes.rows().iter().all(|row| !row.key.as_str().contains(&annexation_key(1, 2).to_string())), "an annexation is no war of its own");
+        assert!(matches!(text("cw:4:4", L::Outcome), Some(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNSEEN), "a war whose end the recording did not read has no known outcome, and says why");
+    }
+
+    #[test]
+    fn a_civil_war_that_ended_with_no_annexation_says_so_and_one_from_an_older_index_says_why_it_has_no_outcome() {
+        for (id, want) in [(READS_ANNEXATIONS, None), (0, Some(OUTCOME_UNREAD))] {
+            let (window, _) = history(4, |hour, out| {
+                out.lit();
+                if (1..=2).contains(&hour) {
+                    out.present(civil_war_key(1, 2), 1, id, hour == 1);
+                } else {
+                    out.absent(civil_war_key(1, 2));
+                }
+            });
+            let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&four_countries(), 0)))];
+            let beside = Beside::new(DEFAULT.beside(), &sides);
+            let model = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window, through: 4 }, &beside, 4).unwrap();
+            let at = model.lanes.position(&RowKey::from("cw:1:1")).expect("the war");
+            let outcome = model.lanes.cell(at, L::Outcome.at()).text().cloned();
+            match want {
+                None => assert_eq!(outcome, Some(TextValue::Known(Text::new(ENDED_WITHOUT_ANNEXATION).unwrap())), "the war's end was read and no side was annexed"),
+                Some(why) => assert!(matches!(outcome, Some(TextValue::NotRecorded(said)) if said.as_str() == why), "an index written before outcomes were read says so"),
+            }
+        }
+    }
 
     #[test]
     fn civil_wars_timeline_groups_sides_filters_steps_and_keeps_missing_named() {
@@ -383,7 +505,7 @@ mod tests {
         assert_eq!(kind_of(&model.lanes.rows()[pos_b]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[pos_a]), Some(Kind::Group));
         assert_eq!(model.lanes.cell(pos_a, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Qarn Union"));
-        assert!(matches!(model.lanes.cell(pos_a, L::Sub.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("outcome")), "ended war keeps outcome honestly not recorded");
+        assert!(matches!(model.lanes.cell(pos_a, L::Sub.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNREAD), "an ended war from an index that read no annexations keeps its outcome not recorded, saying why");
         assert_eq!(model.lanes.cell(pos_b, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ongoing · 2 sides"));
 
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:1")).is_some());
