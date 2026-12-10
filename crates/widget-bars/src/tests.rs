@@ -2912,6 +2912,33 @@ fn army_race() -> Valid<BarsModel> {
     b.build().unwrap()
 }
 
+#[test]
+fn a_cut_ranked_race_says_which_of_its_rows_are_in_view_and_keeps_the_followed_row_pinned() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Manpower", Format::Integer);
+    b.unit("Manpower").ranked().follow("R40");
+    for i in 0..10i64 {
+        b.row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i));
+    }
+    b.row("R40", who("Country 40", 10), known(17));
+    let m = b.build().unwrap();
+    let seen = |d: &Drawn| Bars::in_view(&m, &BarsState::default(), &d.layout).and_then(|f| f.scope).map(|s| s.text);
+    let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 900.0));
+    assert_eq!(seen(&tall), None, "a race showing every row keeps its foot as it is");
+    let l = &tall.layout;
+    let room = l.body.y1 - (l.rows_top + l.viewport);
+    let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, l.rows_top + 3.0 * l.tops[0].1 + room));
+    let placed = short.layout.visible.len();
+    assert!((2..10).contains(&placed), "the short race is cut: {placed} rows placed");
+    assert_eq!(seen(&short), Some(format!("Manpower \u{b7} 1\u{2013}{} Shown", placed - 1)), "the rows in view are told apart from the filter; the followed row keeps the last place and is no end of the range");
+    let mut end = BarsState::default();
+    end.list.scroll = widget_core::Scroll::new(1_000_000.0);
+    let last = draw(&kit, &m, None, &end, short.layout.body);
+    let placed = last.layout.visible.len();
+    assert_eq!(Bars::in_view(&m, &end, &last.layout).and_then(|f| f.scope).map(|s| s.text), Some(format!("Manpower \u{b7} {}\u{2013}10 Shown", 12 - placed)), "scrolled to the end, the followed row from outside the ten is shown but not counted as an eleventh");
+    assert!(short.layout.placed(&RowKey::from("R40")).is_some(), "the followed row keeps its place");
+}
+
 fn value_label(l: &BarsLayout, key: &str) -> (String, Rect) {
     let p = l.placed(&RowKey::from(key)).unwrap();
     let text = p.marks.iter().find_map(|m| match m {
