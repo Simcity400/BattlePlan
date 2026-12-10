@@ -826,6 +826,48 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
     assert!((track.height() - l.whole).abs() < 0.5 && thumb.height() < track.height(), "the rail's window is the rows the foot names");
 }
 
+#[test]
+fn a_table_scaled_to_its_frame_hides_and_compacts_nothing_it_shows_at_one() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let date = t.date("date", "Date").keep().id();
+    let event = t.text("event", "Event").id();
+    let country = t.flags("country", "Country").id();
+    let choice = t.text("choice", "Choice").id();
+    let kind = t.who("kind", "Kind").id();
+    let resolved = t.date("resolved", "Resolved").id();
+    let place = t.text("place", "Province").id();
+    let source = t.text("source", "Source").id();
+    let description = t.text("description", "Description").grow().id();
+    let view = t.action("view", "View").id();
+    for i in 0..200 {
+        let long = format!("A long event description number {i} that runs on well past any column the frame could give it, as event texts do. ").repeat(4);
+        t.row(&format!("e{i}"))
+            .at(date, 100 + i)
+            .label(event, &format!("Event {i}"))
+            .flags(country, ["GER", "ITA"].iter().map(|tag| Who::named(tag).art(Art::new(format!("flag:{tag}"), *tag))).collect())
+            .label(choice, "A \u{b7} The king is dead. Viva el Rey!")
+            .who(kind, Who::named("Country event"))
+            .at(resolved, 100 + i)
+            .label(place, "Eastern Arag\u{f3}n and the coast")
+            .label(source, "Nationalist Spain's government")
+            .label(description, &long)
+            .action(view, "View");
+    }
+    let m = t.build().unwrap().into_model();
+    let mut p = table_panel();
+    p.resize((1600.0, 860.0));
+    p.set_model(widget_core::model::Valid::new(m.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let scaled = p.layout().unwrap();
+    let at_one = draw(&kit, &m, None, &TableState::default(), scaled.body);
+    assert!(at_one.layout.fit.hidden.is_empty() && at_one.layout.fit.cols.iter().all(|c| !c.compact), "every column shows whole at one in this frame");
+    assert!(p.fit() > 1.0, "a list that scrolls still grows by the chart curve: {}", p.fit());
+    assert_eq!(scaled.fit.hidden, Vec::<usize>::new(), "scaling hides no column that one shows, so no \"+N More\" appears");
+    assert!(scaled.fit.cols.iter().all(|c| !c.compact), "scaling compacts no column that one shows whole");
+}
+
 fn group(n: usize) -> String {
     let s = n.to_string();
     s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")

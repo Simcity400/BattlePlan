@@ -357,10 +357,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let pad2 = st.cell_pad_x + st.cell_pad_x;
-    let natural = rank_w + edges + widths.iter().map(|&(c, w)| {
+    let wish = rank_w + edges + widths.iter().map(|&(c, w)| {
         let l = model.look(c);
         if l.grow && l.kind.text_like() && set(c).is_none() { w.max((desired_content(model, c, cx) + pad2).ceil()) } else { w }
     }).sum::<f32>();
+    let floor = rank_w + edges + widths.iter().map(|&(c, w)| if model.look(c).width == Width::Cut && set(c).is_none() { w.min(st.text_width) } else { w }).sum::<f32>();
+    let natural = if wish <= width { wish } else { floor };
     let mut shown = widths;
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
         for (c, w) in &mut shown {
