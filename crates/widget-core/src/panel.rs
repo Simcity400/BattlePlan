@@ -795,7 +795,7 @@ impl<F: Family> Panel<F> {
             && let Some(expand) = self.frame.expand
         {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.controls.iter().find(|p| p.control == FrameControl::Expand)).map(|p| p.rect)?;
-            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).keys(self.frame.expand_key.clone()));
+            return Some(Tooltip::new(expand.label(), None, Vec::new(), anchor).keys(self.frame.expand_key.clone()).note(self.frame.expand_note.clone()));
         }
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()

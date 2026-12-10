@@ -38,6 +38,7 @@ fn content() -> FrameContent {
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         expand_key: None,
+        expand_note: None,
         measure: None,
         busy: false,
         window: None,

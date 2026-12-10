@@ -707,6 +707,21 @@ impl Menu<'_> {
         self.icon_button_sized(id, icon, label, size, danger, availability)
     }
 
+    pub fn icon_button_cued(&mut self, id: Id, icon: Icon, label: &str, cue: Option<&str>) -> Response {
+        let Some(cue) = cue else { return self.icon_button(id, icon, label, false, Availability::Open) };
+        let size = self.kit.icon_button();
+        let (response, ()) = self.hit(id, Look::Ghost { danger: false }, Sense::click(), centred(fixed(size.hit, size.hit)), |m, response| {
+            let live = chrome_controls::scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: false };
+            let ink = chrome_controls::scene::icon_ink(&m.kit.c, false, live);
+            m.icon(icon, size.glyph, ink, false);
+            let dot = m.kit.c.speed_dot_size;
+            let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: length(0.0), bottom: auto() }, size: sq(dot, dot), ..Default::default() };
+            m.add(corner, Kind::Fill { role: m.kit.c.speed_dot_mark, radius: dot, opacity: 1.0 });
+        });
+        access::button(&response, label, Availability::Open);
+        kit_ui::on_hover_tooltip(response, &self.kit, &format!("{label} · {cue}"), false)
+    }
+
     pub fn icon_button_sized(&mut self, id: Id, icon: Icon, label: &str, size: chrome_controls::metrics::IconButton, danger: bool, availability: Availability<'_>) -> Response {
         let open = availability.open();
         let (response, ()) = self.hit(id, Look::Ghost { danger }, sense(availability, Sense::click()), centred(fixed(size.hit, size.hit)), |m, response| {

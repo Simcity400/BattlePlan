@@ -1166,6 +1166,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
         root: Vec::new(),
         drill: Vec::new(),
     };

@@ -864,6 +864,7 @@ pub struct Viewer {
     tooltip_refused: BTreeMap<String, usize>,
     counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
+    pane_cut: bool,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
     hits_stamp: u64,
@@ -1544,6 +1545,7 @@ impl Viewer {
             tooltip_refused: Default::default(),
             counter_report: Arc::default(),
             combat_painted: Default::default(),
+            pane_cut: false,
             overlay_hits: Default::default(),
             map_hits: Default::default(),
             hits_stamp: 0,
@@ -2762,6 +2764,10 @@ impl Viewer {
 
     pub(crate) fn overlay_hour(&self) -> Option<replay_data::Hour> {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
+    }
+
+    pub(crate) fn pane_cut(&self) -> bool {
+        self.pane_cut
     }
 
     pub(crate) fn map_loading(&self) -> bool {
@@ -6515,6 +6521,7 @@ impl Viewer {
                 ui.ctx().request_repaint();
             }
             self.combat_painted = drawn.as_ref().map(combat::Drawn::footprint).unwrap_or_default();
+            self.pane_cut = drawn.as_ref().is_some_and(|drawn| drawn.rect[2] > extent[0] || drawn.rect[3] > extent[1]);
             if let Some(drawn) = &drawn {
                 self.interface_sounds.extend(
                     drawn

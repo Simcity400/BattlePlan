@@ -407,6 +407,7 @@ pub struct PopOutShown<'a> {
     pub app: &'a app_state::app::App,
     pub map: Option<&'a app_state::map::MapView>,
     pub loading: Option<String>,
+    pub pane_cut: bool,
     pub access: Option<crate::access::MapTree<'a>>,
     pub map_inputs: MapGearInputs<'a>,
     pub flag: Option<widget_data::art::Art>,

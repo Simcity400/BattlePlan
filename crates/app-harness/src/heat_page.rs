@@ -404,6 +404,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         exported: None,
         expand: None,
         expand_key: None,
+        expand_note: None,
     }
 }
 

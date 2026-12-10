@@ -414,8 +414,9 @@ impl Painter<'_> {
         if selected {
             out.b.rect(key.child("selected"), rect, &RectStyle::fill(self.colour(self.c.range_band)).radius(radius));
         }
-        if ctl == Ctl::Steps
-            && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some())
+        if (ctl == Ctl::Steps
+            && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some()))
+            || super::cued(self.model, self.laid, ctl)
         {
             let (size, ring) = (self.c.speed_dot_size * self.s, self.c.speed_dot_ring * self.s);
             let dot = Rect::new(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size);

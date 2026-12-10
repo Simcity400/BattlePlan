@@ -2279,6 +2279,7 @@ impl Shell {
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
+            map_pane_cut: matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && self.map.pane_cut(),
             pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
@@ -3446,6 +3447,10 @@ impl Shell {
         let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
+        let cut = match self.app.map_place() {
+            Some(MapSurface::Widget(id)) if self.map.pane_cut() && expanded != Some(id) => Some(id),
+            _ => None,
+        };
         let shown = crate::dashboard::Shown {
             placements: &placements,
             page: self.app.pages().shown(),
@@ -3458,6 +3463,7 @@ impl Shell {
             countries: countries_list.as_ref(),
             editing,
             expanded,
+            cut,
             groups: &held_groups,
             group_hours,
             compared: compared.clone(),
@@ -3482,6 +3488,7 @@ impl Shell {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
+                presentation.expand_note = (cut == Some(*id)).then(|| crate::map::PANE_CUT.to_owned());
             }
             for placement in placements.iter() {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
@@ -4056,6 +4063,7 @@ impl Shell {
             app: &self.app,
             map: (!self.app.map().closed()).then(|| self.app.map().state()),
             loading: (crate::popout::busy_over(self.app.map_place(), self.map.loading()) == Some(MapSurface::PopOut)).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+            pane_cut: self.map.pane_cut(),
             access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / frame.pixels_per_point }),
             map_inputs: crate::map_gear::Inputs { game, countries, mods: &self.visual_mods },
             flag,
