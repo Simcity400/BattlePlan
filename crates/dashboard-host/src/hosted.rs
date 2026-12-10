@@ -632,6 +632,7 @@ where
         let reading = matches!(self.chip.or(self.panel.frame().time).map(TimeChip::unwrapped), Some(TimeChip::Reading { .. }));
         held.body == next.body
             && held.chip == next.chip
+            && held.rest == next.rest
             && held.now == next.now
             && held.next == next.next
             && held.hour == next.hour
