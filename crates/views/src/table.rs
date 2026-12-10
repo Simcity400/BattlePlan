@@ -245,7 +245,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Shown::Percent { key: key_column, decimals } => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), key)));
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, Format::RecordedPercent(decimals)).bars().absent(absent.clone()), key, look.hint(&spec.key))));
             }
             Shown::OutOf { value, of, label, tips } => {
                 let c = column(value)?;
