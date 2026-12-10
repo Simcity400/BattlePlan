@@ -468,6 +468,15 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     assert!(texts(&layout_of(&kit, &huge, None, 640.0, 300.0).visible[0]).contains(&"2,960,400".to_owned()), "a wide mix ends each row with its exact total");
     let narrow = layout_of(&kit, &huge, None, 340.0, 300.0);
     assert!(texts(&narrow.visible[0]).contains(&"2.96M".to_owned()), "a narrow mix keeps the row-end total as a compact figure: {:?}", texts(&narrow.visible[0]));
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
+    b.share_row("none", who("none", 0), known(0), [(Arc::from("p0"), known(0)), (Arc::from("p1"), known(0))]);
+    b.share_row("unsplit", who("unsplit", 1), known(0), []);
+    let zero = layout_of(&kit, &b.build().unwrap(), None, 640.0, 300.0);
+    for row in &zero.visible {
+        let bars = row.marks.iter().filter(|m| matches!(m, Mark::Bar { .. })).count();
+        assert_eq!(bars, 0, "a whole of zero draws no bar, never a full-width track that reads as all of it: {:?}", row.key);
+        assert!(texts(row).contains(&"0".to_owned()), "and still says its 0: {:?}", texts(row));
+    }
 }
 
 #[test]

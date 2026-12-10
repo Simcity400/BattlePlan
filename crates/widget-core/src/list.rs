@@ -835,7 +835,7 @@ mod tests {
         let (extent, _) = stack(&mut drifting, end, 300.0, 1.0, None);
         assert!(drifting.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0 && w[0].1.fract() == 0.0), "a float step at a half pixel never splits a row from the next");
         assert_eq!(extent, drifting.last().map_or(0.0, |(t, h)| t + h));
-        let rules = crate::natural::Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5 };
+        let rules = crate::natural::Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5 };
         let mut spread = vec![(0.0, 27.5), (27.5, 27.5), (55.0, 0.0), (55.0, 27.5), (82.5, 27.5)];
         assert_eq!(stack(&mut spread, 110.0, 200.0, 1.0, Some((rules, 27.5))), (164.0, -13.0), "rows a fit factor left short spread into the spare height by whole pixels");
         assert_eq!(spread, vec![(0.0, 41.0), (41.0, 41.0), (82.0, 0.0), (82.0, 41.0), (123.0, 41.0)], "spread rows stay on whole pixels and a folded row stays shut");

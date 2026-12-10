@@ -1474,6 +1474,26 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
 }
 
 #[test]
+fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has_room_and_on_hover_when_it_does_not() {
+    let kit = Kit::new();
+    let flag = || Art::new("flag:K", "K");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
+    b.line("K~0", who("Korrland · Enemy Losses", 2).art(flag())).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
+    b.line("K~1", who("Korrland · Own Losses", 2).art(flag()).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    b.line("L", who("Lunmark", 3).art(Art::new("flag:L", "L"))).readings([(H1936, known(3)), (H1936 + 100, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let wide = draw(&kit, &m, None, &ChartState::default(), 1600.0, 700.0);
+    let named: Vec<(String, Option<String>)> = wide.layout.labels.iter().map(|e| (e.full_name.clone(), e.name.as_ref().map(glyphs))).collect();
+    assert!(named.iter().all(|(full, said)| said.as_deref() == Some(full.as_str())), "a wide frame names every flagged line in full where it ends: {named:?}");
+    let tile = draw(&kit, &m, None, &ChartState::default(), 400.0, 240.0);
+    assert!(tile.layout.plot.width() > 400.0 * 0.6, "a tile keeps its plot and leaves the names to the hover");
+    for e in &tile.layout.labels {
+        let tip = TimeChart::tooltip(&m, &tile.layout, &ChartTarget::Label(e.key.clone()), None).expect("every end label has a hover");
+        assert_eq!(tip.title, e.full_name, "hovering or focusing an end label names its country and measure in full");
+    }
+}
+
+#[test]
 fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
     let kit = Kit::new();
     for end in [87_599, 438_000] {

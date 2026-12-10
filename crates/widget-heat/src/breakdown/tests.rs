@@ -430,6 +430,15 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
             assert!(l.dial.is_some());
         }
     }
+    let mut m = (*spending(10, 500, 300, 500)).clone();
+    m.spec.0.form = Form::Parts;
+    let p = panel(&kit, Valid::new(m).unwrap(), (1680.0, 900.0));
+    let l = p.layout().unwrap();
+    let bar = l.anchors.values().fold(None::<scene_marks::Rect>, |acc, r| Some(acc.map_or(*r, |a| a.union(r))));
+    let (bar, list) = (bar.expect("the bar draws its parts"), l.list.as_ref().expect("the parts list").rect);
+    assert!((bar.x0 - list.x0).abs() <= 1.0 && (bar.x1 - list.x1).abs() <= 1.0, "a parts bar and its list share one width: {bar:?} over {list:?}");
+    let body = l.body;
+    assert!((f32::midpoint(list.x0, list.x1) - body.centre().x).abs() <= 1.0, "and sit centred in a frame wider than they need: {list:?} in {body:?}");
 }
 
 #[test]

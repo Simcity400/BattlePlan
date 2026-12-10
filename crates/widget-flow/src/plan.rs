@@ -369,7 +369,8 @@ pub fn most(plan: &Plan, r: &Reading) -> f64 {
 pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
     let floor = extent(plan, &heights(plan, r, 0.0, s), s);
     let n = busiest_side(plan);
-    let sparse = n as f32 * s.node_max + (n - 1) as f32 * s.gap;
+    let per_node = s.label + (s.node_max - s.label).max(0.0) * (1.0 - 1.0 / n as f32);
+    let sparse = n as f32 * per_node + (n - 1) as f32 * s.gap;
     let available = if floor > viewport { floor + viewport } else { viewport.min(sparse).max(floor) };
     let most = most(plan, r);
     let mut scale = 0.0f64;

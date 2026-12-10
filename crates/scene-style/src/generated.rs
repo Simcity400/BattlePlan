@@ -2408,6 +2408,7 @@ pub struct FrameStyle {
     pub body_pad_bottom: f32,
     pub state_icon_disc: f32,
     pub state_max_width: f32,
+    pub state_page_ratio: f32,
     pub state_line_gap: f32,
     pub held_opacity: f32,
     pub held_badge_delay_ms: u32,
@@ -2479,6 +2480,7 @@ pub struct FrameStyle {
     pub fit_tile_height: f32,
     pub fit_kept_count: u32,
     pub fit_spread_ratio: f32,
+    pub fit_type_title_ratio: f32,
     pub icon_glyph_size: f32,
     pub icon_opacity: f32,
     pub icon_mark: ColourRole,
@@ -2566,6 +2568,7 @@ impl FrameStyle {
         body_pad_bottom: 14.0,
         state_icon_disc: 28.0,
         state_max_width: 360.0,
+        state_page_ratio: 2.0,
         state_line_gap: 4.0,
         held_opacity: 0.55,
         held_badge_delay_ms: 500,
@@ -2637,6 +2640,7 @@ impl FrameStyle {
         fit_tile_height: 280.0,
         fit_kept_count: 3,
         fit_spread_ratio: 1.5,
+        fit_type_title_ratio: 1.5,
         icon_glyph_size: 15.0,
         icon_opacity: 0.8,
         icon_mark: ColourRole::TextSecondary,
@@ -2717,6 +2721,7 @@ impl FrameStyle {
             body_pad_bottom: scale.px(d.body_pad_bottom),
             state_icon_disc: scale.px(d.state_icon_disc),
             state_max_width: scale.px(d.state_max_width),
+            state_page_ratio: d.state_page_ratio,
             state_line_gap: scale.px(d.state_line_gap),
             held_opacity: d.held_opacity,
             held_badge_delay_ms: d.held_badge_delay_ms,
@@ -2788,6 +2793,7 @@ impl FrameStyle {
             fit_tile_height: scale.px(d.fit_tile_height),
             fit_kept_count: d.fit_kept_count,
             fit_spread_ratio: d.fit_spread_ratio,
+            fit_type_title_ratio: d.fit_type_title_ratio,
             icon_glyph_size: scale.px(d.icon_glyph_size),
             icon_opacity: d.icon_opacity,
             icon_mark: d.icon_mark,
@@ -2854,7 +2860,7 @@ impl FrameStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "fitKeptCount", "fitSpreadRatio", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
+        let t = r.family("frame", &["headerHeight", "headerPadLeft", "headerPadRight", "iconSize", "titleGap", "controlHeight", "controlGap", "menuWidth", "hitTarget", "bodyPadX", "bodyPadTop", "bodyPadBottom", "stateIconDisc", "stateMaxWidth", "statePageRatio", "stateLineGap", "heldOpacity", "heldBadgeDelayMs", "heldDimMs", "titleFont", "summaryFont", "summaryInk", "panelRadius", "panelBlur", "liveDotSize", "spinnerSize", "spinnerStroke", "spinnerTurnMs", "chevronSize", "chevronStroke", "chipFlagW", "chipFlagH", "clickSlop", "typeaheadResetMs", "scrollMotion", "scrollRestMs", "rowTighten", "loadingLabelDelayMs", "pulseMs", "pulseLowOpacity", "skeletonBarHeight", "skeletonFigureWidth", "busyDotSize", "busyDotGap", "busyDotCount", "busyPeriodMs", "busyLowOpacity", "platePad", "hatchPitch", "stateDiscOpacity", "titleInk", "chipBand", "chipHoverBand", "gripHoverBand", "menuHoverBand", "chipInk", "chipHeldInk", "viewMenuInk", "gripMark", "menuMark", "menuHoverMark", "chevronMark", "liveMark", "spinnerMark", "statePlate", "stateTitleInk", "stateQuietTitleInk", "stateDetailInk", "stateFailureBand", "stateFailureMark", "busyMark", "artEdge", "tightPadLeft", "tightPadRight", "tightGap", "tightControlGap", "compactWidth", "fitMaxRatio", "fitStepRatio", "fitChartMaxRatio", "fitChartPowerRatio", "fitTileWidth", "fitTileHeight", "fitKeptCount", "fitSpreadRatio", "fitTypeTitleRatio", "iconGlyphSize", "iconOpacity", "iconMark", "menuHeight", "gripWidth", "gripHeight", "gripHoverMark", "timeFont", "chipRadius", "chipIconSize", "countryPadLeft", "countryPadRight", "countryCompactPadRight", "countryGap", "countryChevronGap", "countryCompactGap", "viewMenuPadLeft", "viewMenuPadRight", "viewMenuGap", "measurePadX", "measureGap", "headerRule", "panelEdge", "panelHighlight", "timePadLeft", "timePadRight", "timeGap", "timeIconSize", "timeMark", "livePulseInset", "livePulseOpacity", "liveHoverMark", "labelSampleCount", "backSize", "backPlate", "backHoverPlate", "backMark", "drilledMeasureWidth", "drilledFlagWidth", "foldTimeWidth", "fitSlack", "footRowHeight", "footGap", "footSlotGap", "footWordGap", "footDotSize", "footCompactWidth", "footFont", "footFigureFont", "footInk", "footLinkInk", "footFigureInk", "footDotMark", "railWidth", "railGap", "railMinLength", "railTrack", "railMark", "showIcon", "showHeaderRule", "showLivePulse", "controlsOrder"])?;
         Ok(Self {
             header_height: t.real("headerHeight")?,
             header_pad_left: t.real("headerPadLeft")?,
@@ -2870,6 +2876,7 @@ impl FrameStyle {
             body_pad_bottom: t.real("bodyPadBottom")?,
             state_icon_disc: t.real("stateIconDisc")?,
             state_max_width: t.real("stateMaxWidth")?,
+            state_page_ratio: t.real("statePageRatio")?,
             state_line_gap: t.real("stateLineGap")?,
             held_opacity: t.real("heldOpacity")?,
             held_badge_delay_ms: t.whole("heldBadgeDelayMs")?,
@@ -2941,6 +2948,7 @@ impl FrameStyle {
             fit_tile_height: t.real("fitTileHeight")?,
             fit_kept_count: t.whole("fitKeptCount")?,
             fit_spread_ratio: t.real("fitSpreadRatio")?,
+            fit_type_title_ratio: t.real("fitTypeTitleRatio")?,
             icon_glyph_size: t.real("iconGlyphSize")?,
             icon_opacity: t.real("iconOpacity")?,
             icon_mark: t.colour("iconMark")?,
@@ -3847,6 +3855,7 @@ pub struct TimeChartStyle {
     pub end_label_inner_gap: f32,
     pub end_label_pad: f32,
     pub end_label_sample: f32,
+    pub end_label_named_width: f32,
     pub pad_top_ratio: f32,
     pub pad_below_ratio: f32,
     pub min_gap_width: f32,
@@ -3992,6 +4001,7 @@ impl TimeChartStyle {
         end_label_inner_gap: 6.0,
         end_label_pad: 6.0,
         end_label_sample: 15.0,
+        end_label_named_width: 900.0,
         pad_top_ratio: 0.08,
         pad_below_ratio: 0.12,
         min_gap_width: 2.0,
@@ -4137,6 +4147,7 @@ impl TimeChartStyle {
             end_label_inner_gap: scale.px(d.end_label_inner_gap),
             end_label_pad: scale.px(d.end_label_pad),
             end_label_sample: scale.px(d.end_label_sample),
+            end_label_named_width: scale.px(d.end_label_named_width),
             pad_top_ratio: d.pad_top_ratio,
             pad_below_ratio: d.pad_below_ratio,
             min_gap_width: scale.px(d.min_gap_width),
@@ -4240,7 +4251,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxColumn", "endLabelColumnRatio", "endLabelNarrowRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "endLabelNamedWidth", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "stackFillOpacity", "stackEdge", "stackRule", "reuseDash", "reuseGap", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4284,6 +4295,7 @@ impl TimeChartStyle {
             end_label_inner_gap: t.real("endLabelInnerGap")?,
             end_label_pad: t.real("endLabelPad")?,
             end_label_sample: t.real("endLabelSample")?,
+            end_label_named_width: t.real("endLabelNamedWidth")?,
             pad_top_ratio: t.real("padTopRatio")?,
             pad_below_ratio: t.real("padBelowRatio")?,
             min_gap_width: t.real("minGapWidth")?,
@@ -5743,6 +5755,7 @@ impl HeatMatrixStyle {
 pub struct HeatLanesStyle {
     pub name_width: f32,
     pub name_width_compact: f32,
+    pub plot_keep_width: f32,
     pub wide_min: f32,
     pub medium_min: f32,
     pub compressed_min: f32,
@@ -5803,6 +5816,7 @@ impl HeatLanesStyle {
     pub(crate) const DESIGN: Self = Self {
         name_width: 150.0,
         name_width_compact: 118.0,
+        plot_keep_width: 560.0,
         wide_min: 460.0,
         medium_min: 330.0,
         compressed_min: 230.0,
@@ -5863,6 +5877,7 @@ impl HeatLanesStyle {
         Self {
             name_width: scale.px(d.name_width),
             name_width_compact: scale.px(d.name_width_compact),
+            plot_keep_width: scale.px(d.plot_keep_width),
             wide_min: scale.px(d.wide_min),
             medium_min: scale.px(d.medium_min),
             compressed_min: scale.px(d.compressed_min),
@@ -5921,10 +5936,11 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["nameWidth", "nameWidthCompact", "plotKeepWidth", "wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "addHeight", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "rowBandRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "rowMax", "trackInset", "plotMin", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "dateChipFont", "dateChipHeight", "dateChipPad", "dateChipLift", "dateChipRadius", "dateChipClear", "dateChipPlate", "dateChipInk", "hoverChipPlate", "hoverChipInk", "dateChipRule", "crosshair", "playheadRule", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             name_width: t.real("nameWidth")?,
             name_width_compact: t.real("nameWidthCompact")?,
+            plot_keep_width: t.real("plotKeepWidth")?,
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
             compressed_min: t.real("compressedMin")?,
@@ -6279,6 +6295,7 @@ pub struct TimelineStyle {
     pub outcome_max_ratio: f32,
     pub outcome_min_width: f32,
     pub outcome_gap: f32,
+    pub plot_keep_width: f32,
     pub indent: f32,
     pub chevron_width: f32,
     pub chevron_gap: f32,
@@ -6365,6 +6382,7 @@ impl TimelineStyle {
         outcome_max_ratio: 0.25,
         outcome_min_width: 540.0,
         outcome_gap: 16.0,
+        plot_keep_width: 560.0,
         indent: 18.0,
         chevron_width: 10.0,
         chevron_gap: 6.0,
@@ -6451,6 +6469,7 @@ impl TimelineStyle {
             outcome_max_ratio: d.outcome_max_ratio,
             outcome_min_width: scale.px(d.outcome_min_width),
             outcome_gap: scale.px(d.outcome_gap),
+            plot_keep_width: scale.px(d.plot_keep_width),
             indent: scale.px(d.indent),
             chevron_width: scale.px(d.chevron_width),
             chevron_gap: scale.px(d.chevron_gap),
@@ -6519,7 +6538,7 @@ impl TimelineStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
+        let t = r.family("timeline", &["laneHeight", "laneHeightCompact", "headingHeight", "barHeight", "barRadius", "groupRuleHeight", "axisHeight", "topPad", "labelWidth", "labelMin", "labelMaxRatio", "compactBelow", "plotGap", "plotMin", "outcomeWidth", "outcomeMaxRatio", "outcomeMinWidth", "outcomeGap", "plotKeepWidth", "indent", "chevronWidth", "chevronGap", "chevronSize", "chevronStroke", "flagW", "flagH", "iconSize", "iconRadius", "swatchSize", "swatchRadius", "mediaGap", "pairGap", "nameRise", "subDrop", "runLabelGap", "insideMin", "insideStepCount", "minRun", "eventSize", "leadingEdge", "leadingEdgeOpacity", "endedOpacity", "lighterOpacity", "minorGridOpacity", "subIconSize", "markStroke", "playheadWidth", "dateChipHeight", "dateChipPad", "dateChipRadius", "dateChipClear", "zoomMinHours", "zoomStep", "panRatio", "nameFont", "subFont", "runLabel", "insideFont", "tickFont", "outcomeFont", "headingFont", "dateChipFont", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "nameInk", "subInk", "runLabelInk", "outcomeInk", "headingInk", "tickInk", "yearInk", "runFill", "chevronMark", "playhead", "groupDivider", "tickGrid", "fillInkDark", "fillInkLight", "dateChipPlate", "dateChipInk", "leadingEdgeLine"])?;
         Ok(Self {
             lane_height: t.real("laneHeight")?,
             lane_height_compact: t.real("laneHeightCompact")?,
@@ -6539,6 +6558,7 @@ impl TimelineStyle {
             outcome_max_ratio: t.real("outcomeMaxRatio")?,
             outcome_min_width: t.real("outcomeMinWidth")?,
             outcome_gap: t.real("outcomeGap")?,
+            plot_keep_width: t.real("plotKeepWidth")?,
             indent: t.real("indent")?,
             chevron_width: t.real("chevronWidth")?,
             chevron_gap: t.real("chevronGap")?,

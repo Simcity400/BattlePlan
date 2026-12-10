@@ -777,7 +777,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
             let sample = paired(model).then(|| line_dash(model, k, cx).map_or(Sample::Solid, Sample::Dashed));
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
-            let show_name = art.is_none() || (spec.form != Form::Lines && !small);
+            let show_name = art.is_none() || if spec.form == Form::Lines { body.width() >= st.end_label_named_width } else { !small };
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);

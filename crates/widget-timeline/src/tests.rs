@@ -89,6 +89,28 @@ fn wars(hour: i32) -> TimelineModel {
 }
 
 #[test]
+fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_tile_keeps_its_plot() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &kit.styles.timeline;
+    let sub = "Invader 0% · Cavalry Leader 0% · Urban Assault Specialist 19% · Skilled Staffer 53%";
+    let outcome = "241 fought · 99 won · 142 lost";
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("career", text("Training")).sub(text(sub)).outcome(text(outcome));
+    b.lane("command", text("Command"));
+    b.run("command", "c", FIRST + 100 * DAY, None).label(text("Army 1")).paint(Paint::Series(0));
+    let m = b.build().unwrap().into_model();
+    let wide = draw(&kit, &m, 1600.0, 600.0).layout.geo;
+    let sub_w = cx.text.width(sub, &cx.ty(st.sub_font));
+    let outcome_w = cx.text.width(outcome, &cx.ty(st.outcome_font));
+    assert!(wide.label.1 - wide.label.0 >= sub_w, "a wide frame shows the lane's whole line: {:?} for {sub_w}", wide.label);
+    assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
+    assert!(wide.plot.1 - wide.plot.0 >= st.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
+    let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
+    assert!(tile.label.1 - tile.label.0 <= st.label_width, "a tile keeps its label column: {:?}", tile.label);
+}
+
+#[test]
 fn the_builder_refuses_what_it_cannot_draw_by_name() {
     let mut b = TimelineBuilder::new(FIRST + 10, FIRST);
     b.lane("a", text("A"));

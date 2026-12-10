@@ -71,6 +71,7 @@ pub struct Geometry {
     pub axis: Rect,
     pub rows_top: f32,
     pub viewport: f32,
+    pub grown: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -442,10 +443,10 @@ pub fn compact(model: &TimelineModel, body: Rect, cx: &Ctx<'_>) -> bool {
 }
 
 pub fn geometry(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[LegendEntry], cx: &Ctx<'_>) -> Geometry {
-    geometry_for(body, compact, any_outcome, (legend_entries, LegendAt::Top), None, cx)
+    geometry_for(body, compact, any_outcome, (legend_entries, LegendAt::Top), (None, None), cx)
 }
 
-fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, placed): (&[LegendEntry], LegendAt), desired_label: Option<f32>, cx: &Ctx<'_>) -> Geometry {
+fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, placed): (&[LegendEntry], LegendAt), (desired_label, desired_outcome): (Option<f32>, Option<f32>), cx: &Ctx<'_>) -> Geometry {
     let st = &cx.styles.timeline;
     let placed = if legend_entries.is_empty() { LegendAt::Top } else { placed.shown(widget_core::paint::wide(full, cx)) };
     let side_w = cx.styles.legend.side_width.min(full.width().max(0.0));
@@ -457,13 +458,25 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     };
     let w = body.width().max(0.0);
     let min_label = st.label_min.min(w);
-    let max_label = if compact { min_label } else { st.label_width.min((w * st.label_max_ratio).floor()).max(st.label_min).min(w) };
-    let label_w = match desired_label {
+    let label_cap = (w * st.label_max_ratio).floor();
+    let max_label = if compact { min_label } else { st.label_width.min(label_cap).max(st.label_min).min(w) };
+    let label_std = match desired_label {
         Some(d) if d > 0.0 => d.ceil().clamp(min_label, max_label),
         _ => max_label,
     };
     let has_outcome = !compact && w >= st.outcome_min_width && any_outcome;
-    let outcome_w = if has_outcome { st.outcome_width.min((w * st.outcome_max_ratio).floor()) } else { 0.0 };
+    let outcome_cap = (w * st.outcome_max_ratio).floor();
+    let outcome_std = if has_outcome { st.outcome_width.min(outcome_cap) } else { 0.0 };
+    let gaps = st.plot_gap + if has_outcome { st.outcome_gap } else { 0.0 };
+    let mut spare = if compact { 0.0 } else { (w - st.plot_keep_width - label_std - outcome_std - gaps).max(0.0) };
+    let mut more = |desired: Option<f32>, standard: f32, cap: f32| {
+        let wanted = desired.map_or(0.0, |d| (d.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(spare);
+        spare -= wanted;
+        wanted
+    };
+    let label_more = more(desired_label, label_std, label_cap);
+    let outcome_more = if has_outcome { more(desired_outcome, outcome_std, outcome_cap) } else { 0.0 };
+    let (label_w, outcome_w) = (label_std + label_more, outcome_std + outcome_more);
     let plot0 = body.x0 + label_w + st.plot_gap;
     let plot1 = (body.x1 - if has_outcome { outcome_w + st.outcome_gap } else { 0.0 }).max(plot0 + st.plot_min);
     let outcome = has_outcome.then(|| (plot1 + st.outcome_gap, body.x1));
@@ -483,7 +496,7 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport }
+    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, grown: label_more + outcome_more }
 }
 
 impl Geometry {
@@ -554,6 +567,17 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
             chrome + (name_w + pair_w).max(sub_w)
         },
     );
+    (widest > 0.0).then_some(widest)
+}
+
+fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, cx: &Ctx<'_>) -> Option<f32> {
+    if compact {
+        return None;
+    }
+    let t = &model.lanes;
+    let style = cx.ty(cx.styles.timeline.outcome_font);
+    let said = |line: &Line| facts::lane(t, line.index).outcome.and_then(TextValue::text).map(|s| s.as_str());
+    let widest = sample_widest_with(lines, cx.styles.frame.label_sample_count as usize, |line| said(line).map_or(0, str::len), |line| said(line).map_or(0.0, |s| cx.text.width(s, &style)));
     (widest > 0.0).then_some(widest)
 }
 
@@ -637,11 +661,11 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
         None => Index::build(model),
     };
-    let desired = desired_label_width(model, &lines, &index, compact, cx);
+    let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
     let frame = &cx.styles.frame;
     let plot_w = geo.plot.1 - geo.plot.0;
-    let natural = widget_core::natural::Natural::size(body.width() - plot_w + frame.fit_tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
+    let natural = widget_core::natural::Natural::size(body.width() - plot_w - geo.grown + frame.fit_tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
         let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), cx.styles.timeline.lane_height_compact)));

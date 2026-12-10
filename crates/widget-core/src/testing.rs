@@ -741,6 +741,7 @@ mod tests {
         static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static DRIFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static WRAP: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+        static TYPE: std::cell::Cell<(f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, 0.0)) };
     }
 
     struct Sized;
@@ -754,6 +755,7 @@ mod tests {
 
         fn layout(_: &(), _: Option<&()>, _: &u32, _: Rect, cx: &Ctx<'_>) -> f32 {
             LAID.with(|laid| laid.set(laid.get() + 1));
+            TYPE.with(|ty| ty.set((cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size)));
             cx.tokens.scale.factor()
         }
 
@@ -884,6 +886,35 @@ mod tests {
             panel.rebuild(&cx, scene_marks::Fades::NONE);
         }
         assert_eq!((panel.fit(), panel.solves(), laid() - before), (settled, solves, 5), "a factor that wraps the content and overflows is never grown back to, so the next unchanged frame re-lays nothing");
+    }
+
+    #[test]
+    fn a_fitted_body_grows_its_type_to_at_most_one_and_a_half_titles_and_gives_the_rest_of_the_factor_to_its_geometry() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_004);
+        let title = cx.ty(styles.frame.title_font).size;
+        let ceiling = title * styles.frame.fit_type_title_ratio;
+        let at_one = (cx.ty(scene_style::TypeRole::Body).size, cx.ty(scene_style::TypeRole::FigureLarge).size, cx.ty(scene_style::TypeRole::FigureHero).size);
+        assert!(at_one.0 < ceiling && at_one.2 > ceiling, "the rule has a role below its ceiling and one above it to show");
+        for zoom in [1.0, 1.5] {
+            let mut panel: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 900.0));
+            panel.set_body(Body::Picture);
+            panel.set_state(1);
+            panel.set_zoom(zoom);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            let fit = panel.fit();
+            assert!(fit * at_one.0 > ceiling, "the frame scales the body past the ceiling: {fit}");
+            assert_eq!(*panel.layout().unwrap(), zoom * fit, "geometry takes the whole factor");
+            let (body, large, hero) = TYPE.with(std::cell::Cell::get);
+            let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+            assert!(close(body, zoom * ceiling), "body type stops at {} titles, times the user's zoom: {body} at fit {fit} and zoom {zoom}", styles.frame.fit_type_title_ratio);
+            assert!(close(large, zoom * ceiling.max(at_one.1)), "a larger role stops at the same ceiling: {large}");
+            assert!(close(hero, zoom * at_one.2), "a role already above the ceiling keeps its size and grows only with zoom: {hero}");
+        }
     }
 
     #[test]
