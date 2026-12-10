@@ -97,6 +97,7 @@ impl Placed {
 #[derive(Clone, Debug)]
 pub struct MeterLayout {
     pub body: Rect,
+    pub lane: Rect,
     pub cols: Cols,
     pub columns: Columns,
     pub tops: Vec<(f32, f32)>,
@@ -118,7 +119,7 @@ impl MeterLayout {
         let y = self.rows_top + top - self.scroll;
         match self.chips.get(i).copied().flatten() {
             Some(c) => Rect::new(c.x0, y, c.x1, y + h),
-            None => Rect::new(self.body.x0, y, self.body.x1, y + h),
+            None => Rect::new(self.lane.x0, y, self.lane.x1, y + h),
         }
     }
 
@@ -211,10 +212,11 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let cols = prior.as_ref().map_or_else(|| Cols::of(t), |p| p.cols.clone());
     let presence = Presence::of(model);
     let spec = &model.spec.0;
-    let width = body.width();
+    let lane = Rect::new(body.x0, body.y0, body.x1.min(body.x0 + st.pad_x + cx.styles.card.row_max_width + st.pad_x), body.y1);
+    let width = lane.width();
     let base = Columns::fit(presence, 0.0, width, spec, cx);
-    let x0 = (body.x0 + st.pad_x).min(body.x1);
-    let x1 = (body.x1 - st.pad_x).max(x0);
+    let x0 = (lane.x0 + st.pad_x).min(lane.x1);
+    let x1 = (lane.x1 - st.pad_x).max(x0);
     let look = ChipLook::at(x1 - x0, cx);
     let owner = (x0, (x0 + if look.owner { st.chip_owner_width } else { base.media.0 }).min(x1));
     let chip_from = (owner.1 + st.name_gap).min(x1);
@@ -329,5 +331,5 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, folded: shut, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    MeterLayout { body, cols, columns, tops, rows_top, viewport, window, extent, scroll, chips, owner, visible, folding, arrived }
+    MeterLayout { body, lane, cols, columns, tops, rows_top, viewport, window, extent, scroll, chips, owner, visible, folding, arrived }
 }
