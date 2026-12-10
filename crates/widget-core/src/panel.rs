@@ -3,7 +3,7 @@ use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
 use crate::body::{Body, Failure, Retry, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Step};
 use crate::model::Valid;
@@ -56,40 +56,107 @@ impl Zoomed {
     }
 }
 
-const ZOOM_CACHE_CAP: usize = u32::BITS as usize;
-
 struct ZoomCache {
     revision: u64,
-    entries: Vec<Arc<Zoomed>>,
+    live: Vec<Weak<Zoomed>>,
+    recent: VecDeque<Arc<Zoomed>>,
 }
 
-static ZOOM_CACHE: Mutex<ZoomCache> = Mutex::new(ZoomCache { revision: 0, entries: Vec::new() });
+static ZOOM_CACHE: Mutex<ZoomCache> = Mutex::new(ZoomCache {
+    revision: 0,
+    live: Vec::new(),
+    recent: VecDeque::new(),
+});
+
+impl ZoomCache {
+    fn sync_revision(&mut self, revision: u64) -> Vec<Arc<Zoomed>> {
+        if self.revision != revision {
+            self.revision = revision;
+            self.recent.drain(..).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn lookup(&mut self, cx: &Ctx<'_>, factor: f32) -> (Option<Arc<Zoomed>>, Vec<Arc<Zoomed>>) {
+        let dropped = self.sync_revision(cx.revision);
+        let mut found = None;
+        self.live.retain(|weak| {
+            if found.is_some() {
+                return weak.strong_count() > 0;
+            }
+            match weak.upgrade() {
+                Some(entry) => {
+                    if entry.matches(cx, factor) {
+                        found = Some(entry);
+                    }
+                    true
+                }
+                None => false,
+            }
+        });
+        if let Some(entry) = &found
+            && let Some(pos) = self.recent.iter().position(|held| Arc::ptr_eq(held, entry))
+            && pos + 1 < self.recent.len()
+            && let Some(held) = self.recent.remove(pos)
+        {
+            self.recent.push_back(held);
+        }
+        (found, dropped)
+    }
+
+    fn insert_or_get(&mut self, cx: &Ctx<'_>, entry: Arc<Zoomed>, kept: usize) -> ((Arc<Zoomed>, bool), Vec<Arc<Zoomed>>) {
+        let (existing, mut dropped) = self.lookup(cx, entry.factor);
+        if let Some(existing) = existing {
+            dropped.push(entry);
+            return ((existing, false), dropped);
+        }
+        self.live.push(Arc::downgrade(&entry));
+        if kept > 0 {
+            while self.recent.len() >= kept {
+                if let Some(old) = self.recent.pop_front() {
+                    dropped.push(old);
+                }
+            }
+            self.recent.push_back(Arc::clone(&entry));
+        }
+        ((entry, true), dropped)
+    }
+}
 
 fn shared_zoomed(cx: &Ctx<'_>, factor: f32) -> Option<(Arc<Zoomed>, bool)> {
     if factor == 1.0 || !factor.is_finite() || factor <= 0.0 {
         return None;
     }
-    let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if cache.revision != cx.revision {
-        cache.entries.clear();
-        cache.revision = cx.revision;
-    }
-    if let Some(entry) = cache.entries.iter().find(|entry| entry.matches(cx, factor)) {
-        return Some((Arc::clone(entry), false));
+    let (found, dropped) = {
+        let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.lookup(cx, factor)
+    };
+    drop(dropped);
+    if let Some(entry) = found {
+        return Some((entry, false));
     }
     let (tokens, styles) = zoomed_pair(cx, factor)?;
-    let entry = Arc::new(Zoomed {
+    let created = Arc::new(Zoomed {
         revision: cx.revision,
         factor,
         base_scale: cx.tokens.scale.factor(),
         tokens,
         styles,
     });
-    if cache.entries.len() >= ZOOM_CACHE_CAP {
-        cache.entries.remove(0);
-    }
-    cache.entries.push(Arc::clone(&entry));
-    Some((entry, true))
+    let kept = fit_rules(cx).kept;
+    let (result, dropped) = {
+        let mut cache = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert_or_get(cx, created, kept)
+    };
+    drop(dropped);
+    Some(result)
+}
+
+#[cfg(test)]
+pub(crate) fn with_zoom_cache_locked<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = ZOOM_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    f()
 }
 
 fn bodied<'a>(zoomed: Option<&'a Arc<Zoomed>>, factor: f32, cx: &Ctx<'a>) -> Ctx<'a> {
@@ -132,15 +199,28 @@ pub struct Measure<F: Family> {
     state: F::State,
     zoom: f32,
     fit: f32,
+    zoomed: Option<Arc<Zoomed>>,
     natural: Option<crate::natural::Natural>,
     rest: Option<crate::natural::Rest>,
 }
 
 impl<F: Family> Measure<F> {
     pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
-        let at = |fit: f32| shared_zoomed(cx, self.zoom * fit).map(|(entry, _)| entry);
+        let at = |held: &mut Option<Arc<Zoomed>>, fit: f32| {
+            let factor = self.zoom * fit;
+            if factor == 1.0 {
+                *held = None;
+            } else if !held.as_ref().is_some_and(|z| z.matches(cx, factor)) {
+                *held = if self.zoomed.as_ref().is_some_and(|z| z.matches(cx, factor)) {
+                    self.zoomed.clone()
+                } else {
+                    shared_zoomed(cx, factor).map(|(entry, _)| entry)
+                };
+            }
+        };
         let full = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
-        let zoomed = at(self.fit);
+        let mut zoomed = self.zoomed.clone();
+        at(&mut zoomed, self.fit);
         let foot = F::foot(model, &self.state, &within(&zoomed, cx));
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
@@ -149,7 +229,9 @@ impl<F: Family> Measure<F> {
         let rules = fit_rules(cx);
         let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
         let mut fit = self.natural.map_or(self.fit, |natural| solve.next(self.fit, natural));
-        let mut zoomed = at(fit);
+        if fit != self.fit {
+            at(&mut zoomed, fit);
+        }
         let mut layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
         for _ in 0..rules.kept {
             let natural = F::natural(model, &layout, &self.state).filter(|_| !F::empty(model, &layout)).map(|natural| natural.at(1.0 / fit));
@@ -158,7 +240,7 @@ impl<F: Family> Measure<F> {
                 break;
             }
             fit = solved;
-            zoomed = at(fit);
+            at(&mut zoomed, fit);
             layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx));
         }
         let body_cx = within(&zoomed, cx);
@@ -554,7 +636,12 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn measuring(&self) -> Measure<F> {
-        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, natural: self.natural, rest: self.rest }
+        Measure { frame: backed(std::borrow::Cow::Borrowed(&self.frame), self.drill()).into_owned(), size: self.size, state: self.state.clone(), zoom: self.zoom, fit: self.fit, zoomed: self.zoomed.clone(), natural: self.natural, rest: self.rest }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoomed_ptr(&self) -> Option<usize> {
+        self.zoomed.as_ref().map(|entry| Arc::as_ptr(entry) as usize)
     }
 
     pub fn state(&self) -> &F::State {
@@ -742,6 +829,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn fitted(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>) -> Option<F::Layout> {
+        let _held = self.zoomed.clone();
         let rules = fit_rules(cx);
         let mut solve = crate::natural::Solve::new(rules, (body.width(), body.height()), self.rest);
         let fitting = shows && self.model.is_some();
