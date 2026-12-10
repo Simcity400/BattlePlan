@@ -2131,12 +2131,12 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, area:
     let c = &kit.c;
     egui::Area::new(egui::Id::new("failed saves"))
         .order(egui::Order::Middle)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(egui::pos2(area.center().x, area.top() + c.toast_edge))
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(area.center().x, area.bottom() - c.toast_edge))
         .constrain(false)
         .interactable(true)
         .show(ctx, |ui| {
-            kit_ui::panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y)).show(ui, |ui| {
+            kit_ui::panel_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
                 ui.set_max_width(c.modal_width);
                 for (title, why, retry) in failed {
                     let shown = chrome_controls::status::failure(title, TRY_AGAIN, why);
