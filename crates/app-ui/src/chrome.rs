@@ -76,12 +76,14 @@ pub fn unreadable_count(count: usize) -> String {
     if count == 1 { "1 Recording Unreadable".to_owned() } else { format!("{count} Recordings Unreadable") }
 }
 
+pub fn open_recovery(gone: bool) -> (&'static str, CampaignEvent) {
+    if gone { (REMOVE_FROM_LIST, CampaignEvent::Close) } else { (TRY_AGAIN, CampaignEvent::Retry) }
+}
+
 pub fn open_failure(why: &str, gone: bool) -> (kit_ui::Status<'_>, CampaignEvent) {
-    if gone {
-        (kit_ui::Status::failed(RECORDING_NOT_FOUND).action(REMOVE_FROM_LIST).reason(NOT_FOUND_REASON).details(why), CampaignEvent::Close)
-    } else {
-        (chrome_controls::status::failure(NOT_OPENED, TRY_AGAIN, why), CampaignEvent::Retry)
-    }
+    let (action, recover) = open_recovery(gone);
+    let shown = if gone { kit_ui::Status::failed(RECORDING_NOT_FOUND).action(action).reason(NOT_FOUND_REASON).details(why) } else { chrome_controls::status::failure(NOT_OPENED, action, why) };
+    (shown, recover)
 }
 
 fn details_line(title: &str, technical: &str) -> crate::frame::LibLine {
@@ -1406,7 +1408,11 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             name: name.clone(),
             recording: recording.clone().filter(|recording| !recording.0.is_empty()),
             role: Some(role),
-            failed: matches!(slot.state(), Campaign::Failed { .. }),
+            failed: match slot.state() {
+                Campaign::Failed { gone: true, .. } => Some(crate::library_controls::Failure::Gone),
+                Campaign::Failed { .. } => Some(crate::library_controls::Failure::Unreadable),
+                _ => None,
+            },
             opening: matches!(slot.state(), Campaign::Opening { .. }),
             open: matches!(slot.state(), Campaign::Open { .. }),
             shown: current,
@@ -1496,7 +1502,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
                 name: entry.path.file_stem().map_or_else(|| entry.name.clone(), |stem| stem.to_string_lossy().into_owned()),
                 recording: Some(entry.id.clone()).filter(|recording| !recording.0.is_empty()),
                 role: None,
-                failed: false,
+                failed: None,
                 opening: false,
                 open: false,
                 shown: false,

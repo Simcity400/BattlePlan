@@ -21,7 +21,7 @@ pub use app_base::library_ops::{FLAGS, NAME_REFUSED, NOT_A_CAMPAIGN, NOT_A_RECOR
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAction {
-    TryAgain,
+    Recover(Failure),
     Rename,
     ChangeFlag,
     ShownFlag,
@@ -31,7 +31,10 @@ pub enum RowAction {
 impl RowAction {
     fn item(self) -> MenuItem<'static> {
         match self {
-            RowAction::TryAgain => MenuItem::new(crate::chrome::TRY_AGAIN).icon(Icon::Refresh),
+            RowAction::Recover(failure) => {
+                let (label, event) = crate::chrome::open_recovery(failure == Failure::Gone);
+                MenuItem::new(label).icon(if event == CampaignEvent::Retry { Icon::Refresh } else { Icon::Close })
+            }
             RowAction::Rename => MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY)),
             RowAction::ChangeFlag => MenuItem::new(CHANGE_FLAG).icon(Icon::Flag),
             RowAction::ShownFlag => MenuItem::new(SHOWN_FLAG).icon(Icon::Refresh),
@@ -40,13 +43,19 @@ impl RowAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unreadable,
+    Gone,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub path: PathBuf,
     pub name: String,
     pub recording: Option<RecordingId>,
     pub role: Option<Role>,
-    pub failed: bool,
+    pub failed: Option<Failure>,
     pub opening: bool,
     pub open: bool,
     pub shown: bool,
@@ -55,10 +64,10 @@ pub struct Row {
 
 pub fn actions(row: &Row, busy: bool) -> Vec<RowAction> {
     let mut out = Vec::new();
-    if row.failed && row.role.is_some() {
-        out.push(RowAction::TryAgain);
+    if let (Some(failure), Some(_)) = (row.failed, row.role) {
+        out.push(RowAction::Recover(failure));
     }
-    if !row.opening && !busy && row.recording.is_some() {
+    if !row.opening && !busy && row.recording.is_some() && row.failed != Some(Failure::Gone) {
         out.push(RowAction::Rename);
     }
     if row.open && row.role.is_some() {
@@ -164,7 +173,7 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
         let out = kit_ui::context_menu(ctx, kit, menu_id(), AnchorRect::of(anchor), CAMPAIGN_ACTIONS, &items);
         if let Some(action) = out.chosen.and_then(|at| offered.get(at).copied()) {
             match (action, row.role, row.recording.clone()) {
-                (RowAction::TryAgain, Some(role), _) => acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry))),
+                (RowAction::Recover(failure), Some(role), _) => acts.push(Act::app(AppEvent::Campaign(role, crate::chrome::open_recovery(failure == Failure::Gone).1))),
                 (RowAction::Rename, ..) => begin_rename(ctx, &row),
                 (RowAction::ChangeFlag, _, Some(_)) => {
                     ctx.data_mut(|data| data.insert_temp(flag_popover_id(), (row.clone(), anchor)));
@@ -264,7 +273,7 @@ mod tests {
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
 
     fn row() -> Row {
-        Row { path: PathBuf::from("Germany 1936.battleplan"), name: "Germany 1936".into(), recording: Some(recording_of(CAMPAIGN)), role: None, failed: false, opening: false, open: false, shown: false, flagged: false }
+        Row { path: PathBuf::from("Germany 1936.battleplan"), name: "Germany 1936".into(), recording: Some(recording_of(CAMPAIGN)), role: None, failed: None, opening: false, open: false, shown: false, flagged: false }
     }
 
     #[test]
@@ -277,7 +286,14 @@ mod tests {
         assert_eq!(actions(&open, false), [Rename, Unload], "an open campaign that is not shown cannot list its countries for a flag");
         assert_eq!(actions(&Row { shown: true, ..open.clone() }, false), [Rename, ChangeFlag, Unload]);
         assert_eq!(actions(&Row { shown: true, flagged: true, ..open }, false), [Rename, ChangeFlag, ShownFlag, Unload], "the shown country's flag is offered only while a flag is chosen");
-        assert_eq!(actions(&Row { role: Some(Role(1)), failed: true, ..row() }, false), [TryAgain, Rename], "a campaign that failed to open can be tried again");
+        assert_eq!(actions(&Row { role: Some(Role(1)), failed: Some(Failure::Unreadable), ..row() }, false), [Recover(Failure::Unreadable), Rename], "a campaign that failed to open can be tried again");
+        assert_eq!(actions(&Row { role: Some(Role(1)), failed: Some(Failure::Gone), ..row() }, false), [Recover(Failure::Gone)], "a file that is not there any more can only leave the list, never be tried again or renamed");
+        for failure in [Failure::Unreadable, Failure::Gone] {
+            let (label, event) = crate::chrome::open_recovery(failure == Failure::Gone);
+            let (shown, recover) = crate::chrome::open_failure("why", failure == Failure::Gone);
+            assert_eq!((shown.action, &recover), (Some(label), &event), "the row and its menu offer one remedy from one source");
+            assert_eq!(Recover(failure).item().label, label);
+        }
         assert_eq!(actions(&Row { role: Some(Role(1)), opening: true, ..row() }, false), [], "nothing is renamed while it opens");
     }
 
