@@ -558,7 +558,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             m.boxed(Style { size: Size { width: auto(), height: length(height) }, align_items: AlignItems::STRETCH, ..row(0.0) }, |m| {
                 let in_place = compact && pane == Pane::Details;
                 if !in_place {
-                    let list = Style { size: Size { width: if shape.details { length(shape.list) } else { auto() }, height: auto() }, flex_grow: if shape.details { 0.0 } else { 1.0 }, flex_shrink: 0.0, ..column(0.0) };
+                    let list = if shape.details { Style { size: Size { width: length(shape.list), height: auto() }, flex_shrink: 0.0, ..column(0.0) } } else { grow(column(0.0)) };
                     m.boxed(list, |m| {
                         m.scroll(id.with("cards"), height, |m| {
                             let inner = Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(c.catalogue_list_pad_y) }, ..column(c.catalogue_card_gap) };
