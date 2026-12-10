@@ -78,7 +78,7 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 3 => CampaignEvent::ChooseBranch(u64::from(pick % 4)),
                 4 => CampaignEvent::Moved((0..pick % 3).map(|at| path(pick / 7 + at)).collect()),
                 5 | 6 => CampaignEvent::Opened { token: token(&slot.awaiting(), pick), recording: recording(&opening, pick % 3) },
-                _ => CampaignEvent::NotOpened { token: token(&slot.awaiting(), pick), why: "The file is not a recording.".into() },
+                _ => CampaignEvent::NotOpened { token: token(&slot.awaiting(), pick), why: "The file is not a recording.".into(), gone: false },
             }
         },
         users: |_| vec![CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::Open(path(0))],
@@ -200,11 +200,11 @@ fn f10_opening_and_failing_are_one_state_so_a_spinner_and_an_error_never_show_to
     let mut slot = Slot::default();
     slot.step(CampaignEvent::Open(path(0)));
     let Campaign::Opening { token, .. } = slot.state().clone() else { panic!() };
-    slot.step(CampaignEvent::NotOpened { token, why: "gone".into() });
+    slot.step(CampaignEvent::NotOpened { token, why: "gone".into(), gone: true });
     assert!(matches!(slot.state(), Campaign::Failed { .. }) && slot.awaiting().is_empty());
     slot.step(CampaignEvent::Retry);
     assert!(matches!(slot.state(), Campaign::Opening { .. }), "retrying replaces the error; the old failure cannot linger beside the spinner");
-    assert_eq!(slot.step(CampaignEvent::NotOpened { token, why: "late".into() }), Outcome::Ignored(Ignored::Stale));
+    assert_eq!(slot.step(CampaignEvent::NotOpened { token, why: "late".into(), gone: false }), Outcome::Ignored(Ignored::Stale));
 }
 
 #[test]

@@ -43,6 +43,9 @@ pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
 pub const NOT_OPENED: &str = "Recording Couldn’t Open";
+pub const RECORDING_NOT_FOUND: &str = "Recording Not Found";
+pub const NOT_FOUND_REASON: &str = "The file was moved, renamed or deleted.";
+pub const REMOVE_FROM_LIST: &str = "Remove From List";
 pub const EMPTY_PAGE: &str = "No Widgets";
 pub const GAME_FOLDER_UNSET: &str = "Game Folder Not Set";
 pub const USER_FOLDER_UNSET: &str = "Paradox User Folder Not Set";
@@ -73,8 +76,12 @@ pub fn unreadable_count(count: usize) -> String {
     if count == 1 { "1 Recording Unreadable".to_owned() } else { format!("{count} Recordings Unreadable") }
 }
 
-pub fn failed_open(name: &str) -> String {
-    format!("{name} · Couldn’t Open")
+pub fn open_failure(why: &str, gone: bool) -> (kit_ui::Status<'_>, CampaignEvent) {
+    if gone {
+        (kit_ui::Status::failed(RECORDING_NOT_FOUND).action(REMOVE_FROM_LIST).reason(NOT_FOUND_REASON).details(why), CampaignEvent::Close)
+    } else {
+        (chrome_controls::status::failure(NOT_OPENED, TRY_AGAIN, why), CampaignEvent::Retry)
+    }
 }
 
 fn details_line(title: &str, technical: &str) -> crate::frame::LibLine {
@@ -1362,13 +1369,13 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let mut lines = Vec::new();
     match app.edits().task() {
         app_state::library::Task::Failed { job, why } => {
-            lines.push(LibLine::Note(job.failed().to_owned()));
+            lines.push(LibLine::Note(job.failed().to_owned(), None));
             lines.push(LibLine::Action(TRY_AGAIN.to_owned(), Enter::EditsRetry));
             lines.push(details_line(job.failed(), why));
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
         app_state::library::Task::Warned { why } => {
-            lines.push(LibLine::Note(FINISHED_WITH_WARNING.to_owned()));
+            lines.push(LibLine::Note(FINISHED_WITH_WARNING.to_owned(), None));
             lines.push(details_line(FINISHED_WITH_WARNING, why));
             lines.push(LibLine::Action(DISMISS.to_owned(), Enter::EditsDismiss));
         }
@@ -1381,7 +1388,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         let label = match slot.state() {
             Campaign::Opening { .. } => format!("{name} · opening…"),
-            Campaign::Failed { .. } => failed_open(&name),
+            Campaign::Failed { .. } => name.clone(),
             Campaign::Open { recording, .. } => app.notes().value().of(&recording.id).and_then(|notes| notes.name.clone()).unwrap_or_else(|| name.clone()),
             Campaign::Empty => name.clone(),
         };
@@ -1403,23 +1410,32 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
         });
         let flag = if current { shown_flag(app, shown.header, recording.as_ref()) } else { recording.as_ref().and_then(|recording| app.edits().flag(recording)).and_then(|tag| country_art(shown.header, tag)) };
         let failed = match slot.state() {
-            Campaign::Failed { why, .. } => Some(why.clone()),
+            Campaign::Failed { why, gone, .. } => Some((why.as_str(), *gone)),
             _ => None,
         };
+        let lead = match (failed, flag) {
+            (Some(_), _) => Lead::Icon(crate::icons::Icon::Alert),
+            (None, Some(flag)) => Lead::Flag(flag),
+            (None, None) => Lead::Icon(crate::icons::Icon::Flag),
+        };
         lines.push(LibLine::Row(Box::new(Row {
-            lead: flag.map_or(Lead::Icon(crate::icons::Icon::Flag), Lead::Flag),
+            lead,
             title: label.clone(),
             spoken: if current { shown_campaign(&label) } else { show_campaign(&label) },
             hover: slot.path().map(|path| path.display().to_string()),
             current,
             enter: crate::frame::Enter::Show(role),
             close: Some((role, format!("Close {name}"))),
-            retry: failed.is_some().then_some(role),
             renaming: slot.path().is_some_and(|path| crate::library_controls::renaming(ctx, path)),
             edit,
         })));
-        if let Some(why) = failed {
-            lines.push(details_line(NOT_OPENED, &why));
+        if let Some((why, gone)) = failed {
+            let (shown, recover) = open_failure(why, gone);
+            lines.push(LibLine::Note(shown.title.to_owned(), shown.reason.map(str::to_owned)));
+            lines.push(LibLine::Action(shown.action.unwrap_or_default().to_owned(), Enter::Campaign(role, recover)));
+            if let Some(technical) = shown.details {
+                lines.push(details_line(shown.title, technical));
+            }
         }
     }
     let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
@@ -1432,7 +1448,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     };
     let troubled = problem.is_some();
     if let Some((text, action)) = problem {
-        lines.push(LibLine::Note(text));
+        lines.push(LibLine::Note(text, None));
         if let Some((label, enter)) = action {
             lines.push(LibLine::Action(label.to_owned(), enter));
         }
@@ -1444,9 +1460,9 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     if !troubled {
         if entries.is_empty() && library.unread().is_empty() {
-            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned()));
+            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned(), None));
         } else if found.searching && found.open.is_empty() && matching.is_empty() {
-            lines.push(LibLine::Note(NO_MATCH.to_owned()));
+            lines.push(LibLine::Note(NO_MATCH.to_owned(), None));
         }
     }
     let unread = library.unread();
@@ -1456,7 +1472,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
             format!("{name}: {}", entry.unread.as_deref().unwrap_or_default())
         }).collect();
-        lines.push(LibLine::Note(title.clone()));
+        lines.push(LibLine::Note(title.clone(), None));
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
         lines.push(details_line(&title, &technical.join("\n")));
     }
@@ -1470,7 +1486,6 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             current: false,
             enter: Enter::Open(entry.path.clone()),
             close: None,
-            retry: None,
             renaming: crate::library_controls::renaming(ctx, &entry.path),
             edit: Some(crate::library_controls::Row {
                 path: entry.path.clone(),
@@ -2252,12 +2267,12 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let shown_role = app.campaigns().shown_role();
     let opening = shown_role.and_then(|role| app.campaigns().slot(role)).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }));
     let failed = shown_role.and_then(|role| app.campaigns().slot(role)).and_then(|slot| match slot.state() {
-        Campaign::Failed { why, .. } => Some(why.as_str()),
+        Campaign::Failed { why, gone, .. } => Some((why.as_str(), *gone)),
         _ => None,
     });
-    if let (Some(why), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
-        let shown = chrome_controls::status::failure(NOT_OPENED, TRY_AGAIN, why);
-        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &shown, kit_ui::Disclosure::Host, Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)), acts);
+    if let (Some((why, gone)), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
+        let (shown, recover) = open_failure(why, gone);
+        failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &shown, kit_ui::Disclosure::Host, Act::app(AppEvent::Campaign(role, recover)), acts);
         return;
     }
     let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
@@ -2673,6 +2688,41 @@ mod tests {
         let action = centre_of(&open, OPEN_FOLDER_SETTINGS).expect("the notices popover offers the folder settings");
         let acts = drive.click(&shown, action);
         assert!(acts.contains(&Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders)))), "its action opens Settings › Folders: {acts:?}");
+    }
+
+    #[test]
+    fn a_recording_that_cannot_open_says_so_in_words_that_fit_and_offers_the_one_recovery_its_cause_allows() {
+        use app_state::session::CampaignEffect;
+        for gone in [false, true] {
+            let mut app = listed_app(&["alpha"], &[]);
+            let open = app.campaigns().shown_role().expect("alpha is shown");
+            let effects = app.step(AppEvent::Open(std::path::PathBuf::from("/recordings/bad.battleplan"))).effects();
+            let (role, token) = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    app_state::app::AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+                    _ => None,
+                })
+                .expect("an open request");
+            let why = if gone { "The recording /recordings/bad.battleplan isn’t there any more." } else { "This file isn’t a BattlePlan recording." };
+            app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: why.into(), gone }));
+            assert!(matches!(app.campaigns().slot(open).map(app_state::session::Slot::state), Some(Campaign::Open { .. })), "the campaign that was open stays open");
+            shown_for!(&app, shown);
+            let mut drive = Drive::new((1200.0, 900.0));
+            let nodes = drive.settle(&shown);
+            assert!(has(&nodes, &shown_campaign("bad")), "the row names the recording alone, so it fits: {nodes:?}");
+            let (title, reason, action, other, event) = if gone {
+                (RECORDING_NOT_FOUND, NOT_FOUND_REASON, REMOVE_FROM_LIST, TRY_AGAIN, CampaignEvent::Close)
+            } else {
+                (NOT_OPENED, "This file isn’t a BattlePlan recording.", TRY_AGAIN, REMOVE_FROM_LIST, CampaignEvent::Retry)
+            };
+            let named = nodes.iter().find(|(label, ..)| label == title).unwrap_or_else(|| panic!("the failure is named {title}: {nodes:?}"));
+            assert_eq!(named.1.as_deref(), Some(reason), "with its reason for the hover");
+            assert_eq!(has(&nodes, chrome_controls::status::DETAILS), gone, "a cause with more than its reason keeps the rest behind Details");
+            assert!(!has(&nodes, other), "{action} is the one recovery offered, not {other}: {nodes:?}");
+            let press = centre_of(&nodes, action).unwrap_or_else(|| panic!("{action} is shown: {nodes:?}"));
+            assert!(drive.click(&shown, press).contains(&Act::app(AppEvent::Campaign(role, event))), "{action} acts on the failed campaign");
+        }
     }
 
     #[test]

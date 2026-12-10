@@ -27,7 +27,6 @@ pub enum Ctl {
     Search,
     Line(usize),
     Close(usize),
-    Retry(usize),
     Settings,
     Update,
     Rail,
@@ -106,6 +105,7 @@ pub enum Enter {
     More,
     EditsRetry,
     EditsDismiss,
+    Campaign(Role, app_state::session::CampaignEvent),
     Detail(Box<crate::chrome::FailureDetail>),
 }
 
@@ -118,7 +118,6 @@ pub struct Row {
     pub current: bool,
     pub enter: Enter,
     pub close: Option<(Role, String)>,
-    pub retry: Option<Role>,
     pub edit: Option<crate::library_controls::Row>,
     pub renaming: bool,
 }
@@ -126,7 +125,7 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LibLine {
     Row(Box<Row>),
-    Note(String),
+    Note(String, Option<String>),
     Action(String, Enter),
 }
 

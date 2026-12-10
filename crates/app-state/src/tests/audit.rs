@@ -72,7 +72,7 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
     let snapshot = app.snapshot();
     match request {
         Request::Campaign { role } if app.campaigns().slot(*role).is_some_and(|slot| slot.kind() == "moving") => AppEvent::Campaign(*role, CampaignEvent::NotRepointed { token, why }),
-        Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why }),
+        Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why, gone: false }),
         Request::Folders => AppEvent::FoldersChecked { token, refused: Some(why) },
         Request::HeaderCountry { role } => AppEvent::Header(*role, HeaderEvent::Resolved { token, holder: None }),
         Request::Map => match snapshot.map.as_ref().map(|map| (map.state, map.place)) {
