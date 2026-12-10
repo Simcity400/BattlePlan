@@ -2130,13 +2130,16 @@ fn place(
             let full = axes[0].target;
             r.areas.push((BarTarget::Row(key.clone()), band));
             let wn = whole.amount().filter(|w| *w > 0.0);
+            let nothing = !wf.look.is_missing() && wn.is_none();
             if wf.look.is_missing() || facts.withheld.is_some() || facts.unsplit.is_some() {
                 let signed = !wf.look.is_missing();
                 let words = match facts.withheld.as_ref().or(facts.unsplit.as_ref()) {
                     Some(reason) if !signed => formatted(&Value::NotApplicable(reason.clone()), &Format::Integer),
                     _ => wf.clone(),
                 };
-                r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, full, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
+                if !nothing {
+                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, full, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
+                }
                 if signed || !g.show_readout || facts.readout.primary.is_none() {
                     let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
                     let x = plot.centre().x - f32::midpoint(shaped.width, 0.0);
@@ -2152,7 +2155,6 @@ fn place(
                     r.shows(Field::Whole, wf.look);
                 }
             } else if wn.is_none() {
-                r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, full, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
                 r.shows(Field::Whole, wf.look);
             } else {
                 let a = axes[0];
