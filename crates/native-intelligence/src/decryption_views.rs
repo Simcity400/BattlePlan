@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::format::{FormatOptions, format_value};
+use widget_data::format::{format_shared, shared_form};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
@@ -137,12 +137,11 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
 }
 
 fn amounts(amount: &Value, threshold: &Value, compact: bool) -> Option<TextValue> {
-    amount.measured()?;
-    threshold.measured()?;
+    let (a, t) = (amount.measured()?, threshold.measured()?);
     let fmt = Format::Number(NumberFormat::new(2));
-    let opts = FormatOptions { compact, ..FormatOptions::default() };
-    let a = format_value(amount, &fmt, &opts).ok()?.drawn;
-    let t = format_value(threshold, &fmt, &opts).ok()?.drawn;
+    let shared = shared_form([a, t], &fmt, compact);
+    let a = format_shared(a, &fmt, &shared).ok()?;
+    let t = format_shared(t, &fmt, &shared).ok()?;
     Text::new(format!("{a} / {t}")).ok().map(TextValue::Known)
 }
 

@@ -42,6 +42,7 @@ pub struct Columns {
     pub note: f32,
     pub height: f32,
     pub sub: bool,
+    pub short: bool,
 }
 
 pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
@@ -51,6 +52,13 @@ pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
         return cx.text.width(&t.drawn, &cx.ty(cx.styles.missing.not_applicable_font));
     }
     cx.text.width(&facts.printed().drawn, &cx.ty(st.figure_font))
+}
+
+pub fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
+    match (facts.note, facts.short_note) {
+        (Some((label, n)), Some(_)) => cx.text.width(&text_of(n, label).drawn, &cx.ty(cx.styles.meter.note_font)) > room,
+        _ => false,
+    }
 }
 
 impl Columns {
@@ -78,7 +86,7 @@ impl Columns {
             crate::meter::model::Height::Regular if sub => st.sub_row_height,
             crate::meter::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, name, figure, note, height, sub }
+        Columns { media, pair, name, figure, note, height, sub, short: false }
     }
 }
 
@@ -309,7 +317,8 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         let room = columns.note.max(0.0);
         let f = text_of(n, label);
         let shorter = facts.short_note.map(|s| text_of(s, label));
-        let fitted = cx.fit_entire(&f.drawn, st.note_font, room).or_else(|| shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room)));
+        let short = || shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room));
+        let fitted = if columns.short { short().or_else(|| cx.fit_entire(&f.drawn, st.note_font, room)) } else { cx.fit_entire(&f.drawn, st.note_font, room).or_else(short) };
         if let Some(shaped) = fitted {
             let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
             let left = x1 - shaped.width;
