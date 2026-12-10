@@ -38,6 +38,10 @@ impl Family for Flow {
         marks::marks(model, layout, state, cx, out);
     }
 
+    fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
+        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::FILLS)
+    }
+
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
         if matches!(input, Input::Wheel { .. }) {
             return (state.clone(), Vec::new());

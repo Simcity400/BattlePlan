@@ -698,7 +698,7 @@ impl<F: Family> Panel<F> {
 
     fn natural_of(&self, laid: Option<&F::Layout>) -> Option<crate::natural::Natural> {
         let (layout, model) = (laid?, self.model.as_deref()?);
-        (!F::empty(model, layout)).then(|| F::natural(model, layout, &self.state).at(1.0 / self.fit))
+        F::natural(model, layout, &self.state).filter(|_| !F::empty(model, layout)).map(|natural| natural.at(1.0 / self.fit))
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {

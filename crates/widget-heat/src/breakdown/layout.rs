@@ -706,6 +706,10 @@ pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     }
 }
 
+pub fn says_nothing_in(model: &BreakdownModel, l: &BreakdownLayout) -> bool {
+    l.missing_root.is_some() || says_nothing(model)
+}
+
 pub fn says_nothing(model: &BreakdownModel) -> bool {
     let zero = model.spec.0.whole.measured().is_some_and(|f| f.is_zero());
     if model.rows.is_empty() {

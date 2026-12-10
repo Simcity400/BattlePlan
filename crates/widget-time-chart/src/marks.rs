@@ -401,13 +401,17 @@ fn tlabel_key(hour: i32) -> Key {
     Key::of(("tc", "tlabel", hour))
 }
 
+pub(crate) fn says_nothing(l: &ChartLayout) -> bool {
+    l.panels.is_none() && l.lines.is_empty() && l.gaps.is_empty()
+}
+
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     out.clock(model.hour());
     if let Some(p) = &l.panels {
         crate::panels::marks(model, l, p, cx, out);
         return;
     }
-    if l.lines.is_empty() && l.gaps.is_empty() {
+    if says_nothing(l) {
         let said = Nothing::of(model.spec().empty.as_ref(), false);
         nothing("time-chart", model.hour(), &said, l.body, cx, out);
         return;

@@ -156,8 +156,8 @@ impl Family for HeatLanes {
         state.list.pinned.as_ref() == Some(target)
     }
 
-    fn natural(_: &LanesModel, layout: &LanesLayout, _: &LanesState) -> widget_core::natural::Natural {
-        layout.geo.natural
+    fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {
+        (!crate::lanes::marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
 
     fn drawn(model: &LanesModel, layout: &LanesLayout) -> Vec<Drawn> {

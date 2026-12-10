@@ -108,8 +108,8 @@ impl Family for Card {
         state.list.pinned.as_ref() == Some(target)
     }
 
-    fn natural(_: &CardModel, layout: &CardLayout, _: &CardState) -> widget_core::natural::Natural {
-        layout.natural
+    fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
+        (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
     }
 
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {

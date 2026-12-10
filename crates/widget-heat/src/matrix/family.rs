@@ -271,8 +271,8 @@ impl Family for HeatMatrix {
         }
     }
 
-    fn natural(_: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> widget_core::natural::Natural {
-        layout.geo.natural
+    fn natural(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<widget_core::natural::Natural> {
+        (!marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
 
     fn foot(model: &MatrixModel, state: &MatrixState, cx: &Ctx<'_>) -> widget_core::frame::Foot {

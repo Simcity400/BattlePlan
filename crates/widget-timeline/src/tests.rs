@@ -1089,6 +1089,7 @@ fn an_empty_timeline_says_so() {
     let kit = Kit::new();
     let m = TimelineBuilder::new(FIRST + 10, FIRST).build().unwrap().into_model();
     let d = draw(&kit, &m, 400.0, 200.0);
+    assert_eq!(Timeline::natural(&m, &d.layout, &TimelineState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
     assert_eq!(shown_as(&d.layout, "timeline", "lanes"), Some(Shown::Withheld));
     assert!(d.scene.semantics().iter().any(|n| n.role == scene_marks::Role::Status && n.name == crate::model::NOTHING_YET));
 }

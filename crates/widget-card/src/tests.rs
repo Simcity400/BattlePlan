@@ -1713,7 +1713,9 @@ fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
     b.empty("Ruritania is in no faction at this hour.");
     let m = b.build().unwrap();
     assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_ref().map(|e| e.label()), Some("Ruritania is in no faction at this hour."));
-    let nodes = draw(&kit, &m, 400.0, 200.0).scene.semantics();
+    let d = draw(&kit, &m, 400.0, 200.0);
+    assert_eq!(Card::natural(&m, &d.layout, &CardState::default()), None, "a body that says nothing reports no natural size, so its sentence keeps the interface's size");
+    let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");
 }

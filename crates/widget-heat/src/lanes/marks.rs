@@ -81,10 +81,14 @@ fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bo
     }
 }
 
+pub fn says_nothing(model: &LanesModel, l: &LanesLayout) -> bool {
+    l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty()
+}
+
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
     let st = &cx.styles.heat_lanes;
-    if l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty() {
+    if says_nothing(model, l) {
         let said = Nothing::of(model.spec.0.empty.as_ref(), false);
         nothing("heat-lanes", model.hour, &said, g.body, cx, out);
         return;

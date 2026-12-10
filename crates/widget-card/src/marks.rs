@@ -55,9 +55,13 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
     }
 }
 
+pub(crate) fn says_nothing(model: &CardModel, l: &CardLayout) -> bool {
+    model.rows.is_empty() && model.spec.0.heroes.is_empty() && l.head.profile.is_none()
+}
+
 pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
     let body = l.body;
-    if model.rows.is_empty() && model.spec.0.heroes.is_empty() && l.head.profile.is_none() {
+    if says_nothing(model, l) {
         let said = widget_core::states::Nothing::of(model.spec.0.empty.as_ref(), false);
         widget_core::states::nothing("card", model.hour, &said, body, cx, out);
         return;

@@ -90,8 +90,8 @@ impl Family for Meters {
         state.list.pinned.as_ref() == Some(target)
     }
 
-    fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> widget_core::natural::Natural {
-        layout.natural
+    fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {
+        (!layout.visible.is_empty()).then_some(layout.natural)
     }
 
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {

@@ -757,8 +757,8 @@ mod tests {
 
         fn marks(_: &(), _: &f32, _: &u32, _: &Ctx<'_>, _: &mut Out<u8>) {}
 
-        fn natural(_: &(), scale: &f32, rows: &u32) -> crate::natural::Natural {
-            crate::natural::Natural::size(300.0 * scale, 20.0 * *rows as f32 * scale)
+        fn natural(_: &(), scale: &f32, rows: &u32) -> Option<crate::natural::Natural> {
+            (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale, 20.0 * *rows as f32 * scale))
         }
 
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
@@ -826,6 +826,12 @@ mod tests {
         panel.set_body(Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false });
         panel.rebuild(&cx, scene_marks::Fades::NONE);
         assert_eq!(panel.fit(), 1.0, "a state message keeps its size");
+
+        panel.set_body(Body::Picture);
+        panel.set_state(0);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(panel.fit(), 1.0, "a body that says nothing keeps its size");
+        panel.set_state(5);
 
         panel.set_body(Body::Picture);
         panel.set_zoom(1.5);

@@ -125,6 +125,13 @@ fn cell_radius(cx: &Ctx<'_>) -> f32 {
     cx.radius(cx.styles.heat_matrix.cell_radius)
 }
 
+pub fn says_nothing(model: &MatrixModel, l: &MatrixLayout) -> bool {
+    match &l.drilled {
+        Some(d) => crate::breakdown::says_nothing_in(&d.model, &d.layout),
+        None => l.model(model).rows.is_empty() || l.model(model).columns.is_empty(),
+    }
+}
+
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     if let Some(d) = &l.drilled {
         crate::breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| crate::breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
@@ -132,7 +139,7 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     }
     let m = l.model(model);
     let g = &l.geo;
-    if m.rows.is_empty() || m.columns.is_empty() {
+    if says_nothing(model, l) {
         let said = Nothing::of(m.spec.0.empty.as_ref(), false);
         nothing("heat-matrix", m.hour, &said, g.body, cx, out);
         return;
