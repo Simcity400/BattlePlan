@@ -40,10 +40,10 @@ const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at
 
 pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 1,
+    version: 2,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
-    key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
+    key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id, or, for an id of 30 bits or more such as a faction's handle, (1 << 63) | (region << 42) | (kind << 40) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
     columns: &[
         ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region ID"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
@@ -53,7 +53,7 @@ pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
         ColumnSpec::new(COL_SCORE, CellKind::Value, "The war side's friendly air superiority score in the region as read from its leader or coalition representative (hundred-thousandths)").label("Air Score").unit("Air Score").decimals(5),
         ColumnSpec::new(COL_FACTION, CellKind::Value, "The war side's anchor faction id when the side is faction-backed, or empty").label("Faction ID"),
         ColumnSpec::new(COL_EXCLUDED, CellKind::Value, "The number of war sides the game's composition leaves out of the comparison at this hour, the same on every row of the hour").label("Excluded Sides"),
-        ColumnSpec::new(COL_SERIES, CellKind::Value, "The side's part of its companion series key, (kind << 30) | id, or empty when its id does not fit").label("Series Side"),
+        ColumnSpec::new(COL_SERIES, CellKind::Value, "The side's part of its companion series key: (kind << 30) | id, or (1 << 62) | (kind << 40) | id for a wide id; empty when its id does not fit").label("Series Side"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -97,20 +97,42 @@ pub const KIND_WAR: u8 = 1;
 pub const KIND_COUNTRY: u8 = 2;
 pub const KIND_REASON: u8 = 3;
 const ID_BITS: u32 = 30;
+const WIDE_ID_BITS: u32 = 40;
+const WIDE_REGION_BITS: u32 = 20;
+const WIDE: u64 = 1 << 63;
+const WIDE_SIDE: u64 = 1 << 62;
+
+const fn wide(key: u64) -> bool {
+    key >> 62 != 0
+}
 
 pub const fn series_key(region: u32, kind: u8, id: u64) -> Option<u64> {
-    if id >= 1 << ID_BITS || kind > KIND_REASON {
+    if kind > KIND_REASON {
         return None;
     }
-    Some(((region as u64) << 32) | ((kind as u64) << ID_BITS) | id)
+    if id < 1 << ID_BITS && (region as u64) < 1 << 30 {
+        return Some(((region as u64) << 32) | ((kind as u64) << ID_BITS) | id);
+    }
+    if id >= 1 << WIDE_ID_BITS || (region as u64) >= 1 << WIDE_REGION_BITS {
+        return None;
+    }
+    Some(WIDE | ((region as u64) << (WIDE_ID_BITS + 2)) | ((kind as u64) << WIDE_ID_BITS) | id)
+}
+
+pub const fn side_part(key: u64) -> u64 {
+    if wide(key) { WIDE_SIDE | (key & ((1 << (WIDE_ID_BITS + 2)) - 1)) } else { key & 0xFFFF_FFFF }
 }
 
 pub const fn split_series_key(key: u64) -> (u32, u8, u64) {
-    ((key >> 32) as u32, ((key >> ID_BITS) & 0b11) as u8, key & ((1 << ID_BITS) - 1))
+    if wide(key) {
+        (((key >> (WIDE_ID_BITS + 2)) & ((1 << WIDE_REGION_BITS) - 1)) as u32, ((key >> WIDE_ID_BITS) & 0b11) as u8, key & ((1 << WIDE_ID_BITS) - 1))
+    } else {
+        ((key >> 32) as u32, ((key >> ID_BITS) & 0b11) as u8, key & ((1 << ID_BITS) - 1))
+    }
 }
 
 fn series_cell((region, kind, id): RowId) -> Cell {
-    series_key(region, kind, id).map_or(Cell::Empty, |key| count(i64::try_from(key & 0xFFFF_FFFF).ok(), None, None))
+    series_key(region, kind, id).map_or(Cell::Empty, |key| count(i64::try_from(side_part(key)).ok(), None, None))
 }
 
 pub fn table_columns() -> Vec<Column> {

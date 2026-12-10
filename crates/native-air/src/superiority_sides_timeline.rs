@@ -12,7 +12,7 @@ use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesMod
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;
-use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, split_series_key};
+use crate::superiority_sides::{COL_SERIES, COL_SIDE_NAME, COL_SIDE_PAINT, KIND_COUNTRY, KIND_FACTION, KIND_REASON, KIND_WAR, SIDES_OPTION, SUPERIORITY_SIDES, side_part, split_series_key};
 use crate::superiority_timeline::{LANE_ORDER, Lane, UNNAMED_REGION, arranged, partial_region_name, read_of, reason, region_names};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 
@@ -91,7 +91,7 @@ fn series_side(cell: &Cell) -> Option<u64> {
 }
 
 fn side_of(key: u64) -> u64 {
-    key & 0xFFFF_FFFF
+    side_part(key)
 }
 
 fn category_key(side: u64) -> Arc<str> {
