@@ -4,9 +4,9 @@ use widget_core::fit::longest_indices;
 use widget_core::format::widest_sample;
 use widget_core::value::Text;
 
-use crate::cells::day_of;
+use crate::cells::{ARROW, day_of};
 use crate::choices::Choices;
-use crate::model::{BarsMode, FlagList, HeadGroup, Kind, Narrow, NarrowMode, Ranks, TableCell, TableModel, Width};
+use crate::model::{BarsMode, FlagList, HeadGroup, Icons, Kind, Narrow, NarrowMode, Ranks, TableCell, TableModel, Width};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Col {
@@ -76,7 +76,6 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
             TableCell::Text(tv, note) => tv.text().map_or(0, |t| t.as_str().len()) + note.as_ref().map_or(0, |t| t.as_str().len()),
             TableCell::Who(w) => w.name.text().map_or(0, |t| t.as_str().len()) + w.note.as_ref().map_or(0, |t| t.as_str().len()),
             TableCell::Status(s) => s.word.text().map_or(0, |t| t.as_str().len()),
-            TableCell::Hour(v) => usize::from(v.measured().is_some()),
             _ => 0,
         };
         if len > 0 {
@@ -84,7 +83,6 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
         }
     }
     let name = cx.ty(st.name_font);
-    let figure = cx.ty(st.figure_font);
     let mut widest = 0.0f32;
     for &(i, _) in longest_indices(&mut lengths, sample) {
         let w = match model.rows.cell(i, column) {
@@ -99,12 +97,89 @@ fn sampled_text_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
                 main + sub
             }
             TableCell::Status(s) => s.word.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name)),
-            TableCell::Hour(v) => day_of(v).map_or(0.0, |d| cx.text.width(&d, &figure)),
             _ => 0.0,
         };
         widest = widest.max(w);
     }
     widest
+}
+
+fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let mut forms: Vec<(Option<(bool, u8, i32)>, &widget_core::Value)> = Vec::new();
+    for i in 0..model.rows.len() {
+        let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
+        let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
+        let form = widget_core::date::clock(hour).map(|d| (d.day >= 10, d.month, d.year));
+        if !forms.iter().any(|(f, _)| *f == form) {
+            forms.push((form, v));
+        }
+    }
+    let figure = cx.ty(cx.styles.table.figure_font);
+    forms.iter().filter_map(|(_, v)| day_of(v)).map(|d| cx.text.width(&d, &figure)).fold(0.0, f32::max)
+}
+
+fn first_word(name: &str) -> (&str, bool) {
+    let words = |end: usize| name[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
+    name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| words(i)).find(|w| !w.is_empty()).map_or((name, false), |w| (w, true))
+}
+
+fn least_name_width(model: &TableModel, column: usize, rows: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let name = |i: usize| match model.rows.cell(i, column) {
+        TableCell::Text(tv, _) => tv.text().map(|t| first_word(t.as_str())),
+        TableCell::Who(w) => w.name.text().map(|t| first_word(t.as_str())),
+        TableCell::Status(s) => s.word.text().map(|t| first_word(t.as_str())),
+        _ => None,
+    };
+    let all: Vec<usize>;
+    let rows = match rows {
+        Some(rows) => rows,
+        None => {
+            all = (0..model.rows.len()).collect();
+            &all
+        }
+    };
+    let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
+    let font = cx.ty(st.name_font);
+    let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
+    let widest = longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().map(|&(i, _)| drawn(i)).fold(0.0, f32::max);
+    if widest <= 0.0 {
+        return 0.0;
+    }
+    let lead = match model.look(column).kind {
+        Kind::Who => who_art(model, st) + st.flag_gap,
+        Kind::Status => st.status_dot + st.status_gap,
+        _ => 0.0,
+    };
+    (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
+fn icons_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let count = cx.ty(TypeRole::Micro);
+    (0..model.rows.len())
+        .filter_map(|i| match model.rows.cell(i, column) {
+            TableCell::Icons(Icons::Listed(icons, _)) if !icons.is_empty() => Some(icons.iter().map(|icon| st.icon_size + st.icon_gap + icon.count.map_or(0.0, |c| cx.text.width(&format!("\u{d7}{c}"), &count))).sum::<f32>() - st.icon_gap),
+            _ => None,
+        })
+        .fold(st.icon_size, f32::max)
+}
+
+fn flags_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let most = (0..model.rows.len())
+        .filter_map(|i| match model.rows.cell(i, column) {
+            TableCell::Flags(FlagList::Listed(items, _)) => Some(items.len()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    if most == 0 {
+        return 0.0;
+    }
+    let led = model.look(column).led && most > 1;
+    let arrow = if led { cx.text.width(ARROW, &cx.ty(st.note_font)) + st.flags_gap } else { 0.0 };
+    most as f32 * (st.flag_w + st.flags_gap) - st.flags_gap + arrow
 }
 
 fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
@@ -192,10 +267,10 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 
 #[cfg(test)]
 pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, true, false, cx)
+    natural_with(model, column, sorted, true, false, 0.0, cx)
 }
 
-fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, drawn: bool, cx: &Ctx<'_>) -> f32 {
+fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, drawn: bool, lanes: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
     let col = &model.columns()[column];
@@ -244,11 +319,14 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
             Some(w) => (who_art(model, st) + st.flag_gap + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
             None => st.text_min_width - pad2,
         },
-        Kind::Flags if named => flag_names_width(model, column, cx).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
-        Kind::Flags => st.slim_width - pad2,
-        Kind::Icons => st.text_width - pad2,
+        Kind::Flags => {
+            let flags = flags_width(model, column, cx);
+            let w = if named { flag_names_width(model, column, cx).max(flags) } else { flags };
+            w.clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2)
+        }
+        Kind::Icons => icons_width(model, column, cx).min(st.text_width - pad2),
         Kind::Date => {
-            let measured = sampled_text_width(model, column, cx);
+            let measured = dates_width(model, column, cx);
             if measured > 0.0 {
                 measured.clamp((st.date_min_width - pad2).max(0.0), st.date_width - pad2)
             } else {
@@ -277,7 +355,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         Width::Text => st.text_width,
         Width::Wide => st.wide_width,
     };
-    (content + pad2).max(head).max(floor).ceil()
+    (content + lanes + pad2).max(head).max(floor).ceil()
 }
 
 fn tree_lanes(model: &TableModel, st: &TableStyle) -> f32 {
@@ -314,11 +392,12 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, st);
     let names = |c: usize| choices.names(model, c);
+    let lane = |c: usize| if Some(c) == tree { lanes } else { 0.0 };
     let set = |c: usize| choices.width(&model.columns()[c].key).map(|w| cx.tokens.scale.px(w));
     let widths: Vec<(usize, f32)> = candidates
         .iter()
         .map(|&c| {
-            let fitted = natural_with(model, c, sorted, names(c), false, cx) + if Some(c) == tree { lanes } else { 0.0 };
+            let fitted = natural_with(model, c, sorted, names(c), false, lane(c), cx);
             let w = match set(c) {
                 Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
@@ -334,7 +413,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
         for (c, w) in &mut shown {
             if model.look(*c).kind.numeric() && set(*c).is_none() {
-                *w = w.min(natural_with(model, *c, sorted, names(*c), true, cx));
+                *w = w.min(natural_with(model, *c, sorted, names(*c), true, lane(*c), cx));
             }
         }
     }
@@ -385,13 +464,21 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let mut sized: Vec<(usize, f32)> = shown;
     let over = total(&sized) - width;
     if over > 0.0 && model.spec().narrow == NarrowMode::Hide {
-        let st_min = st.slim_width;
-        let give: f32 = sized.iter().filter(|(c, _)| model.look(*c).kind.text_like() && set(*c).is_none()).map(|(_, w)| (w - st_min).max(0.0)).sum();
+        let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();
+        let least: Vec<f32> = sized
+            .iter()
+            .map(|&(c, _)| {
+                let named = shrinks(c) && (names(c) || model.look(c).kind != Kind::Who);
+                let name = if named { least_name_width(model, c, drawn, cx) + lane(c) } else { 0.0 };
+                st.slim_width.max(name)
+            })
+            .collect();
+        let give: f32 = sized.iter().zip(&least).filter(|((c, _), _)| shrinks(*c)).map(|((_, w), least)| (w - least).max(0.0)).sum();
         if give > 0.0 {
             let ratio = (over / give).min(1.0);
-            for (c, w) in &mut sized {
-                if model.look(*c).kind.text_like() && set(*c).is_none() {
-                    *w -= ((*w - st_min).max(0.0) * ratio).ceil();
+            for ((c, w), least) in sized.iter_mut().zip(&least) {
+                if shrinks(*c) {
+                    *w -= ((*w - least).max(0.0) * ratio).ceil().min((*w - least).max(0.0));
                 }
             }
         }

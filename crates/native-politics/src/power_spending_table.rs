@@ -14,7 +14,7 @@ const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("
 const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }];
 const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
-const NO_SHARE_LOWER_BOUND: &str = "No share where the whole is a lower bound";
+const SHARE_OF_COUNTED: &str = "A share of the spending counted, not of all spending";
 const CHILD_SHARE: &str = "A share is shown for each category";
 const DATE_NOT_RECORDED: &str = "Date not recorded";
 
@@ -100,7 +100,6 @@ fn rescale(f: Fixed, scale: u8) -> Option<i128> {
 fn share_of(part: &Value, whole: &Value) -> Value {
     match whole {
         Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => return Value::NotRecorded(why.clone()),
-        Value::Partial { bound: Bound::AtLeast, .. } => return Value::NotRecorded(reason(NO_SHARE_LOWER_BOUND)),
         Value::Zero => return Value::NotRecorded(reason(NO_SHARE_WHOLE)),
         Value::Known(_) | Value::Partial { .. } => {}
     }
@@ -124,7 +123,11 @@ fn share_of(part: &Value, whole: &Value) -> Value {
         return Value::NotRecorded(reason(NO_SHARE_WHOLE));
     };
     let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
-    Fixed::new(tenths, 1).map_or_else(|_| Value::NotRecorded(reason(NO_SHARE_WHOLE)), Value::known)
+    let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
+    match whole.reason().or_else(|| part.reason()) {
+        Some(why) => Value::partial(share, reason(&format!("{SHARE_OF_COUNTED}: {}", why.as_str())), Bound::Partial),
+        None => Value::known(share),
+    }
 }
 
 fn withheld(population: &Population) -> Option<String> {
@@ -172,7 +175,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let lost_val = whole_idx.and_then(|i| lost_col.and_then(|c| t.cell(i, c).value()));
 
     let mut b = TableBuilder::new(hour);
-    let picture_col = b.icons("art", "Artwork").pinned().unsortable().id();
+    let picture_col = b.icons("art", "Artwork").pinned().unsortable().fixed().id();
     let item_col = b.who("item", "Spent On").pinned().id();
     let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(0))).unit(spec.unit).bars().id();
     let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();

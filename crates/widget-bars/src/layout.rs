@@ -1130,7 +1130,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             AxisTicks { top: rows_bottom, height: axis_h, ticks: list, every }
         })
     });
-    let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
+    let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let band_rect = Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h);
     let legend_note = (side && legend_h > 0.0).then_some(band_rect);
     let legend = match legend_at {
@@ -1140,7 +1140,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         LegendAt::Bottom => (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries)),
     };
     let below = if on_top { 0.0 } else { legend_h };
-    let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
+    let head_rect = headed.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let heads = head_rect.map(|rect| heads(model, &cols, state, rect, &geo, cx)).unwrap_or_default();
     let info_rect = spec.info.as_ref().map(|_| Rect::new(geo.left, rows_bottom + axis_h + below, geo.right, rows_bottom + axis_h + below + info_h));
     let info_kept = prior.as_mut().and_then(|p| p.info.take()).filter(|(r, _)| Some(*r) == info_rect);

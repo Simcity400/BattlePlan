@@ -764,7 +764,11 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
 
     let h3_model = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     let h3_dec = h3_model.rows().position(&RowKey::from("decisions")).unwrap();
-    assert!(matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::NotRecorded(_))));
+    assert!(
+        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333, 1).unwrap() && reason.as_str().contains("costs were not recorded")),
+        "beside a whole that is a lower bound, a category's share is of the spending counted, as the breakdown beside it shows, and says why: {:?}",
+        h3_model.rows().cell(h3_dec, share_col).value()
+    );
     let _ = (PART, PARENT, LOST_AT_CAP);
 }
 
