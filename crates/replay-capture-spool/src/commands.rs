@@ -1,5 +1,5 @@
 use replay_recording::control::ControlRecord;
-use replay_recording::command_packet::{Actor, Category, Origin, Span};
+use replay_recording::command_packet::{Actor, Category, ClockAction, Control, Origin, PlayerName, Span};
 use replay_data::codec::invalid_static as invalid;
 use serde::Serialize;
 use std::{
@@ -9,7 +9,9 @@ use std::{
 };
 
 mod index;
-pub use index::{ClockMeasurement, CountSeries, Counts, Index, Measurement, Timeline};
+pub use index::{
+    ClockChange, ClockMeasurement, CountSeries, Counts, Index, Measurement, Timeline, clock_changes,
+};
 
 #[cfg(test)]
 mod tests;
@@ -59,11 +61,36 @@ pub struct PlayerSummary {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ClockReport {
+    pub session: u64,
+    pub capture: u64,
+    pub world: u64,
+    pub hour: i32,
+    pub seconds_into_session: f64,
+    pub change: String,
+    pub game_speed: Option<i32>,
+    pub complete: bool,
+    pub player_key: Option<i32>,
+    pub player: Option<String>,
+    pub country: Option<String>,
+}
+
+pub fn clock_word(control: Control, paused: bool, speed: Option<i32>) -> String {
+    match (control, speed) {
+        (Control::Pause, _) if paused => "Paused".to_owned(),
+        (Control::Pause, _) => "Unpaused".to_owned(),
+        (Control::Speed, Some(speed)) => format!("Speed {}", speed + 1),
+        (Control::Speed, None) => "Speed changed".to_owned(),
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct Analysis {
     pub recorded: bool,
     pub lost_observations: u64,
     pub unattributed_commands: u64,
     pub players: Vec<PlayerSummary>,
+    pub clock: Vec<ClockReport>,
 }
 
 pub fn analyze(
@@ -153,6 +180,7 @@ pub fn index_with(
         next: u64,
         to: Option<u64>,
         actors: BTreeMap<u64, Vec<Actor>>,
+        clock: Vec<ClockAction>,
         counts: BTreeMap<(u64, usize), CountSeries>,
         unknown_hours: BTreeSet<i32>,
         paused_unknown_hours: BTreeSet<i32>,
@@ -302,6 +330,12 @@ pub fn index_with(
             window.complete &= span.complete;
             window.spans.push(span);
         }
+        for action in batch.clock {
+            if action.qpc < packet.from_qpc || action.qpc > packet.to_qpc {
+                return Err(invalid("clock action outside its command packet"));
+            }
+            window.clock.push(action);
+        }
         for event in batch.events {
             if !window
                 .spans
@@ -439,6 +473,46 @@ pub fn index_with(
             .confirmed_orders_per_minute
             .filter(|_| summary.unresolved_commands == 0 && summary.unclassified_commands == 0);
     }
+    let mut clock = Vec::new();
+    let mut changes = BTreeMap::new();
+    for (&(session, capture, world), window) in &windows {
+        let frequency = sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .map(|entry| entry.qpc_frequency)
+            .filter(|&value| value != 0)
+            .ok_or_else(|| invalid("command session frequency missing"))?;
+        let held = clock_changes(&window.spans, &window.clock)?;
+        let start = window.spans.first().map_or(0, |span| span.from_qpc);
+        for change in &held {
+            let by = change.by.map(|action| {
+                let observed = window.actors.get(&action.actor).and_then(|history| {
+                    history[..history.partition_point(|actor| actor.at_qpc <= change.qpc)].last()
+                });
+                (action.player, observed)
+            });
+            clock.push(ClockReport {
+                session,
+                capture,
+                world,
+                hour: change.hour,
+                seconds_into_session: (change.qpc - start) as f64 / frequency as f64,
+                change: clock_word(change.control, change.paused, change.speed),
+                game_speed: change.speed.map(|speed| speed + 1),
+                complete: change.complete,
+                player_key: by.map(|(player, _)| player),
+                player: by.and_then(|(key, observed)| {
+                    observed.map(|actor| PlayerName::of(&actor.name).label(key))
+                }),
+                country: by
+                    .and_then(|(_, observed)| observed)
+                    .and_then(|actor| std::str::from_utf8(&actor.tag).ok())
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_owned),
+            });
+        }
+        changes.insert((session, capture, world), held);
+    }
     let analysis = Analysis {
         recorded: !limits.is_empty(),
         lost_observations,
@@ -454,6 +528,7 @@ pub fn index_with(
             })
             .map(|(_, summary)| summary)
             .collect(),
+        clock,
     };
     let mut timelines = engine_allocation::vec(windows.len())?;
     for ((session, capture, world), window) in windows {
@@ -482,6 +557,7 @@ pub fn index_with(
             counts: window.counts,
             unknown_hours: window.unknown_hours,
             paused_unknown_hours: window.paused_unknown_hours,
+            clock: changes.remove(&(session, capture, world)).unwrap_or_default(),
             timing: window.timing,
         };
         timeline.prepare()?;

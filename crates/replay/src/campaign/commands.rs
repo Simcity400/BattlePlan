@@ -85,6 +85,7 @@ fn branches_share_capture_metadata_without_importing_future_updates_or_other_lif
                     from_qpc: 220,
                     to_qpc: 260,
                     complete: true,
+                    speed: Some(0),
                 }],
                 ..Default::default()
             },
@@ -112,6 +113,7 @@ fn branches_share_capture_metadata_without_importing_future_updates_or_other_lif
                     from_qpc: 260,
                     to_qpc: 280,
                     complete: true,
+                    speed: Some(0),
                 }],
                 ..Default::default()
             },
@@ -249,9 +251,9 @@ fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
             make_actor(2, 0, b"   "),
         ],
         spans: vec![
-            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 100, paused: false },
-            Span { from_qpc: 60, to_qpc: 120, complete: true, hour: 101, paused: false },
-            Span { from_qpc: 120, to_qpc: 180, complete: true, hour: 102, paused: false },
+            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 100, paused: false, speed: Some(0) },
+            Span { from_qpc: 60, to_qpc: 120, complete: true, hour: 101, paused: false, speed: Some(0) },
+            Span { from_qpc: 120, to_qpc: 180, complete: true, hour: 102, paused: false, speed: Some(0) },
         ],
         ..Default::default()
     };
@@ -259,7 +261,7 @@ fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
         kinds: vec![Kind { id: 1, token: 1, name: "synthetic order".into(), category: Category::Army }],
         actors: vec![make_actor(3, 0, &[0xff, 0xfe]), make_actor(4, 0, b"Twin"), make_actor(5, 0, b"Twin")],
         spans: vec![
-            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 102, paused: false },
+            Span { from_qpc: 0, to_qpc: 60, complete: true, hour: 102, paused: false, speed: Some(0) },
         ],
         ..Default::default()
     };

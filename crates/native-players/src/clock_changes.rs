@@ -1,0 +1,92 @@
+use dataset::State;
+use dataset::rows::reason;
+use views::series::Labels;
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, Who};
+
+use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, TIME};
+
+pub const EMPTY: &str = "No Pause & Speed Changes";
+const NOT_STORED: &str = "The table holds no value here";
+
+const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
+
+fn text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NOT_STORED)),
+    }
+}
+
+fn value(cell: &Cell) -> Value {
+    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_STORED)))
+}
+
+fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
+    let held = value(cell);
+    match held.measured().and_then(|slot| u64::try_from(slot.trunc()).ok()) {
+        Some(slot) => {
+            let (name, _, art) = labels.who_at(slot, hour);
+            let who = Who::new(name);
+            match art {
+                Some(art) => who.art(art),
+                None => who,
+            }
+        }
+        None => Who::new(match held {
+            Value::NotApplicable(why) => TextValue::NotApplicable(why),
+            Value::NotRecorded(why) => TextValue::NotRecorded(why),
+            _ => TextValue::NotRecorded(reason(NOT_STORED)),
+        }),
+    }
+}
+
+pub fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let table = &state.table;
+    let at = |key: &str| table.column(key).ok_or_else(|| format!("the pause and speed changes hold no {key} column"));
+    let (date_at, time_at, change_at, player_at, slot_at) = (at(DATE.key)?, at(TIME.key)?, at(CHANGE.key)?, at(PLAYER.key)?, at(SLOT.key)?);
+    let labels = Labels::of(beside);
+    let mut t = TableBuilder::new(hour);
+    let date = t.date(DATE.key, DATE.label).id();
+    let time = t.figure(TIME.key, TIME.label, Format::ClockSeconds).id();
+    let change = t.text(CHANGE.key, CHANGE.label).id();
+    let player = t.text(PLAYER.key, PLAYER.label).id();
+    let nation = t.who(SLOT.key, SLOT.label).id();
+    t.title(CLOCK_CHANGES.title);
+    if let Some(why) = &population.refused {
+        t.warn(why.as_str());
+    }
+    for (row, stored) in table.rows().iter().enumerate() {
+        let born = value(table.cell(row, date_at)).measured().and_then(|at| i32::try_from(at.trunc()).ok()).unwrap_or(hour);
+        t.row(stored.key.as_str())
+            .hour(born)
+            .at(date, born)
+            .value(time, value(table.cell(row, time_at)))
+            .text(change, text(table.cell(row, change_at)))
+            .text(player, text(table.cell(row, player_at)))
+            .who(nation, country(&labels, table.cell(row, slot_at), born));
+    }
+    t.noun("Change", "Changes");
+    if table.is_empty() {
+        t.empty(EMPTY, None);
+    }
+    t.build().map_err(|e| e.to_string())
+}
+
+pub static DEFAULT: View = View {
+    kind: "clock-changes",
+    view: "default",
+    title: "Pauses & Speed",
+    group: "Overview",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::Stamped(views::Stamped::Table(clock_table)),
+};

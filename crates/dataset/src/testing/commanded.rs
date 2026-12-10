@@ -1,5 +1,5 @@
 use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
-use replay_recording::command_packet::{Actor, Batch, Category, Event, Kind, Origin, Packet, Span};
+use replay_recording::command_packet::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, Packet, Span};
 use replay_recording::control::ControlRecord;
 
 use super::{Plan, object};
@@ -61,7 +61,7 @@ fn hour_batch(run: usize, at: usize, first: bool, hour: i32, from_qpc: u64, to_q
     let departures = if at == 9 && !first { vec![(2, from_qpc + 50)] } else { Vec::new() };
     let paused_hour = hour.rem_euclid(5) == 0;
     let split = from_qpc + (to_qpc - from_qpc) * 3 / 5;
-    let spans = vec![Span { from_qpc, to_qpc: split, complete: hour.rem_euclid(11) != 0, hour, paused: false }, Span { from_qpc: split, to_qpc, complete: true, hour, paused: true }];
+    let spans = vec![Span { from_qpc, to_qpc: split, complete: hour.rem_euclid(11) != 0, hour, paused: false, speed: Some(0) }, Span { from_qpc: split, to_qpc, complete: true, hour, paused: true, speed: Some(0) }];
     let mut events = Vec::new();
     for count in 0..hour.rem_euclid(4) {
         let count = u32::try_from(count).unwrap_or(0);
@@ -75,7 +75,8 @@ fn hour_batch(run: usize, at: usize, first: bool, hour: i32, from_qpc: u64, to_q
         events.push(Event { qpc: from_qpc + 300, hour, actor: 2, player: 2, kind: 1, command_country: None, origin: Origin::PlayerOrder, sequence: 9, paused: false });
     }
     events.sort_by_key(|event| event.qpc);
-    Batch { kinds: if first { kinds() } else { Vec::new() }, actors, departures, events, spans }
+    let clock = if paused_hour { vec![ClockAction { qpc: split, control: Control::Pause, actor: 1, player: 1, kind: 1 }] } else { Vec::new() };
+    Batch { kinds: if first { kinds() } else { Vec::new() }, actors, departures, events, spans, clock }
 }
 
 impl Plan {

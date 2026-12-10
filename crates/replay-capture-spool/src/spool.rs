@@ -71,7 +71,7 @@ impl Record {
             1 => Self::BranchStart(BranchStart::decode(input)?),
             2 => Self::Frame(Frame::decode_version(input, None, format)?),
             3 => Self::Gap(Gap::decode(input)?),
-            tag @ 4..=9 => Self::Control(ControlRecord::decode_tag(tag, input)?),
+            tag @ 4..=10 => Self::Control(ControlRecord::decode_tag(tag, input)?),
             _ => return Err(invalid("unknown spool record tag")),
         })
     }

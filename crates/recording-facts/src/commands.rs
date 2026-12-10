@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Placements, PlayerName, Span, TimelineInput};
+use dataset::commands::{ActorTimeline, ClockChange, ClockControl, ClockPlayer, Commands, Counts, HourCounts, Observation, Placement, Placements, PlayerName, Span, TimelineInput};
+use replay_recording::command_packet::Control;
 use recording::{Answers, Cell, ColumnId, Field, Generation, Line, Point, Reader, Scalar, Standing, Stood, TableId};
 pub use replay_capture_spool::commands::LinePiece;
 use replay_capture_spool::commands::{self as spool, CountSeries, Index};
@@ -67,7 +68,7 @@ pub fn timelines(index: &Index) -> Vec<TimelineInput> {
         .iter()
         .map(|timeline| {
             let (lo, hi) = timeline.hours;
-            let spans = timeline.spans.iter().map(|span| Span { from_qpc: span.from_qpc, to_qpc: span.to_qpc, hour: span.hour, paused: span.paused, complete: span.complete }).collect();
+            let spans = timeline.spans.iter().map(|span| Span { from_qpc: span.from_qpc, to_qpc: span.to_qpc, hour: span.hour, paused: span.paused, speed: span.speed, complete: span.complete }).collect();
             let actors = timeline
                 .actors
                 .iter()
@@ -100,9 +101,33 @@ pub fn timelines(index: &Index) -> Vec<TimelineInput> {
                 actors,
                 unknown_hours: timeline.unknown_hours.iter().copied().collect(),
                 paused_unknown_hours: timeline.paused_unknown_hours.iter().copied().collect(),
+                clock: timeline.clock.iter().map(|change| clock_change(timeline, change)).collect(),
             }
         })
         .collect()
+}
+
+fn clock_change(timeline: &spool::Timeline, change: &spool::ClockChange) -> ClockChange {
+    let by = change.by.map(|action| {
+        let observed = timeline.actors.get(&action.actor).and_then(|history| history[..history.partition_point(|actor| actor.at_qpc <= change.qpc)].last());
+        ClockPlayer {
+            key: action.player,
+            name: observed.map(|actor| PlayerName::of(&actor.name)),
+            country: observed.map(|actor| actor.country),
+        }
+    });
+    ClockChange {
+        qpc: change.qpc,
+        hour: change.hour,
+        control: match change.control {
+            Control::Pause => ClockControl::Pause,
+            Control::Speed => ClockControl::Speed,
+        },
+        paused: change.paused,
+        speed: change.speed,
+        complete: change.complete,
+        by,
+    }
 }
 
 pub type Placer = dyn Fn(i32, i32, &[u32]) -> Placements + Send + Sync;
