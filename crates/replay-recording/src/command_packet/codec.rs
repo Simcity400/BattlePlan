@@ -192,9 +192,10 @@ pub(super) fn decode_batch(bytes: &[u8], from: u64, to: u64) -> io::Result<Batch
             since_qpc: narrow(input.varint()?)?,
             at_qpc: narrow(input.varint()?)?,
             name: {
-                let platform_user = input.u32()? as usize;
-                input.take(platform_user)?;
-                input.bytes()?
+                let length = input.u32()? as usize;
+                let platform_user = input.take(length)?;
+                let name = input.bytes()?;
+                if name == platform_user { Vec::new() } else { name }
             },
             tag: input.bytes()?,
         });

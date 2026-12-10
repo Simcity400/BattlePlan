@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use dataset::commands::{ActorCountry, ActorHour, Commands, CountryHour, CountryKey, Counts, Ticks};
+use dataset::commands::{ActorCountry, ActorHour, Commands, CountryHour, CountryKey, Counts, PlayerName, Ticks};
 use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
@@ -77,10 +77,10 @@ pub static DATASET: Dataset = Dataset {
 
 pub static PLAYER_APM: Descriptor = Descriptor {
     name: "players.player-apm",
-    version: 1,
+    version: 2,
     title: "eAPM by player",
     shape: Shape::Table,
-    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries); one row per player and country a player was observed playing with measured time since the stretch's first hour, holding that player's running totals since that hour; players are told apart by in-game name, or by the game's player key when no name was reported",
+    key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries); one row per player and country a player was observed playing with measured time since the stretch's first hour, holding that player's running totals since that hour; players are told apart by in-game name, or by the game's player key when the player set no name, which the view labels as that player number with the name not set",
     columns: &[NAME, PAINT, ART, PLAYER, EAPM, ORDERS, PAUSED, PLAYER_PLAYED, SLOT, PART],
     cadence: Cadence::Hourly,
     content: false,
@@ -464,7 +464,7 @@ struct ApmFold {
     totals: BTreeMap<u64, Total>,
     windows: BTreeMap<u32, Window>,
     players: BTreeMap<Player, u32>,
-    names: Vec<Result<String, String>>,
+    names: Vec<String>,
     unplaced: BTreeMap<u32, String>,
     ends: BTreeMap<u32, u64>,
     breaks: u32,
@@ -559,14 +559,14 @@ impl ApmFold {
                     continue;
                 }
             };
-            let (player, name) = match entry.player_name {
-                Ok(name) => (Player::Named(name.to_owned()), Ok(name.to_owned())),
-                Err(why) => (Player::Keyed(entry.player), Err(format!("{why} The game's player key is {}.", entry.player))),
+            let player = match entry.player_name {
+                PlayerName::Set(name) => Player::Named(name.clone()),
+                PlayerName::NotSet | PlayerName::Unreadable => Player::Keyed(entry.player),
             };
             let next = u32::try_from(self.names.len()).unwrap_or(u32::MAX);
             let part = *self.players.entry(player).or_insert(next);
             if part == next {
-                self.names.push(name);
+                self.names.push(entry.player_name.label(entry.player));
             }
             let row = player_row(slot, part);
             self.totals.entry(row).or_default().absorb(Part::actor(&entry), self.mode, self.breaks);
@@ -582,11 +582,7 @@ impl ApmFold {
             By::Country => empty.into_iter().chain(figures).chain([Cell::Int(i64::from(row as u32))]).collect(),
             By::Player => {
                 let (slot, part) = ((row >> 32) as u32, row as u32);
-                let name = match self.names.get(part as usize) {
-                    Some(Ok(name)) => TextValue::from_option(Some(name), reason(NO_NAME)),
-                    Some(Err(why)) => TextValue::NotRecorded(reason(why)),
-                    None => TextValue::NotRecorded(reason(NO_NAME)),
-                };
+                let name = TextValue::from_option(self.names.get(part as usize).map(String::as_str), reason(NO_NAME));
                 empty.into_iter().chain([Cell::Text(name)]).chain(figures).chain([Cell::Int(i64::from(slot)), Cell::Int(i64::from(part))]).collect()
             }
         }
@@ -735,12 +731,7 @@ impl Fold for ApmFold {
                 }
                 w.u64(u64::from(**part));
             });
-            w.list(&self.names, |w, name| {
-                w.bool(name.is_ok());
-                w.str(match name {
-                    Ok(text) | Err(text) => text,
-                });
-            });
+            w.list(&self.names, |w, name| w.str(name));
             w.list(&self.unplaced.iter().collect::<Vec<_>>(), |w, (raw, why)| {
                 w.u64(u64::from(**raw));
                 w.str(why);
@@ -787,11 +778,7 @@ impl Fold for ApmFold {
                 })?
                 .into_iter()
                 .collect();
-            self.names = r.list(|r| {
-                let known = r.bool()?;
-                let text = r.str()?.to_string();
-                Ok(if known { Ok(text) } else { Err(text) })
-            })?;
+            self.names = r.list(|r| Ok(r.str()?.to_string()))?;
             self.unplaced = r.list(|r| Ok((narrow(r.u64()?)?, r.str()?.to_string())))?.into_iter().collect();
             self.ends = r.list(|r| Ok((narrow(r.u64()?)?, r.u64()?)))?.into_iter().collect();
             self.breaks = narrow(r.u64()?)?;

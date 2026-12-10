@@ -646,6 +646,7 @@ const P_CONTROLLERS: u32 = 0x02;
 pub struct PlayersJob {
     pub log: RawLog<2>,
     pub game_state: usize,
+    unset_names: Vec<bool>,
 }
 
 impl PlayersJob {
@@ -653,12 +654,14 @@ impl PlayersJob {
         Self {
             log: RawLog::new(0, 0),
             game_state: 0,
+            unset_names: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.log.clear();
         self.game_state = 0;
+        self.unset_names.clear();
     }
 
     pub fn grow_for_next(&self) -> bool {
@@ -702,6 +705,7 @@ fn copy_player(
     pointer: usize,
     vtable: usize,
     keys: &mut Vec<i32>,
+    unset_names: &mut Vec<bool>,
 ) -> bool {
     use engine_native_politics::chuman;
     use engine_native_memory::msvc_string;
@@ -747,38 +751,58 @@ fn copy_player(
     let Ok(len) = usize::try_from(len) else {
         return false;
     };
-    if capacity == msvc_string::INLINE_CAPACITY {
-        return header[len] == 0;
+    let inline = capacity == msvc_string::INLINE_CAPACITY;
+    let payload = if inline {
+        if header[len] != 0 {
+            return false;
+        }
+        None
+    } else {
+        let Some(source) = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
+            .ok()
+            .filter(|&source| source != 0)
+        else {
+            return false;
+        };
+        let Some(terminator_address) = source.checked_add(len) else {
+            return false;
+        };
+        let Some(terminator) = pspan(log, memory, Some(terminator_address), 1, P_PLAYERS) else {
+            return false;
+        };
+        if log.bytes[terminator] != 0 {
+            return false;
+        }
+        Some((source, len))
+    };
+    let Ok(unset) = chuman::name_is_account(memory, pointer) else {
+        return false;
+    };
+    unset_names.push(unset);
+    if unset {
+        if inline {
+            log.bytes[name..name + msvc_string::LENGTH].fill(0);
+        }
+        return true;
     }
-    let Some(source) = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
-        .ok()
-        .filter(|&source| source != 0)
-    else {
-        return false;
-    };
-    let Some(terminator_address) = source.checked_add(len) else {
-        return false;
-    };
-    let Some(terminator) = pspan(log, memory, Some(terminator_address), 1, P_PLAYERS) else {
-        return false;
-    };
-    log.bytes[terminator] == 0 && pspan(log, memory, Some(source), len, P_PLAYERS).is_some()
+    payload.is_none_or(|(source, len)| pspan(log, memory, Some(source), len, P_PLAYERS).is_some())
 }
 
 fn copy_players_pass(
-    log: &mut RawLog<2>,
+    job: &mut PlayersJob,
     memory: &impl engine_native_memory::Memory,
     base: usize,
     game_state: usize,
 ) {
-    copy_player_roster(log, memory, base, game_state);
-    if !log.overflowed {
-        copy_controller_pass(log, memory, base, game_state);
+    copy_player_roster(&mut job.log, &mut job.unset_names, memory, base, game_state);
+    if !job.log.overflowed {
+        copy_controller_pass(&mut job.log, memory, base, game_state);
     }
 }
 
 fn copy_player_roster(
     log: &mut RawLog<2>,
+    unset_names: &mut Vec<bool>,
     memory: &impl engine_native_memory::Memory,
     base: usize,
     game_state: usize,
@@ -808,11 +832,14 @@ fn copy_player_roster(
     let Ok(mut keys) = engine_allocation::vec(roster.count as usize) else {
         return;
     };
+    if engine_allocation::reserve(unset_names, roster.count as usize).is_err() {
+        return;
+    }
     for index in 0..roster.count {
         let Some(address) = roster.element(index, engine_native_parts::chuman_layout::STRIDE) else {
             return;
         };
-        if !copy_player(log, memory, address, vtable, &mut keys) {
+        if !copy_player(log, memory, address, vtable, &mut keys, unset_names) {
             return;
         }
     }
@@ -861,7 +888,7 @@ pub unsafe fn copy_players_refresh(
     let started = qpc();
     job.clear();
     job.game_state = ctx.game_state;
-    copy_players_pass(&mut job.log, memory, ctx.base, ctx.game_state);
+    copy_players_pass(job, memory, ctx.base, ctx.game_state);
     PlayersCopyReport {
         raw_ok: !job.log.overflowed,
         copy_ticks: [elapsed(started), 0],
@@ -893,12 +920,13 @@ impl MapCaptured {
             }
         };
         let started = qpc();
-        let walked = chuman::walk(
+        let walked = chuman::walk_decided(
             &recorded,
             base,
             job.game_state,
             &mut self.players.rows,
             &mut self.player_names,
+            &job.unset_names,
         );
         self.players.outcome = walked.outcome;
         self.player_names_len = walked.bytes_len;
@@ -989,7 +1017,7 @@ mod players_split_tests {
             &1_u32.to_le_bytes(),
         );
         put(&mut bytes, ROSTER + chuman::FLAGS, &[3]);
-        inline_string(&mut bytes, ROSTER + 0x20, b"ab");
+        inline_string(&mut bytes, ROSTER + chuman::PLATFORM_USER, b"ab");
         inline_string(&mut bytes, ROSTER + chuman::NAME, b"c");
         bytes
     }
@@ -1027,6 +1055,36 @@ mod players_split_tests {
         // SAFETY: Decode is settling the matching job into its originating frame.
         unsafe { captured.decode_players_payload(BASE, &job, &mut [0; 2]) };
         (captured, report)
+    }
+
+    #[test]
+    fn a_name_copied_from_the_account_is_not_set_and_leaves_no_copy_in_the_raw_log() {
+        let mut bytes = fixture();
+        inline_string(&mut bytes, ROSTER + chuman::PLATFORM_USER, b"acct");
+        inline_string(&mut bytes, ROSTER + chuman::NAME, b"acct");
+        let memory = SliceMemory {
+            base: GS,
+            bytes: &bytes,
+        };
+        let direct = direct(&memory);
+        let mut job = PlayersJob::new();
+        let report =
+        // SAFETY: This is the admitted hour's roster request and its authenticated image.
+        unsafe { copy_players_refresh(&memory, PlayersCopyContext { base: BASE, game_state: GS }, &mut job) };
+        assert!(report.raw_ok);
+        assert!(!job.log.bytes.windows(4).any(|window| window == b"acct"));
+        let mut captured =
+        // SAFETY: These are session-measured map capacities or capacities owned by an isolated
+        // fixture.
+        unsafe { MapCaptured::with_capacities(&capacities()) };
+        captured.players_raw_mode = true;
+        // SAFETY: Decode is settling the matching job into its originating frame.
+        unsafe { captured.decode_players_payload(BASE, &job, &mut [0; 2]) };
+        for walked in [&direct, &captured] {
+            assert_eq!(walked.players.outcome, Outcome::Rows { len: 1 });
+            assert_eq!(walked.players.rows[0].name_len, 0);
+            assert_eq!(walked.player_names_len, 0);
+        }
     }
 
     #[test]
@@ -1211,6 +1269,7 @@ mod players_split_tests {
         let mut tiny = PlayersJob {
             log: collector_raw::raw::RawLog::new(8, 8),
             game_state: 0,
+            unset_names: Vec::new(),
         };
         let report =
         // SAFETY: This is the admitted hour's roster request and its authenticated image.

@@ -56,13 +56,45 @@ pub enum ActorCountry<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerName {
+    Set(String),
+    NotSet,
+    Unreadable,
+}
+
+impl PlayerName {
+    pub fn of(recorded: &[u8]) -> Self {
+        match std::str::from_utf8(recorded) {
+            Ok(name) if !name.trim().is_empty() => Self::Set(name.to_owned()),
+            Ok(_) => Self::NotSet,
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    pub fn label(&self, player: i32) -> String {
+        match self {
+            Self::Set(name) => name.clone(),
+            Self::NotSet => format!("Player {player} (name not set)"),
+            Self::Unreadable => format!("Player {player} (name unreadable)"),
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Set(name) => name.capacity(),
+            Self::NotSet | Self::Unreadable => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorHour<'a> {
     pub timeline: u32,
     pub session: u64,
     pub actor: u64,
     pub player_id: &'a str,
     pub player: i32,
-    pub player_name: Result<&'a str, &'a str>,
+    pub player_name: &'a PlayerName,
     pub country: ActorCountry<'a>,
     pub counts: Counts,
     pub counts_incomplete: bool,
@@ -79,7 +111,8 @@ pub enum CountryKey<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CountryPlayer<'a> {
     pub player_id: &'a str,
-    pub player_name: Result<&'a str, &'a str>,
+    pub player: i32,
+    pub player_name: &'a PlayerName,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +148,7 @@ pub struct Observation {
     pub country: u32,
     pub player: i32,
     pub tag: Option<String>,
-    pub name: Result<String, String>,
+    pub name: PlayerName,
     pub counts: Vec<HourCounts>,
 }
 
@@ -130,9 +163,7 @@ impl Observation {
     fn memory_bytes(&self) -> usize {
         size_of::<Self>()
             + self.tag.as_ref().map_or(0, String::capacity)
-            + match &self.name {
-                Ok(text) | Err(text) => text.capacity(),
-            }
+            + self.name.memory_bytes()
             + self.counts.capacity() * size_of::<HourCounts>()
     }
 }
@@ -678,17 +709,13 @@ impl Commands {
                     if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
                         continue;
                     }
-                    let player_name = match &obs.name {
-                        Ok(name) => Ok(name.as_str()),
-                        Err(reason) => Err(reason.as_str()),
-                    };
                     out.push(ActorHour {
                         timeline: tl_id,
                         session: timeline.session,
                         actor: actor.actor,
                         player_id: actor.player_id.as_str(),
                         player: obs.player,
-                        player_name,
+                        player_name: &obs.name,
                         country: self.actor_country(obs, hour),
                         counts,
                         counts_incomplete,
@@ -713,7 +740,7 @@ impl Commands {
             counts_incomplete: bool,
             unpaused: Vec<Ticks>,
             pause_unknown: bool,
-            players: BTreeMap<&'a str, Result<&'a str, &'a str>>,
+            players: BTreeMap<&'a str, (i32, &'a PlayerName)>,
         }
         let mut by_country: BTreeMap<Key, Acc<'_>> = BTreeMap::new();
         for timeline in &self.inner().timelines {
@@ -734,10 +761,6 @@ impl Commands {
                         ActorCountry::Placed { slot, tag } => (Key::Placed(slot), CountryKey::Placed { slot, tag }),
                         ActorCountry::Unplaced { raw, tag, reason } => (Key::Unplaced(raw), CountryKey::Unplaced { raw, tag, reason }),
                     };
-                    let player_name = match &obs.name {
-                        Ok(name) => Ok(name.as_str()),
-                        Err(reason) => Err(reason.as_str()),
-                    };
                     let entry = by_country.entry(group_key).or_insert_with(|| Acc {
                         key: country_key,
                         counts: Counts::default(),
@@ -753,7 +776,7 @@ impl Commands {
                     }
                     entry.counts.add(counts);
                     entry.counts_incomplete |= counts_incomplete;
-                    entry.players.insert(actor.player_id.as_str(), player_name);
+                    entry.players.insert(actor.player_id.as_str(), (obs.player, &obs.name));
                     if unpaused.is_some() {
                         intervals.entry(group_key).or_default().push((obs.at_qpc, obs.end_qpc));
                     }
@@ -790,7 +813,7 @@ impl Commands {
                 players: acc
                     .players
                     .into_iter()
-                    .map(|(player_id, player_name)| CountryPlayer { player_id, player_name })
+                    .map(|(player_id, (player, player_name))| CountryPlayer { player_id, player, player_name })
                     .collect(),
             })
             .collect()
@@ -844,7 +867,7 @@ mod tests {
                         country: 300,
                         player: 1,
                         tag: Some("KRR".into()),
-                        name: Ok("Vexil".into()),
+                        name: PlayerName::Set("Vexil".into()),
                         counts: vec![HourCounts {
                             hour: 100,
                             counts: Counts { orders: 2, paused_orders: 1, ..Default::default() },
@@ -861,7 +884,7 @@ mod tests {
                         country: 301,
                         player: 1,
                         tag: Some("KRR".into()),
-                        name: Err("Player name was not recorded.".into()),
+                        name: PlayerName::NotSet,
                         counts: vec![HourCounts {
                             hour: 100,
                             counts: Counts { orders: 3, unresolved: 1, ..Default::default() },
@@ -878,7 +901,7 @@ mod tests {
                         country: 400,
                         player: 1,
                         tag: Some("MNN".into()),
-                        name: Ok("Miral".into()),
+                        name: PlayerName::Set("Miral".into()),
                         counts: vec![],
                     }],
                 },
@@ -891,7 +914,7 @@ mod tests {
                         country: 0,
                         player: 1,
                         tag: None,
-                        name: Ok("Sable".into()),
+                        name: PlayerName::Set("Sable".into()),
                         counts: vec![],
                     }],
                 },
@@ -952,7 +975,8 @@ mod tests {
         let actors_100 = commands.actors(100);
         assert_eq!(actors_100.len(), 4);
         assert_eq!(actors_100[0].country, ActorCountry::Placed { slot: 5, tag: Some("KRR") });
-        assert_eq!(actors_100[1].player_name, Err("Player name was not recorded."));
+        assert_eq!(actors_100[1].player_name, &PlayerName::NotSet);
+        assert_eq!(actors_100[1].player_name.label(actors_100[1].player), "Player 1 (name not set)");
         assert!(matches!(actors_100[2].country, ActorCountry::Unplaced { raw: 400, tag: Some("MNN"), reason } if reason.contains("400")));
         assert_eq!(actors_100[3].country, ActorCountry::Observer);
 

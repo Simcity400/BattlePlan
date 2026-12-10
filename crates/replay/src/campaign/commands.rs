@@ -228,7 +228,7 @@ fn paused_commands_before_native_load_marker_resume_into_the_first_hour() {
 
 #[test]
 fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
-    use replay_capture_spool::commands::{index_line, player_id, player_name};
+    use replay_capture_spool::commands::{index_line, player_id};
     use replay_capture_spool::commands::LinePiece;
     use replay_recording::command_packet::{Actor, Category, Kind};
 
@@ -283,11 +283,9 @@ fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
     assert_eq!(idx.timelines[0].hours, (100, 101));
     assert_eq!(idx.timelines[0].actors[&1].len(), 1);
     assert_eq!(player_id(&idx.timelines[0], 1, &idx.timelines[0].actors[&1]), "name:566578696c");
-    assert_eq!(player_name(&idx.timelines[0].actors[&1][0]).as_deref(), Ok("Vexil"));
+    assert_eq!(idx.timelines[0].actors[&1][0].name, b"Vexil");
     assert_eq!(player_id(&idx.timelines[0], 2, &idx.timelines[0].actors[&2]), "lifetime:7:1:1:2");
-    assert_eq!(player_name(&idx.timelines[0].actors[&2][0]).unwrap_err(), "Player name was not recorded.");
     assert_eq!(idx.timelines[1].hours, (102, 102));
-    assert_eq!(player_name(&idx.timelines[1].actors[&3][0]).unwrap_err(), "Player name is not valid UTF-8.");
     assert_eq!(player_id(&idx.timelines[1], 3, &idx.timelines[1].actors[&3]), "name:fffe");
     for twin in [4, 5] {
         assert!(player_id(&idx.timelines[1], twin, &idx.timelines[1].actors[&twin]).starts_with("lifetime:"));

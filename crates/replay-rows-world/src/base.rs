@@ -149,7 +149,7 @@ pub struct PlayerRow {
     pub id: i32,
     pub country: u32,
     pub flags: u8,
-    pub user: RetiredBytes,
+    pub user: RetiredAccount,
     pub name: Vec<u8>,
 }
 
@@ -199,7 +199,15 @@ row_codec!(FactionRow, 64, |row| row.id as u128, |key| { id: key as u64 }, {0 =>
 
 row_codec!(FactionMemberRow, 32, |row| row.country as u128, |key| { country: key as u32 }, {0 => faction: U64, 1 => ordinal: U32}, |_row| Ok(()));
 
-row_codec!(PlayerRow, 32, |row| row.id as u32 as u128, |key| { id: key as u32 as i32 }, {0 => country: U32, 1 => flags: U8, 2 => user: Bytes, 3 => name: Bytes, 4 => ordinal: U32}, |_row| Ok(()));
+impl PlayerRow {
+    fn settle_name(&mut self) {
+        if self.user.take().is_some_and(|account| account == self.name) {
+            self.name.clear();
+        }
+    }
+}
+
+row_codec!(PlayerRow, 32, |row| row.id as u32 as u128, |key| { id: key as u32 as i32 }, {0 => country: U32, 1 => flags: U8, 2 => user: Bytes, 3 => name: Bytes, 4 => ordinal: U32}, |_row| Ok(()), settle |row| row.settle_name());
 
 row_codec!(HumanControllerRow, 32, |row| row.country as u128, |key| { country: key as u32 }, {0 => count: I8}, |_row| Ok(()));
 

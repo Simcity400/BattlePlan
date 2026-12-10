@@ -15,7 +15,7 @@ use native_players::eapm::{GRAPH, INCLUDE_PAUSED, PLAYERS, TABLE, TIME};
 use views::OptionValue;
 use views::{Beside, Population, Program, Side};
 use widget_data::model::{Cell, Column, Paint, RowKey, Table};
-use widget_data::{Bound, Fixed, Reason, TextValue, Value};
+use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 const KRR: u64 = 5;
 const QRL: u64 = 6;
@@ -49,6 +49,10 @@ fn played(qpc: u64, hour: i32, actor: u64) -> Event {
 const STRETCHES: [(i32, i32); 2] = [(10, 15), (18, 20)];
 
 fn fixture() -> (Vec<SessionStart>, Vec<ControlRecord>) {
+    fixture_naming("Toren")
+}
+
+fn fixture_naming(toren: &str) -> (Vec<SessionStart>, Vec<ControlRecord>) {
     let sessions = vec![command_session(7, 10)];
     let first = command_packet(
         4,
@@ -68,7 +72,7 @@ fn fixture() -> (Vec<SessionStart>, Vec<ControlRecord>) {
         |batch| {
             batch.actors = vec![
                 command_actor(1, 300, "KRR", "Vexil", 0),
-                command_actor(2, 300, "KRR", "Toren", 0),
+                command_actor(2, 300, "KRR", toren, 0),
                 command_actor(3, 301, "QRL", "Mirel", 0),
                 command_actor(4, 9999, "ZZX", "Ghost", 0),
                 command_actor(5, 0, "", "Watcher", 0),
@@ -356,6 +360,19 @@ fn the_eapm_options_pick_the_counted_time_and_the_graph_axis() {
     let paused = || vec![(INCLUDE_PAUSED.name.to_owned(), OptionValue::Toggle(true))];
     assert_eq!(chosen(&TABLE, paused()), instance_with(&APM, &[("paused", "counted")]));
     assert_eq!(chosen(&PLAYERS, paused()), instance_with(&PLAYER_APM, &[("paused", "counted")]));
+}
+
+#[test]
+fn players_player_apm_labels_a_player_without_a_name_by_player_number() {
+    let (sessions, controls) = fixture_naming("");
+    let campaign = command_campaign(&STRETCHES, |_| Some(vec![(300, 5), (301, 6)]), &sessions, &controls, 4);
+    let decoded = states(&campaign, Registration::Chain(&PLAYER_DATASET), &PLAYER_APM.instance(PLAYER_APM.defaults()));
+    let ten = &decoded[&10];
+    let at = ten.table.position(&RowKey::new("#5:1")).unwrap();
+    assert_eq!(
+        ten.table.cell(at, ten.table.column(PLAYER.key).unwrap()),
+        &Cell::Text(TextValue::Known(Text::new("Player 2 (name not set)").unwrap()))
+    );
 }
 
 #[test]

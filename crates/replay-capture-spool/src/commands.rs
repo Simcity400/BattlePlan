@@ -37,13 +37,6 @@ pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
     id
 }
 
-pub fn player_name(observation: &Actor) -> Result<String, String> {
-    match std::str::from_utf8(&observation.name) {
-        Ok(name) if !name.trim().is_empty() => Ok(name.to_owned()),
-        Ok(_) => Err("Player name was not recorded.".into()),
-        Err(_) => Err("Player name is not valid UTF-8.".into()),
-    }
-}
 
 #[derive(Debug, Serialize)]
 pub struct PlayerSummary {
