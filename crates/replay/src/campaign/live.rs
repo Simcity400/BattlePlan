@@ -8,7 +8,7 @@ use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
 use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, Sink, StartReason};
 use replay_data::rows::{ClockRow, TableId};
-use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
+use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Rebuilt, Settings as HourSettings, records};
 pub use recording_writer::cycle::{Cycles, Outcome as Compaction, Pace, Timing};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
@@ -517,6 +517,7 @@ pub struct LiveWriter {
     segments: u32,
     read: u64,
     started: Option<RunEntry>,
+    continuing: Option<RecoveryNote>,
     catching: Option<Catching>,
     hours: u64,
     finished: bool,
@@ -571,6 +572,7 @@ impl LiveWriter {
             segments: 0,
             read: 0,
             started: None,
+            continuing: None,
             catching: None,
             hours: 0,
             finished: false,
@@ -850,10 +852,22 @@ impl LiveWriter {
                 derived.load(&writers, store)
             };
             match writer.rebuild(&recording, &mut self.store, &mut pins) {
-                Ok(()) => {
+                Ok(Rebuilt::Continues) => {
                     self.writers.prime(&self.store, entry.branch, through);
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
                     self.started = Some(entry);
+                }
+                Ok(Rebuilt::Retires(why)) => {
+                    writer.renew_forms(forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+                    self.writers.prime(&self.store, entry.branch, through);
+                    self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: through + 1, hours: 0, skipped: false, started: true });
+                    self.started = Some(entry);
+                    self.continuing = Some(RecoveryNote {
+                        session: self.begun.as_ref().map(|(_, session)| session.id),
+                        segment: at.segment,
+                        valid_bytes: 0,
+                        reason: format!("{why}; its run ends at hour {through}, and its branch goes on in a new run from hour {}", through + 1),
+                    });
                 }
                 Err(error) if not_continued(&error) => {
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: true, started: false });
@@ -1097,6 +1111,7 @@ impl LiveWriter {
                     }
                     self.run = None;
                     self.started = None;
+                    self.continuing = None;
                 }
                 self.segments = self.segments.saturating_add(1);
                 self.read = 0;
@@ -1288,6 +1303,7 @@ impl LiveWriter {
         if !self.defined && !self.known.facts {
             self.take_facts(host)?;
         }
+        let continues = self.continuing.is_some();
         let timings = self.apply(manifest, sections, run.branch, hour)?;
         if run.hours == 0 {
             self.begin_file_run(run)?;
@@ -1296,7 +1312,7 @@ impl LiveWriter {
         let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
         file.timed(timings);
         file.hour(&self.store, hour)?;
-        if run.hours == 0 {
+        if run.hours == 0 && !continues {
             self.adapter.shed(&mut self.store);
         }
         self.spent.ending += ending.elapsed();
@@ -1318,7 +1334,7 @@ impl LiveWriter {
         if manifest.branch != branch || manifest.hour != hour {
             return Err(invalid("A run's hours are continuous from its first, on its branch"));
         }
-        let first = self.run.is_some_and(|run| run.hours == 0);
+        let first = self.run.is_some_and(|run| run.hours == 0) && self.continuing.is_none();
         {
             let _label = label("store");
             let applying = Instant::now();
@@ -1371,7 +1387,15 @@ impl LiveWriter {
             Some(_) if start.loaded_hour.is_some() => StartReason::Load,
             Some(_) => StartReason::Branch,
         };
-        let entry = self.started.clone().ok_or_else(|| invalid("A run needs its start"))?;
+        let entry = match self.continuing.take() {
+            Some(note) => {
+                self.pending.notes.push(note);
+                let entry = RunEntry { run: RunId(self.runs), branch: run.branch, epoch: run.epoch, first_hour: run.first_hour };
+                self.started = Some(entry.clone());
+                entry
+            }
+            None => self.started.clone().ok_or_else(|| invalid("A run needs its start"))?,
+        };
         let committed = open_reading(&self.path).ok();
         let (join, candidates) = match &committed {
             Some(file) => self.infer_join(file, &run, &start)?,
@@ -1476,6 +1500,7 @@ impl LiveWriter {
         }
         self.run = None;
         self.started = None;
+        self.continuing = None;
         Ok(())
     }
 

@@ -63,13 +63,15 @@ impl Cursor<'_> {
 pub struct Extras {
     pub kept: HashMap<usize, Kept>,
     pub listed: HashMap<usize, Listed>,
+    pub bases: HashMap<usize, u64>,
 }
 
 pub fn read_extras(raw: &[u8]) -> io::Result<Extras> {
     let mut kept = HashMap::new();
     let mut listed = HashMap::new();
+    let mut bases = HashMap::new();
     if raw.is_empty() {
-        return Ok(Extras { kept, listed });
+        return Ok(Extras { kept, listed, bases });
     }
     let mut cursor = Cursor { raw, at: 0 };
     for _ in 0..cursor.word()? {
@@ -100,9 +102,15 @@ pub fn read_extras(raw: &[u8]) -> io::Result<Extras> {
         listed.insert(table, rows);
     }
     if cursor.at != raw.len() {
+        for _ in 0..cursor.word()? {
+            let table = cursor.word()? as usize;
+            bases.insert(table, cursor.wide()?);
+        }
+    }
+    if cursor.at != raw.len() {
         return Err(invalid("the recorder's table state holds bytes past its end"));
     }
-    Ok(Extras { kept, listed })
+    Ok(Extras { kept, listed, bases })
 }
 
 fn form(file: &RecordingFile, name: &str) -> io::Result<FormId> {
@@ -275,7 +283,7 @@ pub fn rebuild_store(
     let (first, through) = (held.first, held.through);
     let dir = file.run_dir(run)?;
     let lexicon = file.lexicon(&dir)?;
-    let Extras { kept, mut listed } = read_extras(extras)?;
+    let Extras { kept, mut listed, bases } = read_extras(extras)?;
     let strings_at = table_at(&dir, TableId::Carry(form(file, STRINGS)?))?;
     let mut strings: Vec<Vec<u8>> = Vec::new();
     for entry in &dir.tables[strings_at].log_blocks {
@@ -318,7 +326,8 @@ pub fn rebuild_store(
         let kept = kept.get(&table).copied().unwrap_or_default();
         if recorded.spec.shape == Shape::Log {
             store.status(table, status, true, kept.sampled, false)?;
-            store.restore_log(table, dir.tables[at].rows(), listed.remove(&table).unwrap_or_default())?;
+            let base = bases.get(&table).copied().unwrap_or(0);
+            store.restore_log(table, base + dir.tables[at].rows(), listed.remove(&table).unwrap_or_default())?;
             continue;
         }
         if let KeptLast::Apart { read, hour, sampled } = kept.last {

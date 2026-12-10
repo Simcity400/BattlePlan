@@ -177,9 +177,7 @@ impl Transposer {
             if place.shape == Shape::Log {
                 let rows = run.log(place.index).ok_or_else(|| invalid("a log table is held as state"))?.rows();
                 let count = store.table_state(place.store).and_then(|table| table.count()).unwrap_or(0);
-                if rows != count {
-                    return Err(invalid(format!("table {} holds {count} log rows in the recorder and {rows} in the recording", place.store)));
-                }
+                place.appended_before = count.checked_sub(rows).ok_or_else(|| invalid(format!("table {} holds {count} log rows in the recorder and {rows} in the recording", place.store)))?;
                 continue;
             }
             let view = store.view(place.store);
@@ -259,6 +257,14 @@ impl Transposer {
                 out.extend_from_slice(&end.to_le_bytes());
             }
         }
+        let bases: Vec<&Place> = self.places.iter().filter(|place| place.shape == Shape::Log && place.appended_before > 0).collect();
+        if !bases.is_empty() {
+            out.extend_from_slice(&(bases.len() as u32).to_le_bytes());
+            for place in bases {
+                out.extend_from_slice(&(place.store as u32).to_le_bytes());
+                out.extend_from_slice(&place.appended_before.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -294,7 +300,8 @@ impl Transposer {
                     table.standing(standing);
                 }
                 if whole {
-                    place.appended_before = view.appended_from().map_or(0, |from| from.saturating_sub(table.rows()));
+                    let count = store.table_state(place.store).and_then(|table| table.count()).unwrap_or(0);
+                    place.appended_before = view.appended_from().unwrap_or(count).saturating_sub(table.rows());
                 }
                 let first = view.appended_from().map_or(table.rows(), |from| from - place.appended_before);
                 for slot in 0..held.appended {

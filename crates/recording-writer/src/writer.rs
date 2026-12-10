@@ -47,6 +47,18 @@ struct Open {
     tables: Vec<u8>,
 }
 
+struct Retiring {
+    at: OpenRun,
+    tables: Vec<u8>,
+    forms: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum Rebuilt {
+    Continues,
+    Retires(NotContinued),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResumeBytes {
     pub tables: u64,
@@ -58,9 +70,10 @@ pub struct HourWriter<S: Sink> {
     resume_bytes: ResumeBytes,
     file: FileWriter<S>,
     forms: Box<dyn Forms>,
-    forms_refused: Option<String>,
+    forms_refused: Option<(String, Vec<u8>)>,
     settings: Settings,
     open: Option<Open>,
+    retiring: Option<Retiring>,
     committed_hour: Hour,
     committed_length: u64,
 }
@@ -165,7 +178,7 @@ impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, committed_hour: 0, committed_length })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
@@ -174,7 +187,7 @@ impl<S: Sink> HourWriter<S> {
         let resume = Resume::decode(&raw)?;
         let forms_refused = match forms.load(&resume.forms, file) {
             Ok(()) => None,
-            Err(why) if resume.open.is_some() => Some(why.to_string()),
+            Err(why) if resume.open.is_some() => Some((why.to_string(), resume.forms)),
             Err(why) => return Err(why),
         };
         let mut committed_hour = 0;
@@ -196,7 +209,7 @@ impl<S: Sink> HourWriter<S> {
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, committed_hour, committed_length }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -212,16 +225,21 @@ impl<S: Sink> HourWriter<S> {
     }
 
     pub fn open_run(&self) -> Option<OpenRun> {
-        self.open.as_ref().map(|open| open.at)
+        self.open.as_ref().map(|open| open.at).or_else(|| self.retiring.as_ref().map(|retiring| retiring.at))
     }
 
-    pub fn rebuild(&mut self, file: &RecordingFile, store: &mut Store, pins: &mut dyn FnMut(&mut Store) -> io::Result<()>) -> io::Result<()> {
+    pub fn renew_forms(&mut self, forms: Box<dyn Forms>) -> io::Result<()> {
+        if self.open.is_some() {
+            return Err(invalid("the forms are renewed only between runs"));
+        }
+        self.forms = forms;
+        Ok(())
+    }
+
+    pub fn rebuild(&mut self, file: &RecordingFile, store: &mut Store, pins: &mut dyn FnMut(&mut Store) -> io::Result<()>) -> io::Result<Rebuilt> {
         let open = self.open.as_mut().ok_or_else(|| invalid("no run under way waits for the recorder's tables"))?;
         if open.transposer.is_some() {
             return Err(invalid("the run under way already holds the recorder's tables"));
-        }
-        if let Some(why) = self.forms_refused.take() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Forms(why)));
         }
         let (mut registry, run_writer) = self.file.run_with_forms(open.at.run).ok_or_else(|| invalid("the run under way is not open"))?;
         for recorded in &self.settings.tables {
@@ -230,17 +248,29 @@ impl<S: Sink> HourWriter<S> {
             }
         }
         let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables, pins)?;
+        if let Some((why, forms)) = self.forms_refused.take() {
+            let Open { at, tables, .. } = self.open.take().expect("the run under way");
+            self.retiring = Some(Retiring { at, tables, forms });
+            return Ok(Rebuilt::Retires(NotContinued::Forms(why)));
+        }
         open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
         let mut marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         marks.recount(store);
         open.marks = Some(marks);
         open.tables = Vec::new();
-        Ok(())
+        Ok(Rebuilt::Continues)
     }
 
     pub fn begin_run(&mut self, run: RunId, branch: BranchId, start: RunStart, committed: Option<&RecordingFile>) -> io::Result<()> {
         if let Some(open) = &self.open {
             return Err(invalid(format!("run {} begins while run {} is under way", run.0, open.at.run.0)));
+        }
+        if let Some(retiring) = &self.retiring {
+            if (branch, start.first) != (retiring.at.branch, retiring.at.next) {
+                return Err(invalid(format!("run {} retires at hour {}, so the run after it continues its branch from there", retiring.at.run.0, retiring.at.next)));
+            }
+            self.file.close_run(retiring.at.run)?;
+            self.retiring = None;
         }
         let first = start.first;
         let held = start.clone();
@@ -300,6 +330,11 @@ impl<S: Sink> HourWriter<S> {
     }
 
     fn resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Vec<u8>> {
+        if let (None, Some(retiring)) = (&self.open, &self.retiring) {
+            let (tables, forms) = (retiring.tables.clone(), retiring.forms.clone());
+            self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };
+            return Ok(Resume { open: Some((retiring.at.run, retiring.at.branch)), tables, forms, caller: caller.to_vec() }.encode());
+        }
         let open = self.open.as_ref().map(|open| (open.at.run, open.at.branch));
         let tables = match (self.open.as_ref(), store) {
             (Some(Open { transposer: Some(transposer), .. }), Some(store)) => transposer.extras(store),
@@ -326,6 +361,15 @@ impl<S: Sink> HourWriter<S> {
     }
 
     pub fn finish_run(&mut self, caller: &[u8]) -> io::Result<Revision> {
+        if self.open.is_none()
+            && let Some(retiring) = self.retiring.take()
+        {
+            let entry = self.resume_entry(None, caller)?;
+            self.file.named(RESUME, &entry)?;
+            let revision = self.file.finish_run(retiring.at.run)?;
+            self.committed_length = self.file.sink().len();
+            return Ok(revision);
+        }
         let open = self.open.as_ref().ok_or_else(|| invalid("no run is under way to finish"))?;
         let at = open.at;
         let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
