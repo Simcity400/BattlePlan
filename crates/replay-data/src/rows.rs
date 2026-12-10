@@ -3047,7 +3047,7 @@ mod tests {
             assert_eq!(delta.mask, mask);
             assert_eq!(delta.apply::<CountryRow>(Some(old.clone())).unwrap(), new);
             let reverse = old.delta(Some(&new)).unwrap().unwrap();
-            assert_eq!(reverse.apply::<CountryRow>(Some(new.clone())).unwrap(), old);
+            assert_eq!(reverse.apply::<CountryRow>(Some(new)).unwrap(), old);
         }
     }
 

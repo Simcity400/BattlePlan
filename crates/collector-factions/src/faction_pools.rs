@@ -353,7 +353,7 @@ pub fn phase_call(receiver: usize, kind: usize, original: impl FnOnce() -> usize
             .filter(|count| *count >= 0)
         {
             let epoch = NEXT_PHASE
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                     value.checked_add(1)
                 })
                 .ok()
@@ -400,7 +400,7 @@ pub fn boundary_call(receiver: usize, kind: usize, original: impl FnOnce() -> us
     let result = original();
     if let Some((storage, index)) = selected {
         if let Some(phase) = NEXT_PHASE
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                 value.checked_add(1)
             })
             .ok()

@@ -316,7 +316,7 @@ impl Family for HeatMatrix {
                 out.push(Drawn { subject: subject.clone(), fact: "art".into(), shown: Shown::Missing });
             }
             if let Some(m) = &p.margin {
-                out.push(Drawn { subject: subject.clone(), fact: "margin".into(), shown: m.shown });
+                out.push(Drawn { subject: subject, fact: "margin".into(), shown: m.shown });
             }
             for c in &p.cells {
                 out.push(Drawn { subject: Arc::from(format!("{}/{}", p.key.as_str(), c.column)), fact: "cell".into(), shown: c.shown });

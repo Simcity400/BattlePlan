@@ -476,7 +476,7 @@ fn publishing(mut log: &Log) -> Option<Publishing<'_>> {
     loop {
         match log
             .publishers
-            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |count| {
                 count.checked_add(1).filter(|&count| count != usize::MAX)
             }) {
             Ok(_) => return Some(Publishing(log)),

@@ -875,7 +875,7 @@ fn missing_and_short_original_unit_packets_refuse_every_dependent_worker() {
                 row_limit: 0,
             },
             payload: Default::default(),
-            inputs: inputs.clone(),
+            inputs: inputs,
             input_failure: None,
         });
         assert!(matches!(

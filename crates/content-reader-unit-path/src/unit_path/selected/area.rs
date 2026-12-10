@@ -150,7 +150,7 @@ pub fn areas_connect(
             return Ok(true);
         }
         let current = node(label)?;
-        for next in current.neighbors.clone()? {
+        for next in current.neighbors? {
             let neighbor = node(next)?;
             let index = valid_index(neighbor.nonsea_index.clone()?, nonsea_count)?;
             if visited.contains(&index) {

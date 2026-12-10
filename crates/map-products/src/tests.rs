@@ -1912,7 +1912,7 @@ fn frozen_fog_covers_nonclear_perspectives_intel_and_directed_sharing() {
             for country in [
                 perspective::Country::Recorded,
                 perspective::Country::Tag("z2".into()),
-                third.country.clone(),
+                third.country,
                 perspective::Country::Tag("ABSENT".into()),
             ] {
                 for fog in [true, false] {

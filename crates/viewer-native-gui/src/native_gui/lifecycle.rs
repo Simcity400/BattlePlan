@@ -4434,7 +4434,7 @@ mod clock_pruning_tests {
             assert_eq!(idle.layout_with_regions(root, &resources, None, true).unwrap(), full, "frame {frame}");
             resources.lookups.set(0);
             let kept = idle.layout_kept(root, &resources, true, 7).unwrap().map(Layout::as_drawn);
-            assert_eq!(kept, full.clone().map(Layout::as_drawn), "frame {frame}: kept as it draws");
+            assert_eq!(kept, full.map(Layout::as_drawn), "frame {frame}: kept as it draws");
             if frame > 0 && expected {
                 assert_eq!(resources.lookups.get(), 0, "frame {frame}: an idle window's layout is kept");
             }

@@ -29,13 +29,10 @@ workspace = true
 collector-air = { workspace = true, features = ["air_base_changes", "default", "test-support", "wing_changes"] }
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 collector-air-sorties = { workspace = true, features = ["test-support"] }
-collector-hook-failures = { workspace = true, features = ["default", "test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-missions = { workspace = true, features = ["default", "mission_changes", "navy_ledger_changes", "test-support"] }
-collector-model-inputs = { workspace = true, features = ["default", "local_subunit_changes", "test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-raw = { workspace = true, features = ["test-support"] }
-collector-ship-models = { workspace = true, features = ["default", "ship_model_changes", "test-support"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
@@ -69,13 +66,10 @@ widget-models = { workspace = true, features = ["test-support"] }
 collector-air = { workspace = true, features = ["air_base_changes", "default", "test-support", "wing_changes"] }
 collector-air-histories = { workspace = true, features = ["default", "history_changes", "test-support"] }
 collector-air-sorties = { workspace = true, features = ["test-support"] }
-collector-hook-failures = { workspace = true, features = ["default", "test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-missions = { workspace = true, features = ["default", "mission_changes", "navy_ledger_changes", "test-support"] }
-collector-model-inputs = { workspace = true, features = ["default", "local_subunit_changes", "test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 collector-raw = { workspace = true, features = ["test-support"] }
-collector-ship-models = { workspace = true, features = ["default", "ship_model_changes", "test-support"] }
 collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
 content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }

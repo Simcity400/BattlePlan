@@ -16,7 +16,6 @@ foldhash = "0.2"
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
-collector-status.workspace = true
 collector-memory.workspace = true
 
 [dev-dependencies]

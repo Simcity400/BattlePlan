@@ -515,7 +515,7 @@ pub(crate) mod tests {
             ) -> Result<(), Box<dyn FnOnce() + Send>> {
                 if self
                     .remaining
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                         left.checked_sub(1)
                     })
                     .is_err()

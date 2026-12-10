@@ -971,12 +971,8 @@ mod tests {
                 tracker.record_hour(second.id, 11).unwrap();
             }
             assert_eq!(
-                tracker.branch_start(third.id).unwrap().parent,
-                if lost {
-                    parent.clone()
-                } else {
-                    Parentage::Unknown
-                }
+                &tracker.branch_start(third.id).unwrap().parent,
+                if lost { &parent } else { &Parentage::Unknown }
             );
             assert_eq!(tracker.branch_start(second.id).unwrap().parent, parent);
             tracker.lose_hour(third.id, 11).unwrap();

@@ -346,7 +346,7 @@ fn ladder(
                         key,
                         message,
                     );
-                    finding.file = Some(asset.clone());
+                    finding.file = Some(asset);
                     findings.push(finding);
                 }
                 FlagFile::Image { image, origin } => {

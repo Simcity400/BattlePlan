@@ -622,7 +622,7 @@ fn chart_bench(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>, tokens: &Tokens) {
             spare = Some(r);
             k += 1;
         });
-        let fixed = model.clone();
+        let fixed = model;
         let mut still: Panel<TimeChart> = Panel::new(content.clone(), subject.clone(), size);
         still.set_body(Body::Picture);
         let mut pool = [Some(fixed.clone()), Some(fixed.clone())];

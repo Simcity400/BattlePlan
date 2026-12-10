@@ -72,7 +72,7 @@ impl Published {
     }
 
     fn failing(&self) -> bool {
-        self.failing.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
+        self.failing.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
     }
 
     pub fn unconfirm_next(&self, writes: u32) {
@@ -80,7 +80,7 @@ impl Published {
     }
 
     fn unconfirming(&self) -> bool {
-        self.unconfirming.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
+        self.unconfirming.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
     }
 }
 

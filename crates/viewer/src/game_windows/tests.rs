@@ -2023,7 +2023,7 @@ fn each_game_window_reads_its_tables_through_the_reader_as_today_s_frame_at_rand
         let tables: Vec<TableId> = wanted.iter().copied().filter(|table| recorded.contains(table)).collect();
         assert!(!tables.is_empty(), "{window} reads recorded tables");
         let numbers: Vec<TableId> = tables.iter().copied().filter(|&table| plain(table)).collect();
-        let campaigns = [(false, tables.clone()), (true, numbers)];
+        let campaigns = [(false, tables), (true, numbers)];
         for (exact, tables) in campaigns.into_iter().filter(|(_, tables)| !tables.is_empty()) {
             let written = if exact { plain_campaign(seed + 1, &tables, HOURS) } else { campaign(seed, &tables, HOURS) };
             let frames = Frames::new(&written.reader, Default::default());

@@ -437,7 +437,7 @@ fn root(
     )
     .ok_or("market clock unreadable")?;
     let occurrence = OCCURRENCE
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
         .map_err(|_| "market occurrence identity exhausted")?;
     Ok(MarketEventRow {
         occurrence,
@@ -753,7 +753,7 @@ pub fn publish(events: &mut Vec<MarketEventRow>) -> Result<(), &'static str> {
     for event in events {
         OUTPUT_SEQUENCE.fetch_max(event.occurrence, Ordering::AcqRel);
         event.id = OUTPUT_SEQUENCE
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| "market output identity exhausted")?;
     }
     Ok(())

@@ -131,7 +131,7 @@ impl Family for Breakdown {
                 }
                 ListEvent::Menu { target, at } => {
                     let subject = match target {
-                        Some(Piece::Row(k)) => Some(k.0.clone()),
+                        Some(Piece::Row(k)) => Some(k.0),
                         _ => None,
                     };
                     intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour: None });

@@ -854,7 +854,7 @@ impl Fold for Spending {
                 let map = self.lines.entry(id).or_default();
                 let entry_key = (line.variant, purpose);
                 if map.get(&entry_key) != Some(&line) {
-                    self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line.clone() });
+                    self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line });
                     map.insert(entry_key, line);
                     dirty_ids.insert(id);
                 }

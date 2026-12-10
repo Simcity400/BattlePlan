@@ -43,3 +43,6 @@ serde_json = { version = "1.0.151", default-features = false, features = ["defau
 unicode-ident = { version = "1.0.24", default-features = false, features = [] }
 zstd-sys = { version = "2.1.0", default-features = false, features = ["experimental", "legacy", "std", "zdict_builder"] }
 test-unify-host-linux = { path = "host-linux" }
+
+[lints.cargo]
+unused_dependencies = "allow"

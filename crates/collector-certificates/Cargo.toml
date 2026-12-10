@@ -15,7 +15,6 @@ test-support = []
 [dependencies]
 engine-native-memory.workspace = true
 engine-allocation.workspace = true
-engine-mutations.workspace = true
 engine-native.workspace = true
 engine-research.workspace = true
 replay-data.workspace = true
@@ -37,8 +36,7 @@ collector-certificates = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-intelligence = { workspace = true, features = ["test-support"] }
-engine-native-naval = { workspace = true, features = ["test-support"] }
+engine-native-politics = { workspace = true, features = ["test-support"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -48,8 +46,7 @@ collector-certificates = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-intelligence = { workspace = true, features = ["test-support"] }
-engine-native-naval = { workspace = true, features = ["test-support"] }
+engine-native-politics = { workspace = true, features = ["test-support"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }

@@ -696,7 +696,7 @@ impl NavalLosses {
             let counts: Vec<Count> = COLUMN_PARTS.iter().map(|&(a, k)| self.tracker.count((slot, id), &entries, a, k, hour)).collect();
             let mut cells: Vec<Cell> = country.cells.to_vec();
             cells.extend(counts.iter().map(|count| Cell::Value(count.value())));
-            self.shown.set(slot, country.key.clone(), cells);
+            self.shown.set(slot, country.key, cells);
             for attribution in [LOST, SUNK_BY] {
                 for kind in [SHIPS, CONVOYS, BOTH] {
                     let key = part_key(u64::from(slot), part(attribution, kind));

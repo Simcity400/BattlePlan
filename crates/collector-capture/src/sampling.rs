@@ -2260,7 +2260,7 @@ impl Shared {
         let parked = if !frame.extended.is_parked()
             && self
                 .unparked_frames
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                     (count > crate::frame_pool::STEADY).then_some(count - 1)
                 })
                 .is_ok()

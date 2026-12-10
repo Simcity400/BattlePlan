@@ -71,7 +71,7 @@ pub enum Update {
 
 fn count(step: u64) -> bool {
     HOURS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |hours| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |hours| {
             (hours & CLOSED == 0).then_some(hours.wrapping_add(step))
         })
         .is_ok()

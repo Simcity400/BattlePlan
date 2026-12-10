@@ -582,7 +582,7 @@ pub fn fold(spans: &[ConferenceSpan], outcomes: &[Outcome], settled: &[Settlemen
             Some(&(_, at)) => at,
             None => {
                 let mut deal = card(format!("captured:{id}:{}", row.sequence), PeaceObservation::RecordedConference, ends);
-                deal.conference_id = Some(id.clone());
+                deal.conference_id = Some(id);
                 deal.capture_observed_hour = Some(publication_hour);
                 deals.push(deal);
                 listings.push((ends, deals.len() - 1));

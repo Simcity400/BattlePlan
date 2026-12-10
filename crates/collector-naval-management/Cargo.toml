@@ -44,7 +44,6 @@ collector-memory = { workspace = true, features = ["test-support"] }
 collector-naval-management = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-native-naval = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
@@ -56,7 +55,6 @@ collector-memory = { workspace = true, features = ["test-support"] }
 collector-naval-management = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-native-naval = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }

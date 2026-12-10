@@ -1,4 +1,3 @@
-use content_reader_mesh::mesh::MeshProducts as _;
 use super::*;
 use viewer_unit_reads::air_reachability::TargetPredicates;
 use viewer_unit_reads::aircraft_model;

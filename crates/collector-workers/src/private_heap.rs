@@ -1914,7 +1914,7 @@ impl PrivateHeap {
     #[cfg(test)]
     fn refuse_page(&self) -> bool {
         self.page_refusal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |ahead| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |ahead| {
                 ahead.checked_sub(1)
             })
             == Ok(1)

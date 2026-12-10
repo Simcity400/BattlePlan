@@ -24,7 +24,7 @@ impl State {
     fn changed(&self) {
         let _ = self
             .dirty
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Release, Ordering::Relaxed, |value| {
                 Some(value.saturating_add(1))
             });
         #[cfg(test)]

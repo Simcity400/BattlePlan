@@ -1126,7 +1126,7 @@ struct Fanout<'a>(&'a std::sync::atomic::AtomicUsize);
 impl<'a> Fanout<'a> {
     fn enter(active: &'a std::sync::atomic::AtomicUsize, workers: usize) -> Option<Self> {
         active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < workers.saturating_sub(1)).then_some(count + 1)
             })
             .ok()

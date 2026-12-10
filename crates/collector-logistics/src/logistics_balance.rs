@@ -186,7 +186,7 @@ impl Drop for CellWrite<'_> {
         let _ = self
             .cell
             .state
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
                 Some(if state & WRITERS == 1 {
                     (state & !(WRITERS | CONTENDED | CERTIFIED)).wrapping_add(CELL_EPOCH)
                 } else {

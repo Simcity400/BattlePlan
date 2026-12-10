@@ -129,7 +129,7 @@ static NEXT_NAME_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 fn next_name_stamp() -> u64 {
     NEXT_NAME_STAMP
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |next| next.checked_add(1),

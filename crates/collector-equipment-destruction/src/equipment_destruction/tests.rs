@@ -971,14 +971,7 @@ fn supplemental_snapshot_refusals_identify_writer_and_preserve_first_diagnostic(
         counts[site as usize] += 1;
         assert_eq!(after.1, counts);
         let diagnostic = serde_json::json!({ "site_index": site as usize, "reason": reason });
-        assert_eq!(
-            after.2,
-            if before.2.is_null() {
-                diagnostic.clone()
-            } else {
-                before.2
-            }
-        );
+        assert_eq!(&after.2, if before.2.is_null() { &diagnostic } else { &before.2 });
         let store = folded();
         assert_eq!(serde_json::to_value(store.refusal).unwrap(), diagnostic);
         assert!(store.entries.is_empty());

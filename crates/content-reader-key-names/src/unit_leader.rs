@@ -731,10 +731,10 @@ impl Traits {
                     self.unsupported.push(reason.clone());
                     unsupported.push(reason.clone());
                 }
-                self.names.insert(identity.clone(), spelling.clone());
+                self.names.insert(identity.clone(), spelling);
                 self.order.push(identity.clone());
                 self.traits.insert(
-                    identity.clone(),
+                    identity,
                     TraitEffects {
                         name: String::from_utf8_lossy(&name).into_owned(),
                         unsupported,
@@ -1007,7 +1007,7 @@ impl TraitEffects {
             let label = format!("sub_unit_modifiers {unit}");
             let mut entry = SubUnitModifiers {
                 adjuster: Adjuster {
-                    key: unit.clone(),
+                    key: unit,
                     ..Adjuster::default()
                 },
                 block: Modifiers::default(),

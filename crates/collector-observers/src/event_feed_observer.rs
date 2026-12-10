@@ -818,7 +818,7 @@ impl Owner {
             let slot = (phase & 1) as usize;
             let entered = self
                 .busy
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                     (word & HOLDER == 0 && (retain_overlap || word & WORKER_WAITING == 0))
                         .then(|| word | bits)
                 });
@@ -846,7 +846,7 @@ impl Owner {
             return Err("Event feed store overlap; owner retained");
         }
         let counted =
-            self.declines[slot].fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            self.declines[slot].try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_add(1)
             });
         self.leave_phase(slot);
@@ -909,7 +909,7 @@ impl Owner {
             let releases = self.releases.load(Ordering::SeqCst);
             let word = match self
                 .busy
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                     (word & HOLDER == 0).then(|| (word & !WORKER_WAITING) | u64::from(role.held()))
                 }) {
                 Ok(_) => return Ok(()),
@@ -2935,7 +2935,7 @@ mod tests {
                 }
                 owner
                     .busy
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                         (word & HOLDER == 0).then(|| word | u64::from(Role::Script.held()))
                     })
                     .unwrap();

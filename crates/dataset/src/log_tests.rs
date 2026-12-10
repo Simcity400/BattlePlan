@@ -315,7 +315,7 @@ fn a_log_page_stepped_through_the_hours_after_it_equals_a_page_read_at_the_later
             let gains: Vec<(i32, Vec<Entry>)> = memory.hours.iter().flatten().filter(|(h, _)| *h > from && *h <= to).map(|(h, b)| (*h, log::decode(*h, b).unwrap())).collect();
             let still = base.still(gains.iter().map(|(h, e)| (*h, e.as_slice())), to);
             let stepped = base.stepped(gains.iter().map(|(h, e)| (*h, e.as_slice())), to);
-            let moved = Page { hour: to, ..base.clone() };
+            let moved = Page { hour: to, ..base };
             if still {
                 assert_eq!(stepped.as_ref(), Some(&moved), "{from}..{to}: a page still across these hours is itself with only its hour moved");
             } else {

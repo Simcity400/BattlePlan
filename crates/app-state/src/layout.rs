@@ -678,7 +678,7 @@ impl Catalogue {
                 let options = settings.options.into_iter().map(|(name, value)| Change::Option(name, value)).chain(followed.into_iter().map(Change::UseDefault));
                 let fields = [Change::Countries(settings.countries), Change::Time(settings.time), Change::Title(settings.title), Change::Zoom(settings.zoom), Change::Reads(settings.reads), Change::Table(*settings.table), Change::Folded(settings.folded)];
                 for change in options.chain(fields) {
-                    let changed = self.one_change(&next, change.clone())?;
+                    let changed = self.one_change(&next, change)?;
                     if changed != next {
                         next = changed;
                     }
