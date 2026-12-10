@@ -333,6 +333,32 @@ fn changed_inputs_redeclare_and_reset_only_the_tables_whose_columns_changed() {
 }
 
 #[test]
+fn a_seek_to_the_hour_the_map_shows_composes_nothing_and_keeps_every_mirror() {
+    let (recording, states) = record(1, BLOCK, busy);
+    let entry = open(units(recording, "seek in place"), quick()).unwrap();
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = MapSide::new(Arc::clone(&entry), vec![Box::new(Sum::new(&composes))], View::default()).unwrap();
+    entry.anchor(100, false, 4.0, true);
+    crate::test_support::recorded::frames_at(&mut side, 100, "the first seek's picture", |side, frame| frame.drawn == Some(100) && !side.composing());
+    let kept = std::ptr::from_ref::<Mirror>(side.parts().unwrap().0.get(table(0)).unwrap());
+    let composed = side.composed().load(Ordering::Acquire);
+    entry.playhead().seek(100);
+    let epoch = entry.playhead().epoch();
+    crate::test_support::recorded::frames_at(&mut side, 100, "the second seek's step", |side, frame| {
+        assert!(frame.swapped.is_none() && !side.composing(), "the seek to the hour shown composes nothing");
+        side.parts().is_some_and(|(mirrors, _)| mirrors.epoch() == epoch)
+    });
+    assert_eq!((*composes.lock().unwrap(), side.composed().load(Ordering::Acquire)), (1, composed), "no layer composed for rows that did not change");
+    assert_eq!(entry.playhead().holding(), None, "the seek released the clock");
+    side.settle_all().unwrap();
+    assert_eq!(side.last_frame().drawn, Some(100));
+    let mirror = side.parts().unwrap().0.get(table(0)).unwrap();
+    assert!(std::ptr::eq(mirror, kept), "the mirror of the hour shown is kept");
+    assert_eq!(differ(mirror, &states[0][100], &[0]), None);
+    assert_eq!(sum_layer(&side, 0).total(), sum_of(mirror, Num::of(table(0), 0)));
+}
+
+#[test]
 fn a_column_the_schema_lacks_refuses_the_layer_by_name() {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut inputs = Inputs::new(&kinds, "political");

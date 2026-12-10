@@ -606,6 +606,23 @@ fn a_layer_builds_nothing_while_no_table_it_reads_changes_and_its_product_stands
 }
 
 #[test]
+fn a_seek_to_the_hour_shown_composes_no_layer_and_builds_nothing() {
+    let mut side = steady_side(ticking(200), &[TableId::LocalPlayer]);
+    let entry = Arc::clone(side.entry());
+    entry.playhead().pause();
+    let hour = side.applied().expect("the first seek composed an hour");
+    let (builds, composed) = (steady_of(&side).rebuilt().builds().count, side.composed().load(Ordering::Acquire));
+    entry.playhead().seek(hour);
+    let epoch = entry.playhead().epoch();
+    recorded::frames_at(&mut side, hour, "the seek to the hour shown", |side, _| !side.composing() && side.parts().is_some_and(|(mirrors, _)| mirrors.epoch() == epoch));
+    assert_eq!(side.applied(), Some(hour));
+    assert_eq!(side.composed().load(Ordering::Acquire), composed, "neither the vision nor the steady layer composed");
+    let built = steady_of(&side).rebuilt().wait(hour, Duration::from_secs(30)).unwrap();
+    assert_eq!(steady_of(&side).rebuilt().builds().count, builds, "the rows did not change: no build");
+    assert!(built.of(hour), "the product held stands at the hour shown");
+}
+
+#[test]
 fn a_layer_with_a_step_every_frame_makes_the_product_of_each_steps_rows_and_waits_for_no_clock() {
     let mut side = steady_side(ticking(520), &[TableId::Clock]);
     let first = steady_of(&side).rebuilt().builds().count;

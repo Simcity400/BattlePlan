@@ -120,10 +120,12 @@ impl Apart {
         let Some(mirrors) = Arc::get_mut(&mut self.mirrors) else { return false };
         release(&mut self.dropped, &self.declared, mirrors);
         let mut tables = Vec::new();
+        let mut unmoved = Vec::new();
         for step in &steps {
             if step.last() > hour {
                 continue;
             }
+            unmoved.clear();
             for changes in step.tables() {
                 if changes.reset()
                     && self.declared.iter().any(|held| held.table == changes.table())
@@ -131,10 +133,12 @@ impl Apart {
                     && let Ok(mut rebuilt) = state.downcast::<mirror::Mirror>()
                 {
                     rebuilt.set_capture(self.entry.capture.get().copied());
-                    mirrors.insert(rebuilt);
+                    if !mirrors.reseat(rebuilt).0 {
+                        unmoved.push(changes.table());
+                    }
                 }
             }
-            mirrors.apply_timed(step, &mut tables, &mut Default::default(), &mut self.store.noting(&[]));
+            mirrors.apply_timed(step, &unmoved, &mut tables, &mut Default::default(), &mut self.store.noting(&[]));
             self.applied = Some((step.last(), step.epoch()));
             self.mirror_gen += 1;
         }

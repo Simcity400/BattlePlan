@@ -1838,12 +1838,14 @@ impl<P: PlaybackProducts> MapSide<P> {
                 self.pending.push_back(step);
                 continue;
             }
-            let reset = step.reset();
             if self.overlay.is_some() {
                 self.moved_before(&step, &mut moved);
             }
-            self.take_step(&step, &mut frame, &mut compose);
-            applied.push(step);
+            let handed = self.take_step(&step, &mut frame, &mut compose);
+            let reset = step.reset() && handed;
+            if handed {
+                applied.push(step);
+            }
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
         }
         let mut sought_now = false;
@@ -2773,8 +2775,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
-    fn take_step(&mut self, step: &Arc<Step>, frame: &mut Frame, compose: &mut [bool]) {
+    fn take_step(&mut self, step: &Arc<Step>, frame: &mut Frame, compose: &mut [bool]) -> bool {
+        let still = step.reset() && !self.superseded && self.applied == Some(step.last());
         let mut reset_tables = BTreeSet::new();
+        let mut unmoved = Vec::new();
         let mut judged: Vec<(usize, Box<Mirror>)> = Vec::new();
         if piece::on() && !step.reset() {
             for changes in step.tables().iter().filter(|changes| !changes.reset()) {
@@ -2795,9 +2799,16 @@ impl<P: PlaybackProducts> MapSide<P> {
                 && let Ok(mut rebuilt) = state.downcast::<Mirror>()
             {
                 rebuilt.set_capture(entry.capture.get().copied());
-                if let Some(old) = mirrors.insert(rebuilt) {
-                    self.worker.drop_later(old);
+                let (moved, gone) = mirrors.reseat(rebuilt);
+                if let Some(gone) = gone {
+                    self.worker.drop_later(gone);
                 }
+                if moved {
+                    reset_tables.insert(changes.table());
+                } else {
+                    unmoved.push(changes.table());
+                }
+            } else if still && changes.reset() && self.declared.contains_key(&changes.table()) {
                 reset_tables.insert(changes.table());
             }
             if let Some(old) = changes.renumber() {
@@ -2807,9 +2818,9 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         frame.reset_tables.extend(reset_tables.iter().copied());
-        frame.reset_step |= step.reset();
+        frame.reset_step |= step.reset() && !still;
         let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
-        mirrors.apply_timed(step, &mut frame.mirror_tables, &mut frame.mirror_split, &mut self.views.noting(&self.layers_awake));
+        mirrors.apply_timed(step, &unmoved, &mut frame.mirror_tables, &mut frame.mirror_split, &mut self.views.noting(&self.layers_awake));
         frame.mirror_ns += started.elapsed().as_nanos() as u64;
         for (table, mut rebuilt) in judged {
             piece::judged();
@@ -2839,12 +2850,24 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.epoch = step.epoch();
         if step.reset() {
             frame.sought = frame.sought.or(step.built().sought);
+        }
+        if step.reset() && !still {
             self.resets_taken += 1;
             self.vision.forget();
         }
         for (wanted, reads) in compose.iter_mut().zip(&self.reads) {
-            *wanted |= reads.as_ref().is_ok_and(|tables| step.reset() || tables.iter().any(|table| reset_tables.contains(table)));
+            *wanted |= reads.as_ref().is_ok_and(|tables| (step.reset() && !still) || tables.iter().any(|table| reset_tables.contains(table)));
         }
+        if still {
+            let mirrors = self.mirrors.as_deref().expect("the mirrors are home");
+            for (layer, offered) in self.layers.iter_mut().zip(&mut self.offered) {
+                if offered.is_some_and(|offered| offered > step.last()) {
+                    layer.void_ahead(mirrors, Some(step.last()));
+                    *offered = Some(step.last());
+                }
+            }
+        }
+        !still
     }
 
     #[expect(clippy::too_many_arguments, reason = "the read's steps, epoch, reset, widened and behind sets, urgency and seek flags, frame metrics and compose mask are one read handoff")]
