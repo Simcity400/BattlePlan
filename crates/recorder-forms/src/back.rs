@@ -303,7 +303,7 @@ impl Followed {
                 Some(why) => Assembled::Fault(why.clone()),
                 None => Assembled::Readings { held: self.settled.population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(key, held)| (*key, held.clone())).collect(), standing },
             },
-            Folding::Off => Assembled::Fault(format!("{} was not opened", self.registration.name())),
+            Folding::Frozen { .. } | Folding::Off => Assembled::Fault(format!("{} was not opened", self.registration.name())),
         }
     }
 
@@ -863,7 +863,7 @@ impl Settled {
                     Err(error) => self.fault = Some(format!("the stream does not decode at hour {hour}: {error}")),
                 }
             }
-            Folding::Off => {}
+            Folding::Frozen { .. } | Folding::Off => {}
         }
         Ok(())
     }
@@ -1841,7 +1841,7 @@ fn settle_replayed(fold: &mut Folding, bytes: &mut Vec<u8>) {
                 let _ = keys.take_changed();
             }
         }
-        Folding::Off => {}
+        Folding::Frozen { .. } | Folding::Off => {}
     }
 }
 
@@ -1854,8 +1854,12 @@ pub(crate) struct ReplayJob<'a> {
 
 impl Replayer {
     pub(crate) fn open(file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
+        Self::open_cached(None, file, run)
+    }
+
+    pub(crate) fn open_cached(cached: Option<&Reader>, file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
         let dir = file.run_dir(run).map_err(|why| format!("the earlier session's run directory does not read: {why}"))?;
-        let (reader, line) = crate::logs::opened(file, run)?;
+        let (reader, line) = crate::logs::opened_cached(cached, file, run)?;
         Ok(Replayer { reader, line, dir })
     }
 
@@ -1916,10 +1920,13 @@ impl Replayer {
         }
         store.clear_run_first();
         store.settle();
-        let mut folds: Vec<&mut Folding> = jobs.iter_mut().map(|job| &mut *job.fold).collect();
-        driver.hour(hour, false, &store, &mut folds).map_err(failed)?;
-        for fold in folds {
-            settle_replayed(fold, bytes);
+        driver.hour_with(hour, false, &store, &mut jobs, |job, at| {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
+            job.fold.hour(at);
+        }, || ()).map_err(failed)?;
+        for job in &mut jobs {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
+            settle_replayed(job.fold, bytes);
         }
         Ok(())
     }
@@ -1986,10 +1993,13 @@ impl Replayer {
             store.settle();
             for (from, driver, cohort) in &mut cohorts {
                 if *from <= hour {
-                    let mut folds: Vec<&mut Folding> = cohort.iter_mut().map(|job| &mut *job.fold).collect();
-                    driver.hour(hour, false, &store, &mut folds).map_err(failed(hour))?;
-                    for fold in folds {
-                        settle_replayed(fold, bytes);
+                    driver.hour_with(hour, false, &store, cohort, |job, at| {
+                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
+                        job.fold.hour(at);
+                    }, || ()).map_err(failed(hour))?;
+                    for job in cohort.iter_mut() {
+                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner(job.registration.name()), engine_allocation::labels::Kind::Operator);
+                        settle_replayed(job.fold, bytes);
                     }
                 }
             }

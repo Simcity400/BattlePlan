@@ -334,41 +334,57 @@ impl Trade {
         if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole && !mods_in.moved && !links_in.moved {
             return false;
         }
+        let was_read = self.outputs_read;
         self.outputs_read = true;
-        let (earlier, earlier_refused) = (std::mem::take(&mut self.outputs), self.outputs_refused.take());
         if !mods_in.complete() {
+            let earlier_refused = self.outputs_refused.take();
+            let had_outputs = !self.outputs.is_empty();
+            self.outputs.clear();
             self.raw_outputs.clear();
             self.raw_outputs_loaded = false;
             self.outputs_refused = Some(Arc::from(mods_in.refusal(TableId::CountryProductionModifiers)));
-        } else if !links_in.complete() {
+            return had_outputs || self.outputs_refused != earlier_refused;
+        }
+        if !links_in.complete() {
+            let earlier_refused = self.outputs_refused.take();
+            let had_outputs = !self.outputs.is_empty();
+            self.outputs.clear();
             self.raw_outputs.clear();
             self.raw_outputs_loaded = false;
             self.outputs_refused = Some(Arc::from(links_in.refusal(TableId::CountryLinks)));
-        } else {
-            if !self.raw_outputs_loaded || mods_in.whole || mods_in.moved {
-                self.raw_outputs.clear();
-                for (slot, key) in mods_in.rows() {
-                    self.raw_outputs.insert(key, self.output_of(mods_in, slot));
-                }
-                self.raw_outputs_loaded = true;
-            } else if !mods_in.quiet() {
-                for &(_, key) in mods_in.deleted() {
-                    self.raw_outputs.remove(&key);
-                }
-                for (slot, key) in mods_in.touched() {
-                    self.raw_outputs.insert(key, self.output_of(mods_in, slot));
-                }
+            return had_outputs || self.outputs_refused != earlier_refused;
+        }
+        let mut raw_changed = !was_read || self.outputs_refused.is_some();
+        if !self.raw_outputs_loaded || mods_in.whole || mods_in.moved {
+            self.raw_outputs.clear();
+            for (slot, key) in mods_in.rows() {
+                self.raw_outputs.insert(key, self.output_of(mods_in, slot));
             }
-            for (&key, output) in &self.raw_outputs {
-                let Some(canonical) = links_in.find(key).and_then(|link| links_in.number(self.link_col, link)).and_then(|slot| u32::try_from(slot).ok()) else {
-                    continue;
-                };
-                let merged = match self.outputs.remove(&canonical) {
-                    Some(earlier) if &earlier != output => Err(Arc::from("The importer's slot links countries whose civilian factory outputs differ at this hour")),
-                    _ => output.clone(),
-                };
-                self.outputs.insert(canonical, merged);
+            self.raw_outputs_loaded = true;
+            raw_changed = true;
+        } else if !mods_in.quiet() {
+            for &(_, key) in mods_in.deleted() {
+                raw_changed |= self.raw_outputs.remove(&key).is_some();
             }
+            for (slot, key) in mods_in.touched() {
+                let next = self.output_of(mods_in, slot);
+                raw_changed |= self.raw_outputs.insert(key, next.clone()).as_ref() != Some(&next);
+            }
+        }
+        let links_changed = links_in.whole || links_in.moved || !links_in.quiet();
+        if !raw_changed && !links_changed {
+            return false;
+        }
+        let (earlier, earlier_refused) = (std::mem::take(&mut self.outputs), self.outputs_refused.take());
+        for (&key, output) in &self.raw_outputs {
+            let Some(canonical) = links_in.find(key).and_then(|link| links_in.number(self.link_col, link)).and_then(|slot| u32::try_from(slot).ok()) else {
+                continue;
+            };
+            let merged = match self.outputs.remove(&canonical) {
+                Some(earlier) if &earlier != output => Err(Arc::from("The importer's slot links countries whose civilian factory outputs differ at this hour")),
+                _ => output.clone(),
+            };
+            self.outputs.insert(canonical, merged);
         }
         self.outputs != earlier || self.outputs_refused != earlier_refused
     }
@@ -541,6 +557,10 @@ impl Fold for Trade {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

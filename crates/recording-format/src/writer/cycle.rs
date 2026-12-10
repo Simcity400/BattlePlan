@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
@@ -31,6 +33,53 @@ pub const FREEZE_BLOCK: usize = 16 << 10;
 const TAG: u64 = 1 << 62;
 
 const COPY_BYTES: usize = 1 << 20;
+
+const STAGE_RAM_LIMIT: u64 = 4 << 20;
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct StagingFile {
+    file: Option<File>,
+    path: PathBuf,
+    len: u64,
+}
+
+impl StagingFile {
+    fn create() -> io::Result<StagingFile> {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("bp-cycle-{pid}-{seq}.tmp"));
+            match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(StagingFile { file: Some(file), path, len: 0 }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not create a unique compaction staging file"))
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
+        let offset = self.len;
+        let file = self.file.as_mut().expect("staging file open");
+        file.write_all(bytes)?;
+        self.len += bytes.len() as u64;
+        Ok(offset)
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        let file = self.file.as_ref().expect("staging file open");
+        ReadAt::read_at(file, offset, out)
+    }
+}
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moving {
@@ -179,6 +228,8 @@ pub struct Layout<'a> {
 
 enum Item {
     Data { stored: Vec<u8>, raw: u32, codec: Codec },
+    Staged { offset: u64, stored: u32, raw: u32, codec: Codec, check: u64 },
+    Copy(Extent),
     Page(YearPage),
     Directory(Box<RunDir>),
     Chunk { previous: Option<Extent>, chunk: Vec<u8> },
@@ -205,6 +256,8 @@ pub struct Image {
     named: Vec<(String, Extent)>,
     chains: Vec<(String, Extent)>,
     chunks: HashMap<u64, Extent>,
+    staging: Option<StagingFile>,
+    ram_bytes: u64,
 }
 
 impl Image {
@@ -223,9 +276,32 @@ impl Image {
             .map(|item| match item {
                 Item::Data { stored, .. } => stored.len() as u64,
                 Item::Chunk { chunk, .. } => chunk.len() as u64 + 26,
-                Item::Page(_) | Item::Directory(_) => 0,
+                Item::Staged { .. } | Item::Copy(_) | Item::Page(_) | Item::Directory(_) => 0,
             })
             .sum()
+    }
+
+    fn store_item(&mut self, at: usize, item: Item) -> io::Result<()> {
+        match item {
+            Item::Data { stored, raw, codec } if self.ram_bytes + stored.len() as u64 > STAGE_RAM_LIMIT => {
+                let stored_len = u32::try_from(stored.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                let checksum = check(&stored);
+                let staging = match self.staging.as_mut() {
+                    Some(staging) => staging,
+                    None => self.staging.insert(StagingFile::create()?),
+                };
+                let offset = staging.append(&stored)?;
+                self.items[at] = Some(Item::Staged { offset, stored: stored_len, raw, codec, check: checksum });
+            }
+            Item::Data { stored, raw, codec } => {
+                self.ram_bytes += stored.len() as u64;
+                self.items[at] = Some(Item::Data { stored, raw, codec });
+            }
+            other => {
+                self.items[at] = Some(other);
+            }
+        }
+        Ok(())
     }
 
     fn slot(&mut self, role: Role, item: Option<Item>) -> Extent {
@@ -238,7 +314,7 @@ impl Image {
         let of = |wanted: &[Role], kinds: &dyn Fn(&Item) -> bool| -> Vec<usize> {
             (0..self.items.len()).filter(|&at| wanted.contains(&self.roles[at]) && self.items[at].as_ref().is_some_and(kinds)).collect()
         };
-        let data = |item: &Item| matches!(item, Item::Data { .. });
+        let data = |item: &Item| matches!(item, Item::Data { .. } | Item::Staged { .. } | Item::Copy(_));
         let mut order = of(&[Role::Final], &data);
         order.extend(of(&[Role::Final], &|item| matches!(item, Item::Chunk { .. })));
         order.extend(of(&[Role::Final], &|item| matches!(item, Item::Page(_))));
@@ -251,6 +327,35 @@ impl Image {
 
 fn tagged(extent: &Extent) -> Option<usize> {
     (extent.offset & TAG != 0).then_some((extent.offset & !TAG) as usize)
+}
+
+fn visit_extents(dir: &RunDir, include_years: bool, mut each: impl FnMut(&Extent)) {
+    for extent in &dir.lexicon {
+        each(extent);
+    }
+    for table in &dir.tables {
+        for block in &table.key_blocks {
+            each(&block.extent);
+        }
+        for block in &table.log_blocks {
+            each(&block.extent);
+        }
+        for block in &table.amendments {
+            each(&block.extent);
+        }
+        for column in &table.columns {
+            if include_years {
+                for extent in column.years.iter().flatten() {
+                    each(extent);
+                }
+            }
+            for entry in &column.recent {
+                for part in &entry.parts {
+                    each(&part.extent);
+                }
+            }
+        }
+    }
 }
 
 fn each_extent(dir: &mut RunDir, mut each: impl FnMut(&mut Extent)) {
@@ -303,27 +408,39 @@ fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spen
             Ok(Item::Data { stored, raw: extent.raw, codec: extent.codec })
         }
         Work::Merge { kind, head, first, keys, parts } => {
-            let mut raws = Vec::with_capacity(parts.len());
-            for extent in &parts {
-                let mut raw = Vec::new();
+            let mut raw = Vec::new();
+            let mut joined = None;
+            let mut head_raw = None;
+            for (at, extent) in parts.iter().enumerate() {
+                raw.clear();
                 extent.read_into(&**input.reader(), length, &mut raw)?;
                 if let Some(spent) = spent {
                     spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
                 }
-                raws.push(raw);
-            }
-            let mut runs = raws.iter().map(|raw| stored_run(raw));
-            let mut joined = runs.next().ok_or_else(|| io::Error::other("a merge of no parts"))??;
-            for later in runs {
-                let later = later?;
-                if later.after != joined.through || later.kind != kind {
-                    return Err(Refused::damaged("an epoch's part", format!("does not continue its epoch from hour {}", joined.through)).into());
+                let run = stored_run(&raw)?;
+                if at == 0 {
+                    if head {
+                        head_raw = Some(std::mem::take(&mut raw));
+                    }
+                    joined = Some(run);
+                } else if let Some(held) = joined.as_mut() {
+                    if run.after != held.through || run.kind != kind {
+                        return Err(Refused::damaged("an epoch's part", format!("does not continue its epoch from hour {}", held.through)).into());
+                    }
+                    held.through = run.through;
+                    held.run.append(run.run);
                 }
-                joined.through = later.through;
-                joined.run.append(later.run);
             }
-            let raw = if head { encode_epoch(kind, first, joined.through, keys as usize, head_snapshot(&raws[0])?, &joined.run) } else { encode_part(kind, joined.after, joined.through, &joined.run) };
-            raw_item(codec, raw, spent)
+            drop(raw);
+            let joined = joined.ok_or_else(|| io::Error::other("a merge of no parts"))?;
+            let encoded_raw = if head {
+                let first_bytes = head_raw.as_deref().ok_or_else(|| io::Error::other("a merge of no parts"))?;
+                encode_epoch(kind, first, joined.through, keys as usize, head_snapshot(first_bytes)?, &joined.run)
+            } else {
+                encode_part(kind, joined.after, joined.through, &joined.run)
+            };
+            drop(head_raw);
+            raw_item(codec, encoded_raw, spent)
         }
         Work::Raw(raw) => raw_item(codec, raw, spent),
     }
@@ -346,6 +463,12 @@ struct Gate {
 
 fn pipeline<T: Send, R: Send>(threads: usize, items: Vec<T>, work: impl Fn(T) -> io::Result<R> + Sync, mut write: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
     let count = items.len();
+    if threads <= 1 || count <= 1 {
+        for item in items {
+            write(work(item)?)?;
+        }
+        return Ok(());
+    }
     let threads = threads.min(count).max(1);
     let window = threads * WINDOW_A_THREAD;
     let items: Vec<Mutex<Option<T>>> = items.into_iter().map(|item| Mutex::new(Some(item))).collect();
@@ -414,6 +537,7 @@ struct Laying<'f, 'h> {
     how: &'f Layout<'h>,
     image: Image,
     works: Vec<(usize, Work)>,
+    queued_raw_bytes: u64,
 }
 
 impl Laying<'_, '_> {
@@ -424,19 +548,31 @@ impl Laying<'_, '_> {
     }
 
     fn work(&mut self, role: Role, work: Work) -> Extent {
+        if let Work::Copy(extent) = work {
+            return self.image.slot(role, Some(Item::Copy(extent)));
+        }
         let extent = self.image.slot(role, None);
         let at = tagged(&extent).expect("a slot just made");
         self.works.push((at, work));
         extent
     }
 
-    fn block(&mut self, role: Role, raw: Vec<u8>) -> Extent {
+    fn block(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
         let role = if raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
         self.raw(role, raw)
     }
 
-    fn raw(&mut self, role: Role, raw: Vec<u8>) -> Extent {
-        self.work(role, Work::Raw(raw))
+    fn raw(&mut self, role: Role, raw: Vec<u8>) -> Result<Extent, Refused> {
+        let raw_bytes = raw.len() as u64;
+        if raw_bytes >= 256 << 10 || self.queued_raw_bytes + raw_bytes > STAGE_RAM_LIMIT {
+            let item = raw_item(self.how.codec, raw, self.how.spent).map_err(Refused::from)?;
+            let extent = self.image.slot(role, None);
+            let at = tagged(&extent).expect("a slot just made");
+            self.image.store_item(at, item).map_err(Refused::from)?;
+            return Ok(extent);
+        }
+        self.queued_raw_bytes += raw_bytes;
+        Ok(self.work(role, Work::Raw(raw)))
     }
 
     fn entry(&mut self, kind: ColumnKind, entry: &mut EpochEntry, role: Role) -> Result<(), Refused> {
@@ -501,7 +637,7 @@ impl Laying<'_, '_> {
                         }
                         let count = keys.len() as u32;
                         let raw = encode_keys(first.first, &keys);
-                        let extent = self.block(rest, raw);
+                        let extent = self.block(rest, raw)?;
                         table.key_blocks.push(KeyBlockEntry { first: first.first, count, extent });
                     }
                 }
@@ -532,13 +668,13 @@ impl Laying<'_, '_> {
                                 block.push(rows.born[row], rows.keys[row], &cells);
                                 if block.rows() >= LOG_BLOCK_ROWS {
                                     let full = std::mem::replace(&mut block, LogBlockWriter::new(rows.first_row + row as u64 + 1, kinds.clone()));
-                                    self.log_block(&mut table.log_blocks, full, closed);
+                                    self.log_block(&mut table.log_blocks, full, closed)?;
                                 }
                             }
                             self.decoded(u64::from(entry.extent.raw));
                         }
                         if block.rows() > 0 {
-                            self.log_block(&mut table.log_blocks, block, short);
+                            self.log_block(&mut table.log_blocks, block, short)?;
                         }
                     }
                     let at = table.amendments.iter().position(|block| block.extent.offset >= from).unwrap_or(table.amendments.len());
@@ -560,7 +696,7 @@ impl Laying<'_, '_> {
                         if let Some((first, last, low, high)) = amend.span() {
                             let count = amend.len() as u32;
                             let raw = amend.encode(&kinds);
-                            let extent = self.block(rest, raw);
+                            let extent = self.block(rest, raw)?;
                             table.amendments.push(AmendEntry { first, last, low, high, count, extent });
                         }
                     }
@@ -596,18 +732,19 @@ impl Laying<'_, '_> {
             for text in &texts {
                 out.blob(text);
             }
-            let extent = self.block(rest, section(SectionKind::Lexicon, &out.bytes));
+            let extent = self.block(rest, section(SectionKind::Lexicon, &out.bytes))?;
             dir.lexicon.push(extent);
         }
         Ok(dir)
     }
 
 
-    fn log_block(&mut self, blocks: &mut Vec<LogBlockEntry>, block: LogBlockWriter, role: Role) {
-        let (Some(first), Some(last)) = (block.first_hour(), block.last_hour()) else { return };
+    fn log_block(&mut self, blocks: &mut Vec<LogBlockEntry>, block: LogBlockWriter, role: Role) -> Result<(), Refused> {
+        let (Some(first), Some(last)) = (block.first_hour(), block.last_hour()) else { return Ok(()) };
         let (first_row, rows) = (block.first_row(), block.rows() as u32);
-        let extent = self.raw(role, block.encode());
+        let extent = self.raw(role, block.encode())?;
         blocks.push(LogBlockEntry { first_row, rows, first, last, extent });
+        Ok(())
     }
 }
 
@@ -628,8 +765,10 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
         named: Vec::new(),
         chains: Vec::new(),
         chunks: HashMap::new(),
+        staging: None,
+        ram_bytes: 0,
     };
-    let mut laying = Laying { input, from, how, image, works: Vec::new() };
+    let mut laying = Laying { input, from, how, image, works: Vec::new(), queued_raw_bytes: 0 };
     let open: HashSet<RunId> = root.open.iter().map(|run| run.run).collect();
     for run in input.runs() {
         let finished = !open.contains(&run.run);
@@ -698,7 +837,7 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
         },
         |item| {
             let at = slots.next().ok_or_else(|| io::Error::other("a cycle laid more pieces than it took"))?;
-            held.items[at] = Some(item);
+            held.store_item(at, item)?;
             Ok(())
         },
     )?;
@@ -712,6 +851,8 @@ pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<
 fn freeze(image: &mut Image, budget: u64) {
     let size = |item: &Option<Item>| match item {
         Some(Item::Data { stored, .. }) => stored.len() as u64,
+        Some(Item::Staged { stored, .. }) => u64::from(*stored),
+        Some(Item::Copy(extent)) => u64::from(extent.stored),
         _ => 0,
     };
     let mut tail: Vec<(u64, usize)> = (0..image.items.len()).filter(|&at| matches!(image.roles[at], Role::Piece | Role::Block)).map(|at| (size(&image.items[at]), at)).collect();
@@ -868,7 +1009,7 @@ impl<S: Sink> FileWriter<S> {
         self.runs.iter().map(|run| RunRef { run: run.run(), first: run.dir.start.first, through: run.through(), directory: run.directory, page: run.last_page }).collect()
     }
 
-    pub fn install(&mut self, image: Image) -> io::Result<Option<Revision>> {
+    pub fn install(&mut self, mut image: Image) -> io::Result<Option<Revision>> {
         let (from, dead) = (image.from, image.snapshot.length);
         if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
             return Ok(None);
@@ -887,6 +1028,7 @@ impl<S: Sink> FileWriter<S> {
         let finals = order.iter().take_while(|&&at| image.roles[at] == Role::Final).count();
         let pieces = order.iter().take_while(|&&at| matches!(image.roles[at], Role::Final | Role::Piece | Role::Block | Role::Log)).count();
         let (mut finals_at, mut pieces_at) = (image_at, image_at);
+        let mut copy_buf = Vec::new();
         for (index, &at) in order.iter().enumerate() {
             if index == finals {
                 finals_at = self.sink.len();
@@ -894,14 +1036,37 @@ impl<S: Sink> FileWriter<S> {
             if index == pieces {
                 pieces_at = self.sink.len();
             }
-            let extent = match image.items[at].as_ref() {
+            let extent = match image.items[at].take() {
                 Some(Item::Data { stored, raw, codec }) => {
                     let offset = self.sink.len();
-                    self.sink.append(stored)?;
-                    Extent { offset, stored: stored.len() as u32, raw: *raw, codec: *codec, check: check(stored) }
+                    self.sink.append(&stored)?;
+                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
                 }
-                Some(Item::Page(page)) => {
-                    let mut page = page.clone();
+                Some(Item::Staged { offset: src_offset, stored, raw, codec, check: checksum }) => {
+                    let offset = self.sink.len();
+                    let staging = image.staging.as_ref().ok_or_else(|| io::Error::other("a cycle holds staged data without a staging file"))?;
+                    let mut done = 0usize;
+                    let total = stored as usize;
+                    while done < total {
+                        let chunk = (total - done).min(COPY_BYTES);
+                        copy_buf.resize(chunk, 0);
+                        staging.read_at(src_offset + done as u64, &mut copy_buf)?;
+                        self.sink.append(&copy_buf)?;
+                        done += chunk;
+                    }
+                    Extent { offset, stored, raw, codec, check: checksum }
+                }
+                Some(Item::Copy(src)) => {
+                    let offset = self.sink.len();
+                    copy_buf.resize(src.stored as usize, 0);
+                    src.read_stored(&SinkRead(&self.sink), dead, &mut copy_buf)?;
+                    self.sink.append(&copy_buf)?;
+                    if copy_buf.capacity() > COPY_BYTES {
+                        copy_buf = Vec::new();
+                    }
+                    Extent { offset, ..src }
+                }
+                Some(Item::Page(mut page)) => {
                     let mut failed = None;
                     page_extents(&mut page, |extent| match resolve(*extent, &positions) {
                         Ok(held) => *extent = held,
@@ -913,12 +1078,12 @@ impl<S: Sink> FileWriter<S> {
                     put(&mut self.sink, codec, page.encode())?
                 }
                 Some(Item::Directory(dir)) => {
-                    let dir = resolved_dir(dir, &positions)?;
+                    let dir = resolved_dir(&dir, &positions)?;
                     put(&mut self.sink, codec, dir.encode())?
                 }
                 Some(Item::Chunk { previous, chunk }) => {
                     let previous = previous.map(|held| resolve(held, &positions)).transpose()?;
-                    put(&mut self.sink, codec, section(SectionKind::Named, &chained_body(previous, chunk)))?
+                    put(&mut self.sink, codec, section(SectionKind::Named, &chained_body(previous, &chunk)))?
                 }
                 None => return Err(io::Error::other("a cycle holds a piece it never laid")),
             };
@@ -1017,7 +1182,12 @@ impl<S: Sink> FileWriter<S> {
             run.page = DirectoryPage { through: run.through(), ..DirectoryPage::default() };
         }
         let open = self.open_refs();
-        self.publish(open).map(Some)
+        let rev = self.publish(open)?;
+        let tight = self.tight_memory;
+        for run in &mut self.runs {
+            run.sync_disk(false, tight);
+        }
+        Ok(Some(rev))
     }
 
     fn set_named(&mut self, name: &str, extent: Extent) {
@@ -1031,8 +1201,7 @@ impl<S: Sink> FileWriter<S> {
         let inside = |extent: &Extent| extent.offset >= from && extent.offset < dead;
         let mut found = false;
         for run in &self.runs {
-            let mut dir = run.dir.clone();
-            each_extent(&mut dir, |extent| found |= inside(extent));
+            visit_extents(&run.dir, true, |extent| found |= inside(extent));
         }
         found |= self.facts.iter().any(|fact| inside(&fact.extent));
         found |= self.named.iter().any(|(name, extent)| name != SETTLED && inside(extent));
@@ -1082,29 +1251,25 @@ impl<S: Sink> FileWriter<S> {
                     note: &mut dyn FnMut(&Extent, Kind),
                     decoded_pages: &mut HashMap<u64, YearPage>|
          -> io::Result<()> {
-            let mut dir = dir.clone();
             let mut pages = Vec::new();
             for table in &dir.tables {
                 for column in &table.columns {
                     for year in column.years.iter().flatten() {
-                        note(year, Kind::Page);
-                        pages.push(*year);
+                        if year.offset >= dead {
+                            note(year, Kind::Page);
+                            pages.push(*year);
+                        }
                     }
                 }
             }
             for year in pages {
                 let mut page = YearPage::decode(&year.read_from(&reader, length)?)?;
                 page_extents(&mut page, |extent| note(extent, Kind::Data));
-                if year.offset >= dead {
+                if decoded_pages.len() < 256 {
                     decoded_pages.insert(year.offset, page);
                 }
             }
-            for table in &mut dir.tables {
-                for column in &mut table.columns {
-                    column.years.clear();
-                }
-            }
-            each_extent(&mut dir, |extent| note(extent, Kind::Data));
+            visit_extents(dir, false, |extent| note(extent, Kind::Data));
             Ok(())
         };
         for run in &self.runs {
@@ -1142,8 +1307,28 @@ impl<S: Sink> FileWriter<S> {
         };
         let mut order: Vec<(Extent, Kind)> = found.into_values().collect();
         order.sort_by_key(|(extent, _)| (region(extent), extent.offset));
+        enum MetaBytes {
+            Ram(Vec<u8>),
+            Staged { offset: u64, len: usize },
+        }
         let mut map: HashMap<u64, Extent> = HashMap::new();
-        let mut meta: HashMap<u64, Vec<u8>> = HashMap::new();
+        let mut meta: HashMap<u64, MetaBytes> = HashMap::new();
+        let mut meta_staging: Option<StagingFile> = None;
+        let mut meta_ram: u64 = 0;
+        let store_meta = |key: u64, stored: Vec<u8>, meta: &mut HashMap<u64, MetaBytes>, meta_staging: &mut Option<StagingFile>, meta_ram: &mut u64| -> io::Result<()> {
+            if *meta_ram + stored.len() as u64 > STAGE_RAM_LIMIT {
+                let staging = match meta_staging.as_mut() {
+                    Some(staging) => staging,
+                    None => meta_staging.insert(StagingFile::create()?),
+                };
+                let offset = staging.append(&stored)?;
+                meta.insert(key, MetaBytes::Staged { offset, len: stored.len() });
+            } else {
+                *meta_ram += stored.len() as u64;
+                meta.insert(key, MetaBytes::Ram(stored));
+            }
+            Ok(())
+        };
         let mut cursor = 0u64;
         let (mut finals_len, mut pieces_len) = (0u64, 0u64);
         let codec = self.codec;
@@ -1180,7 +1365,7 @@ impl<S: Sink> FileWriter<S> {
                         let offset = from + cursor;
                         let placed = Extent { offset, stored: stored.len() as u32, raw, codec: used, check: checksum };
                         cursor += stored.len() as u64;
-                        meta.insert(extent.offset, stored);
+                        store_meta(extent.offset, stored, &mut meta, &mut meta_staging, &mut meta_ram)?;
                         map.insert(extent.offset, placed);
                         match region(extent) {
                             0 => finals_len = cursor,
@@ -1209,7 +1394,7 @@ impl<S: Sink> FileWriter<S> {
                     let (stored, raw, codec) = encoded(codec, page.encode())?;
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
                     cursor += stored.len() as u64;
-                    meta.insert(extent.offset, stored);
+                    store_meta(extent.offset, stored, &mut meta, &mut meta_staging, &mut meta_ram)?;
                     placed
                 }
                 Kind::Directory => {
@@ -1221,7 +1406,7 @@ impl<S: Sink> FileWriter<S> {
                     let (stored, raw, codec) = encoded(codec, dir.encode())?;
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
                     cursor += stored.len() as u64;
-                    meta.insert(extent.offset, stored);
+                    store_meta(extent.offset, stored, &mut meta, &mut meta_staging, &mut meta_ram)?;
                     placed
                 }
                 Kind::Chunk => {
@@ -1234,7 +1419,7 @@ impl<S: Sink> FileWriter<S> {
                     let (stored, raw, codec) = encoded(codec, section(SectionKind::Named, &chained_body(previous, chunk)))?;
                     let placed = Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) };
                     cursor += stored.len() as u64;
-                    meta.insert(extent.offset, stored);
+                    store_meta(extent.offset, stored, &mut meta, &mut meta_staging, &mut meta_ram)?;
                     placed
                 }
             };
@@ -1333,7 +1518,15 @@ impl<S: Sink> FileWriter<S> {
                         if !buf.is_empty() && next_dest != dest_start + buf.len() as u64 {
                             break;
                         }
-                        let stored = meta.remove(&next_ext.offset).expect("encoded metadata");
+                        let entry = meta.remove(&next_ext.offset).expect("encoded metadata");
+                        let stored = match entry {
+                            MetaBytes::Ram(bytes) => bytes,
+                            MetaBytes::Staged { offset, len } => {
+                                let mut bytes = vec![0u8; len];
+                                meta_staging.as_ref().expect("meta staging file").read_at(offset, &mut bytes)?;
+                                bytes
+                            }
+                        };
                         if !buf.is_empty() && buf.len() + stored.len() > COPY_BYTES {
                             self.sink.write_at(dest_start, &buf)?;
                             buf.clear();
@@ -1374,10 +1567,12 @@ impl<S: Sink> FileWriter<S> {
         self.sink.sync()?;
         self.sink.set_len(end)?;
         self.sink.sync()?;
+        let tight = self.tight_memory;
         for ((run, dir), directory) in self.runs.iter_mut().zip(runs).zip(directories) {
             run.dir = dir;
             run.directory = Some(directory);
             run.last_page = None;
+            run.sync_disk(true, tight);
         }
         self.facts = facts;
         self.named = named;

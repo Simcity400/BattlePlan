@@ -41,7 +41,7 @@ impl LabelIndex {
             if let Ok(text) = recorded.localise(key.as_bytes())
                 && !text.is_empty()
             {
-                by_text.entry(text).or_default().push(key.to_owned());
+                by_text.entry(text).or_default().push(key.into_owned());
             }
         }
         Self { by_text }

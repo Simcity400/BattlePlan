@@ -1,27 +1,62 @@
 use std::cell::RefCell;
 
-use engine_allocation::zstd::{Decompressor, Holder};
+use engine_allocation::zstd::{Compressor, Decompressor, Holder};
 
 use crate::refused::Refused;
 
 static ZSTD_READ: Holder = Holder::new("zstd: recording read");
+static ZSTD_WRITE: Holder = Holder::new("zstd: recording write");
+static ZSTD_FAST_HOLDER: Holder = Holder::new("zstd: recording fast");
 
 thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
-    static ZSTD_ENC: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+    static ZSTD_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
+    static ZSTD_FAST: RefCell<Option<Compressor>> = const { RefCell::new(None) };
+}
+
+fn new_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Option<Compressor> {
+    let mut c = Compressor::new(holder, level).ok()?;
+    let _ = c.cap_window(level, window_log);
+    Some(c)
+}
+
+fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
+    c.compress_append(raw, &mut out).ok()?;
+    Some(out)
+}
+
+pub fn zstd_compress_fast(raw: &[u8]) -> Option<Vec<u8>> {
+    let kept = ZSTD_FAST.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = new_compressor(&ZSTD_FAST_HOLDER, 1, 15);
+        }
+        compress_with(held.as_mut()?, raw)
+    });
+    match kept.ok().flatten() {
+        Some(done) => Some(done),
+        None => compress_with(&mut new_compressor(&ZSTD_FAST_HOLDER, 1, 15)?, raw),
+    }
+}
+
+pub fn zstd_decompress_exact(stored: &[u8], raw: usize) -> Result<Vec<u8>, Refused> {
+    let mut out = Vec::with_capacity(raw);
+    zstd_into(stored, &mut out)?;
+    sized(out, raw)
 }
 
 fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = zstd::bulk::Compressor::new(ZSTD_LEVEL).ok();
+            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, 17);
         }
-        held.as_mut()?.compress(raw).ok()
+        compress_with(held.as_mut()?, raw)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => zstd::bulk::compress(raw, ZSTD_LEVEL).ok(),
+        None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, 17)?, raw),
     }
 }
 
@@ -60,7 +95,7 @@ pub enum Codec {
 
 pub const CHOSEN: Codec = Codec::Zstd;
 
-pub const ZSTD_LEVEL: i32 = 3;
+pub const ZSTD_LEVEL: i32 = 1;
 
 impl Codec {
     pub fn tag(self) -> u8 {

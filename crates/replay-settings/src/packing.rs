@@ -208,7 +208,7 @@ impl Packing {
         let budget = BUDGET.with_borrow(Clone::clone);
         let Some(budget) = budget else { return };
         budget.io_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
-        if !budget.background.load(Ordering::Acquire) {
+        if !budget.background.load(Ordering::Acquire) || budget.catch_up.load(Ordering::Acquire) {
             return;
         }
         let due = {
@@ -218,7 +218,10 @@ impl Packing {
         };
         let began = std::time::Instant::now();
         if began < due {
-            while budget.background.load(Ordering::Acquire) && std::time::Instant::now() < due {
+            while budget.background.load(Ordering::Acquire)
+                && !budget.catch_up.load(Ordering::Acquire)
+                && std::time::Instant::now() < due
+            {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             budget.io_wait_ns.fetch_add(
@@ -390,6 +393,7 @@ pub(crate) fn wait_here() {
 
 fn wait_for_game(budget: &Budget) {
     if budget.background.load(Ordering::Acquire)
+        && !budget.catch_up.load(Ordering::Acquire)
         && let Some(gate) = budget.gate.get()
     {
         gate();

@@ -1933,7 +1933,7 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
             if !key.is_empty()
                 && let Some(resolved) = localisation.get(key)
             {
-                let clean = strip_markup(resolved);
+                let clean = strip_markup(&resolved);
                 out.push_str(&expand_loc_refs(localisation, &clean, depth - 1));
             } else {
                 out.push('$');
@@ -1954,7 +1954,7 @@ fn expand_loc_refs(localisation: &Localisation, text: &str, depth: usize) -> Str
 pub(super) fn loc_or<'a>(localisation: &'a Localisation, key: &'a str) -> String {
     localisation
         .get(key)
-        .map(|raw| expand_loc_refs(localisation, &strip_markup(raw), 4))
+        .map(|raw| expand_loc_refs(localisation, &strip_markup(&raw), 4))
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| key.to_owned())
 }
@@ -1963,7 +1963,7 @@ fn loc_for_tag(localisation: &Localisation, tag: &str, key: &str) -> String {
     if !tag.is_empty() {
         let prefixed = format!("{}_{key}", tag.to_ascii_uppercase());
         if let Some(text) = localisation.get(&prefixed) {
-            let clean = strip_markup(text);
+            let clean = strip_markup(&text);
             if !clean.is_empty() {
                 return clean;
             }
@@ -1976,6 +1976,7 @@ fn resolve_display_name(data: &EquipmentDesignData, localisation: &Localisation)
     if !data.base_name.is_empty() {
         localisation
             .get(&data.base_name)
+            .as_deref()
             .map(strip_markup)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| data.base_name.clone())
@@ -1991,6 +1992,7 @@ fn resolve_full_title(data: &EquipmentDesignData, localisation: &Localisation) -
     } else {
         localisation
             .get(&data.version_suffix)
+            .as_deref()
             .map(strip_markup)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| data.version_suffix.clone())
@@ -2005,7 +2007,7 @@ fn resolve_full_title(data: &EquipmentDesignData, localisation: &Localisation) -
 fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
     localisation
         .get(key)
-        .map(|raw| expand_loc_refs(localisation, &strip_markup(raw), 4))
+        .map(|raw| expand_loc_refs(localisation, &strip_markup(&raw), 4))
         .filter(|text| !text.is_empty())
 }
 
@@ -2183,6 +2185,7 @@ fn configure_main_window(
     } else {
         localisation
             .get(&data.version_suffix)
+            .as_deref()
             .map(strip_markup)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| data.version_suffix.clone())

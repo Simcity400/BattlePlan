@@ -385,6 +385,12 @@ pub trait Stream: Send {
     fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
         None
     }
+
+    fn shed(&mut self) {}
+
+    fn next_wake(&self) -> Option<i32> {
+        Some(i32::MIN)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

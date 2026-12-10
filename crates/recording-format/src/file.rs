@@ -48,6 +48,24 @@ impl RecordingFile {
         Ok(file)
     }
 
+    pub fn for_open_read(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> RecordingFile {
+        RecordingFile {
+            read,
+            format: crate::header::FORMAT,
+            revision: Revision { number: 0, length, root: [0; 16] },
+            root: Root {
+                revision: 0,
+                facts: Vec::new(),
+                forms: Vec::new(),
+                named: Vec::new(),
+                finished: None,
+                open: Vec::new(),
+            },
+            runs: Vec::new(),
+            superseded: AtomicBool::new(false),
+        }
+    }
+
     pub fn format(&self) -> u32 {
         self.format
     }
@@ -78,7 +96,7 @@ impl RecordingFile {
 
     fn held<T>(&self, read: Result<T, Refused>) -> Result<T, Refused> {
         match read {
-            Err(Refused::Damaged { .. } | Refused::Io { .. }) if !self.still_holds() => {
+            Err(Refused::Damaged { .. } | Refused::Io { .. }) if self.revision.number != 0 && !self.still_holds() => {
                 self.superseded.store(true, Ordering::Release);
                 Err(Refused::Superseded { revision: self.revision.number })
             }

@@ -152,8 +152,7 @@ pub struct Watch {
 
 impl Watch {
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Seen, String> {
-        let read = self.reader.read(at)?;
-        Ok(self.follow.see(read, at.hour))
+        self.follow.step(&self.reader, at)
     }
 
     pub fn world(&self, at: &Hour<'_>) -> Result<(war_overview::World, HashMap<u32, u32>), String> {
@@ -1181,6 +1180,10 @@ impl Fold for WarLabels {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

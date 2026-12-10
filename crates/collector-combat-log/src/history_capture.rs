@@ -1,8 +1,9 @@
 use crate::{history_events, history_projection::Held, history_reducer::Store};
+use collector_projection::projection::Projection;
 use engine_land_inputs::{combat_log_events as event, combat_log_history as native};
 use engine_native_memory::{Memory, walk::Outcome};
-use replay_data::rows::*;
-use replay_frame::frame::{TableInput, TableView};
+use replay_data::{BranchId, Hour, rows::*};
+use replay_frame::frame::{BaselineToken, TableInput, TableView};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -41,6 +42,20 @@ impl Batch {
     fn clear(&mut self) {
         self.facts.clear();
         self.counts.clear();
+    }
+    fn allocated_bytes(&self) -> usize {
+        self.facts.capacity() * size_of::<event::Fact>()
+            + self.counts.capacity() * size_of::<(u32, i32)>()
+    }
+    fn release_transient(&mut self) {
+        const FACTS_CAP: usize = 4_096;
+        const COUNTS_CAP: usize = 1_024;
+        if self.facts.capacity() > FACTS_CAP {
+            self.facts = Vec::new();
+        }
+        if self.counts.capacity() > COUNTS_CAP {
+            self.counts = Vec::new();
+        }
     }
 }
 fn seed_battle(batch: &mut Batch, id: u32, b: &native::Battle) -> Result<(), &'static str> {
@@ -495,6 +510,12 @@ impl Captured {
         self.batch.clear();
         self.converted = OnceLock::new();
     }
+    pub fn allocated_bytes(&self) -> usize {
+        self.batch.allocated_bytes()
+    }
+    pub fn release_transient(&mut self) {
+        self.batch.release_transient();
+    }
     pub fn outcomes(&self) -> [Outcome; N] {
         if let Some(lengths) = self.converted.get() {
             return std::array::from_fn(|i| Outcome::Rows { len: lengths[i] });
@@ -537,13 +558,79 @@ impl Captured {
             views
         })
     }
-    pub fn inputs(&self) -> [TableInput; N] {
-        self.views().map(|view| match view {
-            Ok(rows) => TableInput::SharedComplete(rows),
-            Err(reason) => TableInput::Sampled(TableView::Unavailable {
-                reason: reason.into(),
-            }),
+    fn convert_inputs(
+        &self,
+        conversion: &mut Conversion,
+        retry: &AtomicBool,
+        projection: Option<&mut Projection<'_>>,
+    ) -> [TableInput; N] {
+        engine_allocation::advisory(|| {
+            let unavailable = |reason: &'static str| {
+                std::array::from_fn(|_| {
+                    TableInput::Sampled(TableView::Unavailable {
+                        reason: reason.into(),
+                    })
+                })
+            };
+            if let Some(reason) = self.failure {
+                conversion.published = None;
+                return unavailable(reason);
+            }
+            let needs_apply = (self.full && self.converted.get().is_none())
+                || conversion.sequence != self.sequence
+                || conversion.signal != self.signal;
+            if needs_apply && let Err(reason) = conversion.apply(self) {
+                conversion.signal = None;
+                conversion.published = None;
+                retry.store(true, Ordering::Release);
+                return unavailable(reason);
+            }
+            let can_slice = needs_apply
+                && !self.full
+                && projection.as_ref().is_some_and(|proj| {
+                    let (enc, branch, hour) = proj.current_stamp();
+                    conversion.published.is_some_and(|(pe, pr, pb, ph)| {
+                        pe == enc
+                            && pr == proj.encoder_revision()
+                            && pb == branch
+                            && ph.checked_add(1) == Some(hour)
+                    })
+                });
+            let tokens: Option<[BaselineToken; N]> = can_slice
+                .then(|| projection.as_deref())
+                .flatten()
+                .and_then(|proj| {
+                    let mut list: [Option<BaselineToken>; N] = [None; N];
+                    for (i, slot) in list.iter_mut().enumerate() {
+                        *slot = Some(proj.slice_meta(TABLES[i])?.0);
+                    }
+                    Some(list.map(|token| token.expect("validated slice token")))
+                });
+            let result = match tokens {
+                Some(tokens) => conversion.held.incremental_inputs(tokens),
+                None => conversion.held.full_inputs(),
+            };
+            match result {
+                Ok(inputs) => {
+                    let _ = self.converted.set(conversion.held.lengths());
+                    conversion.published = projection.as_ref().and_then(|proj| {
+                        let (enc, branch, hour) = proj.current_stamp();
+                        Some((enc, proj.encoder_revision().checked_add(1)?, branch, hour))
+                    });
+                    inputs
+                }
+                Err(reason) => {
+                    conversion.signal = None;
+                    conversion.published = None;
+                    retry.store(true, Ordering::Release);
+                    unavailable(reason)
+                }
+            }
         })
+    }
+    pub fn inputs(&self, projection: Option<&mut Projection<'_>>) -> [TableInput; N] {
+        let mut conversion = CONVERSION.lock().unwrap_or_else(|e| e.into_inner());
+        self.convert_inputs(&mut conversion, &REBASE_REQUIRED, projection)
     }
     pub fn tables(&self) -> [TableView; N] {
         self.views().map(|view| match view {
@@ -563,6 +650,7 @@ impl Default for Captured {
 struct Conversion {
     signal: Option<i64>,
     sequence: u64,
+    published: Option<(u64, u64, BranchId, Hour)>,
     store: Store,
     held: Held,
 }
@@ -571,6 +659,7 @@ impl Conversion {
         Self {
             signal: None,
             sequence: 0,
+            published: None,
             store: Store {
                 groups: BTreeMap::new(),
                 battles: BTreeMap::new(),
@@ -587,10 +676,13 @@ impl Conversion {
         if batch.full {
             self.store.clear();
             self.held = Held::new();
+            self.published = None;
         } else if self.signal != batch.signal
             || self.sequence.checked_add(1) != Some(batch.sequence)
         {
             return Err("combat log conversion batch missing; full history required");
+        } else {
+            self.held.clear_touched();
         }
         let mut details = BTreeSet::new();
         for &fact in &batch.batch.facts {
@@ -745,6 +837,154 @@ mod tests {
         batch.full = false;
         batch.sequence = 5;
         assert!(c.apply(&batch).is_err());
+    }
+    #[test]
+    fn combat_log_incremental_inputs_emit_keyed_slice_updates_and_release_transient_spikes() {
+        let mut encoder = replay_frame::frame::FrameEncoder::new();
+        let scratch = collector_projection::projection::ProjectionScratch::default();
+        let retry = AtomicBool::new(false);
+        let mut c = Conversion::new();
+        let branch = 1_u64;
+
+        let mut seed = Captured::new();
+        seed.failure = None;
+        seed.signal = Some(9);
+        seed.sequence = 1;
+        seed.full = true;
+        seed.batch.facts = vec![event::Fact::default(); 8192];
+        assert!(seed.allocated_bytes() >= 8192 * size_of::<event::Fact>());
+        seed.batch.facts.clear();
+        seed.batch.facts.push(event::Fact {
+            kind: event::GROUP,
+            root: 1,
+            values: [7, 53 | 7 << 32, 0, 0, 0],
+            ..Default::default()
+        });
+        let mut p1 = Projection::new(&encoder, branch, 10, false, &scratch);
+        let first = seed.convert_inputs(&mut c, &retry, Some(&mut p1));
+        assert!(matches!(first[0], TableInput::SharedComplete(_)));
+        let empty_frame = |hour| replay_frame::frame::FrameInput {
+            branch,
+            hour,
+            tables: std::array::from_fn(|_| {
+                TableInput::Sampled(TableView::NotRecorded {
+                    mode: replay_data::scope::CaptureMode::Full,
+                })
+            }),
+            metrics: replay_frame::frame::Metrics::default(),
+        };
+        let mut frame1 = empty_frame(10);
+        for (i, input) in first.into_iter().enumerate() {
+            frame1.tables[TABLES[i].index()] = input;
+        }
+        let prep1 = encoder.prepare_bytes(frame1, true).unwrap();
+        let decoded1 = prep1.frame().decode().unwrap();
+        encoder.commit_retiring_mode(prep1, |_| replay_frame::frame::BaselineRetention::Full).unwrap();
+
+        seed.release_transient();
+        assert_eq!(seed.allocated_bytes(), 0);
+
+        let mut next = Captured::new();
+        next.failure = None;
+        next.signal = Some(9);
+        next.sequence = 2;
+        next.full = false;
+        next.batch.facts.extend([
+            event::Fact {
+                kind: event::BATTLE,
+                root: 100,
+                ..Default::default()
+            },
+            event::Fact {
+                kind: event::SLOT,
+                root: 100,
+                item: 5,
+                ..Default::default()
+            },
+            event::Fact {
+                kind: event::REFERENCE,
+                root: 1,
+                item: 0,
+                values: [5, 1, 0, 0, 0],
+            },
+        ]);
+        next.batch.counts.push((5, 1));
+        let mut p2 = Projection::new(&encoder, branch, 11, false, &scratch);
+        let second = next.convert_inputs(&mut c, &retry, Some(&mut p2));
+        for (i, input) in second.iter().enumerate() {
+            if matches!(i, 4 | 5 | 7) {
+                let TableInput::SliceUpdate { update, .. } = input else {
+                    panic!("expected SliceUpdate for touched table {i}");
+                };
+                assert!(!update.keys.is_empty(), "touched table {i} should carry keys");
+            } else {
+                assert!(
+                    matches!(input, TableInput::ComparedEqual(_)),
+                    "untouched table {i} should emit ComparedEqual"
+                );
+            }
+        }
+        let mut frame2 = empty_frame(11);
+        for (i, input) in second.into_iter().enumerate() {
+            frame2.tables[TABLES[i].index()] = input;
+        }
+        let prep2 = encoder.prepare_bytes(frame2, false).unwrap();
+        let decoded2 = prep2.frame().decode().unwrap();
+        encoder.commit_retiring_mode(prep2, |_| replay_frame::frame::BaselineRetention::Meta).unwrap();
+
+        let mut third_batch = Captured::new();
+        third_batch.failure = None;
+        third_batch.signal = Some(9);
+        third_batch.sequence = 3;
+        third_batch.full = false;
+        third_batch.batch.facts.extend([
+            event::Fact {
+                kind: event::BATTLE,
+                root: 101,
+                ..Default::default()
+            },
+            event::Fact {
+                kind: event::SLOT,
+                root: 101,
+                item: 6,
+                ..Default::default()
+            },
+            event::Fact {
+                kind: event::REFERENCE,
+                root: 1,
+                item: 1,
+                values: [6, 1, 0, 0, 0],
+            },
+        ]);
+        third_batch.batch.counts.push((6, 1));
+        let mut p3 = Projection::new(&encoder, branch, 12, false, &scratch);
+        let third = third_batch.convert_inputs(&mut c, &retry, Some(&mut p3));
+        assert!(matches!(third[4], TableInput::SliceUpdate { ref update, .. } if !update.keys.is_empty()));
+        assert!(matches!(third[5], TableInput::SliceUpdate { ref update, .. } if !update.keys.is_empty()));
+        assert!(matches!(third[7], TableInput::SliceUpdate { ref update, .. } if !update.keys.is_empty()));
+        assert!(third.iter().enumerate().all(|(i, input)| matches!(i, 4 | 5 | 7) || matches!(input, TableInput::ComparedEqual(_))));
+        let mut frame3 = empty_frame(12);
+        for (i, input) in third.into_iter().enumerate() {
+            frame3.tables[TABLES[i].index()] = input;
+        }
+        let mut segments = std::array::from_fn(|_| None);
+        let prep3 = encoder
+            .prepare_rounded_contained_keeping(frame3, false, &mut segments, |_| false, |_, err| Err(err))
+            .unwrap();
+        encoder.commit_retiring_mode(prep3, |_| replay_frame::frame::BaselineRetention::Meta).unwrap();
+
+        let mut decoder = replay_frame::frame::FrameDecoder::new();
+        let d1 = decoder.apply(&decoded1).unwrap();
+        let d2 = decoder.apply(&decoded2).unwrap();
+        let count = |frame: &replay_frame::frame::DecodedFrame, idx: usize| match frame.tables[TABLES[idx].index()].held() {
+            TableView::Complete(rows) => rows.len(),
+            other => panic!("expected complete table {idx}, got {other:?}"),
+        };
+        assert_eq!(count(&d1, 0), 1);
+        assert_eq!(count(&d2, 0), 1);
+        assert_eq!(count(&d2, 4), 1);
+        assert_eq!(count(&d2, 5), 1);
+        assert_eq!(count(&d2, 7), 2);
     }
 }
 

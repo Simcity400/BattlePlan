@@ -316,8 +316,14 @@ struct BattleState {
     ic: [Option<i64>; 2],
     status: Status,
     result_id: Option<u64>,
-    last_cells: Option<Vec<Cell>>,
-    last_named: Option<NameKey>,
+    last_digest: Option<[u8; 16]>,
+}
+
+fn battle_digest(cells: &[Cell], named: &NameKey) -> [u8; 16] {
+    let mut w = Writer::default();
+    w.list(cells, |w, cell| cell.encode(w));
+    named.put(&mut w);
+    dataset::digest16(&w.bytes)
 }
 
 impl BattleState {
@@ -438,8 +444,13 @@ fn put_battle(state: &BattleState, w: &mut Writer) {
         Status::Ended => 3,
     });
     w.opt(&state.result_id, |w, id| w.u64(*id));
-    w.opt(&state.last_cells, |w, cells| w.list(cells, |w, cell| cell.encode(w)));
-    w.opt(&state.last_named, |w, key| key.put(w));
+    match &state.last_digest {
+        None => w.u8(0),
+        Some(digest) => {
+            w.u8(2);
+            w.bytes.extend_from_slice(digest);
+        }
+    }
 }
 
 fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
@@ -472,8 +483,25 @@ fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
         tag => return Err(CodecError::BadTag(tag)),
     };
     let result_id = r.opt(|r| r.u64())?;
-    let last_cells = r.opt(|r| r.list(Cell::decode))?;
-    let last_named = r.opt(NameKey::take)?;
+    let last_digest = match r.u8()? {
+        0 => {
+            let _ = r.opt(NameKey::take)?;
+            None
+        }
+        1 => {
+            let cells = r.list(Cell::decode)?;
+            let named = r.opt(NameKey::take)?;
+            named.map(|n| battle_digest(&cells, &n))
+        }
+        2 => {
+            let mut digest = [0u8; 16];
+            for slot in &mut digest {
+                *slot = r.u8()?;
+            }
+            Some(digest)
+        }
+        tag => return Err(CodecError::BadTag(tag)),
+    };
     Ok(BattleState {
         key,
         born,
@@ -490,8 +518,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
         ic,
         status,
         result_id,
-        last_cells,
-        last_named,
+        last_digest,
     })
 }
 
@@ -575,13 +602,13 @@ impl BattlesFold {
         let Some(state) = self.battles.get(&id) else { return };
         let cells = state.cells(&self.names, &self.definitions);
         let named = location_key(state.province, state.port_strike);
-        if state.last_cells.as_ref() == Some(&cells) && state.last_named.as_ref() == Some(&named) {
+        let digest = battle_digest(&cells, &named);
+        if state.last_digest == Some(digest) {
             return;
         }
         let Some(state) = self.battles.get_mut(&id) else { return };
-        let is_new = state.last_cells.is_none();
-        state.last_cells = Some(cells.clone());
-        state.last_named = Some(named.clone());
+        let is_new = state.last_digest.is_none();
+        state.last_digest = Some(digest);
         self.keyed.set(&RowKey::new(id.to_string()), named);
         if is_new {
             let index = state.country_index();
@@ -681,8 +708,7 @@ impl Stream for BattlesFold {
                             ic: [None, None],
                             status: Status::Ongoing,
                             result_id: None,
-                            last_cells: None,
-                            last_named: None,
+                            last_digest: None,
                         },
                     );
                     id
@@ -889,8 +915,7 @@ impl Stream for BattlesFold {
                         ic: [None, None],
                         status,
                         result_id: Some(result_id),
-                        last_cells: None,
-                        last_named: None,
+                        last_digest: None,
                     },
                 );
                 id

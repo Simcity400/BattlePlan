@@ -328,7 +328,7 @@ impl AirSuperiority {
     }
 
     fn refuse(&mut self, why: String) {
-        if self.refused && self.shown.shown().missing.as_deref() == Some(why.as_str()) {
+        if self.refused && self.shown.missing() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
@@ -490,6 +490,10 @@ impl Fold for AirSuperiority {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

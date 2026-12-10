@@ -14,7 +14,7 @@ use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, P
 use widget_data::model::{CodecError, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Value};
 
-use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
+use crate::tree::{self, CategoryPalette, Id, Part, Tree, Whole, ic, not_recorded};
 
 pub const SCOPE: ParamSpec = ParamSpec {
     name: "scope",
@@ -449,104 +449,216 @@ pub(crate) fn design_part(designs: &mut Designs, at: &Hour<'_>, holders: &Holder
     Part::designed(variant.saturating_add(1), format!("v{variant}"), designs.design_keyed(at, holders, variant))
 }
 
+struct SlotNode {
+    id: Id,
+    sum: tree::Sum,
+    value: Value,
+}
+
+struct SlotLedger {
+    country_id: u32,
+    nodes: Vec<SlotNode>,
+    leaves: HashMap<(u64, Option<OutputPurpose>), ([u32; 4], Value)>,
+}
+
+impl SlotLedger {
+    fn from_tree(slot: u32, country_id: u32, tree: Tree, leaf_paths: Vec<((u64, Option<OutputPurpose>), [u64; 3], Value)>) -> Option<Self> {
+        if tree.is_empty() || leaf_paths.is_empty() {
+            return None;
+        }
+        let sums = tree.into_sums(slot);
+        let mut nodes = Vec::with_capacity(sums.len());
+        let mut at_id: HashMap<Id, u32> = HashMap::with_capacity(sums.len());
+        for (id, sum, _) in sums {
+            let value = sum.value();
+            if !tree::small(&value) {
+                return None;
+            }
+            let idx = u32::try_from(nodes.len()).ok()?;
+            at_id.insert(id, idx);
+            nodes.push(SlotNode { id, sum, value });
+        }
+        let mut leaves = HashMap::with_capacity(leaf_paths.len());
+        for (key, codes, val) in leaf_paths {
+            if !tree::small(&val) {
+                return None;
+            }
+            let n0 = *at_id.get(&(slot, 0, 0, 0))?;
+            let n1 = *at_id.get(&(slot, codes[0], 0, 0))?;
+            let n2 = *at_id.get(&(slot, codes[0], codes[1], 0))?;
+            let n3 = *at_id.get(&(slot, codes[0], codes[1], codes[2]))?;
+            leaves.insert(key, ([n0, n1, n2, n3], val));
+        }
+        Some(SlotLedger { country_id, nodes, leaves })
+    }
+
+    fn update(&mut self, key: &(u64, Option<OutputPurpose>), next_val: Value, shown: &mut Shown<Id>, value_col: usize) -> bool {
+        let Some((node_idxs, old_val)) = self.leaves.get_mut(key) else {
+            return false;
+        };
+        if *old_val == next_val {
+            return true;
+        }
+        if !tree::small(&next_val) || matches!(*old_val, Value::Zero) || matches!(next_val, Value::Zero) {
+            return false;
+        }
+        for &idx in node_idxs.iter() {
+            if !self.nodes[idx as usize].sum.shift(old_val, &next_val) {
+                return false;
+            }
+        }
+        *old_val = next_val;
+        for &idx in node_idxs.iter() {
+            let node = &mut self.nodes[idx as usize];
+            let next = node.sum.value();
+            if next != node.value {
+                shown.set_cell(node.id, value_col, widget_data::model::Cell::Value(next.clone()));
+                node.value = next;
+            }
+        }
+        true
+    }
+}
+
 pub struct Spending {
     scope: Scope,
     refits: bool,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    palette: Arc<CategoryPalette>,
     designs: Designs,
     kinds: Kinds,
     targets: crate::rework::Targets,
+    targeted_parts: HashMap<u32, Arc<Part>>,
+    design_parts: HashMap<u64, Arc<Part>>,
+    unresolved_part: Arc<Part>,
+    domain_parts: [Arc<Part>; 3],
+    purpose_parts: HashMap<(bool, u8), Arc<Part>>,
     fields: Fields,
     shown: Shown<Id>,
     keyed: Keyed,
-    lines: HashMap<u32, HashMap<(u64, u8), Line>>,
-    country_spent: HashMap<u32, Option<i64>>,
     held: Kept<(u32, u64, u8), Line>,
     held_countries: Kept<u32, Option<i64>>,
     banked: Kept<(u32, u64, u8), Line>,
     banked_countries: Kept<u32, Option<i64>>,
     missed: Kept<u8, ()>,
-    emitted: HashMap<u32, Vec<Id>>,
     unplaced: BTreeSet<u32>,
     linked: BTreeMap<u32, u32>,
+    slot_ledgers: HashMap<u32, SlotLedger>,
+    id_to_slot: HashMap<u32, u32>,
+    value_col: usize,
     lines_unknown: Option<&'static str>,
+    next_unknown_wake: Option<i32>,
     refused: bool,
     reread: bool,
     kept_held: bool,
+    pruned: bool,
 }
 
 impl Spending {
     fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let palette = Arc::new(CategoryPalette::new(&names));
         Spending {
             scope,
             refits,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             definitions,
             names,
+            palette,
             kinds: Kinds::new(),
             targets: crate::rework::Targets::default(),
+            targeted_parts: HashMap::new(),
+            design_parts: HashMap::new(),
+            unresolved_part: Arc::new(unresolved()),
+            domain_parts: [
+                Arc::new(top(1, "land", "Land", true)),
+                Arc::new(top(2, "air", "Air", true)),
+                Arc::new(top(1, "naval", "Naval", true)),
+            ],
+            purpose_parts: HashMap::new(),
             fields: Fields::new(),
-            shown: Shown::new(tree::columns(&COLUMNS)),
+            shown: Shown::compact(tree::columns(&COLUMNS)),
             keyed: Keyed::default(),
-            lines: HashMap::new(),
-            country_spent: HashMap::new(),
             held: Kept::new(),
             held_countries: Kept::new(),
             banked: Kept::new(),
             banked_countries: Kept::new(),
             missed: Kept::new(),
-            emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
             linked: BTreeMap::new(),
+            slot_ledgers: HashMap::new(),
+            id_to_slot: HashMap::new(),
+            value_col: COLUMNS.iter().position(|c| c.key == parts::VALUE).expect("spending has a value column"),
             lines_unknown: None,
+            next_unknown_wake: None,
             refused: true,
             reread: false,
             kept_held: false,
+            pruned: false,
         }
     }
 
-    fn mirror(&mut self) {
-        let mut lines: BTreeMap<(u32, u64, u8), Line> = BTreeMap::new();
-        for (&id, held) in &self.lines {
-            for (&(variant, purpose), line) in held {
-                lines.insert((id, variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line.clone() });
+    fn has_lines(&self, id: u32) -> bool {
+        self.held.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+            || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+    }
+
+    fn purpose_shared(&mut self, purpose: OutputPurpose, nested: bool) -> Arc<Part> {
+        let key = (nested, purpose.raw());
+        let scope = self.scope;
+        Arc::clone(self.purpose_parts.entry(key).or_insert_with(|| Arc::new(purpose_part(scope, purpose, nested))))
+    }
+
+    fn targeted_part(&mut self, lexical: &In<'_>, token: u32) -> Arc<Part> {
+        if let Some(part) = self.targeted_parts.get(&token) {
+            return Arc::clone(part);
+        }
+        let mut kind = self.kinds.part(&self.names, &self.definitions, lexical, token);
+        if let Some(shared) = kind.named.as_ref() {
+            match shared.key() {
+                NameKey::List(mut keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
+                    keys.push(self.targets.key(&keys[1]));
+                    let full_key = NameKey::List(keys);
+                    kind.reworks = Some(tree::reworks_cell(&self.definitions, &full_key));
+                    kind.named = Some(dataset::keyed::SharedKey::new(full_key));
+                }
+                other => {
+                    kind.reworks = Some(tree::reworks_cell(&self.definitions, &other));
+                }
             }
+        } else {
+            kind.reworks = Some(widget_data::model::Cell::Empty);
         }
-        self.held.retain(|key, _| lines.contains_key(key));
-        for (key, line) in lines {
-            self.held.insert(key, line);
-        }
-        self.held_countries.retain(|id, _| self.country_spent.contains_key(id));
-        for (&id, &spent) in &self.country_spent {
-            self.held_countries.insert(id, spent);
-        }
+        let part = Arc::new(kind);
+        self.targeted_parts.insert(token, Arc::clone(&part));
+        part
     }
 
     fn line(&self, id: u32, variant: u64, purpose: u8) -> Option<Line> {
-        let now = self.lines.get(&id).and_then(|lines| lines.get(&(variant, purpose)));
+        let now = self.held.get(&(id, variant, purpose));
         match (self.banked.get(&(id, variant, purpose)), now) {
             (None, None) => None,
             (Some(before), None) => Some(Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..before.clone() }),
-            (None, Some(now)) => Some(now.clone()),
+            (None, Some(now)) => Some(Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..now.clone() }),
             (Some(before), Some(now)) => Some(Line {
+                variant,
+                purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(),
                 spent: sum_spent(before.spent, now.spent),
                 code: if now.spent.is_none() { now.code } else { before.code },
                 unproven: before.unproven || now.unproven,
                 archetype: now.archetype.max(before.archetype),
-                ..now.clone()
             }),
         }
     }
 
     fn lines_of(&self, id: u32) -> Vec<Line> {
-        let mut keys: BTreeSet<(u64, u8)> = self.lines.get(&id).map(|lines| lines.keys().copied().collect()).unwrap_or_default();
+        let mut keys: BTreeSet<(u64, u8)> = self.held.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&(_, variant, purpose), _)| (variant, purpose)).collect();
         keys.extend(self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&(_, variant, purpose), _)| (variant, purpose)));
         keys.into_iter().filter_map(|(variant, purpose)| self.line(id, variant, purpose)).collect()
     }
 
     fn country(&self, id: u32) -> Option<Option<i64>> {
-        match (self.banked_countries.get(&id), self.country_spent.get(&id)) {
+        match (self.banked_countries.get(&id), self.held_countries.get(&id)) {
             (None, None) => None,
             (Some(&before), None) => Some(before),
             (None, Some(&now)) => Some(now),
@@ -555,7 +667,9 @@ impl Spending {
     }
 
     fn settle_kept(&mut self) {
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        if std::mem::take(&mut self.pruned) || self.shown.fault().is_some() {
+            tree::kept_to_shown(&mut self.keyed, &self.shown);
+        }
         self.keyed.settle();
         self.held.settle();
         self.held_countries.settle();
@@ -565,23 +679,28 @@ impl Spending {
     }
 
     fn spends(&self, id: u32) -> bool {
-        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+        self.held.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+            || self.held_countries.contains_key(&id)
+            || self.banked_countries.contains_key(&id)
+            || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.keyed.clear();
-        self.lines.clear();
-        self.country_spent.clear();
         self.missed.insert(STALE, ());
-        self.emitted.clear();
         self.unplaced.clear();
         self.linked.clear();
+        self.slot_ledgers.clear();
+        self.id_to_slot.clear();
         self.lines_unknown = None;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.design_parts.clear();
         self.kinds.forget();
+        self.targeted_parts.clear();
+        self.pruned = true;
         self.refused = true;
     }
 
@@ -597,23 +716,75 @@ impl Spending {
         }
     }
 
-    fn read_lines_unknown(&self, at: &Hour<'_>) -> Option<&'static str> {
+    fn read_lines_unknown(&mut self, at: &Hour<'_>) -> Option<&'static str> {
+        self.next_unknown_wake = None;
         let f = &self.fields;
         let coverage = at.input(COVERAGE);
         let run = u128::from(ProductionCoverageRow::RUN) << 8;
         let slot = coverage.find(run | u128::from(ProductionCoverageRow::LINES))?;
         let from = coverage.number(f.unknown_from, slot)?;
-        (from <= i64::from(at.hour)).then(|| unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
+        if from > i64::from(at.hour) {
+            if let Ok(h) = i32::try_from(from) {
+                self.next_unknown_wake = Some(h);
+            }
+            return None;
+        }
+        Some(unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
     }
 
-    fn build(&mut self, at: &Hour<'_>, holders: &Holders, ids: &[u32]) -> (Whole, Tree) {
+    fn leaf_value(&self, id: u32, variant: u64, purpose_opt: Option<OutputPurpose>) -> Option<Value> {
+        let row = self.country(id);
+        let context = match (row, self.lines_unknown) {
+            (None, _) => Context::NotShown,
+            (Some(_), Some(why)) => Context::Unknown(why),
+            (Some(_), None) => Context::Known,
+        };
+        if context.amount(Some(row.flatten()), UNAVAILABLE).is_err() {
+            return None;
+        }
+        let mut acc = Acc::default();
+        if self.banked.is_empty() {
+            for (&(_, _, purpose_raw), line) in self.held.range((id, variant, 0)..=(id, variant, u8::MAX)) {
+                let line_purpose = OutputPurpose::from_raw(purpose_raw).unwrap_or_default();
+                if !self.refits && line_purpose == OutputPurpose::Refit {
+                    continue;
+                }
+                if purpose_opt.is_some_and(|want| want != line_purpose) {
+                    continue;
+                }
+                acc.add(context.amount(Some(line.spent), unknown(line.code)));
+            }
+        } else {
+            let mut purposes: BTreeSet<u8> = BTreeSet::new();
+            for &(_, _, p) in self.held.range((id, variant, 0)..=(id, variant, u8::MAX)).map(|(k, _)| k) {
+                purposes.insert(p);
+            }
+            for &(_, _, p) in self.banked.range((id, variant, 0)..=(id, variant, u8::MAX)).map(|(k, _)| k) {
+                purposes.insert(p);
+            }
+            for purpose_raw in purposes {
+                let Some(line) = self.line(id, variant, purpose_raw) else { continue };
+                if !self.refits && line.purpose == OutputPurpose::Refit {
+                    continue;
+                }
+                if purpose_opt.is_some_and(|want| want != line.purpose) {
+                    continue;
+                }
+                acc.add(context.amount(Some(line.spent), unknown(line.code)));
+            }
+        }
+        acc.value()
+    }
+
+    fn build(&mut self, at: &Hour<'_>, holders: &Holders, ids: &[u32]) -> (Whole, Tree, Option<Vec<((u64, Option<OutputPurpose>), [u64; 3], Value)>>) {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let scope = self.scope;
-        let mut tree = Tree::moved(Arc::clone(&self.names), Arc::clone(&self.definitions));
+        let mut tree = Tree::moved_with(Arc::clone(&self.palette), Arc::clone(&self.definitions));
         let mut equipment: Result<(), &'static str> = Ok(());
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
+        let no_banked = self.banked.is_empty();
         for &id in ids {
             let row = self.country(id);
             let context = match (row, self.lines_unknown) {
@@ -624,7 +795,22 @@ impl Spending {
             if let (Ok(()), Err(why)) = (equipment, context.amount(Some(row.flatten()), UNAVAILABLE)) {
                 equipment = Err(why);
             }
-            {
+            if no_banked {
+                for (&(_, variant, purpose_raw), line) in self.held.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)) {
+                    let line_purpose = OutputPurpose::from_raw(purpose_raw).unwrap_or_default();
+                    if !self.refits && line_purpose == OutputPurpose::Refit {
+                        continue;
+                    }
+                    if !scope.holds(self.kinds.domain(&definitions, variant)) {
+                        continue;
+                    }
+                    let purpose = scope.purposed().then_some(line_purpose);
+                    let entry = leaves.entry((variant, purpose)).or_default();
+                    entry.0.add(context.amount(Some(line.spent), unknown(line.code)));
+                    entry.1 = entry.1.max(line.archetype);
+                    unproven |= scope.purposed() && line_purpose == OutputPurpose::Unknown && line.unproven;
+                }
+            } else {
                 for line in &self.lines_of(id) {
                     if !self.refits && line.purpose == OutputPurpose::Refit {
                         continue;
@@ -643,13 +829,16 @@ impl Spending {
         if let Err(why) = equipment
             && scope != Scope::DockyardPurposes
         {
-            return (Whole { value: not_recorded(why), composition: Some(why.to_owned()) }, tree);
+            return (Whole { value: not_recorded(why), composition: Some(why.to_owned()) }, tree, None);
         }
         let mut unassigned = false;
+        let track_leaves = ids.len() == 1 && equipment.is_ok() && !unproven && !self.missed.contains_key(&JOINED);
+        let mut leaf_paths = if track_leaves { Vec::with_capacity(leaves.len()) } else { Vec::new() };
         match equipment {
             Err(why) if scope == Scope::DockyardPurposes => {
                 for purpose in [OutputPurpose::New, OutputPurpose::Refit] {
-                    tree.add(&[purpose_part(scope, purpose, false)], &not_recorded(why));
+                    let part = self.purpose_shared(purpose, false);
+                    tree.add_shared(&[&part], &not_recorded(why));
                 }
             }
             Err(why) => tree.add(&[top(4, "~equipment", "Military factories", false)], &not_recorded(why)),
@@ -657,30 +846,47 @@ impl Spending {
                 for (&(variant, purpose), (acc, archetype)) in &leaves {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
-                    let design = design_part(&mut self.designs, at, holders, variant);
-                    let token = self.kinds.archetype(&definitions, *archetype, variant);
-                    let mut kind = self.kinds.part(&self.names, &self.definitions, &lexical, token);
-                    let targeted = kind.named.as_ref().and_then(|shared| match shared.key() {
-                        NameKey::List(keys) if matches!(keys.as_slice(), [_, NameKey::Spelling(_)]) => {
-                            let mut keys = keys.clone();
-                            keys.push(self.targets.key(&keys[1]));
-                            Some(dataset::keyed::SharedKey::new(NameKey::List(keys)))
-                        }
-                        _ => None,
-                    });
-                    if targeted.is_some() {
-                        kind.named = targeted;
-                    }
-                    let path = match (domain, purpose) {
-                        (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
-                        (None, None) => [unresolved(), kind, design],
-                        (Some(_), Some(purpose)) => [purpose_part(scope, purpose, false), kind, design],
-                        (Some(EquipmentDomain::Land), None) => [top(1, "land", "Land", true), kind, design],
-                        (Some(EquipmentDomain::Air), None) => [top(2, "air", "Air", true), kind, design],
-                        (Some(EquipmentDomain::Naval), None) => [top(1, "naval", "Naval", true), kind, design],
+                    let design = if let Some(part) = self.design_parts.get(&variant) {
+                        Arc::clone(part)
+                    } else {
+                        let part = Arc::new(design_part(&mut self.designs, at, holders, variant));
+                        self.design_parts.insert(variant, Arc::clone(&part));
+                        part
                     };
+                    let token = self.kinds.archetype(&definitions, *archetype, variant);
+                    let kind = self.targeted_part(&lexical, token);
+                    let codes = match (domain, purpose) {
+                        (None, Some(purpose)) => {
+                            let p = self.purpose_shared(purpose, true);
+                            tree.add_shared(&[&self.unresolved_part, &p, &design], &value);
+                            [self.unresolved_part.code, p.code, design.code]
+                        }
+                        (None, None) => {
+                            tree.add_shared(&[&self.unresolved_part, &kind, &design], &value);
+                            [self.unresolved_part.code, kind.code, design.code]
+                        }
+                        (Some(_), Some(purpose)) => {
+                            let p = self.purpose_shared(purpose, false);
+                            tree.add_shared(&[&p, &kind, &design], &value);
+                            [p.code, kind.code, design.code]
+                        }
+                        (Some(EquipmentDomain::Land), None) => {
+                            tree.add_shared(&[&self.domain_parts[0], &kind, &design], &value);
+                            [self.domain_parts[0].code, kind.code, design.code]
+                        }
+                        (Some(EquipmentDomain::Air), None) => {
+                            tree.add_shared(&[&self.domain_parts[1], &kind, &design], &value);
+                            [self.domain_parts[1].code, kind.code, design.code]
+                        }
+                        (Some(EquipmentDomain::Naval), None) => {
+                            tree.add_shared(&[&self.domain_parts[2], &kind, &design], &value);
+                            [self.domain_parts[2].code, kind.code, design.code]
+                        }
+                    };
+                    if track_leaves {
+                        leaf_paths.push(((variant, purpose), codes, value));
+                    }
                     unassigned |= domain.is_none();
-                    tree.add(&path, &value);
                 }
             }
         }
@@ -691,41 +897,64 @@ impl Spending {
             tree.at_least(MISSED_AT_LOAD);
         }
         let whole = if unassigned { Whole { value: not_recorded(UNASSIGNED), composition: None } } else { tree::whole_of(&tree, NOTHING) };
-        (whole, tree)
+        let recorded_paths = (track_leaves && !unassigned).then_some(leaf_paths);
+        (whole, tree, recorded_paths)
     }
 
-    fn emit_slot(&mut self, at: &Hour<'_>, holders: &Holders, slot: u32) {
-        let old = self.emitted.remove(&slot);
+    fn emit_slot(&mut self, at: &Hour<'_>, holders: &Holders, slot: u32) -> Vec<Id> {
+        if let Some(old_ledger) = self.slot_ledgers.remove(&slot) {
+            self.id_to_slot.remove(&old_ledger.country_id);
+        }
+        let old = {
+            let all = self.shown.ids_slice();
+            let lo = all.partition_point(|id| id.0 < slot);
+            let hi = all.partition_point(|id| id.0 <= slot);
+            all[lo..hi].to_vec()
+        };
         let Some(country) = holders.country(slot) else {
-            if let Some(old) = old {
-                for id in old {
-                    self.shown.remove(id);
-                }
+            if !old.is_empty() {
+                self.pruned = true;
             }
-            return;
+            for id in old {
+                self.shown.remove(id);
+            }
+            return Vec::new();
         };
         let linked = self.linked.iter().filter(|&(_, &at)| at == slot).map(|(&id, _)| id);
         let held: Vec<u32> = holders.holding().ids_of_slot(slot).chain(linked).filter(|&id| self.spends(id)).collect();
         if held.is_empty() {
-            if let Some(old) = old {
-                for id in old {
-                    self.shown.remove(id);
-                }
+            if !old.is_empty() {
+                self.pruned = true;
             }
-            return;
+            for id in old {
+                self.shown.remove(id);
+            }
+            return Vec::new();
         }
-        let (whole, tree) = self.build(at, holders, &held);
+        let (whole, tree, leaf_paths) = self.build(at, holders, &held);
         let mut ids = Vec::new();
         tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, Some(&mut self.keyed));
-        if let Some(old) = old {
-            let keep: HashSet<Id> = ids.iter().copied().collect();
+        if let Some(paths) = leaf_paths
+            && held.len() == 1
+            && let Some(ledger) = SlotLedger::from_tree(slot, held[0], tree, paths)
+        {
+            self.id_to_slot.insert(held[0], slot);
+            self.slot_ledgers.insert(slot, ledger);
+        }
+        if !old.is_empty() {
+            ids.sort_unstable();
+            let mut j = 0;
             for id in old {
-                if !keep.contains(&id) {
+                while j < ids.len() && ids[j] < id {
+                    j += 1;
+                }
+                if j >= ids.len() || ids[j] != id {
                     self.shown.remove(id);
+                    self.pruned = true;
                 }
             }
         }
-        self.emitted.insert(slot, ids);
+        ids
     }
 
     fn place(&mut self, holders: &Holders, links: &In<'_>, id: u32) -> Vec<u32> {
@@ -737,7 +966,7 @@ impl Spending {
             self.linked.insert(id, slot);
             slots.push(slot);
         }
-        if slots.is_empty() && !self.lines_of(id).is_empty() && !holders.placeholder(id) {
+        if slots.is_empty() && self.has_lines(id) && !holders.placeholder(id) {
             self.unplaced.insert(id);
         } else {
             self.unplaced.remove(&id);
@@ -749,37 +978,46 @@ impl Spending {
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (totals, countries) = (at.input(TOTALS), at.input(COUNTRIES));
-        self.lines.clear();
-        self.country_spent.clear();
-        self.emitted.clear();
         self.unplaced.clear();
         self.linked.clear();
+        self.slot_ledgers.clear();
+        self.id_to_slot.clear();
         let links = at.input(LINKS);
         let before: Vec<Id> = self.shown.ids().collect();
         self.lines_unknown = self.read_lines_unknown(at);
+        let mut next_lines: BTreeMap<(u32, u64, u8), Line> = BTreeMap::new();
         for (slot, key) in totals.rows() {
             let id = (key >> 72) as u32;
             let line = self.read_line(&totals, slot, key);
-            self.lines.entry(id).or_default().insert((line.variant, key as u8), line);
+            next_lines.insert((id, line.variant, key as u8), Line { variant: 0, purpose: OutputPurpose::default(), ..line });
+        }
+        self.held.retain(|key, _| next_lines.contains_key(key));
+        for (key, line) in next_lines {
+            self.held.insert(key, line);
         }
         let spent_col = if self.refits { self.fields.country_spent } else { self.fields.without_refits };
+        let mut next_countries: BTreeMap<u32, Option<i64>> = BTreeMap::new();
         for (slot, key) in countries.rows() {
-            self.country_spent.insert(key as u32, countries.number(spent_col, slot));
+            next_countries.insert(key as u32, countries.number(spent_col, slot));
         }
-        self.mirror();
+        self.held_countries.retain(|id, _| next_countries.contains_key(id));
+        for (id, spent) in next_countries {
+            self.held_countries.insert(id, spent);
+        }
         let mut slots: BTreeSet<u32> = BTreeSet::new();
-        let mut all_ids: BTreeSet<u32> = self.lines.keys().chain(self.country_spent.keys()).copied().collect();
+        let mut all_ids: BTreeSet<u32> = self.held.keys().map(|&(id, _, _)| id).chain(self.held_countries.keys().copied()).collect();
         self.missed.remove(&STALE);
         all_ids.extend(self.banked.keys().map(|&(id, _, _)| id).chain(self.banked_countries.keys().copied()));
         for id in all_ids {
             slots.extend(self.place(holders, &links, id));
         }
+        let mut shown: HashSet<Id> = HashSet::new();
         for slot in slots {
-            self.emit_slot(at, holders, slot);
+            shown.extend(self.emit_slot(at, holders, slot));
         }
-        let shown: HashSet<Id> = self.emitted.values().flatten().copied().collect();
         for id in before.into_iter().filter(|id| !shown.contains(id)) {
             self.shown.remove(id);
+            self.pruned = true;
         }
         let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
@@ -806,6 +1044,16 @@ impl Fold for Spending {
         let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
         let targets_changed = self.targets.refresh(&at.input(DEFINITIONS), &at.input(LEXICAL), at.fresh || self.refused);
         let (kinds_all, kinds_variants) = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
+        if targets_changed || kinds_all || self.refused || at.fresh || self.reread {
+            self.targeted_parts.clear();
+        }
+        if changed.all || holders.whole() || holders.renamed() || self.refused || at.fresh || self.reread {
+            self.design_parts.clear();
+        } else {
+            for &v in &changed.variants {
+                self.design_parts.remove(&v);
+            }
+        }
         let next_unknown = self.read_lines_unknown(at);
         let unknown_changed = next_unknown != self.lines_unknown;
         let rebuild_all = self.refused
@@ -833,30 +1081,47 @@ impl Fold for Spending {
         }
         let mut dirty_ids: BTreeSet<u32> = BTreeSet::new();
         let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
+        let mut fast_updates: Vec<(u32, u64, Option<OutputPurpose>)> = Vec::new();
         if !totals.quiet() {
+            let definitions = at.input(DEFINITIONS);
             for &(_, key) in totals.deleted() {
                 let id = (key >> 72) as u32;
                 let variant = (key >> 8) as u64;
                 let purpose = key as u8;
-                if let Some(map) = self.lines.get_mut(&id) {
-                    map.remove(&(variant, purpose));
-                    if map.is_empty() {
-                        self.lines.remove(&id);
+                if self.held.remove(&(id, variant, purpose)).is_some() {
+                    let relevant = (self.refits || OutputPurpose::from_raw(purpose).unwrap_or_default() != OutputPurpose::Refit)
+                        && self.scope.holds(self.kinds.domain(&definitions, variant));
+                    if relevant || self.unplaced.contains(&id) || !self.spends(id) {
+                        dirty_ids.insert(id);
                     }
-                    self.held.remove(&(id, variant, purpose));
-                    dirty_ids.insert(id);
                 }
             }
             for (slot, key) in totals.touched() {
                 let id = (key >> 72) as u32;
                 let line = self.read_line(&totals, slot, key);
                 let purpose = key as u8;
-                let map = self.lines.entry(id).or_default();
-                let entry_key = (line.variant, purpose);
-                if map.get(&entry_key) != Some(&line) {
-                    self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line });
-                    map.insert(entry_key, line);
-                    dirty_ids.insert(id);
+                let held_key = (id, line.variant, purpose);
+                let stored = Line { variant: 0, purpose: OutputPurpose::default(), ..line };
+                let prev = self.held.get(&held_key).cloned();
+                if prev.as_ref() != Some(&stored) {
+                    let had_country = self.held_countries.contains_key(&id);
+                    self.held.insert(held_key, stored.clone());
+                    let line_purpose = OutputPurpose::from_raw(purpose).unwrap_or_default();
+                    let relevant = (self.refits || line_purpose != OutputPurpose::Refit)
+                        && self.scope.holds(self.kinds.domain(&definitions, line.variant));
+                    if relevant || !had_country || self.unplaced.contains(&id) || holders.holding().slots_of_id(id).next().is_none() {
+                        let can_fast = relevant
+                            && had_country
+                            && self.lines_unknown.is_none()
+                            && !self.unplaced.contains(&id)
+                            && self.id_to_slot.contains_key(&id)
+                            && prev.as_ref().is_some_and(|p| p.code == stored.code && p.unproven == stored.unproven && p.archetype == stored.archetype);
+                        if can_fast {
+                            fast_updates.push((id, line.variant, self.scope.purposed().then_some(line_purpose)));
+                        } else {
+                            dirty_ids.insert(id);
+                        }
+                    }
                 }
             }
         }
@@ -864,24 +1129,27 @@ impl Fold for Spending {
             let spent_col = if self.refits { self.fields.country_spent } else { self.fields.without_refits };
             for &(_, key) in countries.deleted() {
                 let id = key as u32;
-                if self.country_spent.remove(&id).is_some() {
-                    self.held_countries.remove(&id);
+                if self.held_countries.remove(&id).is_some() {
                     dirty_ids.insert(id);
                 }
             }
             for (slot, key) in countries.touched() {
                 let id = key as u32;
                 let next = countries.number(spent_col, slot);
-                if self.country_spent.insert(id, next) != Some(next) {
+                if self.held_countries.get(&id).copied() != Some(next) {
+                    let prev_status = self.country(id).map(|v| v.is_some());
                     self.held_countries.insert(id, next);
-                    dirty_ids.insert(id);
+                    let next_status = self.country(id).map(|v| v.is_some());
+                    if prev_status != next_status {
+                        dirty_ids.insert(id);
+                    }
                 }
             }
         }
         if !changed.variants.is_empty() || !kinds_variants.is_empty() {
             let vset: HashSet<u64> = changed.variants.iter().chain(&kinds_variants).copied().collect();
-            for (&id, map) in &self.lines {
-                if map.keys().any(|&(v, _)| vset.contains(&v)) {
+            for &(id, v, _) in self.held.keys() {
+                if vset.contains(&v) {
                     dirty_ids.insert(id);
                 }
             }
@@ -898,10 +1166,40 @@ impl Fold for Spending {
                 dirty_ids.insert(id);
             }
         }
-        if dirty_ids.is_empty() && dirty_slots.is_empty() {
+        if dirty_ids.is_empty() && dirty_slots.is_empty() && fast_updates.is_empty() {
             return;
         }
         self.missed.remove(&STALE);
+        if !fast_updates.is_empty() {
+            fast_updates.sort_unstable_by_key(|&(id, v, p)| (id, v, p.map(|x| x as u8)));
+            fast_updates.dedup();
+            for (id, variant, purpose_opt) in fast_updates {
+                if dirty_ids.contains(&id) {
+                    continue;
+                }
+                let Some(&slot) = self.id_to_slot.get(&id) else {
+                    dirty_ids.insert(id);
+                    continue;
+                };
+                if dirty_slots.contains(&slot) {
+                    continue;
+                }
+                let Some(next_val) = self.leaf_value(id, variant, purpose_opt) else {
+                    dirty_ids.insert(id);
+                    continue;
+                };
+                let ok = self
+                    .slot_ledgers
+                    .get_mut(&slot)
+                    .is_some_and(|ledger| ledger.country_id == id && ledger.update(&(variant, purpose_opt), next_val, &mut self.shown, self.value_col));
+                if !ok {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        if dirty_ids.is_empty() && dirty_slots.is_empty() {
+            return;
+        }
         let links = at.input(LINKS);
         for id in dirty_ids {
             dirty_slots.extend(self.place(holders, &links, id));
@@ -952,9 +1250,10 @@ impl Fold for Spending {
         if missed || self.missed.remove(&STALE).is_some() {
             self.missed.insert(JOINED, ());
         }
-        self.lines.clear();
-        self.country_spent.clear();
-        self.mirror();
+        self.held.clear();
+        self.held_countries.clear();
+        self.slot_ledgers.clear();
+        self.id_to_slot.clear();
         self.reread = true;
     }
 
@@ -977,12 +1276,8 @@ impl Fold for Spending {
         self.banked_countries.import(BANKED_COUNTRIES, records, spent_of)?;
         self.missed.import(MISSED, records, missed_of)?;
         self.keyed.import(records)?;
-        self.lines.clear();
-        for (&(id, variant, purpose), line) in self.held.iter() {
-            self.lines.entry(id).or_default().insert((variant, purpose), Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..line.clone() });
-        }
-        self.country_spent = self.held_countries.iter().map(|(&id, &spent)| (id, spent)).collect();
-        self.refused = self.shown.shown().missing.is_some();
+        self.refused = self.shown.is_missing();
+        self.kept_held = self.missed.contains_key(&STALE);
         self.reread = true;
         Ok(())
     }
@@ -1050,6 +1345,26 @@ impl Fold for Spending {
         Some(&mut self.keyed)
     }
 
+    fn shed(&mut self) {
+        self.shown.shrink_excess();
+        self.targeted_parts.clear();
+        self.targeted_parts.shrink_to_fit();
+        self.design_parts.clear();
+        self.design_parts.shrink_to_fit();
+        self.slot_ledgers.clear();
+        self.slot_ledgers.shrink_to_fit();
+        self.id_to_slot.clear();
+        self.id_to_slot.shrink_to_fit();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused || self.reread {
+            Some(i32::MIN)
+        } else {
+            self.next_unknown_wake
+        }
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
     }
@@ -1064,6 +1379,10 @@ impl Fold for Spending {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

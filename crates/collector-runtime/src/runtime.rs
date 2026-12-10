@@ -5514,7 +5514,7 @@ fn handle_id(thread: &std::thread::JoinHandle<()>) -> Option<u32> {
 }
 
 fn frame_builder(shared: &Shared, sizing: &SizingShared) {
-    frame_builder_with_grace(shared, sizing, Duration::from_millis(35), |_| {});
+    frame_builder_with_grace(shared, sizing, Duration::from_millis(150), |_| {});
 }
 
 #[cfg(test)]
@@ -5577,7 +5577,7 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
     let mut next_pass = Instant::now();
     let mut last_pass = Instant::now() - SIZING_IDLE_WAIT;
     let mut last_reclaim = Instant::now();
-    let mut followup_reclaims: u8 = 2;
+    let mut followup_reclaims: u8 = 1;
     let mut last_freed =
         // SAFETY: This is the runtime's frame pool for the current session.
         unsafe { shared.frames() }.freed_count();

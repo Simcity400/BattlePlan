@@ -1791,6 +1791,10 @@ impl Shared {
         if self.acquisition_failed() {
             return None;
         }
+        if self.frames.limit_recovery_blocks() {
+            self.frames.drop_limit();
+            return None;
+        }
         use crate::frame_pool::HourFrame;
         match crate::frame_pool::hour_frame(
             // SAFETY: This consumer owns the queue removal for the named pool.

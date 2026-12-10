@@ -796,7 +796,7 @@ impl Technologies {
             names,
             definitions,
             folder_order,
-            shown: Shown::new(technologies_columns()),
+            shown: Shown::compact(technologies_columns()),
             cols: TECH_ASSIGNMENT_FIELDS.map(|f| fold::column(TableId::ResearchAssignments, f)),
             seen: Kept::new(),
             refused: false,
@@ -893,6 +893,10 @@ impl Fold for Technologies {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

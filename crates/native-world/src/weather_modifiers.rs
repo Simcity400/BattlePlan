@@ -12,7 +12,7 @@ use replay_data::rows::{RegionCombatWeather, TableId};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
-use crate::weather::{REGIONS, WEATHER, region_name, unshown_region};
+use crate::weather::{region_name, unshown_region};
 
 pub const COL_MODIFIER: &str = "modifier";
 pub const ABSENT: &str = "WeatherRegions holds no row for this strategic region at this hour";
@@ -151,7 +151,7 @@ impl RegionModifiers {
             definitions,
             show_hidden,
             region_names: HashMap::new(),
-            shown: Shown::new(columns()),
+            shown: Shown::compact(columns()),
             series: SeriesOut::new(ABSENT),
             refused: false,
         }
@@ -278,6 +278,10 @@ impl Fold for RegionModifiers {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -295,7 +299,7 @@ impl ModifierNames {
     fn new(names: Arc<Names>) -> Self {
         Self {
             names,
-            shown: Shown::new(vec![Column::new(NAME.key, NAME.label)]),
+            shown: Shown::compact(vec![Column::new(NAME.key, NAME.label)]),
             name_key: fold::column(TableId::ModifierDefinitions, "name_key"),
             argument: fold::column(TableId::ModifierDefinitions, "argument"),
             stale: true,
@@ -320,7 +324,7 @@ impl Fold for ModifierNames {
     fn hour(&mut self, at: &Hour<'_>) {
         let definitions = at.input(0);
         if !definitions.complete() {
-            if !self.stale || self.shown.shown().missing.is_none() || definitions.moved {
+            if !self.stale || !self.shown.is_missing() || definitions.moved {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
@@ -373,6 +377,10 @@ impl Fold for ModifierNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -696,7 +696,10 @@ proptest::proptest! {
                     proptest::prop_assert_eq!(changed, hour_state != *cells.shown());
                     if changed {
                         let decoded = crate::changed(&a, cells.shown().table.columns().len()).unwrap();
-                        proptest::prop_assert_eq!(&summary, &decoded, "take_changed matches decoding the delta bytes");
+                        let expected_removed_ids: Vec<u128> = summary.removed.iter().map(|&at| crate::chain_row_id(hour_state.table.rows()[at].key.as_str())).collect();
+                        proptest::prop_assert_eq!(&summary.removed_row_ids, &expected_removed_ids, "take_changed reports removed row ids");
+                        let without_ids = crate::Changed { removed_row_ids: Vec::new(), ..summary.clone() };
+                        proptest::prop_assert_eq!(&without_ids, &decoded, "take_changed matches decoding the delta bytes");
                         proptest::prop_assert_eq!(&applied(&hour_state, &a), cells.shown(), "the hour's delta rebuilds the hour");
                     }
                     hour_state = cells.shown().clone();

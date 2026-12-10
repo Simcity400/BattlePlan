@@ -276,7 +276,7 @@ fn standalone_content_loads_without_a_device_and_matches_previous_bootstrap_oper
     assert_eq!(actual.bounds[&1], [0., 0., 12., 6.]);
     assert_eq!(actual.fog.as_ref(), old.fog.as_ref());
     assert_eq!(actual.localisation.as_ref(), old.localisation.as_ref());
-    assert_eq!(actual.localisation.get("SYNTHETIC"), Some("Shared operand"));
+    assert_eq!(actual.localisation.get("SYNTHETIC").as_deref(), Some("Shared operand"));
     let (audio, old_audio) = (actual.audio.as_ref().unwrap(), old.audio.as_ref().unwrap());
     assert_eq!(format!("{audio:?}"), format!("{old_audio:?}"));
     assert_eq!(
@@ -677,7 +677,7 @@ fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation
     )
     .unwrap();
     let shown = ProductContent::load(&layers, &stack.base(), "english").unwrap();
-    assert_eq!(shown.localisation.get("SYNTHETIC"), Some("Visual operand"));
+    assert_eq!(shown.localisation.get("SYNTHETIC").as_deref(), Some("Visual operand"));
     let visual_index = layers.presentation().layers.len() - 1;
     let visual_layer = &layers.presentation().layers[visual_index];
     assert!(shown.reads.entries().iter().any(|entry| matches!(entry,
@@ -695,7 +695,7 @@ fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation
     let fallback = ProductContent::load(&layers, &stack.base(), "english").unwrap();
     assert_eq!(fallback.localisation, old.localisation);
     assert_eq!(
-        fallback.localisation.get("SYNTHETIC"),
+        fallback.localisation.get("SYNTHETIC").as_deref(),
         Some("Shared operand")
     );
     assert!(

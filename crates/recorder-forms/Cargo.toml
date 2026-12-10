@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 blake3.workspace = true
 dataset.workspace = true
+engine-allocation.workspace = true
 engagement-fold.workspace = true
 job-priority.workspace = true
 rayon.workspace = true

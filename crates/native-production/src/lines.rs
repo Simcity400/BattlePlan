@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::categories;
@@ -236,6 +236,14 @@ pub struct ProductionLines {
     kept_held: bool,
     told: Scalars,
     keyed: Keyed,
+    synced: bool,
+    output_was_complete: bool,
+    output_rows: HashMap<u128, (u64, OutputSummary)>,
+    output_by_line: HashMap<u64, Vec<u128>>,
+    line_emitted: HashMap<u64, (u32, RowKey)>,
+    unplaced_set: BTreeSet<u64>,
+    design_cache: HashMap<u64, (Cell, Cell, Cell, Vec<Cell>, NameKey)>,
+    mio_cache: HashMap<u64, (TextValue, Cell, NameKey)>,
 }
 
 impl ProductionLines {
@@ -248,7 +256,7 @@ impl ProductionLines {
             definitions,
             cols: LineColumns::new(),
             org_cols: OrgColumns::new(),
-            shown: Shown::new(table_columns()),
+            shown: Shown::compact(table_columns()),
             refused: true,
             held: Kept::new(),
             banked: Kept::new(),
@@ -257,6 +265,14 @@ impl ProductionLines {
             kept_held: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            synced: false,
+            output_was_complete: false,
+            output_rows: HashMap::new(),
+            output_by_line: HashMap::new(),
+            line_emitted: HashMap::new(),
+            unplaced_set: BTreeSet::new(),
+            design_cache: HashMap::new(),
+            mio_cache: HashMap::new(),
         }
     }
 
@@ -278,7 +294,286 @@ impl ProductionLines {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.synced = false;
+        self.output_rows.clear();
+        self.output_by_line.clear();
+        self.line_emitted.clear();
+        self.unplaced_set.clear();
+        self.design_cache.clear();
+        self.mio_cache.clear();
         self.refused = true;
+    }
+
+    fn produced_value(&self, output_refusal: Option<&str>, handle: u64) -> Value {
+        if let Some(why) = output_refusal {
+            return Value::NotRecorded(reason(why));
+        }
+        let summary = match (self.banked.get(&handle), self.held.get(&handle)) {
+            (Some(&before), Some(&now)) => Some(before.then(now)),
+            (Some(&only), None) | (None, Some(&only)) => Some(only),
+            (None, None) => None,
+        };
+        if let Some(summary) = summary {
+            if !summary.exact {
+                Value::NotRecorded(reason(OUTPUT_INEXACT))
+            } else {
+                match Fixed::new(summary.units, 0) {
+                    Ok(fixed) if self.missed && self.banked.get(&handle).is_some() => Value::partial(fixed, reason(MISSED_AT_LOAD), Bound::AtLeast),
+                    Ok(fixed) if summary.whole_life => Value::known(fixed),
+                    Ok(fixed) => Value::partial(fixed, reason(&format_since(summary.since_hour)), Bound::Partial),
+                    Err(_) => Value::NotRecorded(reason(TOO_LARGE)),
+                }
+            }
+        } else {
+            Value::NotRecorded(reason(OUTPUT_ABSENT))
+        }
+    }
+
+    fn build_line_row(
+        &mut self,
+        at: &Hour<'_>,
+        slot_row: u32,
+        handle: u64,
+        output_refusal: Option<&str>,
+    ) -> Option<(u32, RowKey, Vec<Cell>, NameKey)> {
+        let holders = at.holders();
+        let (lines, orgs, links, lexical, definitions) = (at.input(PROD_LINES), at.input(ORGS), at.input(LINKS), at.input(LEXICAL), at.input(DEFINITIONS));
+        let raw_country = lines.number(self.cols.country, slot_row).unwrap_or(0) as u32;
+        let Ok(country_slot) = self.designs.slot(at, raw_country) else {
+            return None;
+        };
+        let Some(country) = holders.country(country_slot) else {
+            return None;
+        };
+        let variant = lines.number(self.cols.variant, slot_row).unwrap_or(0) as u64;
+        let (d_name, d_art, equipment, cat_cells, design_key) = if let Some(cached) = self.design_cache.get(&variant) {
+            cached.clone()
+        } else {
+            let (design, design_key) = self.designs.design_keyed(at, holders, variant);
+            let token_id = definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.cols.equipment, slot)).unwrap_or(0) as u32;
+            let equipment = Cell::Text(equipment_type(&self.names, &lexical, self.cols.literal, token_id));
+            let entry = (design.name_cell(), design.art_cell(), equipment, design.category_cells(&self.names).to_vec(), design_key);
+            self.design_cache.insert(variant, entry.clone());
+            entry
+        };
+        let active = lines.number(self.cols.active, slot_row).map_or_else(|| Value::NotRecorded(reason(ACTIVE_MISSING)), |v| Value::known(Fixed::from(v)));
+        let max = lines.number(self.cols.max, slot_row).map_or_else(|| Value::NotRecorded(reason(MAX_MISSING)), |v| Value::known(Fixed::from(v)));
+        let requested = lines.number(self.cols.requested, slot_row).map_or_else(|| Value::NotRecorded(reason(REQUESTED_MISSING)), |v| Value::known(Fixed::from(v)));
+        let efficiency = match lines.number(self.cols.efficiency, slot_row) {
+            Some(raw) => {
+                let pct = (i128::from(raw) + 0x4000) >> 15;
+                Fixed::new(pct, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)
+            }
+            None => Value::NotRecorded(reason(EFFICIENCY_MISSING)),
+        };
+        let cost_raw = lines.number(self.cols.cost, slot_row);
+        let speed_raw = lines.number(self.cols.speed, slot_row);
+        let weekly = match (speed_raw, cost_raw) {
+            (Some(speed), Some(cost)) if cost > 0 => {
+                let raw = i128::from(speed) * 700_000 / i128::from(cost);
+                Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known)
+            }
+            (Some(_), Some(_)) => Value::NotRecorded(reason(NON_POSITIVE_COST)),
+            _ => Value::NotRecorded(reason(WEEKLY_MISSING)),
+        };
+        let produced = self.produced_value(output_refusal, handle);
+        let priority = match lines.number(self.cols.priority, slot_row) {
+            Some(p) => Fixed::new(i128::from(p) + 1, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
+            None => Value::NotRecorded(reason(PRIORITY_MISSING)),
+        };
+        let cost = match cost_raw {
+            Some(c) => Fixed::new(i128::from(c), 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
+            None => Value::NotRecorded(reason(COST_MISSING)),
+        };
+        let mio_id = lines.number(self.cols.mio, slot_row).unwrap_or(0) as u64;
+        let (mio_name, mio_art, mio_key) = if mio_id == 0 {
+            (TextValue::NotApplicable(reason(NO_MIO)), Cell::Empty, no_org_art_key())
+        } else if let Some(cached) = self.mio_cache.get(&mio_id) {
+            cached.clone()
+        } else {
+            let id = lookup_organisation(
+                &self.names,
+                &self.definitions,
+                (&self.scripted, self.hour),
+                holders,
+                &links,
+                self.cols.link,
+                &lexical,
+                self.cols.literal,
+                &orgs,
+                &self.org_cols,
+                mio_id,
+            );
+            let entry = (id.name, id.art.map_or(Cell::Empty, Cell::Art), id.art_key);
+            self.mio_cache.insert(mio_id, entry.clone());
+            entry
+        };
+        let row_key = RowKey::new(format!("{}/{handle}", country.key.as_str()));
+        let mut cells = vec![d_name, d_art, equipment];
+        cells.extend(cat_cells);
+        cells.extend([
+            Cell::Value(active),
+            Cell::Value(max),
+            Cell::Value(requested),
+            Cell::Value(efficiency),
+            Cell::Value(weekly),
+            Cell::Value(produced),
+            Cell::Value(priority),
+            Cell::Value(cost),
+            Cell::Text(mio_name),
+            mio_art,
+        ]);
+        Some((country_slot, row_key, cells, NameKey::List(vec![design_key, mio_key])))
+    }
+
+    fn update_delta(&mut self, at: &Hour<'_>) {
+        let holders = at.holders();
+        let (lines, output) = (at.input(PROD_LINES), at.input(LINE_OUTPUT));
+        let output_refusal = (!output.complete()).then(|| format!("Units made are not recorded at this hour: {}", output.refusal(TableId::ProductionLineOutput)));
+        self.stale = output_refusal.is_some();
+
+        let mut dirty_output_handles: HashSet<u64> = HashSet::new();
+        if output_refusal.is_none() {
+            for &(_, key) in output.deleted() {
+                if let Some((handle, _)) = self.output_rows.remove(&key) {
+                    if let Some(keys) = self.output_by_line.get_mut(&handle) {
+                        if let Some(pos) = keys.iter().position(|&k| k == key) {
+                            keys.swap_remove(pos);
+                        }
+                        if keys.is_empty() {
+                            self.output_by_line.remove(&handle);
+                        }
+                    }
+                    dirty_output_handles.insert(handle);
+                }
+            }
+            for (slot_row, key) in output.touched() {
+                let ended = output.number(self.cols.out_ended, slot_row).is_some_and(|v| v != 0);
+                if ended {
+                    if let Some((handle, _)) = self.output_rows.remove(&key) {
+                        if let Some(keys) = self.output_by_line.get_mut(&handle) {
+                            if let Some(pos) = keys.iter().position(|&k| k == key) {
+                                keys.swap_remove(pos);
+                            }
+                            if keys.is_empty() {
+                                self.output_by_line.remove(&handle);
+                            }
+                        }
+                        dirty_output_handles.insert(handle);
+                    }
+                    continue;
+                }
+                let handle = (key >> 32) as u64;
+                let units = output.number(self.cols.out_units, slot_row);
+                let since = output.number(self.cols.out_since, slot_row).and_then(|h| i32::try_from(h).ok()).unwrap_or(at.hour);
+                let whole_life = output.number(self.cols.out_observed, slot_row).is_some_and(|v| v != 0);
+                let exact = units.is_some() && output.number(self.cols.out_exact, slot_row).is_some_and(|v| v != 0);
+                let summary = OutputSummary { units: i128::from(units.unwrap_or(0)), since_hour: since, whole_life, exact };
+                match self.output_rows.insert(key, (handle, summary)) {
+                    Some((old_handle, old_sum)) if old_handle == handle && old_sum == summary => continue,
+                    Some((old_handle, _)) => {
+                        if old_handle != handle {
+                            if let Some(keys) = self.output_by_line.get_mut(&old_handle) {
+                                if let Some(pos) = keys.iter().position(|&k| k == key) {
+                                    keys.swap_remove(pos);
+                                }
+                                if keys.is_empty() {
+                                    self.output_by_line.remove(&old_handle);
+                                }
+                            }
+                            dirty_output_handles.insert(old_handle);
+                            self.output_by_line.entry(handle).or_default().push(key);
+                        }
+                        dirty_output_handles.insert(handle);
+                    }
+                    None => {
+                        self.output_by_line.entry(handle).or_default().push(key);
+                        dirty_output_handles.insert(handle);
+                    }
+                }
+            }
+            for &handle in &dirty_output_handles {
+                let next = self.output_by_line.get(&handle).and_then(|keys| {
+                    let mut agg: Option<OutputSummary> = None;
+                    for key in keys {
+                        if let Some(&(_, row_sum)) = self.output_rows.get(key) {
+                            agg = Some(match agg {
+                                None => row_sum,
+                                Some(mut cur) => {
+                                    cur.units += row_sum.units;
+                                    cur.since_hour = cur.since_hour.min(row_sum.since_hour);
+                                    cur.whole_life &= row_sum.whole_life;
+                                    cur.exact &= row_sum.exact;
+                                    cur
+                                }
+                            });
+                        }
+                    }
+                    agg
+                });
+                match next {
+                    Some(summary) => {
+                        if self.held.get(&handle) != Some(&summary) {
+                            self.held.insert(handle, summary);
+                        }
+                    }
+                    None => {
+                        self.held.remove(&handle);
+                    }
+                }
+            }
+        }
+
+        for &(_, key) in lines.deleted() {
+            let handle = key as u64;
+            self.banked.remove(&handle);
+            self.unplaced_set.remove(&handle);
+            if let Some((old_slot, old_rk)) = self.line_emitted.remove(&handle) {
+                self.shown.remove((old_slot, handle));
+                self.keyed.forget(&old_rk);
+            }
+        }
+
+        let mut touched_handles: HashSet<u64> = HashSet::new();
+        for (slot_row, key) in lines.touched() {
+            let handle = key as u64;
+            touched_handles.insert(handle);
+            match self.build_line_row(at, slot_row, handle, output_refusal.as_deref()) {
+                Some((country_slot, row_key, cells, name_key)) => {
+                    self.unplaced_set.remove(&handle);
+                    if let Some((old_slot, old_rk)) = self.line_emitted.get(&handle)
+                        && (*old_slot != country_slot || *old_rk != row_key)
+                    {
+                        self.shown.remove((*old_slot, handle));
+                        self.keyed.forget(old_rk);
+                    }
+                    self.keyed.set(&row_key, name_key);
+                    self.shown.set((country_slot, handle), row_key.clone(), cells);
+                    self.line_emitted.insert(handle, (country_slot, row_key));
+                }
+                None => {
+                    self.unplaced_set.insert(handle);
+                    if let Some((old_slot, old_rk)) = self.line_emitted.remove(&handle) {
+                        self.shown.remove((old_slot, handle));
+                        self.keyed.forget(&old_rk);
+                    }
+                }
+            }
+        }
+
+        for handle in dirty_output_handles {
+            if touched_handles.contains(&handle) {
+                continue;
+            }
+            if let Some(&(country_slot, _)) = self.line_emitted.get(&handle) {
+                let produced = self.produced_value(output_refusal.as_deref(), handle);
+                self.shown.set_cell((country_slot, handle), 12, Cell::Value(produced));
+            }
+        }
+
+        let unplaced = u32::try_from(self.unplaced_set.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -286,6 +581,13 @@ impl ProductionLines {
         let (lines, output, orgs, links, lexical, definitions) = (at.input(PROD_LINES), at.input(LINE_OUTPUT), at.input(ORGS), at.input(LINKS), at.input(LEXICAL), at.input(DEFINITIONS));
         let output_refusal = (!output.complete()).then(|| format!("Units made are not recorded at this hour: {}", output.refusal(TableId::ProductionLineOutput)));
         self.stale = output_refusal.is_some();
+        self.output_rows.clear();
+        self.output_by_line.clear();
+        self.line_emitted.clear();
+        self.unplaced_set.clear();
+        self.design_cache.clear();
+        self.mio_cache.clear();
+        self.output_was_complete = output_refusal.is_none();
         let mut by_line: BTreeMap<u64, OutputSummary> = BTreeMap::new();
         if output_refusal.is_none() {
             for (slot_row, key) in output.rows() {
@@ -297,8 +599,11 @@ impl ProductionLines {
                 let since = output.number(self.cols.out_since, slot_row).and_then(|h| i32::try_from(h).ok()).unwrap_or(at.hour);
                 let whole_life = output.number(self.cols.out_observed, slot_row).is_some_and(|v| v != 0);
                 let exact = units.is_some() && output.number(self.cols.out_exact, slot_row).is_some_and(|v| v != 0);
+                let row_sum = OutputSummary { units: i128::from(units.unwrap_or(0)), since_hour: since, whole_life, exact };
+                self.output_rows.insert(key, (handle, row_sum));
+                self.output_by_line.entry(handle).or_default().push(key);
                 let entry = by_line.entry(handle).or_insert(OutputSummary { units: 0, since_hour: since, whole_life: true, exact: true });
-                entry.units += i128::from(units.unwrap_or(0));
+                entry.units += row_sum.units;
                 entry.since_hour = entry.since_hour.min(since);
                 entry.whole_life &= whole_life;
                 entry.exact &= exact;
@@ -428,12 +733,13 @@ impl ProductionLines {
         let rows: BTreeSet<&str> = by_key.values().map(|(row_key, ..)| row_key.as_str()).collect();
         self.keyed.retain(|row| rows.contains(row));
         for (id, (row_key, cells, name_key)) in by_key {
-            if self.keyed.get(&row_key) != Some(&name_key) {
-                self.keyed.set(&row_key, name_key);
-            }
+            self.line_emitted.insert(id.1, (id.0, row_key.clone()));
+            self.keyed.set(&row_key, name_key);
             self.shown.set(id, row_key, cells);
         }
-        let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
+        self.unplaced_set = unplaced;
+        self.synced = true;
+        let unplaced = u32::try_from(self.unplaced_set.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
@@ -458,6 +764,25 @@ impl Fold for ProductionLines {
         }
         let moved = [PROD_LINES, LINE_OUTPUT, ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
+            return;
+        }
+        let can_delta = self.synced
+            && !self.refused
+            && !at.fresh
+            && !held
+            && !changed.all
+            && changed.variants.is_empty()
+            && ![ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)))
+            && {
+                let lines = at.input(PROD_LINES);
+                let output = at.input(LINE_OUTPUT);
+                !lines.whole
+                    && !lines.moved
+                    && output.complete() == self.output_was_complete
+                    && (!output.complete() || (!output.whole && !output.moved))
+            };
+        if can_delta {
+            self.update_delta(at);
             return;
         }
         if self.refused {
@@ -502,6 +827,10 @@ impl Fold for ProductionLines {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -518,6 +847,7 @@ impl Fold for ProductionLines {
         }
         self.held.clear();
         self.missed |= missed || std::mem::take(&mut self.stale);
+        self.synced = false;
         self.refused = true;
     }
 
@@ -537,8 +867,11 @@ impl Fold for ProductionLines {
         self.missed = missed;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
+        self.refused = self.shown.is_missing();
+        self.kept_held = self.stale || self.refused;
         self.held.import(HELD, records, summary_of)?;
         self.banked.import(BANKED, records, summary_of)?;
+        self.synced = false;
         self.keyed.import(records)
     }
 
@@ -577,6 +910,7 @@ impl Fold for ProductionLines {
         }
         self.kept_held = has_held;
         self.told.import();
+        self.synced = false;
         self.refused = true;
         Ok(())
     }

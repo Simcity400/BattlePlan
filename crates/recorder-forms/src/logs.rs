@@ -164,9 +164,14 @@ fn key_bytes(key: Option<&NameKey>) -> Vec<u8> {
     key.map_or_else(Vec::new, NameKey::bytes)
 }
 
+fn cell_hash(bytes: &[u8]) -> u64 {
+    let hash = blake3::hash(bytes);
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"))
+}
+
 struct Held {
     row: u64,
-    cells: Vec<Cell>,
+    hashes: Vec<u64>,
     index: Vec<(u8, u64)>,
 }
 
@@ -193,7 +198,14 @@ fn refused(refusal: Refusal) -> String {
 }
 
 pub(crate) fn opened(file: &RecordingFile, parent: RunId) -> Result<(LineReader, Line), String> {
-    let reader = LineReader::open_with(file.read_at(), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
+    opened_cached(None, file, parent)
+}
+
+pub(crate) fn opened_cached(cached: Option<&LineReader>, file: &RecordingFile, parent: RunId) -> Result<(LineReader, Line), String> {
+    let reader = match cached {
+        Some(prev) => prev.reopen_with(file.read_at(), recording::Threads::Inline).map_err(|why| why.to_string())?,
+        None => LineReader::open_with(file.read_at(), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?,
+    };
     let line = reader.line(u64::from(parent.0), &Choices::default()).map_err(|why| why.to_string())?;
     Ok((reader, line))
 }
@@ -316,8 +328,8 @@ impl LogWriter {
         tables.log(self.children).born(key, &file);
     }
 
-    fn named<'k>(keys: Option<&'k Keyed>, row: &RowKey) -> Option<&'k NameKey> {
-        keys.and_then(|keys| keys.get(row))
+    fn named<'k>(keys: Option<&'k Keyed>, row: &RowKey) -> Option<std::borrow::Cow<'k, [u8]>> {
+        keys.and_then(|keys| keys.get_bytes(row))
     }
 
     fn amend_inherited(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment, keys: Option<&Keyed>) -> io::Result<bool> {
@@ -339,32 +351,39 @@ impl LogWriter {
                 let Some((origin, mut index)) = found else { return Ok((false, Vec::new())) };
                 let gained = grow(&mut index, amendment);
                 let encoded = self.file_cells(&amendment.cells);
+                let hashes: Vec<u64> = encoded.iter().map(|bytes| cell_hash(bytes)).collect();
                 let index_cell = index_bytes(&index);
                 let mut file = vec![FileCell::number(i64::from(origin.run.0)), FileCell::number(origin.row as i64), FileCell::number(amendment.id as i64), FileCell::bytes(&index_cell), FileCell::number(i64::from(hour))];
                 file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
-                let name_cell = self.keyed.then(|| key_bytes(name));
-                file.extend(name_cell.iter().map(|bytes| FileCell::bytes(bytes)));
+                let name_cell = self.keyed.then(|| name.as_deref().unwrap_or_default());
+                file.extend(name_cell.into_iter().map(FileCell::bytes));
                 let row = tables.log(amended).born(Key::from(origin.row) | (Key::from(origin.run.0) << 64), &file);
-                inherit.amended.insert(occurrence, (origin, Held { row, cells: amendment.cells.clone(), index }));
+                inherit.amended.insert(occurrence, (origin, Held { row, hashes, index }));
                 gained
             }
             Some((_, held)) => {
                 let log = tables.log(amended);
                 log.amend(held.row, AMENDED_CELLS + AMENDED, FileCell::number(i64::from(hour)));
-                for ((field, old), new) in self.fields.iter().zip(&mut held.cells).zip(&amendment.cells) {
-                    if old != new {
-                        if let Some(field) = field {
-                            log.amend(held.row, AMENDED_CELLS + FIRST_CELL + field, FileCell::bytes(&cells::bytes(new)));
+                let mut at = 0usize;
+                for (field, new) in self.fields.iter().zip(&amendment.cells) {
+                    if let Some(field) = field {
+                        let bytes = cells::bytes(new);
+                        let hash = cell_hash(&bytes);
+                        if held.hashes.get(at) != Some(&hash) {
+                            log.amend(held.row, AMENDED_CELLS + FIRST_CELL + field, FileCell::bytes(&bytes));
+                            if let Some(slot) = held.hashes.get_mut(at) {
+                                *slot = hash;
+                            }
                         }
-                        *old = new.clone();
+                        at += 1;
                     }
                 }
                 let gained = grow(&mut held.index, amendment);
                 if !gained.is_empty() {
                     log.amend(held.row, AMENDED_CELLS + INDEX, FileCell::bytes(&index_bytes(&held.index)));
                 }
-                if let Some(name) = name.filter(|_| self.keyed) {
-                    log.amend(held.row, AMENDED_CELLS + FIRST_CELL + key_field(&self.fields), FileCell::bytes(&name.bytes()));
+                if let Some(name) = name.as_deref().filter(|_| self.keyed) {
+                    log.amend(held.row, AMENDED_CELLS + FIRST_CELL + key_field(&self.fields), FileCell::bytes(name));
                 }
                 gained
             }
@@ -380,17 +399,20 @@ impl LogWriter {
 
     fn born(&mut self, tables: &mut FormTables<'_>, hour: i32, birth: Birth, keys: Option<&Keyed>) {
         let encoded = self.file_cells(&birth.cells);
+        let hashes: Vec<u64> = encoded.iter().map(|bytes| cell_hash(bytes)).collect();
         let index = index_bytes(&birth.index);
-        let mut file = vec![FileCell::number(birth.id as i64), FileCell::bytes(&index), FileCell::Missing(tables.lexicon().id(NEVER_AMENDED))];
+        let mut file = vec![FileCell::number(birth.id as i64), FileCell::bytes(&index), FileCell::Missing(tables.intern(NEVER_AMENDED))];
         file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
-        let name = self.keyed.then(|| key_bytes(Self::named(keys, &RowKey::new(birth.id.to_string()))));
-        file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
+        let name = self.keyed.then(|| Self::named(keys, &RowKey::new(birth.id.to_string())));
+        if let Some(name) = &name {
+            file.push(FileCell::bytes(name.as_deref().unwrap_or_default()));
+        }
         let row = tables.log(self.table).born(Key::from(birth.id), &file);
         for child in &birth.children {
             self.child(tables, row, child);
         }
         self.count(tables, &distinct(&birth.index));
-        self.held.insert((hour, birth.id), Held { row, cells: birth.cells, index: birth.index });
+        self.held.insert((hour, birth.id), Held { row, hashes, index: birth.index });
     }
 
     fn amend(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: log::Amendment, keys: Option<&Keyed>) -> io::Result<()> {
@@ -403,12 +425,18 @@ impl LogWriter {
         let row = held.row;
         let log = tables.log(self.table);
         log.amend(row, AMENDED, FileCell::number(i64::from(hour)));
-        for ((field, old), new) in self.fields.iter().zip(&mut held.cells).zip(&amendment.cells) {
-            if old != new {
-                if let Some(field) = field {
-                    log.amend(row, FIRST_CELL + field, FileCell::bytes(&cells::bytes(new)));
+        let mut at = 0usize;
+        for (field, new) in self.fields.iter().zip(&amendment.cells) {
+            if let Some(field) = field {
+                let bytes = cells::bytes(new);
+                let hash = cell_hash(&bytes);
+                if held.hashes.get(at) != Some(&hash) {
+                    log.amend(row, FIRST_CELL + field, FileCell::bytes(&bytes));
+                    if let Some(slot) = held.hashes.get_mut(at) {
+                        *slot = hash;
+                    }
                 }
-                *old = new.clone();
+                at += 1;
             }
         }
         let gained = grow(&mut held.index, &amendment);
@@ -416,7 +444,7 @@ impl LogWriter {
             log.amend(row, INDEX, FileCell::bytes(&index_bytes(&held.index)));
         }
         if let Some(name) = Self::named(keys, &RowKey::new(amendment.id.to_string())).filter(|_| keyed) {
-            log.amend(row, key_at, FileCell::bytes(&name.bytes()));
+            log.amend(row, key_at, FileCell::bytes(name.as_ref()));
         }
         for child in &amendment.children {
             self.child(tables, row, child);
@@ -555,7 +583,7 @@ fn put_held(w: &mut Writer, born: i32, id: u64, held: &Held) {
     save::hour(w, born);
     w.u64(id);
     w.u64(held.row);
-    save::cells(w, &held.cells);
+    save::hashes(w, &held.hashes);
     w.list(&held.index, |w, &(column, value)| {
         w.u8(column);
         w.u64(value);
@@ -566,9 +594,9 @@ fn take_held(r: &mut Reader<'_>) -> Result<((i32, u64), Held), CodecError> {
     let born = save::hour_of(r)?;
     let id = r.u64()?;
     let row = r.u64()?;
-    let cells = save::cells_of(r)?;
+    let hashes = save::hashes_of(r)?;
     let index = r.list(|r| Ok((r.u8()?, r.u64()?)))?;
-    Ok(((born, id), Held { row, cells, index }))
+    Ok(((born, id), Held { row, hashes, index }))
 }
 
 impl LogWriter {

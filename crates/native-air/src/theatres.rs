@@ -127,7 +127,7 @@ impl Fold for Theatres {
     fn hour(&mut self, at: &Hour<'_>) {
         let table = at.input(0);
         if !table.complete() {
-            if !self.stale || self.shown.shown().missing.is_none() || table.moved {
+            if !self.stale || !self.shown.is_missing() || table.moved {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
@@ -186,6 +186,10 @@ impl Fold for Theatres {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {
@@ -251,7 +255,7 @@ impl Fold for TheatreRegions {
             .find(|(input, _)| !input.complete())
             .map(|(input, table)| format!("The regions of the air theatres are not known at this hour: {}", input.refusal(table)));
         if let Some(why) = incomplete {
-            if !self.stale || self.shown.shown().missing.is_none() || groups.moved || members.moved || wings.moved {
+            if !self.stale || !self.shown.is_missing() || groups.moved || members.moved || wings.moved {
                 self.refuse(why);
             }
             return;
@@ -314,6 +318,10 @@ impl Fold for TheatreRegions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -320,7 +320,7 @@ fn series_reading(value: Result<i64, Missing>) -> crate::stream::Reading {
 impl Factories {
     fn new(columns: Vec<Column>) -> Self {
         Self {
-            shown: Shown::new(columns.clone()),
+            shown: Shown::compact(columns.clone()),
             columns,
             readings: HashMap::new(),
             fields: FIELDS.map(|f| fold::column(TableId::CountryFactories, f)),
@@ -537,6 +537,10 @@ impl Fold for Factories {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

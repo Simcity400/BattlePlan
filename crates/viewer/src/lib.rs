@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::time::Instant;
 use viewer_gpu::camera::MapSize;
 use viewer_gpu::camera::Placement;

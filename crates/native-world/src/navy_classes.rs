@@ -174,7 +174,7 @@ impl NavyClasses {
             names,
             definitions,
             seen: u64::MAX,
-            shown: Shown::new(head(strength)),
+            shown: Shown::compact(head(strength)),
             totals: HashMap::new(),
             mix: HashMap::new(),
             resolved: HashMap::new(),
@@ -407,7 +407,7 @@ impl Fold for NavyClasses {
         }
         let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| format!("Navy totals are not known at this hour: {}", totals.refusal(TableId::NavyTotals))));
         if let Some(why) = why {
-            if !self.refused || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
                 let head = self.head();
                 self.shown.reset(head);
@@ -498,6 +498,10 @@ impl Fold for NavyClasses {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

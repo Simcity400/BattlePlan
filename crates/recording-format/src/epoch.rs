@@ -935,6 +935,14 @@ impl ChangeRun {
         ChangeRun { first, groups: Vec::new(), keys: Vec::new(), states: Vec::new(), marked: false, numbers: Vec::new(), edits: Out::new() }
     }
 
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.groups.capacity() * size_of::<(Hour, u32)>()
+            + self.keys.capacity() * size_of::<Ordinal>()
+            + self.states.capacity()
+            + self.numbers.capacity() * 8
+            + self.edits.bytes.capacity()
+    }
+
     pub fn first(&self) -> Hour {
         self.first
     }
@@ -1171,6 +1179,287 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
         out.raw(&part.bytes);
     }
     out.bytes
+}
+
+pub fn encode_snapshot_sparse_numbers(keys: usize, sorted: &[(Ordinal, u8, i64)]) -> Vec<u8> {
+    let mut out = Out::new();
+    let chunks = keys.div_ceil(CHUNK);
+    out.varint(chunks as u64);
+    let mut parts = Vec::with_capacity(chunks);
+    let mut dense = Vec::with_capacity(CHUNK);
+    let mut pos = 0usize;
+    let mut chunk_states = [ABSENT; CHUNK];
+    let mut chunk_vals = [0i64; CHUNK];
+    for chunk in 0..chunks {
+        let base = chunk * CHUNK;
+        let end = (base + CHUNK).min(keys);
+        let len = end - base;
+        let start_pos = pos;
+        while pos < sorted.len() && (sorted[pos].0 as usize) < end {
+            pos += 1;
+        }
+        let mut part = Out::new();
+        if start_pos == pos {
+            part.u8(ALL_ABSENT);
+            out.varint(part.len() as u64);
+            parts.push(part);
+            continue;
+        }
+        chunk_states[..len].fill(ABSENT);
+        let mut value_count = 0usize;
+        for &(ord, st, val) in &sorted[start_pos..pos] {
+            let off = ord as usize - base;
+            chunk_states[off] = st;
+            chunk_vals[off] = val;
+            if st == VALUE {
+                value_count += 1;
+            }
+        }
+        let plain = value_count == len;
+        part.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            part.plane(&chunk_states[..len]);
+        }
+        dense.clear();
+        for off in 0..len {
+            if plain || carries(chunk_states[off]) {
+                dense.push(chunk_vals[off]);
+            }
+        }
+        part.pack_signed(&dense);
+        out.varint(part.len() as u64);
+        parts.push(part);
+    }
+    for part in parts {
+        out.raw(&part.bytes);
+    }
+    out.bytes
+}
+
+pub fn encode_snapshot_sparse_bytes(keys: usize, sorted: &[(Ordinal, u8, i64, &[u8])]) -> Vec<u8> {
+    let mut out = Out::new();
+    let chunks = keys.div_ceil(CHUNK);
+    out.varint(chunks as u64);
+    let mut parts = Vec::with_capacity(chunks);
+    let mut lengths = Vec::with_capacity(CHUNK);
+    let mut pos = 0usize;
+    let mut chunk_states = [ABSENT; CHUNK];
+    for chunk in 0..chunks {
+        let base = chunk * CHUNK;
+        let end = (base + CHUNK).min(keys);
+        let len = end - base;
+        let start_pos = pos;
+        while pos < sorted.len() && (sorted[pos].0 as usize) < end {
+            pos += 1;
+        }
+        let mut part = Out::new();
+        if start_pos == pos {
+            part.u8(ALL_ABSENT);
+            out.varint(part.len() as u64);
+            parts.push(part);
+            continue;
+        }
+        chunk_states[..len].fill(ABSENT);
+        let mut value_count = 0usize;
+        for &(ord, st, _, _) in &sorted[start_pos..pos] {
+            let off = ord as usize - base;
+            chunk_states[off] = st;
+            if st == VALUE {
+                value_count += 1;
+            }
+        }
+        let plain = value_count == len;
+        part.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            part.plane(&chunk_states[..len]);
+        }
+        lengths.clear();
+        for &(_, st, meta, bytes) in &sorted[start_pos..pos] {
+            if plain || carries(st) {
+                if st == VALUE {
+                    lengths.push(bytes.len() as i64);
+                } else {
+                    lengths.push(meta);
+                }
+            }
+        }
+        part.pack_signed(&lengths);
+        for &(_, st, _, bytes) in &sorted[start_pos..pos] {
+            if st == VALUE && !bytes.is_empty() {
+                part.raw(bytes);
+            }
+        }
+        out.varint(part.len() as u64);
+        parts.push(part);
+    }
+    for part in parts {
+        out.raw(&part.bytes);
+    }
+    out.bytes
+}
+
+pub struct SnapshotBuilder {
+    lengths: Vec<usize>,
+    body: Out,
+    scratch: Vec<i64>,
+}
+
+impl SnapshotBuilder {
+    pub fn new(keys: usize) -> Self {
+        let chunks = keys.div_ceil(CHUNK);
+        Self { lengths: Vec::with_capacity(chunks), body: Out::new(), scratch: Vec::with_capacity(CHUNK) }
+    }
+
+    pub fn push_absent(&mut self) {
+        self.body.u8(ALL_ABSENT);
+        self.lengths.push(1);
+    }
+
+    pub fn push_absent_many(&mut self, count: usize) {
+        self.body.bytes.resize(self.body.bytes.len() + count, ALL_ABSENT);
+        self.lengths.resize(self.lengths.len() + count, 1);
+    }
+
+    pub fn push_dense_numbers(&mut self, states: &[u8], number_at: impl Fn(usize) -> i64) {
+        if states.iter().all(|&s| s == ABSENT) {
+            self.push_absent();
+            return;
+        }
+        let start = self.body.len();
+        let plain = states.iter().all(|&s| s == VALUE);
+        self.body.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            self.body.plane(states);
+        }
+        self.scratch.clear();
+        for (at, &st) in states.iter().enumerate() {
+            if plain || carries(st) {
+                self.scratch.push(number_at(at));
+            }
+        }
+        self.body.pack_signed(&self.scratch);
+        self.lengths.push(self.body.len() - start);
+    }
+
+    pub fn push_dense_bytes(
+        &mut self,
+        states: &[u8],
+        spans: &[(u32, u32)],
+        heap: &[u8],
+        missing: &std::collections::HashMap<u16, crate::ids::StringId>,
+        base_local: u16,
+    ) {
+        if states.iter().all(|&s| s == ABSENT) {
+            self.push_absent();
+            return;
+        }
+        let start = self.body.len();
+        let plain = states.iter().all(|&s| s == VALUE);
+        self.body.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            self.body.plane(states);
+        }
+        self.scratch.clear();
+        for (at, &st) in states.iter().enumerate() {
+            if plain || carries(st) {
+                if st == VALUE {
+                    self.scratch.push(i64::from(spans[at].1));
+                } else {
+                    let key = base_local + at as u16;
+                    self.scratch.push(missing.get(&key).map_or(0, |id| reason_slot(*id)));
+                }
+            }
+        }
+        self.body.pack_signed(&self.scratch);
+        for (at, &st) in states.iter().enumerate() {
+            if st == VALUE {
+                let (offset, len) = spans[at];
+                if len > 0 {
+                    let s = offset as usize;
+                    self.body.raw(&heap[s..s + len as usize]);
+                }
+            }
+        }
+        self.lengths.push(self.body.len() - start);
+    }
+
+    pub fn push_sparse_numbers(&mut self, len: usize, entries: &[(u16, u8, i64)]) {
+        if entries.is_empty() {
+            self.push_absent();
+            return;
+        }
+        let start = self.body.len();
+        let mut chunk_states = [ABSENT; CHUNK];
+        let mut value_count = 0usize;
+        for &(off, st, _) in entries {
+            chunk_states[usize::from(off)] = st;
+            if st == VALUE {
+                value_count += 1;
+            }
+        }
+        let plain = value_count == len;
+        self.body.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            self.body.plane(&chunk_states[..len]);
+        }
+        self.scratch.clear();
+        for &(_, st, val) in entries {
+            if plain || carries(st) {
+                self.scratch.push(val);
+            }
+        }
+        self.body.pack_signed(&self.scratch);
+        self.lengths.push(self.body.len() - start);
+    }
+
+    pub fn push_sparse_bytes(&mut self, len: usize, entries: &[(u16, u8, i64, &[u8])]) {
+        if entries.is_empty() {
+            self.push_absent();
+            return;
+        }
+        let start = self.body.len();
+        let mut chunk_states = [ABSENT; CHUNK];
+        let mut value_count = 0usize;
+        for &(off, st, _, _) in entries {
+            chunk_states[usize::from(off)] = st;
+            if st == VALUE {
+                value_count += 1;
+            }
+        }
+        let plain = value_count == len;
+        self.body.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            self.body.plane(&chunk_states[..len]);
+        }
+        self.scratch.clear();
+        for &(_, st, meta, bytes) in entries {
+            if plain || carries(st) {
+                if st == VALUE {
+                    self.scratch.push(bytes.len() as i64);
+                } else {
+                    self.scratch.push(meta);
+                }
+            }
+        }
+        self.body.pack_signed(&self.scratch);
+        for &(_, st, _, bytes) in entries {
+            if st == VALUE && !bytes.is_empty() {
+                self.body.raw(bytes);
+            }
+        }
+        self.lengths.push(self.body.len() - start);
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        let mut out = Out::new();
+        out.bytes.reserve(self.lengths.len() * 3 + self.body.len() + 16);
+        out.varint(self.lengths.len() as u64);
+        for len in self.lengths {
+            out.varint(len as u64);
+        }
+        out.raw(&self.body.bytes);
+        out.bytes
+    }
 }
 
 pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {

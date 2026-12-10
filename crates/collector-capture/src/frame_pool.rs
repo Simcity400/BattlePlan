@@ -19,13 +19,13 @@ pub const STEADY: usize = BUFFERS;
 
 pub const AHEAD: usize = 2;
 
-pub const MAX_LIVE_FRAMES: usize = 12;
+pub const MAX_LIVE_FRAMES: usize = 32;
 
 pub const MAX_LIVE_BYTES: u64 = 4096 * 1024 * 1024;
 
-const SURPLUS_CAP: usize = STEADY + 6;
+const SURPLUS_CAP: usize = STEADY + 4;
 
-pub(crate) const SURPLUS_STREAK: u32 = 2400;
+pub(crate) const SURPLUS_STREAK: u32 = 1200;
 
 pub(crate) const STEADY_IDLE_STREAK: u32 = 120;
 
@@ -164,6 +164,7 @@ pub struct FramePool {
     surplus_streak: AtomicU32,
     steady_idle_streak: AtomicU32,
     spool_stalled: AtomicBool,
+    recovering_limit: AtomicBool,
     dropped_stalled: AtomicU64,
     dropped_limit: AtomicU64,
     decode: Fifo,
@@ -223,6 +224,7 @@ impl FramePool {
             surplus_streak: AtomicU32::new(0),
             steady_idle_streak: AtomicU32::new(0),
             spool_stalled: AtomicBool::new(false),
+            recovering_limit: AtomicBool::new(false),
             dropped_stalled: AtomicU64::new(0),
             dropped_limit: AtomicU64::new(0),
             decode: Fifo::new(DECODE),
@@ -545,7 +547,28 @@ impl FramePool {
     }
 
     pub(crate) fn drop_limit(&self) {
+        self.recovering_limit.store(true, Ordering::Release);
         self.dropped_limit.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn limit_recovery_blocks(&self) -> bool {
+        if !self.recovering_limit.load(Ordering::Acquire) {
+            return false;
+        }
+        let live = self.live();
+        let free = self.len();
+        let in_flight = live.saturating_sub(free);
+        let ready = if live <= 2 {
+            in_flight == 0 && free >= 1
+        } else {
+            in_flight <= 1 && free >= 2
+        };
+        if ready {
+            self.recovering_limit.store(false, Ordering::Release);
+            false
+        } else {
+            true
+        }
     }
 
     pub fn limit_drops(&self) -> u64 {

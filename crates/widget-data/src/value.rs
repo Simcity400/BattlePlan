@@ -37,11 +37,14 @@ impl From<NumberError> for ValueError {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Reason {
+#[derive(PartialEq, Eq, Hash)]
+struct ReasonInner {
     text: Arc<str>,
-    cause: Option<Arc<Cause>>,
+    cause: Option<Cause>,
 }
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Reason(Arc<ReasonInner>);
 
 impl Reason {
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
@@ -49,23 +52,27 @@ impl Reason {
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason { text, cause: None })
+        Ok(Reason(Arc::new(ReasonInner { text, cause: None })))
     }
 
     pub fn caused(text: impl Into<Arc<str>>, cause: Cause) -> Result<Reason, ValueError> {
-        Ok(Reason { cause: Some(Arc::new(cause)), ..Reason::new(text)? })
+        let text = text.into();
+        if text.trim().is_empty() {
+            return Err(ValueError::BlankReason);
+        }
+        Ok(Reason(Arc::new(ReasonInner { text, cause: Some(cause) })))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.text
+        &self.0.text
     }
 
     pub fn cause(&self) -> Option<&Cause> {
-        self.cause.as_deref()
+        self.0.cause.as_ref()
     }
 
     fn same_storage(&self, other: &Reason) -> bool {
-        Arc::ptr_eq(&self.text, &other.text) && self.cause == other.cause
+        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.cause == other.0.cause)
     }
 }
 
@@ -73,7 +80,7 @@ impl std::ops::Deref for Reason {
     type Target = str;
 
     fn deref(&self) -> &str {
-        &self.text
+        &self.0.text
     }
 }
 
@@ -91,42 +98,42 @@ impl From<String> for Reason {
 
 impl PartialEq<str> for Reason {
     fn eq(&self, other: &str) -> bool {
-        *self.text == *other
+        *self.0.text == *other
     }
 }
 
 impl PartialEq<&str> for Reason {
     fn eq(&self, other: &&str) -> bool {
-        *self.text == **other
+        *self.0.text == **other
     }
 }
 
 impl PartialEq<Reason> for str {
     fn eq(&self, other: &Reason) -> bool {
-        *self == *other.text
+        *self == *other.0.text
     }
 }
 
 impl PartialEq<Reason> for &str {
     fn eq(&self, other: &Reason) -> bool {
-        **self == *other.text
+        **self == *other.0.text
     }
 }
 
 impl fmt::Debug for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.text, f)
+        fmt::Debug::fmt(&*self.0.text, f)
     }
 }
 
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(&self.0.text)
     }
 }
 
 pub(crate) fn fixed_reason(text: &'static str) -> Reason {
-    Reason { text: Arc::from(text), cause: None }
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), cause: None }))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]

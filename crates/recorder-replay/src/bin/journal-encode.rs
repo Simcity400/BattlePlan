@@ -81,6 +81,7 @@ fn main() -> io::Result<()> {
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
     let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
+    writer.set_cadence(168, 32 << 20);
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
         return Err(io::Error::other("--times and --start need a build with the feature recorder-replay/multiplied"));

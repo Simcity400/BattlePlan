@@ -393,15 +393,14 @@ impl Fold for WarContributions {
         if at.fresh {
             self.end_all_active();
         }
-        let read = match self.reader.read(at) {
-            Ok(read) => read,
+        let seen = match self.follow.step(&self.reader, at) {
+            Ok(seen) => seen,
             Err(why) => {
                 self.end_all_active();
                 self.refuse(format!("War contributions are not known at this hour: {why}"));
                 return;
             }
         };
-        let seen = self.follow.see(read, at.hour);
         let inputs = self.inputs(at);
         if self.refused.take().is_some() {
             self.shown.refuse(None);
@@ -471,6 +470,10 @@ impl Fold for WarContributions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

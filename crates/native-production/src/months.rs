@@ -186,6 +186,8 @@ pub struct Counting {
     month: Option<i64>,
     month_first: i64,
     observed: Option<i64>,
+    last_hour: Option<i32>,
+    next_unknown_wake: Option<i32>,
     last: HashMap<u128, Amount>,
     last_ctx: HashMap<u32, Arc<str>>,
     last_all: Option<Arc<str>>,
@@ -306,6 +308,8 @@ impl Counting {
             month: None,
             month_first: 0,
             observed: None,
+            last_hour: None,
+            next_unknown_wake: None,
             last: HashMap::new(),
             last_ctx: HashMap::new(),
             last_all: Some(Arc::from(STRETCH_START)),
@@ -475,6 +479,7 @@ impl Counting {
     }
 
     fn observe(&mut self, coverage: &In<'_>, hour: i32) -> Option<Arc<str>> {
+        self.next_unknown_wake = None;
         let run = u128::from(ProductionCoverageRow::RUN) << 8 | u128::from(ProductionCoverageRow::LINES);
         let row = coverage.find(run);
         let observed = row.and_then(|r| coverage.number(self.observed_col, r));
@@ -489,7 +494,11 @@ impl Counting {
             self.observed = observed;
         }
         let from = row.and_then(|r| coverage.number(self.unknown_from, r))?;
-        (from <= i64::from(hour)).then(|| Arc::from(unknown(row.and_then(|r| coverage.number(self.unknown_reason, r)).and_then(|c| u8::try_from(c).ok()).unwrap_or(0))))
+        if from > i64::from(hour) {
+            self.next_unknown_wake = i32::try_from(from).ok();
+            return None;
+        }
+        Some(Arc::from(unknown(row.and_then(|r| coverage.number(self.unknown_reason, r)).and_then(|c| u8::try_from(c).ok()).unwrap_or(0))))
     }
 
     fn read_spent(&self, totals: &In<'_>, countries: &In<'_>, row: u32, id: u32, all: &Option<Arc<str>>) -> Amount {
@@ -745,6 +754,7 @@ impl Counting {
     }
 
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), Arc<str>> {
+        self.last_hour = Some(at.hour);
         let rebuilding = std::mem::take(&mut self.rebuilding);
         if at.fresh {
             if self.joining { self.restart() } else { self.reset() }
@@ -937,6 +947,19 @@ impl Counting {
         Ok(())
     }
 
+    pub fn next_wake(&self) -> Option<i32> {
+        if self.scope == Scope::Dockyards || self.rebuilding || !self.tally_ready {
+            return Some(i32::MIN);
+        }
+        let Some(hour) = self.last_hour else {
+            return Some(i32::MIN);
+        };
+        let month = game_model::calendar::month_index(hour);
+        let last = game_model::calendar::month_last_hour(month);
+        let next_cal = if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) };
+        Some(self.next_unknown_wake.map_or(next_cal, |w| next_cal.min(w)))
+    }
+
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         Self::export_hash(LAST, &self.last, out, put_amount);
@@ -1085,5 +1108,13 @@ impl Stream for Months {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.counting.changed_kept(out)
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.was_dark {
+            Some(i32::MIN)
+        } else {
+            self.counting.next_wake()
+        }
     }
 }

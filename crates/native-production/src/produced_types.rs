@@ -216,7 +216,7 @@ impl ProducedTypes {
             let row = RowKey::new(format!("t#{token}"));
             let fresh = name_key(lexical, self.literal, token);
             let key = match (fresh.spelled(), self.keyed.get(&row)) {
-                (Some(Spelled::Unspelled(_) | Spelled::Unread(_)), Some(held)) if matches!(held.spelled(), Some(Spelled::Spelling(_))) => held.clone(),
+                (Some(Spelled::Unspelled(_) | Spelled::Unread(_)), Some(held)) if matches!(held.spelled(), Some(Spelled::Spelling(_))) => held,
                 _ => fresh,
             };
             let looked = look(&self.names, &self.definitions, &key).unwrap_or_else(|| std::array::from_fn(|_| Cell::Empty));
@@ -304,6 +304,10 @@ impl Fold for ProducedTypes {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -362,11 +362,7 @@ impl Journal {
                     }
                 }
             }
-            put_varint(&mut out, log.given.len() as u64);
-            for (start, end) in log.given.ranges() {
-                out.extend_from_slice(&start.to_le_bytes());
-                out.extend_from_slice(&end.to_le_bytes());
-            }
+            log.given.encode(&mut out);
         }
         put_varint(&mut out, u64::from(self.reasons));
         out
@@ -422,11 +418,7 @@ impl Journal {
                     Some(ordinal) => Some((ordinal, wide(&mut at)?)),
                 });
             }
-            for _ in 0..get_varint(bytes, &mut at)? {
-                let start = wide(&mut at)?;
-                let end = wide(&mut at)?;
-                log.given.hold_range(start, end);
-            }
+            log.given = Given::decode(bytes, &mut at)?;
             if self.logs.len() <= table {
                 self.logs.resize_with(table + 1, || None);
             }

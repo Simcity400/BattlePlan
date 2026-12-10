@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, Hasher, state_name};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, KeptSet};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
@@ -419,7 +419,7 @@ pub struct BattlesLog {
     next_id: u64,
     tracked: Kept<TrackedKey, Tracked>,
     live_keys: Kept<(u64, i32), ()>,
-    seen_ends: Kept<(u64, i32), ()>,
+    seen_ends: KeptSet<(u64, i32)>,
     active_result_only: Kept<(u64, i32), ()>,
     counts: Kept<u128, (Arc<str>, u32)>,
     told: handover::Scalars,
@@ -446,7 +446,7 @@ impl BattlesLog {
             next_id: 0,
             tracked: Kept::new(),
             live_keys: Kept::new(),
-            seen_ends: Kept::new(),
+            seen_ends: KeptSet::new(),
             active_result_only: Kept::new(),
             counts: Kept::new(),
             told: handover::Scalars::default(),
@@ -956,5 +956,9 @@ impl Stream for BattlesLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.seen_ends.freeze_cold();
     }
 }

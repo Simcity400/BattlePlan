@@ -506,9 +506,7 @@ impl Licences {
         let kept: std::collections::BTreeSet<&str> = keys.iter().map(|(row, _)| row.as_str()).collect();
         self.keyed.retain(|row| kept.contains(row));
         for (row, key) in keys {
-            if self.keyed.get(&row) != Some(&key) {
-                self.keyed.set(&row, key);
-            }
+            self.keyed.set(&row, key);
         }
         let unplaced = linked.unplaced;
         let refused = (unplaced > 0).then(|| reason(&format!("{unplaced} licences or licensed lines name a country the recording cannot link at this hour; they are left out")));
@@ -601,6 +599,10 @@ impl Fold for Licences {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> Arc<State> {

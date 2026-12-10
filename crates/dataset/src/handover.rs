@@ -182,6 +182,33 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.is_empty()
     }
 
+    pub fn is_tracking(&self) -> bool {
+        self.told.is_some()
+    }
+
+    pub fn has_pending_told(&self) -> bool {
+        self.told.as_ref().is_some_and(|t| !t.was.is_empty())
+    }
+
+    pub fn any_dirty_val(&self, f: impl Fn(&V) -> bool) -> bool {
+        let Some(told) = &self.told else {
+            return false;
+        };
+        told.was.iter().any(|(k, was)| {
+            was.as_ref().is_some_and(|(_, v)| f(v)) || self.map.get(k).is_some_and(|(_, v)| f(v))
+        })
+    }
+
+    pub fn has_dirty(&self) -> bool {
+        self.told.as_ref().is_some_and(|t| !t.was.is_empty()) || !self.fresh.is_empty() || !self.gone.is_empty()
+    }
+
+    pub fn rewrite_values_in_place(&mut self, mut f: impl FnMut(&mut V)) {
+        for (_, value) in self.map.values_mut() {
+            f(value);
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> + '_ {
         self.map.iter().map(|(key, (_, value))| (key, value))
     }
@@ -283,13 +310,13 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         }
     }
 
-    fn put_record(key: &K, value: &V, put: &impl Fn(&V, &mut Writer), w: &mut Writer) {
+    fn put_record(key: &K, value: &V, put: &mut impl FnMut(&V, &mut Writer), w: &mut Writer) {
         w.bytes.clear();
         key.put(w);
         put(value, w);
     }
 
-    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), mut put: impl FnMut(&V, &mut Writer)) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
@@ -297,7 +324,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         w.u64(self.next);
         out(self::key(part, 0), w.bytes.as_slice());
         for (key, (handle, value)) in &self.map {
-            Self::put_record(key, value, &put, &mut w);
+            Self::put_record(key, value, &mut put, &mut w);
             out(self::key(part, u128::from(*handle)), w.bytes.as_slice());
         }
         true
@@ -316,23 +343,23 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         hash & LOW
     }
 
-    pub fn export_by_key(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+    pub fn export_by_key(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl FnMut(&V, &mut Writer)) -> bool {
         self.export_by_key_where(part, out, put, |_, _| true)
     }
 
-    pub fn export_by_key_where(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
+    pub fn export_by_key_where(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), mut put: impl FnMut(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
         let mut w = Writer::default();
         for (key, (_, value)) in self.map.iter().filter(|(key, (_, value))| keep(key, value)) {
-            Self::put_record(key, value, &put, &mut w);
+            Self::put_record(key, value, &mut put, &mut w);
             out(self::key(part, Self::stable(key)), w.bytes.as_slice());
         }
         true
     }
 
-    pub fn import_by_key(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+    pub fn import_by_key(&mut self, part: u8, records: &[(u128, Vec<u8>)], mut take: impl FnMut(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
         if !self.map.is_empty() || self.next != 1 {
             return Err("a kept map is handed over only into a freshly opened fold".to_owned());
         }
@@ -347,11 +374,11 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         Ok(())
     }
 
-    pub fn changed_by_key(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+    pub fn changed_by_key(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl FnMut(&V, &mut Writer)) -> bool {
         self.changed_by_key_where(part, out, put, |_, _| true)
     }
 
-    pub fn changed_by_key_where(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
+    pub fn changed_by_key_where(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), mut put: impl FnMut(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
@@ -368,14 +395,14 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             }
             match (before, now) {
                 (Some(before), Some(now)) => {
-                    Self::put_record(&key, before, &put, &mut w_before);
-                    Self::put_record(&key, now, &put, &mut w_now);
+                    Self::put_record(&key, before, &mut put, &mut w_before);
+                    Self::put_record(&key, now, &mut put, &mut w_now);
                     if w_before.bytes != w_now.bytes {
                         out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
                     }
                 }
                 (None, Some(now)) => {
-                    Self::put_record(&key, now, &put, &mut w_now);
+                    Self::put_record(&key, now, &mut put, &mut w_now);
                     out(self::key(part, Self::stable(&key)), Some(w_now.bytes.as_slice()));
                 }
                 (Some(_), None) => out(self::key(part, Self::stable(&key)), None),
@@ -450,7 +477,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         true
     }
 
-    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], mut take: impl FnMut(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
         if !self.map.is_empty() || self.next != 1 {
             return Err("a kept map is handed over only into a freshly opened fold".to_owned());
         }
@@ -481,7 +508,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         Ok(())
     }
 
-    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), mut put: impl FnMut(&V, &mut Writer)) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
@@ -499,8 +526,8 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             match (was, now) {
                 (Some((before, value)), Some((handle, held))) if before == *handle => {
                     if value != *held {
-                        Self::put_record(&key, held, &put, &mut w);
-                        Self::put_record(&key, &value, &put, &mut prev);
+                        Self::put_record(&key, held, &mut put, &mut w);
+                        Self::put_record(&key, &value, &mut put, &mut prev);
                         if w.bytes != prev.bytes {
                             out(self::key(part, u128::from(*handle)), Some(w.bytes.as_slice()));
                         }
@@ -511,10 +538,385 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
                         out(self::key(part, u128::from(before)), None);
                     }
                     if let Some((handle, held)) = now {
-                        Self::put_record(&key, held, &put, &mut w);
+                        Self::put_record(&key, held, &mut put, &mut w);
                         out(self::key(part, u128::from(*handle)), Some(w.bytes.as_slice()));
                     }
                 }
+            }
+        }
+        true
+    }
+}
+
+const KEPT_SET_CHUNK: usize = 512;
+const KEPT_SET_FREEZE_MIN: usize = 1_024;
+const KEPT_SET_BLOOM_WORDS: usize = 64;
+const KEPT_SET_BLOOM_BITS: usize = KEPT_SET_BLOOM_WORDS * 64;
+
+struct FrozenSetChunk<K> {
+    min: K,
+    max: K,
+    bloom: [u64; KEPT_SET_BLOOM_WORDS],
+    count: u32,
+    raw_len: u32,
+    compressed: Box<[u8]>,
+}
+
+impl<K: StateKey + Ord + Debug> FrozenSetChunk<K> {
+    #[inline]
+    fn bloom_bits(hash: u128) -> [usize; 3] {
+        [
+            (hash as usize) & (KEPT_SET_BLOOM_BITS - 1),
+            ((hash >> 16) as usize) & (KEPT_SET_BLOOM_BITS - 1),
+            ((hash >> 32) as usize) & (KEPT_SET_BLOOM_BITS - 1),
+        ]
+    }
+
+    fn from_sorted(entries: &[(K, u64)]) -> Self {
+        debug_assert!(!entries.is_empty());
+        let mut bloom = [0u64; KEPT_SET_BLOOM_WORDS];
+        let mut w = Writer::default();
+        for &(key, handle) in entries {
+            let h = Kept::<K, ()>::stable(&key);
+            for bit in Self::bloom_bits(h) {
+                bloom[bit / 64] |= 1u64 << (bit % 64);
+            }
+            key.put(&mut w);
+            w.u64(handle);
+        }
+        let raw_len = u32::try_from(w.bytes.len()).expect("frozen kept chunk fits u32");
+        let compressed = crate::compact::zstd_compress_block(&w.bytes)
+            .filter(|c| c.len() < w.bytes.len())
+            .unwrap_or(w.bytes)
+            .into_boxed_slice();
+        Self {
+            min: entries[0].0,
+            max: entries[entries.len() - 1].0,
+            bloom,
+            count: u32::try_from(entries.len()).expect("frozen kept chunk count fits u32"),
+            raw_len,
+            compressed,
+        }
+    }
+
+    #[inline]
+    fn may_contain(&self, key: &K, hash: u128) -> bool {
+        if *key < self.min || *key > self.max {
+            return false;
+        }
+        for bit in Self::bloom_bits(hash) {
+            if (self.bloom[bit / 64] >> (bit % 64)) & 1 == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn raw_bytes(&self) -> Vec<u8> {
+        let raw_len = self.raw_len as usize;
+        if self.compressed.len() == raw_len {
+            self.compressed.to_vec()
+        } else {
+            crate::compact::zstd_decompress_block(&self.compressed, raw_len)
+        }
+    }
+
+    fn for_each(&self, mut f: impl FnMut(K, u64)) {
+        let raw = self.raw_bytes();
+        let mut r = Reader::new(&raw);
+        for _ in 0..self.count {
+            let key = K::take(&mut r).expect("valid frozen kept key");
+            let handle = r.u64().expect("valid frozen kept handle");
+            f(key, handle);
+        }
+    }
+
+    fn contains(&self, target: &K) -> bool {
+        let raw = self.raw_bytes();
+        let mut r = Reader::new(&raw);
+        for _ in 0..self.count {
+            let key = K::take(&mut r).expect("valid frozen kept key");
+            let _ = r.u64().expect("valid frozen kept handle");
+            match key.cmp(target) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Greater => return false,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        false
+    }
+}
+
+struct KeptSetTold<K> {
+    next: u64,
+    was: BTreeMap<K, Option<u64>>,
+}
+
+pub struct KeptSet<K> {
+    map: BTreeMap<K, u64>,
+    cold: Vec<FrozenSetChunk<K>>,
+    cold_len: usize,
+    fresh: BTreeSet<K>,
+    gone: BTreeMap<K, u64>,
+    next: u64,
+    told: Option<KeptSetTold<K>>,
+}
+
+impl<K: StateKey + Ord + Debug> Default for KeptSet<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: StateKey + Ord + Debug> KeptSet<K> {
+    pub fn new() -> Self {
+        Self {
+            map: BTreeMap::new(),
+            cold: Vec::new(),
+            cold_len: 0,
+            fresh: BTreeSet::new(),
+            gone: BTreeMap::new(),
+            next: 1,
+            told: None,
+        }
+    }
+
+    fn touch(&mut self, key: K) {
+        if let Some(told) = &mut self.told {
+            told.was.entry(key).or_insert_with(|| self.map.get(&key).copied());
+        }
+    }
+
+    fn find_cold_chunk(&self, key: &K) -> Option<usize> {
+        if self.cold.is_empty() {
+            return None;
+        }
+        let h = Kept::<K, ()>::stable(key);
+        for (idx, chunk) in self.cold.iter().enumerate() {
+            if chunk.may_contain(key, h) && chunk.contains(key) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn thaw_chunk(&mut self, idx: usize) {
+        let chunk = self.cold.swap_remove(idx);
+        self.cold_len -= chunk.count as usize;
+        chunk.for_each(|key, handle| {
+            self.map.insert(key, handle);
+        });
+    }
+
+    fn thaw_all(&mut self) {
+        for chunk in std::mem::take(&mut self.cold) {
+            chunk.for_each(|key, handle| {
+                self.map.insert(key, handle);
+            });
+        }
+        self.cold_len = 0;
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key) || self.find_cold_chunk(key).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len() + self.cold_len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty() && self.cold_len == 0
+    }
+
+    fn born(&mut self, key: K) -> u64 {
+        match self.gone.remove(&key) {
+            Some(handle) => handle,
+            None => {
+                self.fresh.insert(key);
+                0
+            }
+        }
+    }
+
+    pub fn insert(&mut self, key: K, (): ()) -> Option<()> {
+        if self.map.contains_key(&key) || self.find_cold_chunk(&key).is_some() {
+            return Some(());
+        }
+        if let Some(told) = &mut self.told {
+            told.was.entry(key).or_insert(None);
+        }
+        let handle = self.born(key);
+        self.map.insert(key, handle);
+        None
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<()> {
+        if !self.map.contains_key(key) {
+            let idx = self.find_cold_chunk(key)?;
+            self.thaw_chunk(idx);
+        }
+        self.touch(*key);
+        self.fresh.remove(key);
+        let handle = self.map.remove(key)?;
+        if handle != 0 {
+            self.gone.insert(*key, handle);
+        }
+        Some(())
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &()) -> bool) {
+        if !self.cold.is_empty() {
+            self.thaw_all();
+        }
+        let gone: Vec<K> = self.map.keys().filter(|key| !keep(key, &())).copied().collect();
+        for key in gone {
+            self.remove(&key);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if !self.cold.is_empty() {
+            self.thaw_all();
+        }
+        let gone: Vec<K> = self.map.keys().copied().collect();
+        for key in gone {
+            self.remove(&key);
+        }
+    }
+
+    pub fn settle(&mut self) {
+        self.gone.clear();
+        for key in std::mem::take(&mut self.fresh) {
+            if let Some(handle) = self.map.get_mut(&key)
+                && *handle == 0
+            {
+                *handle = self.next;
+                self.next += 1;
+            }
+        }
+    }
+
+    pub fn freeze_cold(&mut self) {
+        if self.map.len() < KEPT_SET_FREEZE_MIN || !self.fresh.is_empty() {
+            return;
+        }
+        let mut to_freeze: Vec<(K, u64)> = Vec::with_capacity(self.map.len());
+        let mut kept_hot = BTreeMap::new();
+        for (key, handle) in std::mem::take(&mut self.map) {
+            let dirty = self.told.as_ref().is_some_and(|t| t.was.contains_key(&key));
+            if handle == 0 || dirty {
+                kept_hot.insert(key, handle);
+            } else {
+                to_freeze.push((key, handle));
+            }
+        }
+        self.map = kept_hot;
+        if to_freeze.is_empty() {
+            return;
+        }
+        if self.cold.len() >= 128 {
+            let mut merged = Vec::with_capacity(self.cold_len + to_freeze.len());
+            for chunk in std::mem::take(&mut self.cold) {
+                chunk.for_each(|k, h| merged.push((k, h)));
+            }
+            self.cold_len = 0;
+            merged.extend(to_freeze);
+            merged.sort_unstable_by_key(|&(k, _)| k);
+            for slice in merged.chunks(KEPT_SET_CHUNK) {
+                self.cold_len += slice.len();
+                self.cold.push(FrozenSetChunk::from_sorted(slice));
+            }
+        } else {
+            for slice in to_freeze.chunks(KEPT_SET_CHUNK) {
+                self.cold_len += slice.len();
+                self.cold.push(FrozenSetChunk::from_sorted(slice));
+            }
+        }
+    }
+
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), mut put: impl FnMut(&(), &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let mut w = Writer::default();
+        w.u64(self.next);
+        out(self::key(part, 0), w.bytes.as_slice());
+        for chunk in &self.cold {
+            chunk.for_each(|key, handle| {
+                w.bytes.clear();
+                key.put(&mut w);
+                put(&(), &mut w);
+                out(self::key(part, u128::from(handle)), w.bytes.as_slice());
+            });
+        }
+        for (key, &handle) in &self.map {
+            w.bytes.clear();
+            key.put(&mut w);
+            put(&(), &mut w);
+            out(self::key(part, u128::from(handle)), w.bytes.as_slice());
+        }
+        true
+    }
+
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], mut take: impl FnMut(&mut Reader<'_>) -> Result<(), CodecError>) -> Result<(), String> {
+        if !self.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        let mut next = None;
+        let mut map = BTreeMap::new();
+        let mut handles = BTreeSet::new();
+        for (low, record) in of(records, part) {
+            if low == 0 {
+                if next.replace(read("map header", record, |r| r.u64())?).is_some() {
+                    return Err("the handed-over map holds two headers".to_owned());
+                }
+                continue;
+            }
+            let handle = u64::try_from(low).map_err(|_| format!("a handed-over entry's handle {low} is out of range"))?;
+            let (key, ()) = read("map entry", record, |r| Ok((K::take(r)?, take(r)?)))?;
+            if !handles.insert(handle) || map.insert(key, handle).is_some() {
+                return Err(format!("the handed-over map holds entry {key:?} or handle {handle} twice"));
+            }
+        }
+        let next = next.ok_or_else(|| "the handed-over map holds no header".to_owned())?;
+        if handles.last().is_some_and(|&last| last >= next) {
+            return Err(format!("the handed-over map gives out handles up to {next}, and holds a later one"));
+        }
+        self.map = map;
+        self.cold.clear();
+        self.cold_len = 0;
+        self.gone.clear();
+        self.next = next;
+        self.told = None;
+        Ok(())
+    }
+
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), mut put: impl FnMut(&(), &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptSetTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        let mut w = Writer::default();
+        if told.next != self.next {
+            w.u64(self.next);
+            out(self::key(part, 0), Some(w.bytes.as_slice()));
+        }
+        for (key, was) in told.was {
+            let now = self.map.get(&key).copied();
+            if was == now {
+                continue;
+            }
+            if let Some(before) = was {
+                out(self::key(part, u128::from(before)), None);
+            }
+            if let Some(handle) = now {
+                w.bytes.clear();
+                key.put(&mut w);
+                put(&(), &mut w);
+                out(self::key(part, u128::from(handle)), Some(w.bytes.as_slice()));
             }
         }
         true

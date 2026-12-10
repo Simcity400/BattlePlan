@@ -843,7 +843,7 @@ impl Fold for SunkClasses {
             .or_else(|| (!totals_in.complete()).then(|| format!("Naval losses are not known at this hour: {}", totals_in.refusal(TableId::NavalLossTotals))))
             .or_else(|| (!counting).then(|| NOT_COUNTING.to_owned()));
         if let Some(why) = why {
-            if !self.refused || totals_in.moved || holders_in.moved || changed || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if !self.refused || totals_in.moved || holders_in.moved || changed || self.shown.missing() != Some(why.as_str()) {
                 self.refuse(&why);
             }
             return;
@@ -929,6 +929,10 @@ impl Fold for SunkClasses {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -273,6 +273,73 @@ struct Inputs<'a> {
     stats: In<'a>,
 }
 
+const FLAG_ARCH: u8 = 1;
+const FLAG_VAR: u8 = 2;
+const FLAG_HELD: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct DesignEntry {
+    held: i64,
+    arch: u32,
+    var: u32,
+    flags: u8,
+}
+
+impl DesignEntry {
+    #[inline]
+    fn key(&self) -> (Option<u32>, Option<u32>) {
+        (
+            (self.flags & FLAG_ARCH != 0).then_some(self.arch),
+            (self.flags & FLAG_VAR != 0).then_some(self.var),
+        )
+    }
+
+    #[inline]
+    fn held(&self) -> Option<i64> {
+        (self.flags & FLAG_HELD != 0).then_some(self.held)
+    }
+
+    #[inline]
+    fn set_held(&mut self, held: Option<i64>) {
+        match held {
+            Some(v) => {
+                self.held = v;
+                self.flags |= FLAG_HELD;
+            }
+            None => {
+                self.held = 0;
+                self.flags &= !FLAG_HELD;
+            }
+        }
+    }
+
+    #[inline]
+    fn new(arch: Option<u32>, var: Option<u32>, held: Option<i64>) -> Self {
+        let mut flags = 0u8;
+        if arch.is_some() {
+            flags |= FLAG_ARCH;
+        }
+        if var.is_some() {
+            flags |= FLAG_VAR;
+        }
+        if held.is_some() {
+            flags |= FLAG_HELD;
+        }
+        Self { held: held.unwrap_or(0), arch: arch.unwrap_or(0), var: var.unwrap_or(0), flags }
+    }
+}
+
+struct CachedEquip {
+    total: i128,
+    by_type: BTreeMap<Option<u32>, i128>,
+}
+
+#[derive(Default)]
+struct SlotDesigns {
+    entries: Vec<DesignEntry>,
+    cached: Option<CachedEquip>,
+}
+
 pub struct Army {
     groups: Arc<Groups>,
     names: Arc<Names>,
@@ -282,7 +349,8 @@ pub struct Army {
     shown: Shown<u32>,
     totals: HashMap<u32, [Option<i64>; 4]>,
     mix: HashMap<u32, BTreeMap<u32, Option<i64>>>,
-    designs: HashMap<u32, BTreeSet<u128>>,
+    designs: HashMap<u32, SlotDesigns>,
+    prices: HashMap<u32, i64>,
     literals: HashMap<u32, Arc<str>>,
     named: HashMap<Arc<str>, Arc<Part>>,
     unresolved: bool,
@@ -364,10 +432,11 @@ impl Army {
             host,
             measure,
             seen: u64::MAX,
-            shown: Shown::new(base_columns()),
+            shown: Shown::compact(base_columns()),
             totals: HashMap::new(),
             mix: HashMap::new(),
             designs: HashMap::new(),
+            prices: HashMap::new(),
             literals: HashMap::new(),
             named: HashMap::new(),
             unresolved: false,
@@ -475,22 +544,48 @@ impl Army {
                 Some(divisions) => return (Err(unread(divisions)), Vec::new()),
             }
         }
-        let keys: Vec<u128> = self.designs.get(&slot).into_iter().flatten().copied().collect();
+        let Some(sd) = self.designs.get_mut(&slot) else {
+            return (Ok(0), Vec::new());
+        };
+        if let Some(cached) = &sd.cached {
+            let total = hundred_thousandths_of_ic(cached.total);
+            let raw_types: Vec<(Option<u32>, i128)> = if by_type {
+                cached.by_type.iter().map(|(&archetype, &value)| (archetype, value)).collect()
+            } else {
+                Vec::new()
+            };
+            let pieces = if by_type {
+                raw_types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(hundred_thousandths_of_ic(value)))).collect()
+            } else {
+                Vec::new()
+            };
+            return (Ok(total), pieces);
+        }
         let mut total: i128 = 0;
         let mut types: BTreeMap<Option<u32>, i128> = BTreeMap::new();
-        for key in keys {
-            let Some(row) = inputs.designs.find(key) else { continue };
-            let (archetype, variant) = design_of(key);
+        for entry in &sd.entries {
+            let (archetype, variant) = entry.key();
             let Some(variant) = variant else { return (Err(Arc::from(NO_DESIGN)), Vec::new()) };
-            let Some(items) = inputs.designs.number(self.held, row) else { return (Err(Arc::from(NOT_HELD)), Vec::new()) };
-            let handle = (u64::from(variant) << 32) | u64::from(COMBAT_LOG_VARIANT_TYPE);
-            let Some(price) = inputs.stats.find(u128::from(handle)).and_then(|at| inputs.stats.number(self.cost, at)) else { return (Err(unpriced(variant)), Vec::new()) };
+            let Some(items) = entry.held() else { return (Err(Arc::from(NOT_HELD)), Vec::new()) };
+            let Some(&price) = self.prices.get(&variant) else { return (Err(unpriced(variant)), Vec::new()) };
             let Some(value) = i128::from(items).checked_mul(i128::from(price)) else { return (Err(Arc::from(TOO_LARGE)), Vec::new()) };
             let Some(sum) = total.checked_add(value) else { return (Err(Arc::from(TOO_LARGE)), Vec::new()) };
             total = sum;
-            *types.entry(archetype).or_default() += value;
+            if by_type {
+                *types.entry(archetype).or_default() += value;
+            }
         }
-        let pieces = if by_type { types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(hundred_thousandths_of_ic(value)))).collect() } else { Vec::new() };
+        let raw_types: Vec<(Option<u32>, i128)> = if by_type {
+            types.iter().map(|(&archetype, &value)| (archetype, value)).collect()
+        } else {
+            Vec::new()
+        };
+        sd.cached = Some(CachedEquip { total, by_type: types });
+        let pieces = if by_type {
+            raw_types.into_iter().map(|(archetype, value)| (self.equipment_type(archetype, &inputs.tokens).0, Some(hundred_thousandths_of_ic(value)))).collect()
+        } else {
+            Vec::new()
+        };
         (Ok(hundred_thousandths_of_ic(total)), pieces)
     }
 
@@ -564,7 +659,7 @@ impl Army {
             Split::Without(_) => {}
             Split::Equipment => {
                 if self.equipment_refused.is_none() {
-                    let archetypes: BTreeSet<Option<u32>> = slots.iter().flat_map(|slot| self.designs.get(slot).into_iter().flatten()).map(|&key| design_of(key).0).collect();
+                    let archetypes: BTreeSet<Option<u32>> = slots.iter().flat_map(|slot| self.designs.get(slot).into_iter().flat_map(|sd| sd.entries.iter())).map(|entry| entry.key().0).collect();
                     for archetype in archetypes {
                         let (key, label) = self.equipment_type(archetype, &inputs.tokens);
                         keys.entry(key.clone()).or_insert(Piece { key, label, paint: UNORDERED });
@@ -685,16 +780,73 @@ impl Army {
         }
     }
 
+    fn index_prices(&mut self, stats: &In<'_>) -> bool {
+        if stats.whole || stats.moved {
+            self.prices.clear();
+            for (row, key) in stats.rows() {
+                if key <= u128::from(u64::MAX) && (key as u32) == COMBAT_LOG_VARIANT_TYPE
+                    && let Some(price) = stats.number(self.cost, row)
+                {
+                    self.prices.insert((key >> 32) as u32, price);
+                }
+            }
+            for sd in self.designs.values_mut() {
+                sd.cached = None;
+            }
+            return true;
+        }
+        if stats.quiet() {
+            return false;
+        }
+        let mut changed = false;
+        for &(_, key) in stats.deleted() {
+            if key <= u128::from(u64::MAX) && (key as u32) == COMBAT_LOG_VARIANT_TYPE {
+                changed |= self.prices.remove(&((key >> 32) as u32)).is_some();
+            }
+        }
+        for (row, key) in stats.touched() {
+            if key <= u128::from(u64::MAX) && (key as u32) == COMBAT_LOG_VARIANT_TYPE {
+                let variant = (key >> 32) as u32;
+                let next = stats.number(self.cost, row);
+                let prev = self.prices.get(&variant).copied();
+                if prev != next {
+                    match next {
+                        Some(price) => {
+                            self.prices.insert(variant, price);
+                        }
+                        None => {
+                            self.prices.remove(&variant);
+                        }
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            for sd in self.designs.values_mut() {
+                sd.cached = None;
+            }
+        }
+        changed
+    }
+
     fn index_designs(&mut self, designs: &In<'_>, touched: &mut BTreeSet<u32>) -> bool {
         let side = self.side();
+        let track_types = self.measure == Split::Equipment;
         let mut shape = false;
-        if designs.whole {
+        if designs.whole || designs.moved {
             self.designs.clear();
-            for (_, key) in designs.rows() {
+            for (row, key) in designs.rows() {
                 let (slot, at) = design_slot(key);
                 if at == side {
-                    self.designs.entry(slot).or_default().insert(key);
+                    let (arch, var) = design_of(key);
+                    let held = designs.number(self.held, row);
+                    self.designs.entry(slot).or_default().entries.push(DesignEntry::new(arch, var, held));
                 }
+            }
+            for sd in self.designs.values_mut() {
+                sd.entries.sort_unstable_by_key(DesignEntry::key);
+                sd.entries.shrink_to_fit();
             }
             return true;
         }
@@ -703,22 +855,67 @@ impl Army {
             if at != side {
                 continue;
             }
-            if let Some(held) = self.designs.get_mut(&slot) {
-                held.remove(&key);
-                if held.is_empty() {
+            if let Some(sd) = self.designs.get_mut(&slot) {
+                let dkey = design_of(key);
+                if let Ok(idx) = sd.entries.binary_search_by_key(&dkey, DesignEntry::key) {
+                    sd.entries.remove(idx);
+                    sd.cached = None;
+                }
+                if sd.entries.is_empty() {
                     self.designs.remove(&slot);
                 }
             }
             touched.insert(slot);
             shape = true;
         }
-        for (_, key) in designs.touched() {
+        for (row, key) in designs.touched() {
             let (slot, at) = design_slot(key);
             if at != side {
                 continue;
             }
-            shape |= self.designs.entry(slot).or_default().insert(key);
-            touched.insert(slot);
+            let next_held = designs.number(self.held, row);
+            let dkey = design_of(key);
+            let sd = self.designs.entry(slot).or_default();
+            match sd.entries.binary_search_by_key(&dkey, DesignEntry::key) {
+                Err(idx) => {
+                    sd.entries.insert(idx, DesignEntry::new(dkey.0, dkey.1, next_held));
+                    sd.cached = None;
+                    shape = true;
+                    touched.insert(slot);
+                }
+                Ok(idx) => {
+                    let prev_held = sd.entries[idx].held();
+                    if prev_held == next_held {
+                        continue;
+                    }
+                    sd.entries[idx].set_held(next_held);
+                    touched.insert(slot);
+                    if let Some(cached) = &mut sd.cached {
+                        let (archetype, variant) = dkey;
+                        let updated = (|| {
+                            let variant = variant?;
+                            let old = prev_held?;
+                            let new = next_held?;
+                            let &price = self.prices.get(&variant)?;
+                            if old < 0 || new < 0 || price < 0 {
+                                return None;
+                            }
+                            let _ = i128::from(new).checked_mul(i128::from(price))?;
+                            let delta = (i128::from(new) - i128::from(old)).checked_mul(i128::from(price))?;
+                            let next_total = cached.total.checked_add(delta)?;
+                            cached.total = next_total;
+                            if track_types {
+                                let entry = cached.by_type.get_mut(&archetype)?;
+                                *entry = entry.checked_add(delta)?;
+                            }
+                            Some(())
+                        })();
+                        if updated.is_none() {
+                            sd.cached = None;
+                        }
+                    }
+                }
+            }
         }
         shape
     }
@@ -789,6 +986,9 @@ impl Fold for Army {
                 touched.insert(owner);
             }
         }
+        if self.index_prices(&inputs.stats) {
+            all = true;
+        }
         shape |= self.index_designs(&inputs.designs, &mut touched);
         all |= inputs.designs.whole || inputs.designs.moved;
         let side = self.side();
@@ -797,9 +997,6 @@ impl Fold for Army {
         } else {
             let keys = inputs.counts.deleted().iter().copied().chain(inputs.counts.touched());
             touched.extend(keys.map(|(_, key)| ((key >> 8) as u32, key as u8)).filter(|&(_, at)| at == side).map(|(slot, _)| slot));
-        }
-        if inputs.stats.whole || inputs.stats.moved || !inputs.stats.quiet() {
-            all = true;
         }
         let tokens = &inputs.tokens;
         let respelled = || tokens.deleted().iter().map(|&(_, key)| key as u32).chain(tokens.touched().into_iter().map(|(_, key)| key as u32)).any(|token| self.literals.contains_key(&token));
@@ -944,6 +1141,10 @@ impl Fold for Army {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

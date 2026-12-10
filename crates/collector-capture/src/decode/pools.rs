@@ -7,7 +7,7 @@ use super::{
 use std::sync::Mutex;
 
 pub(super) const JOB_POOL_STEADY: usize = 1;
-const JOB_POOL_MAX: usize = 8;
+const JOB_POOL_MAX: usize = 6;
 
 fn keep() -> usize {
     let shared = crate::sampling::SHARED.load(std::sync::atomic::Ordering::Acquire);
@@ -446,6 +446,7 @@ pub(super) fn release_production_rest_job(mut job: ProductionRestJob) {
         return;
     }
     collector_raw::raw::note_growth("ProductionRest", &job.log);
+    job.log.trim_if_quiet();
     job.clear();
     if let Ok(mut pool) = PRODUCTION_REST_JOB_POOL.lock() {
         retain_at(&mut pool, job, 1);
@@ -473,6 +474,7 @@ pub(super) fn release_construction_rest_job(mut job: ConstructionRestJob) {
         return;
     }
     collector_raw::raw::note_growth("ConstructionRest", &job.log);
+    job.log.trim_if_quiet();
     job.clear();
     if let Ok(mut pool) = CONSTRUCTION_REST_JOB_POOL.lock() {
         retain_at(&mut pool, job, 1);

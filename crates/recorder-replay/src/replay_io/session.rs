@@ -627,6 +627,8 @@ impl Campaign {
         let mut writer = opened.map_err(|error| failure(&path, error))?;
         if let Some((hours, bytes)) = self.cadence {
             writer.set_cadence(hours, bytes);
+        } else {
+            writer.set_cadence(168, 32 << 20);
         }
         if writing.is_none() {
             write_writing(

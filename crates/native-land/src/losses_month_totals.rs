@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
@@ -276,7 +276,7 @@ impl Armies {
         self.groups.rows.clear();
     }
 
-    pub fn update(&mut self, links: &In<'_>, orders: &In<'_>, groups: &In<'_>, stale: bool) -> bool {
+    pub fn update_parts(&mut self, links: &In<'_>, orders: &In<'_>, groups: &In<'_>, stale: bool) -> (bool, bool) {
         let link_col = self.link_col;
         let [group_col, parent_col, name_col] = self.order_cols;
         let a = self.links.update(links, stale, |k| k as u32, |rows, row| u32::try_from(rows.number(link_col, row)?).ok());
@@ -291,7 +291,12 @@ impl Armies {
         if b || c {
             self.remember();
         }
-        a || b || c
+        (a || c, b)
+    }
+
+    pub fn update(&mut self, links: &In<'_>, orders: &In<'_>, groups: &In<'_>, stale: bool) -> bool {
+        let (ac, gc) = self.update_parts(links, orders, groups, stale);
+        ac || gc
     }
 
     fn remember(&mut self) {
@@ -402,10 +407,11 @@ pub struct Carried {
     names: Arc<Names>,
     shown: Shown<Id>,
     keyed: Keyed,
-    set: BTreeMap<Id, RowKey>,
     frozen: Kept<Group, ()>,
-    kept_rows: Kept<Id, KeptRow>,
+    kept_dirty: BTreeMap<Id, Option<KeptRow>>,
+    kept_told: bool,
     open_rows: BTreeMap<Id, KeptRow>,
+    open_told: Option<Option<Vec<u8>>>,
     refused: bool,
     kept_open: bool,
     published: Option<i32>,
@@ -417,10 +423,11 @@ impl Carried {
             names,
             shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()),
             keyed: Keyed::default(),
-            set: BTreeMap::new(),
             frozen: Kept::new(),
-            kept_rows: Kept::new(),
+            kept_dirty: BTreeMap::new(),
+            kept_told: false,
             open_rows: BTreeMap::new(),
+            open_told: None,
             refused: false,
             kept_open: false,
             published: None,
@@ -447,11 +454,26 @@ impl Carried {
         let name = name_cell(&self.names, &key).unwrap_or(Cell::Empty);
         let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(part_text), name, Cell::Value(amount)];
         self.keyed.set(&row, key);
-        self.shown.set(id, row.clone(), cells);
-        self.set.insert(id, row);
+        self.shown.set(id, row, cells);
+    }
+
+    fn mark_kept_insert(&mut self, id: Id, entry: KeptRow) {
+        if self.kept_told {
+            self.kept_dirty.insert(id, Some(entry));
+        }
+    }
+
+    fn mark_kept_remove(&mut self, id: Id) {
+        if self.kept_told {
+            self.kept_dirty.insert(id, None);
+        }
     }
 
     pub fn publish(&mut self, hour: i32, rows: Rows) {
+        self.publish_groups(hour, rows, None);
+    }
+
+    pub fn publish_groups(&mut self, hour: i32, rows: Rows, dirty_groups: Option<&HashSet<Group>>) {
         let current = month_index(hour);
         self.published = Some(current);
         let mut live: BTreeMap<Group, bool> = BTreeMap::new();
@@ -460,46 +482,93 @@ impl Carried {
                 *live.entry((slot, month)).or_insert(true) &= amount.exact().is_some();
             }
         }
-        let promote: Vec<Id> = self.open_rows.keys().copied().filter(|id| id.1 < current || !live.contains_key(&(id.0, id.1))).collect();
+        let promote: Vec<Id> = self
+            .open_rows
+            .keys()
+            .copied()
+            .filter(|id| id.1 < current || (dirty_groups.is_none_or(|d| d.contains(&(id.0, id.1))) && !live.contains_key(&(id.0, id.1))))
+            .collect();
         for id in promote {
             if let Some(entry) = self.open_rows.remove(&id) {
-                self.kept_rows.insert(id, entry);
+                self.mark_kept_insert(id, entry);
             }
         }
-        for &(slot, month) in live.keys() {
-            let stale: Vec<Id> = self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).map(|(id, _)| *id).filter(|id| !rows.contains_key(id)).collect();
-            for id in stale {
-                if let Some(row) = self.set.remove(&id) {
-                    self.shown.remove(id);
-                    self.keyed.forget(&row);
-                }
-                self.open_rows.remove(&id);
-                self.kept_rows.remove(&id);
-            }
-        }
-        for ((slot, month, part), (part_text, key, amount)) in rows {
-            if !live.contains_key(&(slot, month)) {
-                continue;
-            }
-            let id = (slot, month, part);
-            let entry = (part_text, key, amount);
-            if month < current {
-                self.open_rows.remove(&id);
-                let unchanged = self.set.contains_key(&id) && self.kept_rows.get(&id) == Some(&entry);
-                if !unchanged {
-                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
-                    if self.kept_rows.get(&id) != Some(&entry) {
-                        self.kept_rows.insert(id, entry);
+        let mut cell_buf = Vec::new();
+        {
+            let stale: Vec<(Id, RowKey)> = {
+                let ids = self.shown.ids_slice();
+                let view = self.shown.view();
+                let mut out = Vec::new();
+                for &(slot, month) in live.keys() {
+                    let lo = ids.partition_point(|&id| id < (slot, month, 0));
+                    let hi = ids.partition_point(|&id| id <= (slot, month, u64::MAX));
+                    for at in lo..hi {
+                        let id = ids[at];
+                        if !rows.contains_key(&id) {
+                            out.push((id, RowKey::new(&*view.row_key_str(at).expect("row key"))));
+                        }
                     }
                 }
-            } else {
-                self.kept_rows.remove(&id);
-                let unchanged = self.set.contains_key(&id) && self.open_rows.get(&id) == Some(&entry);
-                if !unchanged {
-                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
-                    self.open_rows.insert(id, entry);
+                out
+            };
+            for (id, row) in stale {
+                self.shown.remove(id);
+                self.keyed.forget(&row);
+                let was_open = self.open_rows.remove(&id).is_some();
+                if !was_open {
+                    self.mark_kept_remove(id);
                 }
             }
+        }
+        let mut to_apply_past: Vec<(Id, KeptRow)> = Vec::new();
+        let mut to_apply_curr: Vec<(Id, KeptRow)> = Vec::new();
+        {
+            let ids = self.shown.ids_slice();
+            let view = self.shown.view();
+            for ((slot, month, part), (part_text, key, amount)) in rows {
+                if !live.contains_key(&(slot, month)) {
+                    continue;
+                }
+                let id = (slot, month, part);
+                let entry = (part_text, key, amount);
+                if month < current {
+                    let was_open = self.open_rows.remove(&id).is_some();
+                    let unchanged = !was_open
+                        && ids.binary_search(&id).ok().is_some_and(|at| {
+                            view.with_row(at, &mut cell_buf, |row_key, cells| {
+                                let Some(Cell::Value(v)) = cells.get(4) else { return false };
+                                if *v != entry.2 {
+                                    return false;
+                                }
+                                let p_ok = match cells.get(2) {
+                                    Some(Cell::Text(TextValue::Known(t))) => t.as_str() == entry.0,
+                                    _ => entry.0.is_empty(),
+                                };
+                                p_ok && self.keyed.get_str(row_key).as_ref() == Some(&entry.1)
+                            })
+                        });
+                    if !unchanged {
+                        to_apply_past.push((id, entry));
+                    }
+                } else {
+                    let was_shown_kept = !self.open_rows.contains_key(&id) && ids.binary_search(&id).is_ok();
+                    if was_shown_kept && self.kept_told {
+                        self.kept_dirty.insert(id, None);
+                    }
+                    let unchanged = self.open_rows.get(&id) == Some(&entry);
+                    if !unchanged {
+                        to_apply_curr.push((id, entry));
+                    }
+                }
+            }
+        }
+        for (id, entry) in to_apply_past {
+            self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+            self.mark_kept_insert(id, entry);
+        }
+        for (id, entry) in to_apply_curr {
+            self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+            self.open_rows.insert(id, entry);
         }
         if month_last_hour(current) == hour {
             for (group, recorded) in live {
@@ -508,7 +577,7 @@ impl Carried {
                     let closing: Vec<Id> = self.open_rows.range((group.0, group.1, 0)..=(group.0, group.1, u64::MAX)).map(|(&id, _)| id).collect();
                     for id in closing {
                         if let Some(entry) = self.open_rows.remove(&id) {
-                            self.kept_rows.insert(id, entry);
+                            self.mark_kept_insert(id, entry);
                         }
                     }
                 }
@@ -532,14 +601,18 @@ impl Carried {
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
         self.frozen.settle();
-        self.kept_rows.settle();
         self.shown.take(out)
+    }
+
+    pub fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.keyed.settle();
+        self.frozen.settle();
+        self.shown.take_changed(out)
     }
 
     pub fn settle(&mut self) -> bool {
         self.keyed.settle();
         self.frozen.settle();
-        self.kept_rows.settle();
         self.shown.settle()
     }
 
@@ -547,12 +620,24 @@ impl Carried {
         self.shown.take_day(out)
     }
 
+    pub fn settle_day(&mut self) {
+        self.shown.settle_day();
+    }
+
     pub fn fault(&self) -> Option<&str> {
         self.shown.fault()
     }
 
+    pub fn is_missing(&self) -> bool {
+        self.shown.is_missing()
+    }
+
     pub fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    pub fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     pub fn state(&self) -> Arc<State> {
@@ -567,17 +652,43 @@ impl Carried {
         &mut self.keyed
     }
 
+    pub fn shrink_excess(&mut self) {
+        self.shown.shrink_excess();
+    }
+
     pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if let Some(blob) = self.open_blob() {
+            out(handover::key(OPEN_ROWS, 0), blob.as_slice());
+        }
         self.shown.export(handover::SHOWN, out) && self.frozen.export(handover::OWN, out, |_, _| {}) && self.keyed.export(out)
     }
 
     pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, PLACED, GROUP_NAMES])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::KEYS, OPEN_ROWS, PLACED, GROUP_NAMES])?;
         self.shown.import(handover::SHOWN, records)?;
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.keyed.import(records)?;
-        self.refused = self.shown.shown().missing.is_some();
-        self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
+        self.open_rows.clear();
+        let mut open_blob = None;
+        for (_, bytes) in handover::of(records, OPEN_ROWS) {
+            let entries = handover::read("losses month totals' open rows", bytes, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((<Id as handover::StateKey>::take(r)?, kept_row_of(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (id, entry) in entries {
+                self.open_rows.insert(id, entry);
+            }
+            open_blob = Some(bytes.to_vec());
+        }
+        self.refused = self.shown.is_missing();
+        self.kept_dirty.clear();
+        self.kept_told = true;
+        self.kept_open = self.refused && !self.open_rows.is_empty();
+        self.open_told = Some(open_blob);
         Ok(())
     }
 
@@ -585,7 +696,17 @@ impl Carried {
         let shown = self.shown.changed(handover::SHOWN, out);
         let frozen = self.frozen.changed(handover::OWN, out, |_, _| {});
         let keyed = self.keyed.changed(out);
-        shown && frozen && keyed
+        let next_open = self.open_blob();
+        let open = match self.open_told.replace(next_open.clone()) {
+            None => false,
+            Some(prev) => {
+                if prev != next_open {
+                    out(handover::key(OPEN_ROWS, 0), next_open.as_deref());
+                }
+                true
+            }
+        };
+        shown && frozen && keyed && open
     }
 
     pub fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -594,16 +715,49 @@ impl Carried {
         {
             out(handover::key(OPEN_ROWS, 0), blob.as_slice());
         }
-        self.frozen.export_packed(handover::OWN, out, |_, _| {}) && self.kept_rows.export_by_key(KEPT_ROWS, out, put_kept_row)
+        if !self.frozen.export_packed(handover::OWN, out, |_, _| {}) {
+            return false;
+        }
+        let mut w = Writer::default();
+        let view = self.shown.view();
+        let ids = self.shown.ids_slice();
+        view.for_each_row(|at, row_key, cells| {
+            let id = ids[at];
+            if self.open_rows.contains_key(&id) {
+                return;
+            }
+            let Some(name_key) = self.keyed.get_str(row_key) else { return };
+            let mut part_text = String::new();
+            let mut amount = None;
+            if let Some(Cell::Text(TextValue::Known(t))) = cells.get(2) {
+                part_text = t.as_str().to_owned();
+            }
+            if let Some(Cell::Value(v)) = cells.get(4) {
+                amount = Some(v.clone());
+            }
+            if let Some(amount) = amount {
+                let entry = (part_text, name_key.clone(), amount);
+                w.bytes.clear();
+                handover::StateKey::put(id, &mut w);
+                put_kept_row(&entry, &mut w);
+                out(handover::key(KEPT_ROWS, Kept::<Id, KeptRow>::stable_key(&id)), w.bytes.as_slice());
+            }
+        });
+        true
     }
 
     pub fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::OWN, KEPT_ROWS, OPEN_ROWS, PLACED, GROUP_NAMES])?;
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
-        self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
-        let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
-        for (id, (part_text, key, amount)) in entries {
+        self.kept_dirty.clear();
+        self.kept_told = true;
+        for (i, (_, record)) in handover::of(records, KEPT_ROWS).enumerate() {
+            let (id, (part_text, key, amount)): (Id, KeptRow) = handover::read("kept entry", record, |r| Ok((<Id as handover::StateKey>::take(r)?, kept_row_of(r)?)))?;
             self.apply_row(id, &part_text, key, amount);
+            if i & 4095 == 4095 {
+                self.shown.settle();
+                self.keyed.settle();
+            }
         }
         self.open_rows.clear();
         let mut had_open = false;
@@ -622,13 +776,34 @@ impl Carried {
                 self.open_rows.insert(id, (part_text, key, amount));
             }
         }
+        self.shown.settle();
+        self.keyed.settle();
         self.kept_open = had_open;
         Ok(())
     }
 
     pub fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let frozen = self.frozen.changed_packed(handover::OWN, out, |_, _| {});
-        let kept = self.kept_rows.changed_by_key(KEPT_ROWS, out, put_kept_row);
+        let kept = if !self.kept_told {
+            self.kept_told = true;
+            self.kept_dirty.clear();
+            false
+        } else {
+            let mut w = Writer::default();
+            for (id, entry) in std::mem::take(&mut self.kept_dirty) {
+                let k = handover::key(KEPT_ROWS, Kept::<Id, KeptRow>::stable_key(&id));
+                match entry {
+                    Some(entry) => {
+                        w.bytes.clear();
+                        handover::StateKey::put(id, &mut w);
+                        put_kept_row(&entry, &mut w);
+                        out(k, Some(w.bytes.as_slice()));
+                    }
+                    None => out(k, None),
+                }
+            }
+            true
+        };
         let keep_open = self.refused && !self.open_rows.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
         if !(frozen && kept) {
@@ -656,6 +831,7 @@ pub struct MonthTotals {
     manpower: Mirror<(u32, u32, u32), ManpowerRow>,
     stale: bool,
     refused: bool,
+    last_hour: Option<i32>,
     mp_cols: [usize; 4],
 }
 
@@ -668,6 +844,7 @@ impl MonthTotals {
             manpower: Mirror::default(),
             stale: true,
             refused: false,
+            last_hour: None,
             mp_cols: ["date", "losses_0", "losses_1", "losses_2"].map(|c| fold::column(TableId::CombatLogManpower, c)),
         }
     }
@@ -746,6 +923,7 @@ impl MonthTotals {
 
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.last_hour = Some(at.hour);
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         for (input, table) in [(&links, TableId::CountryLinks), (&orders, TableId::OrdersGroups), (&groups, TableId::CombatLogGroups), (&manpower, TableId::CombatLogManpower)] {
@@ -795,6 +973,11 @@ impl Fold for MonthTotals {
         self.carried.take(out)
     }
 
+    fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
+        self.armies.settle();
+        self.carried.take_changed(out)
+    }
+
     fn settle(&mut self) -> bool {
         self.armies.settle();
         self.carried.settle()
@@ -802,6 +985,10 @@ impl Fold for MonthTotals {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
+    }
+
+    fn settle_day(&mut self) {
+        self.carried.settle_day();
     }
 
     fn fault(&self) -> Option<&str> {
@@ -812,6 +999,10 @@ impl Fold for MonthTotals {
         self.carried.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.carried.shown_view()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.carried.export(out) && self.armies.export(out)
     }
@@ -819,7 +1010,7 @@ impl Fold for MonthTotals {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
         self.armies.import(records)?;
-        self.refused = self.carried.shown().missing.is_some();
+        self.refused = self.carried.is_missing();
         self.stale = true;
         Ok(())
     }
@@ -862,5 +1053,17 @@ impl Fold for MonthTotals {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.carried.state()
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.stale || self.refused {
+            return Some(i32::MIN);
+        }
+        let Some(hour) = self.last_hour else {
+            return Some(i32::MIN);
+        };
+        let month = month_index(hour);
+        let last = month_last_hour(month);
+        Some(if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) })
     }
 }

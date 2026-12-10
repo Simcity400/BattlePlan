@@ -272,7 +272,26 @@ fn removal_of(r: &mut Reader<'_>) -> Result<TextValue, CodecError> {
     TextValue::decode(r)
 }
 
-fn put_remembered(row: &Remembered, w: &mut Writer) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EncodedRemembered {
+    serving: i64,
+    raw: Box<[u8]>,
+}
+
+impl EncodedRemembered {
+    fn encode(row: &Remembered) -> Self {
+        let mut w = Writer::default();
+        put_remembered_fields(row, &mut w);
+        Self { serving: row.serving, raw: w.bytes.into_boxed_slice() }
+    }
+
+    fn decode(&self) -> Remembered {
+        let mut r = Reader::new(&self.raw);
+        remembered_fields_of(&mut r).expect("encoded remembered division is valid")
+    }
+}
+
+fn put_remembered_fields(row: &Remembered, w: &mut Writer) {
     row.name.encode(w);
     row.art.encode(w);
     row.country.encode(w);
@@ -290,7 +309,7 @@ fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.awards.encode(w);
 }
 
-fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
+fn remembered_fields_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
     Ok(Remembered {
         name: TextValue::decode(r)?,
         art: Cell::decode(r)?,
@@ -310,6 +329,15 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
     })
 }
 
+fn put_remembered(row: &EncodedRemembered, w: &mut Writer) {
+    w.bytes.extend_from_slice(&row.raw);
+}
+
+fn remembered_of(r: &mut Reader<'_>) -> Result<EncodedRemembered, CodecError> {
+    let row = remembered_fields_of(r)?;
+    Ok(EncodedRemembered::encode(&row))
+}
+
 pub struct DivisionChoices {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -319,7 +347,7 @@ pub struct DivisionChoices {
     medals: Kept<u64, SummaryMedals>,
     awards: Kept<u64, BTreeMap<u32, AwardEntry>>,
     removals: Kept<u64, TextValue>,
-    remembered: Kept<u64, Remembered>,
+    remembered: Kept<u64, EncodedRemembered>,
     link: usize,
     division: [usize; 4],
     status: [usize; 4],
@@ -483,7 +511,7 @@ impl DivisionChoices {
         Self {
             names,
             definitions,
-            shown: Shown::new(columns),
+            shown: Shown::compact(columns),
             active: Kept::new(),
             by_template: HashMap::new(),
             medals: Kept::new(),
@@ -522,11 +550,11 @@ impl DivisionChoices {
     }
 
     fn refused_alive_blob(&self) -> Vec<u8> {
-        let alive: Vec<(u64, &Remembered, Option<&NameKey>)> = self
+        let alive: Vec<(u64, &EncodedRemembered, Option<std::borrow::Cow<'_, [u8]>>)> = self
             .remembered
             .iter()
             .filter(|(_, r)| r.serving != 0)
-            .map(|(&id, r)| (id, r, self.keyed.get(&RowKey::new(id.to_string()))))
+            .map(|(&id, r)| (id, r, self.keyed.get_bytes(&RowKey::new(id.to_string()))))
             .collect();
         handover::bytes(|w| {
             w.opt(&self.last_lit_hour, put_i32);
@@ -534,7 +562,7 @@ impl DivisionChoices {
             for (id, r, key) in alive {
                 w.u64(id);
                 put_remembered(r, w);
-                w.opt(&key, |w, k| k.put(w));
+                w.opt(&key, |w, k| w.bytes.extend_from_slice(k.as_ref()));
             }
             w.usize(self.active.len());
             for (&id, div) in self.active.iter() {
@@ -710,9 +738,10 @@ impl DivisionChoices {
 
     fn update_row(&mut self, id: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
         let Some(active) = self.active.get(&id).copied() else {
-            let Some(prev) = self.remembered.get(&id) else {
+            let Some(prev_enc) = self.remembered.get(&id) else {
                 return;
             };
+            let mut prev = prev_enc.decode();
             let removed = self.removals.get(&id).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(REMOVED_UNKNOWN)));
             let last_seen = if prev.serving != 0 {
                 match self.last_lit_hour {
@@ -728,21 +757,20 @@ impl DivisionChoices {
                 held => held.clone(),
             };
             let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen || prev.killed != killed;
-            if changed && let Some(prev) = self.remembered.get_mut(&id) {
+            if changed {
                 prev.serving = 0;
                 prev.removed = removed;
                 prev.last_seen = last_seen;
                 prev.killed = killed;
+                self.remembered.insert(id, EncodedRemembered::encode(&prev));
             }
             let row = RowKey::new(id.to_string());
-            if let Some(key) = self.keyed.get(&row).cloned()
+            if let Some(key) = self.keyed.get(&row)
                 && self.dead_keyed.get(&id) != Some(&key)
             {
                 self.dead_keyed.insert(id, key);
             }
-            if (changed || force_write)
-                && let Some(prev) = self.remembered.get(&id)
-            {
+            if changed || force_write {
                 self.shown.set(id, row, prev.cells());
             }
             return;
@@ -864,10 +892,13 @@ impl DivisionChoices {
             killed,
             awards,
         };
-        let changed = self.remembered.get(&id) != Some(&next);
+        let encoded = EncodedRemembered::encode(&next);
+        let changed = self.remembered.get(&id) != Some(&encoded);
         if changed || force_write {
             self.shown.set(id, row, next.cells());
-            self.remembered.insert(id, next);
+            if changed {
+                self.remembered.insert(id, encoded);
+            }
         }
     }
 
@@ -1088,6 +1119,10 @@ impl Fold for DivisionChoices {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -1129,12 +1164,14 @@ impl Fold for DivisionChoices {
         self.dead_keyed.clear();
         for (&id, r) in self.remembered.iter() {
             if r.serving == 0
-                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string())).cloned()
+                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string()))
             {
                 self.dead_keyed.insert(id, key);
             }
         }
         self.dead_keyed.settle();
+        self.kept_refused = self.refused;
+        self.kept_history = self.unread_history;
         Ok(())
     }
 

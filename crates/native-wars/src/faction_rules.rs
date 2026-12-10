@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon, NOT_OPENED};
@@ -206,6 +206,14 @@ struct Fields {
     canonical: usize,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum AccountUpgrades {
+    Absent,
+    DecodeErr,
+    Lists(Vec<u32>, Vec<u32>),
+    Unrecorded,
+}
+
 pub struct FactionRules {
     shown: Shown<KeyId>,
     fields: Fields,
@@ -221,6 +229,12 @@ pub struct FactionRules {
     refused: bool,
     told: Scalars,
     keyed: Keyed,
+    used_tokens: HashSet<u32>,
+    used_projects: HashSet<u128>,
+    used_pp: HashSet<u128>,
+    used_links: HashSet<u128>,
+    used_accounts: HashMap<u128, AccountUpgrades>,
+    used_ready: bool,
 }
 
 const STATUS: u8 = 0;
@@ -404,6 +418,12 @@ impl FactionRules {
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
+            used_tokens: HashSet::new(),
+            used_projects: HashSet::new(),
+            used_pp: HashSet::new(),
+            used_links: HashSet::new(),
+            used_accounts: HashMap::new(),
+            used_ready: false,
         }
     }
 
@@ -427,6 +447,12 @@ impl FactionRules {
         self.prev_programmes = false;
         self.prev_minimums = false;
         self.prev_members = false;
+        self.used_tokens.clear();
+        self.used_projects.clear();
+        self.used_pp.clear();
+        self.used_links.clear();
+        self.used_accounts.clear();
+        self.used_ready = false;
     }
 
     fn partial_spelling(spelling: &str, why: &str) -> TextValue {
@@ -436,13 +462,15 @@ impl FactionRules {
         }
     }
 
-    fn spelled_name(&self, tokens: &In<'_>, token: u32, kind: u8) -> (TextValue, NameKey) {
+    fn spelled_name(&mut self, tokens: &In<'_>, token: u32, kind: u8) -> (TextValue, NameKey) {
+        self.used_tokens.insert(token);
         let found = self.lexicon.spelling(tokens, token);
         let spelled = Spelled::of(&found, token);
         (kind_text(&self.names, &self.definitions, kind, spelled), NameKey::List(vec![NameKey::Code(kind), spelled.key()]))
     }
 
-    fn group_key(&self, tokens: &In<'_>, group: u32) -> NameKey {
+    fn group_key(&mut self, tokens: &In<'_>, group: u32) -> NameKey {
+        self.used_tokens.insert(group);
         let found = self.lexicon.spelling(tokens, group);
         Spelled::of(&found, group).key()
     }
@@ -462,13 +490,14 @@ impl FactionRules {
         }
     }
 
-    fn programme_name(&self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
+    fn programme_name(&mut self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue, NameKey)> {
         let unread = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(PROGRAMME), NameKey::Recorded(Arc::from(why))]));
         if !pp.complete() {
             let (name, key) = unread(&pp.refusal(TableId::ProjectPrograms));
             return Some((None, name, key));
         }
         let prog_id = (reference >> 32) as u32;
+        self.used_pp.insert(u128::from(prog_id));
         let Some(pp_row) = pp.find(u128::from(prog_id)) else {
             let (name, key) = unread("Shared programme is not recorded");
             return Some((None, name, key));
@@ -483,6 +512,7 @@ impl FactionRules {
             return Some((None, name, key));
         }
         let proj_key = (u128::from(owner) << 32) | u128::from(active);
+        self.used_projects.insert(proj_key);
         let Some(proj_row) = projects.find(proj_key) else {
             let (name, key) = unread("Shared programme's active project is not recorded");
             return Some((None, name, key));
@@ -495,9 +525,11 @@ impl FactionRules {
             let (name, key) = unread("Shared programme's project definition token is not recorded");
             return Some((None, name, key));
         };
+        self.used_tokens.insert(def_id);
         let found = self.lexicon.spelling(tokens, def_id);
         let spelled = Spelled::of(&found, def_id);
         let country_tag = if matches!(spelled, Spelled::Spelling(_)) && links.complete() && held.holding().refused().is_none() {
+            self.used_links.insert(u128::from(owner));
             link(links, self.fields.canonical, owner)
                 .and_then(|slot| held.country(slot))
                 .and_then(|c| c.cells[3].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))
@@ -543,14 +575,43 @@ impl Fold for FactionRules {
         let tokens_in = at.input(LEXICON_AT);
         self.lexicon.hour(&tokens_in);
 
+        let relevant = |table: &In<'_>, used: &HashSet<u128>| {
+            table.whole || table.moved || (!table.quiet() && table.deleted().iter().copied().chain(table.touched()).any(|(_, key)| used.contains(&key)))
+        };
+        let tokens_dirty = tokens_in.whole
+            || tokens_in.moved
+            || (!tokens_in.quiet()
+                && tokens_in.deleted().iter().copied().chain(tokens_in.touched()).any(|(_, key)| u32::try_from(key).is_ok_and(|tok| self.used_tokens.contains(&tok))));
+        let acc_dirty = acc_in.whole
+            || acc_in.moved
+            || (!acc_in.quiet()
+                && (acc_in.deleted().iter().any(|(_, key)| self.used_accounts.contains_key(key))
+                    || acc_in.touched().into_iter().any(|(row, key)| {
+                        let Some(prev) = self.used_accounts.get(&key) else { return false };
+                        if matches!(prev, AccountUpgrades::DecodeErr) {
+                            return true;
+                        }
+                        let curr = match (acc_in.u32s(self.fields.acc_groups, row), acc_in.u32s(self.fields.acc_tokens, row)) {
+                            (Some(Ok(g)), Some(Ok(t))) => AccountUpgrades::Lists(g, t),
+                            (Some(Err(_)), _) | (_, Some(Err(_))) => AccountUpgrades::DecodeErr,
+                            _ => AccountUpgrades::Unrecorded,
+                        };
+                        prev != &curr
+                    })));
         if !at.fresh
             && !self.refused
+            && self.used_ready
             && rules_in.complete() == self.prev_rules
             && doc_in.complete() == self.prev_doctrines
             && (prog_in.complete() && pp_in.complete() && proj_in.complete()) == self.prev_programmes
             && min_in.complete() == self.prev_minimums
             && (owner_in.complete() && acc_in.complete()) == self.prev_members
-            && [&rules_in, &doc_in, &prog_in, &min_in, &acc_in, &owner_in, &pp_in, &proj_in, &links_in, &tokens_in].iter().all(|t| t.quiet() && !t.moved)
+            && [&rules_in, &doc_in, &prog_in, &min_in, &owner_in].iter().all(|t| t.quiet() && !t.moved)
+            && !acc_dirty
+            && !relevant(&pp_in, &self.used_pp)
+            && !relevant(&proj_in, &self.used_projects)
+            && !relevant(&links_in, &self.used_links)
+            && !tokens_dirty
             && !held.whole()
             && !held.renamed()
             && held.changed().is_empty()
@@ -562,6 +623,12 @@ impl Fold for FactionRules {
             self.shown.refuse(None);
             self.refused = false;
         }
+        self.used_tokens.clear();
+        self.used_projects.clear();
+        self.used_pp.clear();
+        self.used_links.clear();
+        self.used_accounts.clear();
+        self.used_ready = true;
 
         let mut rows: BTreeMap<KeyId, (RowKey, Vec<Cell>, NameKey)> = BTreeMap::new();
         let mut next_tracked: BTreeMap<TrackKey, (TrackVal, SinceState)> = BTreeMap::new();
@@ -658,16 +725,27 @@ impl Fold for FactionRules {
                     continue;
                 }
                 let Some(slot) = owner_in.number(self.fields.owner_slot, row).and_then(|v| u32::try_from(v).ok()) else { continue };
-                let Some(acc_row) = acc_in.find(u128::from(account) << 64) else { continue };
+                let acc_key = u128::from(account) << 64;
+                let Some(acc_row) = acc_in.find(acc_key) else {
+                    self.used_accounts.insert(acc_key, AccountUpgrades::Absent);
+                    continue;
+                };
                 let (groups, tokens) = match (acc_in.u32s(self.fields.acc_groups, acc_row), acc_in.u32s(self.fields.acc_tokens, acc_row)) {
-                    (Some(Ok(groups)), Some(Ok(tokens))) => (groups, tokens),
+                    (Some(Ok(groups)), Some(Ok(tokens))) => {
+                        self.used_accounts.insert(acc_key, AccountUpgrades::Lists(groups.clone(), tokens.clone()));
+                        (groups, tokens)
+                    }
                     (Some(Err(err)), _) | (_, Some(Err(err))) => {
+                        self.used_accounts.insert(acc_key, AccountUpgrades::DecodeErr);
                         if upgrade_refusal.is_none() {
                             upgrade_refusal = Some(format!("Member upgrade list could not be decoded: {err}"));
                         }
                         continue;
                     }
-                    _ => continue,
+                    _ => {
+                        self.used_accounts.insert(acc_key, AccountUpgrades::Unrecorded);
+                        continue;
+                    }
                 };
                 let member = member_key(held, slot);
                 let member_name = || held.country(slot).and_then(|country| country.cells[0].text().cloned()).unwrap_or_else(|| TextValue::NotRecorded(reason("No country name recorded")));
@@ -778,6 +856,10 @@ impl Fold for FactionRules {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -792,6 +874,12 @@ impl Fold for FactionRules {
         let [rules, doctrines, programmes, minimums, members, refused] =
             one_record(records, FIELDS_PART, "faction rules' fields", |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
         (self.prev_rules, self.prev_doctrines, self.prev_programmes, self.prev_minimums, self.prev_members, self.refused) = (rules, doctrines, programmes, minimums, members, refused);
+        self.used_tokens.clear();
+        self.used_projects.clear();
+        self.used_pp.clear();
+        self.used_links.clear();
+        self.used_accounts.clear();
+        self.used_ready = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.tracked.import(TRACKED_PART, records, tracked_of)?;

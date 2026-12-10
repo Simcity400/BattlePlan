@@ -356,7 +356,7 @@ fn background_naming<T>(work: impl FnOnce() -> T) -> T {
     job_priority::JobPriority::run(Arc::new(AtomicBool::new(true)), work)
 }
 
-type AheadResult = (replay_io::Live, Option<Localisation>, Duration);
+type AheadResult = (replay_io::Live, Option<Arc<Localisation>>, Duration);
 
 struct FinalizingAhead {
     packing: Option<Arc<replay_settings::packing::Packing>>,
@@ -396,6 +396,7 @@ fn predicted_names(
 struct IdlePace {
     stop: Arc<AtomicBool>,
     promoted: Arc<AtomicBool>,
+    step: std::sync::atomic::AtomicU32,
 }
 
 impl replay::campaign::live::Pace for IdlePace {
@@ -410,9 +411,32 @@ impl replay::campaign::live::Pace for IdlePace {
             let _ = job_priority::worker(false);
             return true;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if self.step.fetch_add(1, Ordering::Relaxed) & 15 == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         true
     }
+}
+
+fn spool_backlog_segments(session: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(session) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Ok(files) = fs::read_dir(&path) {
+            for file in files.flatten() {
+                if file.path().extension().is_some_and(|ext| ext == "h4j") {
+                    total += 1;
+                }
+            }
+        }
+    }
+    total
 }
 
 impl FinalizingAhead {
@@ -436,6 +460,7 @@ impl FinalizingAhead {
             stop.clone(),
         );
         let (layers, language) = (content.layers.clone(), content.language.clone());
+        let loc_identity = (content.vanilla_hash, content.dlc.clone(), content.mods.clone());
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
         let asking = Arc::clone(&asked);
@@ -451,7 +476,7 @@ impl FinalizingAhead {
             })
             .ok();
         let _ = idle;
-        let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
+        let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted), step: std::sync::atomic::AtomicU32::new(0) });
         let promoted_loop = Arc::clone(&promoted);
         let carried = replay_settings::exit::Carry::current();
         let thread = packing.clone().and_then(|packing| std::thread::Builder::new()
@@ -461,28 +486,45 @@ impl FinalizingAhead {
                 packing.run(|| {
                 packing.wait_for_game();
                 let (loc_tx, loc_rx) = std::sync::mpsc::sync_channel(1);
+                let facts_for_loc = Arc::clone(&facts_packing);
+                let stop_for_loc = Arc::clone(&stopping);
                 let loc_thread = std::thread::Builder::new()
                     .name("recorder localisation".into())
                     .spawn(move || {
                         let _ = job_priority::worker(true);
-                        let loc = content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                        while facts_for_loc.load(Ordering::Acquire) && !stop_for_loc.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        let scratch = engine_allocation::Arena::new();
+                        let raw_loc = {
+                            let _g = scratch.enter();
+                            content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                        };
+                        let loc = raw_loc
+                            .and_then(|loc| loc.packed())
+                            .map(Arc::new)
                             .inspect_err(|error| {
                                 eprintln!("Countries are named by tag: the localisation could not be read: {error}");
                             })
                             .ok();
+                        drop(scratch);
                         drop(layers);
+                        engine_allocation::collect_now();
                         let _ = loc_tx.send(loc);
                     })
                     .ok();
-                let mut localisation: Option<Localisation> = None;
+                let mut localisation: Option<Arc<Localisation>> = None;
                 let mut loc_ready = loc_thread.is_none();
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
+                let facts_ready_flag = Arc::clone(&facts_packing);
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
-                live.cycle_hours(24 * 90);
-                live.cadence(24, 16 << 20);
+                live.cycle_hours(24 * 60);
+                live.cadence(240, 96 << 20);
                 let mut writing = Duration::ZERO;
+                let mut catch_up = false;
+                let mut last_backlog_check = Instant::now();
                 let mut failed = false;
                 let mut fail = |error: String| {
                     if !std::mem::replace(&mut failed, true) {
@@ -499,9 +541,22 @@ impl FinalizingAhead {
                 while !stopped() {
                     if promoted_loop.load(Ordering::Acquire) {
                         let _ = job_priority::worker(false);
+                    } else if last_backlog_check.elapsed() >= Duration::from_secs(2) {
+                        last_backlog_check = Instant::now();
+                        let backlog = spool_backlog_segments(&session);
+                        let next = if catch_up { backlog > 0 } else { backlog >= 2 };
+                        if next != catch_up {
+                            catch_up = next;
+                            packing.catch_up(catch_up);
+                        }
                     }
                     if !loc_ready {
-                        match loc_rx.try_recv() {
+                        let res = if !facts_ready_flag.load(Ordering::Acquire) {
+                            loc_rx.recv().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
+                        } else {
+                            loc_rx.try_recv()
+                        };
+                        match res {
                             Ok(loc) => {
                                 localisation = loc;
                                 loc_ready = true;
@@ -518,7 +573,7 @@ impl FinalizingAhead {
                     }
                     let before = thread_cpu();
                     let naming = replay_io::Naming {
-                        localisation: localisation.as_ref(),
+                        localisation: localisation.as_deref(),
                         settings: &settings,
                         report: None,
                     };
@@ -532,6 +587,7 @@ impl FinalizingAhead {
                             }
                         }
                     };
+                    let _ = grew;
                     let files = live.recordings();
                     if !files.is_empty() {
                         placed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(files);
@@ -602,7 +658,7 @@ impl FinalizingAhead {
             .clone()
     }
 
-    fn finish(mut self) -> (replay_io::Live, Option<Localisation>) {
+    fn finish(mut self) -> (replay_io::Live, Option<Arc<Localisation>>) {
         self.promote();
         self.stop.store(true, Ordering::Release);
         match self.thread.take().map(std::thread::JoinHandle::join) {
@@ -1055,6 +1111,8 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
 }
 
 pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
+    engine_heap::return_freed_memory_promptly();
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(2).build_global();
     if args.first().is_some_and(|arg| replay_files::recording_files::is_recording(Path::new(arg))) {
         return crate::metrics::command(args);
     }
@@ -2030,6 +2088,7 @@ pub(crate) fn capture(
     let pid = process.pid;
     let tables = engine_executable::executable_tables::initialize_executable(&process.path)
         .map_err(|error| format!("Cannot prepare game tables: {error}"))?;
+    engine_allocation::collect();
     let exe = tables.identity().clone();
     for warning in tables.warnings() {
         println!("Warning: {warning}");
@@ -2355,6 +2414,8 @@ pub(crate) fn capture(
         Some(Arc::clone(&idle)),
         game_facts.packing(),
     );
+    drop(content);
+    engine_allocation::collect_now();
     let status_path = directory.join("status.json");
     stage(Stage::Recording {
         session: &directory,
@@ -2598,7 +2659,7 @@ pub(crate) fn capture(
     let detach_seconds = counter_seconds(stop_qpc, session.qpc_frequency);
     let settings = RecorderSettings::path();
     let naming = replay_io::Naming {
-        localisation: localisation.as_ref(),
+        localisation: localisation.as_deref(),
         settings: &settings,
         report: None,
     };
@@ -3130,7 +3191,7 @@ fn requeue(settling: &Settling, campaign: String, discard: bool) {
 fn finish_ahead(
     ahead: FinalizingAhead,
     settling: Option<&Settling>,
-) -> (replay_io::Live, Option<Localisation>, Vec<(String, bool)>) {
+) -> (replay_io::Live, Option<Arc<Localisation>>, Vec<(String, bool)>) {
     let (live, localisation) = ahead.finish();
     let unanswered = settling.map(|settling| std::mem::take(&mut *locked(&settling.requests))).unwrap_or_default();
     (live, localisation, unanswered)

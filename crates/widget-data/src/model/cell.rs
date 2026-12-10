@@ -451,3 +451,14 @@ impl Codec for String {
         Ok(r.str()?.to_string())
     }
 }
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn value_and_cell_stay_compact() {
+        assert!(std::mem::size_of::<Value>() <= 32);
+        assert!(std::mem::size_of::<Cell>() <= 40);
+    }
+}

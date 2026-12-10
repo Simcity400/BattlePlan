@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
@@ -390,6 +390,7 @@ pub struct Aces {
     seen_holders: u64,
     aces_stale: bool,
     equip_stale: bool,
+    prev_wings_complete: Option<bool>,
     refused: bool,
     told: Scalars,
     keyed: Keyed,
@@ -423,7 +424,7 @@ impl Aces {
             names,
             definitions,
             identities,
-            shown: Shown::new(state_columns()),
+            shown: Shown::compact(state_columns()),
             fields: Fields::new(),
             aces: BTreeMap::new(),
             first_seen: Kept::new(),
@@ -433,6 +434,7 @@ impl Aces {
             seen_holders: u64::MAX,
             aces_stale: true,
             equip_stale: true,
+            prev_wings_complete: None,
             refused: false,
             told: Scalars::default(),
             keyed: Keyed::default(),
@@ -457,6 +459,7 @@ impl Aces {
         self.seen_holders = u64::MAX;
         self.aces_stale = true;
         self.equip_stale = true;
+        self.prev_wings_complete = None;
         self.refused = false;
     }
 
@@ -538,7 +541,7 @@ impl Aces {
         changed
     }
 
-    fn update_equipment(&mut self, input: &In<'_>) -> bool {
+    fn update_equipment(&mut self, input: &In<'_>, ace_wings: &HashSet<u64>) -> bool {
         if !input.complete() {
             let was_fresh = !self.equip_stale;
             self.equip_stale = true;
@@ -560,7 +563,9 @@ impl Aces {
             let wing = (key >> 32) as u64;
             let ordinal = key as u32;
             if let Some(entries) = self.wing_equipment.get_mut(&wing) {
-                changed |= entries.remove(&ordinal).is_some();
+                if entries.remove(&ordinal).is_some() && ace_wings.contains(&wing) {
+                    changed = true;
+                }
                 if entries.is_empty() {
                     self.wing_equipment.remove(&wing);
                 }
@@ -571,7 +576,7 @@ impl Aces {
             let ordinal = key as u32;
             let variant = input.number(self.fields.variant, slot).unwrap_or(0) as u64;
             let entry = self.wing_equipment.entry(wing).or_default();
-            if entry.insert(ordinal, variant) != Some(variant) {
+            if entry.insert(ordinal, variant) != Some(variant) && ace_wings.contains(&wing) {
                 changed = true;
             }
         }
@@ -726,8 +731,14 @@ impl Fold for Aces {
         let equip_in = at.input(WING_EQUIPMENT);
 
         let aces_changed = self.update_aces(&aces_in, at.hour);
-        let equip_changed = self.update_equipment(&equip_in);
-        let wings_changed = wings_in.whole || wings_in.moved || !wings_in.quiet();
+        let ace_wings: HashSet<u64> = self.aces.values().map(|e| e.assigned_wing).filter(|&w| w != 0).collect();
+        let equip_changed = self.update_equipment(&equip_in, &ace_wings);
+        let wings_complete = wings_in.complete();
+        let wings_changed = wings_in.whole
+            || wings_in.moved
+            || self.prev_wings_complete != Some(wings_complete)
+            || (!wings_in.quiet() && wings_in.deleted().iter().copied().chain(wings_in.touched()).any(|(_, key)| ace_wings.contains(&(key as u64))));
+        self.prev_wings_complete = Some(wings_complete);
         let links_in = at.input(LINKS);
         let links_changed = links_in.whole || links_in.moved || !links_in.quiet();
 
@@ -748,7 +759,9 @@ impl Fold for Aces {
             self.refused = false;
         }
 
-        let dirty = recovered || aces_changed || equip_changed || wings_changed || links_changed || holders_changed || design_changes.all || !design_changes.variants.is_empty();
+        let variants_dirty = !design_changes.variants.is_empty()
+            && ace_wings.iter().any(|wing| self.wing_equipment.get(wing).is_some_and(|by_ord| by_ord.values().any(|v| design_changes.variants.contains(v))));
+        let dirty = recovered || aces_changed || equip_changed || wings_changed || links_changed || holders_changed || design_changes.all || variants_dirty;
         if !dirty {
             return;
         }
@@ -878,6 +891,10 @@ impl Fold for Aces {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -894,6 +911,7 @@ impl Fold for Aces {
             return Err("the aces' loose fields are not one record".to_owned());
         };
         self.refused = handover::read("aces' fields", bytes, |r| r.bool())?;
+        self.prev_wings_complete = None;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.first_seen.import(FIRST_SEEN, records, hour_of)?;

@@ -64,6 +64,15 @@ pub(crate) struct DesignCosts {
     rebuild: bool,
     first_cost: Kept<u32, i64>,
     rescan: bool,
+    last_cost: HashMap<u32, Option<(i128, i128, Option<&'static str>)>>,
+}
+
+fn same_cost(a: Option<(i128, i128, Option<&'static str>)>, b: Option<(i128, i128, Option<&'static str>)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((u1, s1, p1)), Some((u2, s2, p2))) => p1 == p2 && u1.checked_mul(s2).zip(u2.checked_mul(s1)).is_some_and(|(x, y)| x == y),
+        _ => false,
+    }
 }
 
 fn put_cost(cost: &i64, w: &mut Writer) {
@@ -100,12 +109,14 @@ impl DesignCosts {
             rebuild: true,
             first_cost: Kept::new(),
             rescan: true,
+            last_cost: HashMap::new(),
         }
     }
 
     pub(crate) fn forget(&mut self) {
         self.rows.clear();
         self.run.clear();
+        self.last_cost.clear();
         self.rebuild = true;
         self.rescan = true;
     }
@@ -186,7 +197,7 @@ impl DesignCosts {
         }
     }
 
-    pub(crate) fn read(&mut self, at: &Hour<'_>, totals: usize, coverage: usize, stats: usize) -> Changed {
+    pub(crate) fn read(&mut self, at: &Hour<'_>, totals: usize, coverage: usize, stats: usize, convoys: &BTreeSet<u32>) -> Changed {
         let mut changed = Changed::default();
         self.read_build_costs(at, stats, &mut changed);
         let coverage = at.input(coverage);
@@ -196,6 +207,7 @@ impl DesignCosts {
             });
         if partial != self.coverage_partial {
             self.coverage_partial = partial;
+            self.last_cost.clear();
             changed.all = true;
         }
         let totals = at.input(totals);
@@ -204,6 +216,7 @@ impl DesignCosts {
             let why = totals.refusal(TableId::ProductionTotals);
             if self.unread.as_ref() != Some(&why) {
                 self.unread = Some(why);
+                self.last_cost.clear();
                 changed.all = true;
             }
             self.rebuild = true;
@@ -211,11 +224,13 @@ impl DesignCosts {
         }
         self.bank.fresh();
         if self.unread.take().is_some() {
+            self.last_cost.clear();
             changed.all = true;
         }
         if std::mem::take(&mut self.rebuild) || at.fresh || totals.whole || totals.moved {
             self.rows.clear();
             self.run.clear();
+            self.last_cost.clear();
             let mut ignored = BTreeSet::new();
             for (slot, key) in totals.rows() {
                 let row = self.row(&totals, slot, key);
@@ -233,6 +248,7 @@ impl DesignCosts {
             let row = self.row(&totals, slot, key);
             self.put(key, row, &mut designs);
         }
+        let mut effective = BTreeSet::new();
         for &design in &designs {
             match self.run.get(&design) {
                 Some(&(tally, rows)) if rows > 0 => self.bank.hold(design, tally),
@@ -241,8 +257,14 @@ impl DesignCosts {
                     self.bank.release(&design);
                 }
             }
+            let now = self.cost_one(design).ok().map(|c| (c.units, c.spent, c.partial));
+            let unchanged = self.last_cost.get(&design).is_some_and(|&prev| same_cost(prev, now));
+            self.last_cost.insert(design, now);
+            if !unchanged || convoys.contains(&design) {
+                effective.insert(design);
+            }
         }
-        changed.designs = designs;
+        changed.designs = effective;
         changed
     }
 
@@ -295,6 +317,7 @@ impl DesignCosts {
 
     pub(crate) fn joined(&mut self, missed: bool) {
         self.bank.joined(missed);
+        self.last_cost.clear();
     }
 
     pub(crate) fn settle(&mut self) {

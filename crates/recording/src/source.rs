@@ -84,6 +84,10 @@ pub trait Source: Send + Sync {
     fn file(&self) -> Option<&RecordingFile> {
         None
     }
+
+    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
+        open(file)
+    }
 }
 
 pub trait Cursor: Send {

@@ -97,7 +97,7 @@ pub(super) fn read(layers: &ResolvedLayers, language: &str) -> io::Result<serde_
             }
             if let Some(text) = localisation.get(&key) {
                 let expanded = localisation.localise(key.as_bytes()).ok();
-                let text = expanded.as_deref().unwrap_or(text);
+                let text = expanded.as_deref().unwrap_or(&text);
                 let mut rest = text;
                 while let Some(at) = rest.find('$') {
                     rest = &rest[at + 1..];

@@ -56,7 +56,109 @@ impl std::fmt::Display for Unknown<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StaticIcon {
+    Chosen(Option<Box<str>>),
+    TriggerDependent,
+    Error(Box<str>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticFocus {
+    localisation: Option<Box<str>>,
+    pub cost: Option<f64>,
+    pub icon_present: bool,
+    pub icon: StaticIcon,
+}
+
+impl StaticFocus {
+    pub fn localisation<'a>(&'a self, id: &'a str) -> &'a str {
+        self.localisation.as_deref().unwrap_or(id)
+    }
+
+    pub fn button_sprite_overrides(&self, token: &str, tag: Option<&str>) -> Vec<String> {
+        if !self.icon_present {
+            return Vec::new();
+        }
+        let mut sprites = Vec::new();
+        if let Some(tag) = tag {
+            sprites.push(format!("GFX_{tag}_{token}"));
+        }
+        sprites.push(format!("GFX_{token}"));
+        sprites
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StaticFocuses {
+    entries: Vec<(Box<str>, StaticFocus)>,
+    coverage: Coverage,
+}
+
+impl StaticFocuses {
+    pub fn get(&self, id: &str) -> Result<Option<&StaticFocus>, &Gap> {
+        match self.coverage.unknown(id) {
+            Some(gap) => Err(gap),
+            None => Ok(self
+                .entries
+                .binary_search_by(|(key, _)| key.as_ref().cmp(id))
+                .ok()
+                .map(|at| &self.entries[at].1)),
+        }
+    }
+}
+
 impl Focuses {
+    pub fn to_static_lookup(&self, database: Database) -> StaticFocuses {
+        let store = self.store(database);
+        let mut entries = Vec::with_capacity(store.definitions.len());
+        for (id, def) in &store.definitions {
+            let localisation = (def.localisation != *id).then(|| def.localisation.as_str().into());
+            let icon = match def.icon(Some(false), |trigger| {
+                if trigger.is_empty() {
+                    Ok(true)
+                } else {
+                    Err(String::new())
+                }
+            }) {
+                Ok(chosen) => StaticIcon::Chosen(chosen.map(Box::from)),
+                Err(why) if why.is_empty() => StaticIcon::TriggerDependent,
+                Err(why) => StaticIcon::Error(why.into_boxed_str()),
+            };
+            entries.push((
+                id.as_str().into(),
+                StaticFocus {
+                    localisation,
+                    cost: def.cost,
+                    icon_present: def.icon_present,
+                    icon,
+                },
+            ));
+        }
+        StaticFocuses {
+            entries,
+            coverage: store.coverage.clone(),
+        }
+    }
+
+    pub fn strip_for_static_lookup(&mut self) {
+        for store in [Arc::make_mut(&mut self.national), Arc::make_mut(&mut self.continuous)] {
+            for def in store.definitions.values_mut() {
+                def.description = String::new();
+                def.alternate_icons.cases = Vec::new();
+                def.alternate_icon_present = false;
+                for case in &mut def.icons.cases {
+                    if let Some(trigger) = &mut case.trigger
+                        && !trigger.is_empty()
+                    {
+                        trigger.truncate(1);
+                        trigger.shrink_to_fit();
+                    }
+                }
+            }
+        }
+    }
+
     pub fn get_in(&self, database: Database, id: &str) -> Result<Option<&FocusDefinition>, &Gap> {
         self.store(database).get(id)
     }
@@ -1036,5 +1138,55 @@ mod sprite_override_tests {
         let bare = definition(b"focus_tree={focus={id=f_bare}}", "f_bare", Database::National);
         assert!(bare.button_sprite_overrides("f_bare", Some("SYN")).is_empty());
         assert_eq!(bare.sprite_overrides("f_bare", Some("SYN")), ["GFX_SYN_f_bare", "GFX_f_bare"]);
+    }
+
+    #[test]
+    fn static_focuses_match_focuses_and_preserve_coverage_and_icon_cases() {
+        content_reader_script::test_game::enter();
+        let (defs, _) = parse(
+            br#"focus_tree = {
+                focus = { id = F_plain cost = 10 icon = GFX_plain }
+                focus = { id = F_custom text = CUSTOM_LOC icon = { GFX_cond = { always = yes } GFX_fallback = yes } }
+                focus = { id = F_bare }
+                focus = { id = F_empty_icon icon = {} }
+            }"#,
+            Database::National,
+            &KeyNames::default(),
+        )
+        .unwrap();
+        let mut focuses = Focuses::default();
+        focuses.read_file(Database::National, defs);
+        let static_clean = focuses.to_static_lookup(Database::National);
+
+        let plain = static_clean.get("F_plain").unwrap().unwrap();
+        assert_eq!(plain.localisation("F_plain"), "F_plain");
+        assert_eq!(plain.cost, Some(10.0));
+        assert!(plain.icon_present);
+        assert_eq!(plain.icon, StaticIcon::Chosen(Some("GFX_plain".into())));
+        assert_eq!(plain.button_sprite_overrides("F_plain", Some("GER")), ["GFX_GER_F_plain", "GFX_F_plain"]);
+
+        let custom = static_clean.get("F_custom").unwrap().unwrap();
+        assert_eq!(custom.localisation("F_custom"), "CUSTOM_LOC");
+        assert!(custom.icon_present);
+        assert_eq!(custom.icon, StaticIcon::TriggerDependent);
+
+        let bare = static_clean.get("F_bare").unwrap().unwrap();
+        assert!(!bare.icon_present);
+        assert!(bare.button_sprite_overrides("F_bare", Some("GER")).is_empty());
+        assert_eq!(bare.icon, StaticIcon::Chosen(None));
+
+        let empty = static_clean.get("F_empty_icon").unwrap().unwrap();
+        assert!(empty.icon_present);
+        assert_eq!(empty.icon, StaticIcon::Chosen(None));
+
+        assert_eq!(static_clean.get("F_missing").unwrap(), None);
+
+        focuses.refuse_file(Database::National, "bad.txt", "unread suffix".into());
+        let static_gapped = focuses.to_static_lookup(Database::National);
+        assert!(static_gapped.get("F_plain").is_err(), "gap after file makes prior ID unknown");
+        assert_eq!(
+            static_gapped.get("F_missing").unwrap_err().path,
+            focuses.get_in(Database::National, "F_missing").unwrap_err().path
+        );
     }
 }

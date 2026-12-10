@@ -460,6 +460,17 @@ fn baseline_retention(
             | TableId::CharacterRoleTraits
             | TableId::StateResistance
             | TableId::Projects
+            | TableId::CombatLogGroups
+            | TableId::CombatLogMonths
+            | TableId::CombatLogManpower
+            | TableId::CombatLogTemplates
+            | TableId::CombatLogReferences
+            | TableId::CombatLogBattles
+            | TableId::CombatLogEnemyEquipment
+            | TableId::CombatLogBattleSides
+            | TableId::CombatLogBattleEquipment
+            | TableId::CombatLogBattleModifiers
+            | TableId::CombatLogBattleCountries
     ) {
         return BaselineRetention::Meta;
     }

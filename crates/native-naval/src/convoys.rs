@@ -610,7 +610,7 @@ impl Fold for ConvoyFold {
                 format!("Convoy health cannot be attributed at this hour: {}", links.refusal(TableId::CountryLinks))
             };
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
-            if !self.refused || eff.moved || links.moved || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if !self.refused || eff.moved || links.moved || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
                 self.shown.refuse(Some(Arc::from(why)));
@@ -688,6 +688,10 @@ impl Fold for ConvoyFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

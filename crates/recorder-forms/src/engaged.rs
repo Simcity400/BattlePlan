@@ -172,6 +172,13 @@ impl Default for EngagedForm {
 }
 
 impl EngagedForm {
+    pub fn table(&self) -> Option<u32> {
+        match &self.state {
+            State::Off => None,
+            State::Withholding { table, .. } | State::Folding { table, .. } => Some(*table),
+        }
+    }
+
     pub fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
         let table = declare(tables);
         let loaded = begin.start.loaded == Some(begin.start.first);
@@ -224,7 +231,7 @@ impl EngagedForm {
             State::Off => {}
             State::Withholding { table, why, told } => {
                 if !*told {
-                    let reason = tables.lexicon().id(why.as_str());
+                    let reason = tables.intern(why.as_str());
                     tables.state(*table).standing(Standing::Withheld(reason));
                     *told = true;
                 }
@@ -266,7 +273,7 @@ impl EngagedForm {
             State::Off => {}
             State::Withholding { table, why, told } => {
                 if !*told {
-                    let reason = tables.lexicon().id(why.as_str());
+                    let reason = tables.intern(why.as_str());
                     tables.state(*table).standing(Standing::Withheld(reason));
                     *told = true;
                 }

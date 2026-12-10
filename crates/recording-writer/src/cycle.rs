@@ -14,7 +14,7 @@ pub const CYCLE_HOURS: u64 = 7 * 24;
 
 pub const TAIL_BUDGET: u64 = 8 << 20;
 
-pub const THREADS: usize = 8;
+pub const THREADS: usize = 2;
 
 pub const CHAINS: &[&str] = &[RECORDS];
 
@@ -163,9 +163,13 @@ impl Cycles {
                 let (waiting, stopping) = (Arc::clone(&urgent), Arc::clone(&stop));
                 let thread = thread::Builder::new().name("recording compaction".to_owned()).spawn(move || {
                     pace.background();
-                    let input = open_at_length(read, length)?;
-                    let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
-                    layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    let out = (|| {
+                        let input = open_at_length(read, length)?;
+                        let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
+                        layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    })();
+                    engine_allocation::collect_now();
+                    out
                 })?;
                 self.job = Some(Job { thread, urgent, stop });
                 self.unpublished = Some((writer.file().revision(), length));
@@ -203,8 +207,12 @@ impl Cycles {
         thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let input = open_at_length(read, length)?;
-                    layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
+                    let out = (|| {
+                        let input = open_at_length(read, length)?;
+                        layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
+                    })();
+                    engine_allocation::collect_now();
+                    out
                 })
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("a compaction's thread ended without an image")))
@@ -290,7 +298,18 @@ impl Drop for Cycles {
 }
 
 fn on_own_thread<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
-    thread::scope(|scope| scope.spawn(work).join().unwrap_or_else(|_| Err(io::Error::other("a compaction's step ended without an outcome"))))
+    let out = thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let result = work();
+                engine_allocation::collect_now();
+                result
+            })
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("a compaction's step ended without an outcome")))
+    });
+    engine_allocation::collect_now();
+    out
 }
 
 fn open_at_length(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> io::Result<RecordingFile> {

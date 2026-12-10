@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
@@ -545,8 +545,8 @@ pub(crate) struct HistoryReader {
 pub(crate) struct DecodedHistory {
     generation: u64,
     read_hour: i32,
-    coverage: EventFeedCoverage,
-    script_refusals: u8,
+    refused_actors: HashSet<(u64, u32)>,
+    by_seq: HashMap<(u64, u64), Option<usize>>,
     events: Vec<EventFeedEvent>,
 }
 
@@ -561,7 +561,7 @@ impl HistoryReader {
         }
     }
 
-    fn decode_pack(&self, history: &In<'_>) -> Result<DecodedHistory, &'static str> {
+    fn header(&self, history: &In<'_>) -> Result<(u32, u64, i32), &'static str> {
         if !history.complete() {
             return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
         }
@@ -575,12 +575,34 @@ impl HistoryReader {
             .and_then(Result::ok)
             .ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         let script_refusals = history.number(self.script_refusals, row).and_then(|n| u8::try_from(n).ok()).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        if coverage != EventFeedCoverage::Complete || script_refusals != 0 {
+            return Err(decisions::EVENT_FEED_HISTORY_INCOMPLETE);
+        }
+        Ok((row, generation, read_hour))
+    }
+
+    fn decode_pack(&self, history: &In<'_>, row: u32, generation: u64, read_hour: i32) -> Result<DecodedHistory, &'static str> {
         let bytes = history.list(self.events, row).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         let stub = EventFeedHistoryRow { generation, read_hour, ..EventFeedHistoryRow::default() };
         let mut decoder = Decoder::new(bytes);
         let events = history_columns::decode(&stub, &mut decoder).map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         decoder.finish().map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
-        Ok(DecodedHistory { generation, read_hour, coverage, script_refusals, events })
+        let mut refused_actors = HashSet::new();
+        let mut by_seq: HashMap<(u64, u64), Option<usize>> = HashMap::with_capacity(events.len());
+        for (idx, ev) in events.iter().enumerate() {
+            if matches!(
+                ev.script.and_then(|script| script.change),
+                Some(EventFeedScriptChange::Decision(change))
+                    if matches!(change.operation, Operation::Refused | Operation::Invalidate)
+            ) {
+                refused_actors.insert((ev.generation, ev.actor.id));
+            }
+            by_seq
+                .entry((ev.generation, ev.sequence))
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(idx));
+        }
+        Ok(DecodedHistory { generation, read_hour, refused_actors, by_seq, events })
     }
 
     #[expect(clippy::too_many_arguments, reason = "Decision lifecycle lookup checks the event's generation, sequence, read hour, actor, instance and lifecycle against the history pack")]
@@ -599,33 +621,33 @@ impl HistoryReader {
         let Some(actor_id) = actor_id else {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         };
-        let pack = match cache.get_or_insert_with(|| self.decode_pack(history)) {
+        if cache.is_none() {
+            let (row, pack_gen, pack_read) = match self.header(history) {
+                Ok(h) => h,
+                Err(why) => {
+                    *cache = Some(Err(why));
+                    return Lifecycle::NotRecorded { reason: why };
+                }
+            };
+            if pack_gen != generation || pack_read != read_hour {
+                return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
+            }
+            *cache = Some(self.decode_pack(history, row, pack_gen, pack_read));
+        }
+        let pack = match cache.as_ref().expect("populated above") {
             Ok(pack) => pack,
             Err(why) => return Lifecycle::NotRecorded { reason: why },
         };
-        if pack.generation != generation
-            || pack.read_hour != read_hour
-            || pack.coverage != EventFeedCoverage::Complete
-            || pack.script_refusals != 0
-        {
+        if pack.generation != generation || pack.read_hour != read_hour {
             return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
         }
-        let owner_refused = pack.events.iter().any(|ev| {
-            ev.generation == generation
-                && ev.actor.id == actor_id
-                && matches!(
-                    ev.script.and_then(|script| script.change),
-                    Some(EventFeedScriptChange::Decision(change))
-                        if matches!(change.operation, Operation::Refused | Operation::Invalidate)
-                )
-        });
-        if owner_refused {
+        if pack.refused_actors.contains(&(generation, actor_id)) {
             return Lifecycle::NotRecorded { reason: decisions::COUNTRY_DECISION_STATE_REFUSED };
         }
-        let mut matched = pack.events.iter().filter(|ev| ev.generation == generation && ev.sequence == sequence);
-        let (Some(ev), None) = (matched.next(), matched.next()) else {
+        let Some(&Some(idx)) = pack.by_seq.get(&(generation, sequence)) else {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         };
+        let ev = &pack.events[idx];
         if ev.source as u8 != kind || ev.actor.id != actor_id {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         }
@@ -813,9 +835,9 @@ struct Edge {
 #[derive(Clone, PartialEq)]
 struct Occurrence {
     born: i32,
-    cells: Vec<Cell>,
+    cells: Box<[u8]>,
     children: Vec<Child>,
-    token: Option<String>,
+    token: Option<Box<str>>,
     card_status: Option<CardStatus>,
     latest_end: Option<EndKind>,
     has_timer: bool,
@@ -827,10 +849,10 @@ struct Occurrence {
     latest_lifecycle: Option<Lifecycle>,
     costs: CostAccumulator,
     readings: Vec<CostReading>,
-    unread: Option<String>,
+    unread: Option<Box<str>>,
     touched: bool,
     index: Option<Vec<(u8, u64)>>,
-    named: NameKey,
+    named: Box<[u8]>,
 }
 
 pub struct FeedLog {
@@ -842,10 +864,13 @@ pub struct FeedLog {
     look: LookTracker,
     history: HistoryReader,
     fields: [usize; 18],
-    seen: Kept<u128, ()>,
+    seen: KeptSet<u128>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
+    open_of: HashMap<u64, (u64, u64)>,
     occurrences: Kept<u64, Occurrence>,
+    touched_ids: BTreeSet<u64>,
+    closing_choices: HashSet<u64>,
     next: u64,
     first: Option<i32>,
     dark: Option<i32>,
@@ -1002,13 +1027,24 @@ fn put_cells(cells: &[Cell], w: &mut Writer) {
     w.list(cells, |w, cell| cell.encode(w));
 }
 
-fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
-    Ok(r.str()?.to_string())
+fn pack_cells(cells: &[Cell]) -> Box<[u8]> {
+    let mut w = Writer::default();
+    put_cells(cells, &mut w);
+    w.bytes.into_boxed_slice()
+}
+
+fn unpack_cells(bytes: &[u8]) -> Vec<Cell> {
+    let mut r = Reader::new(bytes);
+    r.list(Cell::decode).expect("valid packed occurrence cells")
+}
+
+fn box_str_of(r: &mut Reader<'_>) -> Result<Box<str>, CodecError> {
+    Ok(Box::from(r.str()?.as_ref()))
 }
 
 fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
     w.i64(i64::from(occurrence.born));
-    put_cells(&occurrence.cells, w);
+    w.bytes.extend_from_slice(&occurrence.cells);
     w.list(&occurrence.children, |w, child| {
         w.i64(i64::from(child.hour));
         put_cells(&child.cells, w);
@@ -1038,14 +1074,14 @@ fn put_occurrence(occurrence: &Occurrence, w: &mut Writer) {
             w.u64(value);
         });
     });
-    occurrence.named.put(w);
+    w.bytes.extend_from_slice(&occurrence.named);
 }
 
 fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
     let born = i32_of(r)?;
-    let cells = r.list(Cell::decode)?;
+    let cells = pack_cells(&r.list(Cell::decode)?);
     let children = r.list(|r| Ok(Child { hour: i32_of(r)?, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? }))?;
-    let token = r.opt(text_of)?;
+    let token = r.opt(box_str_of)?;
     let card_status = r.opt(status_of)?;
     let latest_end = r.opt(end_of)?;
     let has_timer = r.bool()?;
@@ -1076,10 +1112,10 @@ fn occurrence_of(r: &mut Reader<'_>) -> Result<Occurrence, CodecError> {
         latest_lifecycle,
         costs,
         readings,
-        unread: r.opt(text_of)?,
+        unread: r.opt(box_str_of)?,
         touched: r.bool()?,
         index: r.opt(|r| r.list(|r| Ok((r.u8()?, r.u64()?))))?,
-        named: NameKey::take(r)?,
+        named: NameKey::take(r)?.bytes().into_boxed_slice(),
     })
 }
 
@@ -1170,10 +1206,13 @@ impl FeedLog {
             look: LookTracker::new(),
             history: HistoryReader::new(),
             fields: FEED_FIELDS.map(|name| fold::column(TableId::FeedEvents, name)),
-            seen: Kept::new(),
+            seen: KeptSet::new(),
             partial_reads: Kept::new(),
             open: Kept::new(),
+            open_of: HashMap::new(),
             occurrences: Kept::new(),
+            touched_ids: BTreeSet::new(),
+            closing_choices: HashSet::new(),
             next: 0,
             first: None,
             dark: None,
@@ -1199,7 +1238,10 @@ impl FeedLog {
         self.seen.clear();
         self.partial_reads.clear();
         self.open.clear();
+        self.open_of.clear();
         self.occurrences.clear();
+        self.touched_ids.clear();
+        self.closing_choices.clear();
         self.next = 0;
         self.first = None;
         self.dark = None;
@@ -1319,6 +1361,7 @@ impl FeedLog {
                     absent(NO_SENDER)
                 };
                 let (name, description, art) = event_cells(&self.definitions, &self.names, edge.token.as_deref());
+                let held_description = if edge.token.is_some() { Cell::Empty } else { description };
                 let awaiting = NameKey::Code(KEY_AWAITING);
                 let option = option_cell(&self.definitions, &self.names, &awaiting).expect("the awaiting key reads");
                 let letter = letter_cell(&awaiting).expect("the awaiting key reads");
@@ -1333,7 +1376,7 @@ impl FeedLog {
                         absent(AWAITING),
                         Cell::Empty,
                         sender,
-                        description,
+                        held_description,
                         art,
                         letter,
                         token_cell(edge.token.as_deref()),
@@ -1345,9 +1388,9 @@ impl FeedLog {
         };
         let mut occurrence = Occurrence {
             born: at,
-            cells,
+            cells: pack_cells(&cells),
             children: Vec::new(),
-            token: edge.token.clone(),
+            token: edge.token.as_deref().map(Box::from),
             card_status: None,
             latest_end: None,
             has_timer: false,
@@ -1362,12 +1405,13 @@ impl FeedLog {
             unread: None,
             touched: true,
             index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()),
-            named,
+            named: named.bytes().into_boxed_slice(),
         };
         if opened_before {
-            occurrence.unread = Some(OPENED_BEFORE.to_owned());
+            occurrence.unread = Some(Box::from(OPENED_BEFORE));
         }
         self.occurrences.insert(id, occurrence);
+        self.touched_ids.insert(id);
         id
     }
 
@@ -1383,9 +1427,12 @@ impl FeedLog {
         let partial_read = self.partial_reads.contains_key(&edge.read);
         let Some(occurrence) = self.occurrences.get_mut(&id) else { return };
         occurrence.touched = true;
-        occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
-        if occurrence.token.is_none() && edge.token.is_some() {
-            occurrence.token.clone_from(&edge.token);
+        self.touched_ids.insert(id);
+        occurrence.unread = occurrence.unread.take().filter(|why| &**why == OPENED_BEFORE);
+        if occurrence.token.is_none()
+            && let Some(token) = &edge.token
+        {
+            occurrence.token = Some(Box::from(token.as_str()));
         }
         match which {
             Which::Decisions => {
@@ -1413,8 +1460,10 @@ impl FeedLog {
                     && let Some(days) = edge.days.filter(|&days| days > 0)
                 {
                     occurrence.has_timer = true;
-                    occurrence.cells[decision::TIMER] = Cell::Value(Value::known(Fixed::from(days)));
-                    occurrence.cells[decision::TIMER_FROM] = int(i64::from(edge.hour));
+                    let mut cells = unpack_cells(&occurrence.cells);
+                    cells[decision::TIMER] = Cell::Value(Value::known(Fixed::from(days)));
+                    cells[decision::TIMER_FROM] = int(i64::from(edge.hour));
+                    occurrence.cells = pack_cells(&cells);
                 }
                 if let Some(state) = lifecycle.filter(|s| s.is_applicable()) {
                     occurrence.latest_lifecycle = Some(state);
@@ -1477,17 +1526,29 @@ impl FeedLog {
                     let key = option_key(token, edge.option);
                     let child_key = key.clone();
                     let chosen = option_cell(&self.definitions, &self.names, &key).expect("an option key the fold just made reads");
-                    occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
-                    if let NameKey::List(named) = &mut occurrence.named
-                        && let Some(option) = named.last_mut()
+                    let mut cells = unpack_cells(&occurrence.cells);
+                    cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
+                    let mut named = NameKey::of(&occurrence.named).expect("valid packed occurrence named");
+                    if let NameKey::List(named_list) = &mut named
+                        && let Some(option) = named_list.last_mut()
                     {
                         *option = key;
                     }
-                    occurrence.cells[choice::OPTION] = chosen.clone();
-                    occurrence.cells[choice::RESOLVED] = int(i64::from(edge.hour));
+                    occurrence.named = named.bytes().into_boxed_slice();
+                    cells[choice::OPTION] = chosen.clone();
+                    cells[choice::RESOLVED] = int(i64::from(edge.hour));
+                    occurrence.cells = pack_cells(&cells);
                     occurrence.card_status = Some(CardStatus::Completed);
+                    if !edge.option.is_some_and(|ordinal| ordinal < 0) {
+                        self.closing_choices.insert(id);
+                    }
                     (chosen, Some(child_key))
                 } else {
+                    if let Some(tok) = token
+                        && matches!(self.definitions.event(tok), Ok(Some(ev)) if ev.hidden && ev.option_keys.is_empty())
+                    {
+                        self.closing_choices.insert(id);
+                    }
                     (absent(NOT_AN_OCCURRENCE), None)
                 };
                 let blank = || absent(NOT_AN_OCCURRENCE);
@@ -1534,6 +1595,7 @@ impl FeedLog {
                 let id = self.birth(at, edge, !opens, appearance, parties);
                 let link = if opens { sequence } else { edge.opener.unwrap_or(sequence) };
                 self.open.insert((generation, link), id);
+                self.open_of.insert(id, (generation, link));
                 id
             }
         };
@@ -1555,8 +1617,9 @@ impl FeedLog {
         let active: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
         for id in active {
             if let Some(occurrence) = self.occurrences.get_mut(&id) {
-                occurrence.unread = Some(why.clone());
+                occurrence.unread = Some(Box::from(why.as_str()));
                 occurrence.touched = true;
+                self.touched_ids.insert(id);
             }
         }
     }
@@ -1568,23 +1631,25 @@ impl FeedLog {
         let unread: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.unread.is_some() && o.card_status == Some(CardStatus::Active)).map(|(&id, _)| id).collect();
         for id in unread {
             if let Some(occurrence) = self.occurrences.get_mut(&id) {
-                occurrence.unread = Some(why.clone());
+                occurrence.unread = Some(Box::from(why.as_str()));
                 occurrence.touched = true;
+                self.touched_ids.insert(id);
             }
         }
     }
 
     fn settle(&mut self) {
         let which = self.which;
-        let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
+        let touched = std::mem::take(&mut self.touched_ids);
+        let closing_choices = std::mem::take(&mut self.closing_choices);
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
-            let mut cells = occurrence.cells.clone();
+            let mut cells = unpack_cells(&occurrence.cells);
             if which == Which::Decisions {
                 cells[decision::PP_COST] = cost_cell(occurrence.costs.political());
                 cells[decision::CP_COST] = cost_cell(occurrence.costs.command());
-                cells[decision::STATUS] = match (&occurrence.unread, occurrence.card_status) {
+                cells[decision::STATUS] = match (occurrence.unread.as_deref(), occurrence.card_status) {
                     (Some(why), Some(CardStatus::Active)) if why != OPENED_BEFORE => Cell::Text(TextValue::NotRecorded(reason(why))),
                     (Some(why), Some(status)) if why == OPENED_BEFORE => match card_status_text(status) {
                         TextValue::Known(text) => Cell::Text(TextValue::Partial { text, reason: reason(OPENED_BEFORE), bound: Bound::Partial }),
@@ -1594,18 +1659,48 @@ impl FeedLog {
                     (_, Some(status)) => Cell::Text(card_status_text(status)),
                     (_, None) => Cell::Text(TextValue::NotRecorded(reason(OPENED_BEFORE))),
                 };
-            } else if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
-                cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
+            } else {
+                if matches!(cells[choice::DESCRIPTION], Cell::Empty) {
+                    let (_, description, _) = event_cells(&self.definitions, &self.names, occurrence.token.as_deref());
+                    cells[choice::DESCRIPTION] = description;
+                }
+                if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
+                    cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
+                }
             }
-            let named = match (which, occurrence.named.list()) {
+            let raw_named = NameKey::of(&occurrence.named).expect("valid packed occurrence named");
+            let named = match (which, raw_named.list()) {
                 (Which::Choices, [event, option]) => NameKey::List(vec![NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone()]),
-                _ => occurrence.named.clone(),
+                _ => raw_named,
             };
             self.keyed.set(&RowKey::new(id.to_string()), named);
             let children = std::mem::take(&mut occurrence.children);
+            let born = occurrence.born;
+            let finished = match which {
+                Which::Decisions => occurrence.latest_end.is_some(),
+                Which::Choices => closing_choices.contains(&id),
+            };
             match occurrence.index.take() {
-                Some(index) => self.out.born(Birth { id, index, cells, children }),
-                None => self.out.amend(Amendment { index: Vec::new(), born: occurrence.born, id, cells, children }),
+                Some(index) => {
+                    let birth = Birth { id, index, cells, children };
+                    if finished {
+                        self.out.born_closed(birth);
+                    } else {
+                        self.out.born(birth);
+                    }
+                }
+                None => {
+                    self.out.amend(Amendment { index: Vec::new(), born, id, cells, children });
+                    if finished {
+                        self.out.close(born, id);
+                    }
+                }
+            }
+            if finished {
+                self.occurrences.remove(&id);
+                if let Some(link) = self.open_of.remove(&id) {
+                    self.open.remove(&link);
+                }
             }
         }
     }
@@ -1639,7 +1734,16 @@ impl Stream for FeedLog {
         }
         self.light(at.hour);
         let first = self.first.unwrap_or(at.hour);
+        if !events.whole {
+            for &(_, key) in events.deleted() {
+                self.seen.remove(&key);
+            }
+        }
         let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
+        if events.whole && !events.resumed && !self.seen.is_empty() {
+            let live: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
+            self.seen.retain(|key, _| live.contains(key));
+        }
         rows.sort_unstable_by_key(|&(_, key)| key);
         let [_, read_col, kind_col, .., coverage_col] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
@@ -1713,7 +1817,19 @@ impl Stream for FeedLog {
         self.seen.import(SEEN, records, unit_of)?;
         self.partial_reads.import(PARTIAL_READS, records, unit_of)?;
         self.open.import(OPEN, records, id_of)?;
-        self.occurrences.import(OCCURRENCES, records, occurrence_of)
+        self.open_of.clear();
+        for (&link, &id) in self.open.iter() {
+            self.open_of.insert(id, link);
+        }
+        self.occurrences.import(OCCURRENCES, records, occurrence_of)?;
+        self.touched_ids.clear();
+        self.closing_choices.clear();
+        for (&id, occurrence) in self.occurrences.iter() {
+            if occurrence.touched {
+                self.touched_ids.insert(id);
+            }
+        }
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1728,6 +1844,14 @@ impl Stream for FeedLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.seen.freeze_cold();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.first.is_some() { None } else { Some(i32::MIN) }
     }
 }
 

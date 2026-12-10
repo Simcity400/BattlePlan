@@ -868,6 +868,10 @@ impl Stream for IdeaRuns {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.out.changed(handover::HISTORY, out)
     }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1224,8 +1228,8 @@ impl IdeaTable {
             definitions: Arc::clone(&facts.definitions),
             scripted: Arc::clone(&facts.scripted),
             show_hidden: facts.show_hidden,
-            shown_names: Shown::new(columns(&NAMES)),
-            shown_held: Shown::new(columns(&ACTIVE)),
+            shown_names: Shown::compact(columns(&NAMES)),
+            shown_held: Shown::compact(columns(&ACTIVE)),
             book: Book::new(),
             appearance_fields: APPEARANCE_FIELDS.map(|f| fold::column(TableId::CountryAppearance, f)),
             character_fields: CHARACTER_FIELDS.map(|f| fold::column(TableId::Characters, f)),
@@ -1306,8 +1310,8 @@ impl IdeaTable {
     }
 
     fn noted(&mut self, row: &RowKey, key_at: impl Fn(Option<i32>) -> NameKey, hour: i32) -> i32 {
-        if let Some(held) = self.keyed.get(row).and_then(noted_hour)
-            && self.keyed.get(row) == Some(&key_at(Some(held)))
+        if let Some(held) = self.keyed.get(row).as_ref().and_then(noted_hour)
+            && self.keyed.matches(row, &key_at(Some(held)))
         {
             return held;
         }
@@ -1898,6 +1902,13 @@ impl Fold for IdeaTable {
         }
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        match self.mode {
+            Mode::Names => self.shown_names.view(),
+            Mode::Held => self.shown_held.view(),
+        }
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         let shown = match self.mode {
             Mode::Names => self.shown_names.export(handover::SHOWN, out),
@@ -2138,8 +2149,16 @@ impl Fold for IdeaCategoriesFold {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
     }
 }
 

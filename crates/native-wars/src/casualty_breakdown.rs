@@ -689,7 +689,7 @@ impl CasualtyBreakdownFold {
                 let next = if let Some(&(taken_a, taken_b)) = present.get(&key) {
                     let placed = self.placed(key, state.placed, client);
                     let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, placed, unwitnessed_now: false, ..state };
-                    if state == next {
+                    if state.kept() == next.kept() {
                         continue;
                     }
                     next
@@ -710,7 +710,13 @@ impl CasualtyBreakdownFold {
                 changed = true;
                 let kept = next.kept();
                 let ends = Lifetime::of(key);
-                dirty_owners.extend([ends.a, ends.b]);
+                let both = state.living != next.living || state.unwitnessed_now != next.unwitnessed_now;
+                if both || state.taken_a != next.taken_a || state.placed[0] != next.placed[0] {
+                    dirty_owners.insert(ends.a);
+                }
+                if both || state.taken_b != next.taken_b || state.placed[1] != next.placed[1] {
+                    dirty_owners.insert(ends.b);
+                }
                 if self.lives.get(&key) != Some(&kept) {
                     self.lives.insert(key, kept);
                     if self.owners_ready {
@@ -1140,6 +1146,10 @@ impl Fold for CasualtyBreakdownFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

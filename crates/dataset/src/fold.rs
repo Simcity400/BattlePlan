@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_columnar::manifest::Status;
@@ -99,7 +99,7 @@ pub trait Fold: Send {
         if !self.take(&mut bytes) {
             return false;
         }
-        match crate::changed(&bytes, self.shown().table.columns().len()) {
+        match crate::changed(&bytes, self.shown_view().columns().len()) {
             Ok(changed) => {
                 *out = changed;
                 true
@@ -129,6 +129,10 @@ pub trait Fold: Send {
     }
 
     fn shown(&self) -> &State;
+
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        crate::ShownView::full(self.shown())
+    }
 
     fn state(&self) -> Arc<State> {
         Arc::new(self.shown().clone())
@@ -180,6 +184,12 @@ pub trait Fold: Send {
         None
     }
 
+    fn shed(&mut self) {}
+
+    fn next_wake(&self) -> Option<i32> {
+        Some(i32::MIN)
+    }
+
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
         Vec::new()
     }
@@ -190,6 +200,7 @@ pub struct Hour<'a> {
     pub hour: i32,
     pub fresh: bool,
     pub resumed: bool,
+    pub tick: u64,
     inputs: &'a [StoreInput],
     store: Option<&'a Store>,
     map: &'a [usize],
@@ -201,11 +212,15 @@ pub struct Hour<'a> {
 
 impl<'a> Hour<'a> {
     pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, resumed: false, inputs, store: Some(store), map, before, holders: None, fields: None, field_masks: None }
+        Self { hour, fresh, resumed: false, tick: 0, inputs, store: Some(store), map, before, holders: None, fields: None, field_masks: None }
     }
 
     pub fn without_tables(hour: i32, fresh: bool) -> Self {
-        Self { hour, fresh, resumed: false, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None, field_masks: None }
+        Self { hour, fresh, resumed: false, tick: 0, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None, field_masks: None }
+    }
+
+    pub fn at_tick(self, tick: u64) -> Self {
+        Self { tick, ..self }
     }
 
     pub fn resuming(self) -> Self {
@@ -236,6 +251,21 @@ impl<'a> Hour<'a> {
         self.holders
     }
 
+    pub fn all_inputs_quiet(&self) -> bool {
+        if self.fresh || self.resumed {
+            return false;
+        }
+        if let Some(holders) = self.holders
+            && (holders.whole() || holders.renamed() || !holders.changed().is_empty())
+        {
+            return false;
+        }
+        (0..self.map.len()).all(|i| {
+            let inp = self.input(i);
+            inp.quiet() && !inp.moved && !inp.rewitnessed()
+        })
+    }
+
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
         let src = Source { input: &self.inputs[shared], store: self.store.expect("an hour with inputs holds their store") };
@@ -252,7 +282,15 @@ impl<'a> Hour<'a> {
             }
             mask
         };
-        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields, field_mask }
+        let state_resumed = self.resumed && !src.is_log();
+        In {
+            src,
+            whole: self.fresh || state_resumed || src.anew(),
+            moved: self.before[shared] != Some(src.status()),
+            resumed: state_resumed || src.resumed(),
+            fields,
+            field_mask,
+        }
     }
 }
 
@@ -428,49 +466,54 @@ impl Held {
     }
 }
 
-fn bump<K: Ord>(map: &mut BTreeMap<K, u32>, key: K, up: bool) -> bool {
-    if up {
-        *map.entry(key).or_default() += 1;
-        return false;
-    }
-    if let Some(count) = map.get_mut(&key) {
-        *count -= 1;
-        if *count == 0 {
-            map.remove(&key);
+fn bump_pair(vec: &mut Vec<(u32, u32)>, key: u32, up: bool) {
+    match vec.binary_search_by_key(&key, |&(k, _)| k) {
+        Ok(idx) => {
+            if up {
+                vec[idx].1 += 1;
+            } else {
+                vec[idx].1 -= 1;
+                if vec[idx].1 == 0 {
+                    vec.remove(idx);
+                }
+            }
+        }
+        Err(idx) => {
+            if up {
+                vec.insert(idx, (key, 1));
+            }
         }
     }
-    map.is_empty()
 }
 
-fn bump_in<O: Ord + std::hash::Hash + Copy, K: Ord>(outer: &mut impl Nested<O, K>, at: O, key: K, up: bool) {
-    if bump(outer.inner(at), key, up) {
-        outer.drop_inner(at);
+fn bump_triple(vec: &mut Vec<(u32, u32, u32)>, outer: u32, inner: u32, up: bool) {
+    match vec.binary_search_by_key(&(outer, inner), |&(a, b, _)| (a, b)) {
+        Ok(idx) => {
+            if up {
+                vec[idx].2 += 1;
+            } else {
+                vec[idx].2 -= 1;
+                if vec[idx].2 == 0 {
+                    vec.remove(idx);
+                }
+            }
+        }
+        Err(idx) => {
+            if up {
+                vec.insert(idx, (outer, inner, 1));
+            }
+        }
     }
 }
 
-trait Nested<O, K> {
-    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32>;
-    fn drop_inner(&mut self, at: O);
-}
-
-impl<O: Ord, K> Nested<O, K> for BTreeMap<O, BTreeMap<K, u32>> {
-    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32> {
-        self.entry(at).or_default()
+#[inline]
+fn range_of(vec: &[(u32, u32, u32)], outer: u32) -> &[(u32, u32, u32)] {
+    let start = vec.partition_point(|&(a, _, _)| a < outer);
+    let mut end = start;
+    while end < vec.len() && vec[end].0 == outer {
+        end += 1;
     }
-
-    fn drop_inner(&mut self, at: O) {
-        self.remove(&at);
-    }
-}
-
-impl<O: Eq + std::hash::Hash, K> Nested<O, K> for HashMap<O, BTreeMap<K, u32>> {
-    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32> {
-        self.entry(at).or_default()
-    }
-
-    fn drop_inner(&mut self, at: O) {
-        self.remove(&at);
-    }
+    &vec[start..end]
 }
 
 pub enum Holder<'a> {
@@ -480,17 +523,18 @@ pub enum Holder<'a> {
 
 #[derive(Default)]
 pub struct Holding {
-    rows: HashMap<u128, Held>,
-    spelled: BTreeMap<u128, Arc<str>>,
-    tags: HashMap<u32, Arc<str>>,
+    rows: Vec<u128>,
+    spelled: Vec<(u128, Arc<str>)>,
+    tags: Vec<(u32, Arc<str>)>,
     refused: Option<String>,
-    slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
-    tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
-    id_slots: HashMap<u32, BTreeMap<u32, u32>>,
-    slot_ids: BTreeMap<u32, BTreeMap<u32, u32>>,
-    unknown: BTreeMap<u32, u32>,
-    unresolved: BTreeMap<u32, u32>,
+    slot_tags: Vec<(u32, u32, u32)>,
+    tag_slots: Vec<(u32, u32, u32)>,
+    id_slots: Vec<(u32, u32, u32)>,
+    slot_ids: Vec<(u32, u32, u32)>,
+    unknown: Vec<(u32, u32)>,
+    unresolved: Vec<(u32, u32)>,
     version: u64,
+    seeded: bool,
 }
 
 pub const ZERO_COUNTRY: u32 = 0;
@@ -503,21 +547,29 @@ pub const HOLDER_TABLES: [Input; 2] = [
 ];
 
 impl Holding {
+    fn tag_str(&self, number: u32) -> &str {
+        self.tags
+            .binary_search_by_key(&number, |&(n, _)| n)
+            .map_or("", |idx| &*self.tags[idx].1)
+    }
+
     fn count(&mut self, held: Held, up: bool, changed: &mut BTreeSet<u32>) {
         self.version += 1;
         if held.number == UNKNOWN {
-            bump(&mut self.unknown, held.slot, up);
+            bump_pair(&mut self.unknown, held.slot, up);
             return;
         }
         if held.slot == NONE {
-            bump(&mut self.unresolved, held.number, up);
+            bump_pair(&mut self.unresolved, held.number, up);
             return;
         }
-        bump_in(&mut self.slot_tags, held.slot, held.number, up);
-        bump_in(&mut self.tag_slots, held.number, held.slot, up);
-        changed.extend(self.tag_slots.get(&held.number).into_iter().flat_map(|slots| slots.keys().copied()));
-        bump_in(&mut self.id_slots, held.id, held.slot, up);
-        bump_in(&mut self.slot_ids, held.slot, held.id, up);
+        bump_triple(&mut self.slot_tags, held.slot, held.number, up);
+        bump_triple(&mut self.tag_slots, held.number, held.slot, up);
+        for &(_, slot, _) in range_of(&self.tag_slots, held.number) {
+            changed.insert(slot);
+        }
+        bump_triple(&mut self.id_slots, held.id, held.slot, up);
+        bump_triple(&mut self.slot_ids, held.slot, held.id, up);
         changed.insert(held.slot);
     }
 
@@ -525,20 +577,66 @@ impl Holding {
         match own.filter(|text| !text.is_empty()) {
             Some(text) => {
                 let text: Arc<str> = Arc::from(String::from_utf8_lossy(text).as_ref());
-                self.spelled.insert(key, Arc::clone(&text)) != Some(text)
+                match self.spelled.binary_search_by_key(&key, |&(k, _)| k) {
+                    Ok(idx) => {
+                        if self.spelled[idx].1 == text {
+                            false
+                        } else {
+                            self.spelled[idx].1 = text;
+                            true
+                        }
+                    }
+                    Err(idx) => {
+                        self.spelled.insert(idx, (key, text));
+                        true
+                    }
+                }
             }
-            None => self.spelled.remove(&key).is_some(),
+            None => match self.spelled.binary_search_by_key(&key, |&(k, _)| k) {
+                Ok(idx) => {
+                    self.spelled.remove(idx);
+                    true
+                }
+                Err(_) => false,
+            },
         }
     }
 
     fn name(&mut self, number: u32, names: &In<'_>, tag: usize) -> bool {
         let first = u128::from(number) << 96;
-        let own = self.spelled.range(first..=first | ((1u128 << 96) - 1)).next().map(|(_, text)| Arc::clone(text));
+        let last = first | ((1u128 << 96) - 1);
+        let at = self.spelled.partition_point(|&(k, _)| k < first);
+        let own = self.spelled.get(at).filter(|&&(k, _)| k <= last).map(|(_, text)| Arc::clone(text));
         let text = own.unwrap_or_else(|| {
             let text = names.find(u128::from(number)).and_then(|slot| names.text(tag, slot)).filter(|text| !text.is_empty());
             text.map_or_else(|| Arc::from(format!("tag {number}")), |text| Arc::from(String::from_utf8_lossy(text).as_ref()))
         });
-        self.tags.insert(number, Arc::clone(&text)).is_none_or(|held| held != text)
+        match self.tags.binary_search_by_key(&number, |&(n, _)| n) {
+            Ok(idx) => {
+                if self.tags[idx].1 == text {
+                    false
+                } else {
+                    self.tags[idx].1 = text;
+                    true
+                }
+            }
+            Err(idx) => {
+                self.tags.insert(idx, (number, text));
+                true
+            }
+        }
+    }
+
+    fn shrink(&mut self) {
+        self.rows.shrink_to_fit();
+        self.spelled.shrink_to_fit();
+        self.tags.shrink_to_fit();
+        self.slot_tags.shrink_to_fit();
+        self.tag_slots.shrink_to_fit();
+        self.id_slots.shrink_to_fit();
+        self.slot_ids.shrink_to_fit();
+        self.unknown.shrink_to_fit();
+        self.unresolved.shrink_to_fit();
     }
 
     pub fn update(&mut self, holders: &In<'_>, names: &In<'_>) -> BTreeSet<u32> {
@@ -546,47 +644,56 @@ impl Holding {
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
         self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal(TableId::TagHolders)));
-        if holders.quiet() {
+        if self.seeded && holders.quiet() {
             return changed;
         }
-        if holders.whole {
-            changed.extend(self.slot_tags.keys().copied());
-            let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), ..Holding::default() };
+        if !self.seeded || holders.whole {
+            changed.extend(self.slots());
+            let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), seeded: true, ..Holding::default() };
             let mut numbers = BTreeSet::new();
             for (slot, key) in holders.rows() {
                 let held = Held::of(key);
                 fresh.own(key, holders.text(tag, slot));
                 numbers.insert(held.number);
-                fresh.rows.insert(key, held);
+                if let Err(idx) = fresh.rows.binary_search(&key) {
+                    fresh.rows.insert(idx, key);
+                }
                 fresh.count(held, true, &mut changed);
             }
             for number in numbers {
                 fresh.name(number, names, name);
             }
+            fresh.shrink();
             *self = fresh;
         } else {
             let mut numbers = BTreeSet::new();
             for &(_, key) in holders.deleted() {
-                if let Some(held) = self.rows.remove(&key) {
-                    self.spelled.remove(&key);
+                if let Ok(idx) = self.rows.binary_search(&key) {
+                    self.rows.remove(idx);
+                    if let Ok(sidx) = self.spelled.binary_search_by_key(&key, |&(k, _)| k) {
+                        self.spelled.remove(sidx);
+                    }
+                    let held = Held::of(key);
                     numbers.insert(held.number);
                     self.count(held, false, &mut changed);
                 }
             }
             for (slot, key) in holders.touched() {
                 let held = Held::of(key);
-                if self.own(key, holders.text(tag, slot)) || !self.rows.contains_key(&key) {
+                let present = self.rows.binary_search(&key);
+                if self.own(key, holders.text(tag, slot)) || present.is_err() {
                     numbers.insert(held.number);
                 }
-                if self.rows.contains_key(&key) {
-                    continue;
+                if let Err(idx) = present {
+                    self.rows.insert(idx, key);
+                    self.count(held, true, &mut changed);
                 }
-                self.rows.insert(key, held);
-                self.count(held, true, &mut changed);
             }
             for number in numbers {
                 if self.name(number, names, name) {
-                    changed.extend(self.tag_slots.get(&number).into_iter().flat_map(|slots| slots.keys().copied()));
+                    for &(_, slot, _) in range_of(&self.tag_slots, number) {
+                        changed.insert(slot);
+                    }
                 }
             }
         }
@@ -599,36 +706,36 @@ impl Holding {
 
     pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
         if !alive {
-            if let Some(held) = self.rows.remove(&key) {
-                self.spelled.remove(&key);
-                self.count(held, false, changed);
+            if let Ok(idx) = self.rows.binary_search(&key) {
+                self.rows.remove(idx);
+                if let Ok(sidx) = self.spelled.binary_search_by_key(&key, |&(k, _)| k) {
+                    self.spelled.remove(sidx);
+                }
+                self.count(Held::of(key), false, changed);
             }
             return;
         }
-        if self.rows.contains_key(&key) {
-            return;
+        if let Err(idx) = self.rows.binary_search(&key) {
+            self.rows.insert(idx, key);
+            self.count(Held::of(key), true, changed);
         }
-        let held = Held::of(key);
-        self.rows.insert(key, held);
-        self.count(held, true, changed);
     }
 
     pub fn holder(&self, slot: u32) -> Option<Holder<'_>> {
-        let tags = self.slot_tags.get(&slot)?;
-        let named = |number: &u32| self.tags.get(number).map_or("", |t| &**t);
-        match tags.keys().collect::<Vec<_>>().as_slice() {
+        let tags = range_of(&self.slot_tags, slot);
+        match tags {
             [] => None,
-            [one] => Some(Holder::One { tag: named(one), shared: self.tag_slots.get(one).is_some_and(|slots| slots.len() > 1) }),
-            many => Some(Holder::Many(many.iter().map(|n| named(n)).collect())),
+            [(_, one, _)] => Some(Holder::One { tag: self.tag_str(*one), shared: range_of(&self.tag_slots, *one).len() > 1 }),
+            many => Some(Holder::Many(many.iter().map(|&(_, n, _)| self.tag_str(n)).collect())),
         }
     }
 
     pub fn slots_of_id(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
-        self.id_slots.get(&id).into_iter().flat_map(|slots| slots.keys().copied())
+        range_of(&self.id_slots, id).iter().map(|&(_, slot, _)| slot)
     }
 
     pub fn ids_of_slot(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
-        self.slot_ids.get(&slot).into_iter().flat_map(|ids| ids.keys().copied())
+        range_of(&self.slot_ids, slot).iter().map(|&(_, id, _)| id)
     }
 
     pub fn refused(&self) -> Option<&str> {
@@ -640,18 +747,29 @@ impl Holding {
     }
 
     pub fn held(&self, slot: u32) -> bool {
-        self.slot_tags.contains_key(&slot)
+        !range_of(&self.slot_tags, slot).is_empty()
     }
 
     pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
-        self.slot_tags.keys().copied()
+        let mut prev: Option<u32> = None;
+        self.slot_tags.iter().filter_map(move |&(slot, _, _)| {
+            if prev == Some(slot) {
+                None
+            } else {
+                prev = Some(slot);
+                Some(slot)
+            }
+        })
     }
 
     pub fn unresolved(&self) -> Option<String> {
-        if let Some((&reason, _)) = self.unknown.first_key_value() {
+        if let Some(&(reason, _)) = self.unknown.first() {
             return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or("No holder is known at these hours").to_owned());
         }
-        self.unresolved.first_key_value().map(|(number, _)| format!("Who holds {} is not known at this hour", self.tags.get(number).map_or("a tag", |t| &**t)))
+        self.unresolved.first().map(|&(number, _)| {
+            let name = self.tags.binary_search_by_key(&number, |&(n, _)| n).map_or("a tag", |idx| &*self.tags[idx].1);
+            format!("Who holds {name} is not known at this hour")
+        })
     }
 }
 
@@ -686,9 +804,9 @@ impl Holders {
         self.last = Some(hour);
         self.renamed = unresolved_changed || first_hour;
         if self.renamed || self.whole {
-            visit(self.holding.slot_tags.len());
+            visit(self.holding.slots().count());
             self.countries.clear();
-            for &slot in self.holding.slot_tags.keys() {
+            for slot in self.holding.slots() {
                 if let Some(country) = country(&self.holding, identities, slot, hour) {
                     self.countries.insert(slot, country);
                 }
@@ -696,14 +814,14 @@ impl Holders {
             return;
         }
         if identity_changed {
-            visit(self.holding.slot_tags.len());
+            visit(self.holding.slots().count());
             let mut any = false;
             for &slot in &self.changed {
-                if !self.holding.slot_tags.contains_key(&slot) && self.countries.remove(&slot).is_some() {
+                if !self.holding.held(slot) && self.countries.remove(&slot).is_some() {
                     any = true;
                 }
             }
-            for &slot in self.holding.slot_tags.keys() {
+            for slot in self.holding.slots() {
                 let next = country(&self.holding, identities, slot, hour);
                 if self.countries.get(&slot) != next.as_ref() {
                     match next {
@@ -827,6 +945,10 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.take_day(out)
     }
 
+    fn settle_day(&mut self) {
+        self.fold.settle_day();
+    }
+
     fn fault(&self) -> Option<&str> {
         self.fold.fault()
     }
@@ -837,6 +959,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn shown(&self) -> &State {
         self.fold.shown()
+    }
+
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        self.fold.shown_view()
     }
 
     fn state(&self) -> Arc<State> {
@@ -883,6 +1009,14 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
         self.fold.keys_mut()
+    }
+
+    fn shed(&mut self) {
+        self.fold.shed();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        self.fold.next_wake()
     }
 
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {

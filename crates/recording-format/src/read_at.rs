@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 pub trait ReadAt {
     fn len(&self) -> io::Result<u64>;
@@ -64,6 +65,14 @@ pub trait Sink {
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()>;
 
     fn set_len(&mut self, length: u64) -> io::Result<()>;
+
+    fn flush_sink(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        None
+    }
 }
 
 fn within(at: u64, count: usize, length: u64) -> io::Result<usize> {
@@ -124,6 +133,27 @@ pub struct FileSink {
     buf: Vec<u8>,
 }
 
+fn write_all_at(file: &std::fs::File, mut offset: u64, mut bytes: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !bytes.is_empty() {
+            let n = file.seek_write(bytes, offset)?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
+            }
+            offset += n as u64;
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(bytes, offset)
+    }
+}
+
 impl FileSink {
     pub fn new(file: std::fs::File) -> io::Result<FileSink> {
         let length = file.metadata()?.len();
@@ -134,9 +164,7 @@ impl FileSink {
         if self.buf.is_empty() {
             return Ok(());
         }
-        use std::io::{Seek, SeekFrom, Write};
-        self.file.seek(SeekFrom::Start(self.disk_length))?;
-        self.file.write_all(&self.buf)?;
+        write_all_at(&self.file, self.disk_length, &self.buf)?;
         self.disk_length += self.buf.len() as u64;
         self.buf.clear();
         Ok(())
@@ -163,9 +191,7 @@ impl Sink for FileSink {
         }
         if bytes.len() >= SINK_BUF_CAP {
             self.flush_buf()?;
-            use std::io::{Seek, SeekFrom, Write};
-            self.file.seek(SeekFrom::Start(self.disk_length))?;
-            self.file.write_all(bytes)?;
+            write_all_at(&self.file, self.disk_length, bytes)?;
             self.disk_length += bytes.len() as u64;
             self.length = self.disk_length;
             return Ok(());
@@ -204,11 +230,9 @@ impl Sink for FileSink {
     }
 
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
         within(at, bytes.len(), self.length)?;
         self.flush_buf()?;
-        self.file.seek(SeekFrom::Start(at))?;
-        self.file.write_all(bytes)?;
+        write_all_at(&self.file, at, bytes)?;
         Ok(())
     }
 
@@ -218,6 +242,17 @@ impl Sink for FileSink {
         self.length = length;
         self.disk_length = length;
         Ok(())
+    }
+
+    fn flush_sink(&mut self) -> io::Result<()> {
+        self.flush_buf()
+    }
+
+    fn reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        self.file
+            .try_clone()
+            .ok()
+            .map(|file| Arc::new(file) as Arc<dyn ReadAt + Send + Sync>)
     }
 }
 
@@ -242,6 +277,40 @@ mod tests {
         let mut all = [0u8; 20];
         sink.read_at(0, &mut all).unwrap();
         assert_eq!(&all, b"0123456789abcdefGHIJ");
+        drop(sink);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_sink_concurrent_reader_and_append_preserves_bytes() {
+        let dir = std::env::temp_dir().join(format!("bp-filesink-race-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("race.bin");
+        let file = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).unwrap();
+        let mut sink = FileSink::new(file).unwrap();
+        let prefix = vec![0xA5u8; 4096];
+        sink.append(&prefix).unwrap();
+        sink.flush_sink().unwrap();
+        let reader = sink.reader().unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_r = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop_r.load(std::sync::atomic::Ordering::Relaxed) {
+                reader.read_at(0, &mut buf).unwrap();
+                assert!(buf.iter().all(|&b| b == 0xA5), "prefix overwritten by concurrent append");
+            }
+        });
+        let chunk = [0x5Au8; 1024];
+        for _ in 0..2000 {
+            sink.append(&chunk).unwrap();
+            sink.flush_sink().unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        handle.join().unwrap();
+        let mut check = vec![0u8; 4096];
+        sink.read_at(0, &mut check).unwrap();
+        assert_eq!(check, prefix);
         drop(sink);
         let _ = std::fs::remove_file(&path);
     }

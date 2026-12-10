@@ -105,6 +105,11 @@ impl Reader {
         Ok(Self::with_threads(source, limits, Arc::new(Wall), threads))
     }
 
+    pub fn reopen_with(&self, file: Arc<dyn ReadAt + Send + Sync>, threads: Threads) -> Result<Reader, Refused> {
+        let source = self.inner.source.reopen(file)?;
+        Ok(Self::with_threads(source, self.inner.limits, Arc::clone(&self.inner.clock), threads))
+    }
+
     pub fn open_clocked(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, clock: Arc<dyn Clock>) -> Result<Reader, Refused> {
         let source = crate::source::open(file)?;
         Ok(Self::with(source, limits, clock))

@@ -1227,6 +1227,10 @@ impl Fold for Projects {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -1267,6 +1271,14 @@ impl Fold for Projects {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused {
+            Some(i32::MIN)
+        } else {
+            self.due.first_key_value().map(|(&h, _)| h)
+        }
     }
 }
 
@@ -1471,6 +1483,10 @@ impl Stream for ProjectHistoryStream {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.out.changed(handover::HISTORY, out)
     }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
+    }
 }
 
 pub struct ProjectNames {
@@ -1627,6 +1643,10 @@ impl Fold for ProjectNames {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -1663,6 +1683,10 @@ impl Fold for ProjectNames {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
     }
 }
 
