@@ -2514,6 +2514,22 @@ fn the_axis_holds_a_spike_until_the_glide_has_left_it() {
     let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 32, H1936 + 56)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     assert!(d.layout.domain.shown_at_rest().1 >= 1000.0, "the step at the window's first hour is drawn from 1000: {:?}", d.layout.domain);
+    let sparse = vec![(H1936, known(2218)), (H1936 + 1, known(2210))];
+    let mut dense: Vec<(i32, Value)> = (0..300).map(|h| (H1936 + h, known(2218))).collect();
+    dense.push((H1936 + 8200, known(2210)));
+    for readings in [sparse, dense] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 8224, "Value", Format::Integer);
+        b.trailing_days(1);
+        b.min(Fixed::integer(0)).max(Fixed::integer(1));
+        b.line("L0", who("Line 0", 0)).readings(readings);
+        let m = b.build().unwrap().into_model();
+        let n = stepped_by(&m, &(1, vec![None; 5], 0));
+        for fraction in [0.0, 0.5, 1.0] {
+            let (l, list) = draw_posed(&kit, &m, Some(&n), 200.0, 263.16458, fraction);
+            let bad = posed_outside(&l, &list, fraction);
+            assert!(bad.is_empty(), "a level a sub-pixel change left before the window is never held into view: {bad:?} {:?}", l.domain);
+        }
+    }
 }
 
 #[test]

@@ -275,6 +275,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         grain: 1,
         x_origin: 0.0,
         domain,
+        hold: crate::facts::hold_hours(model, window, shift),
         scale: Scale::Linear,
         axis,
         y_ticks: Vec::new(),
