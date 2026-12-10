@@ -250,7 +250,7 @@ impl Draw<'_> {
 
     fn prompt_failure(&mut self, ui: &mut Ui) {
         if let Some(failed) = self.model.prompt_failure.clone() {
-            self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy);
+            self.status(ui, "prompt failure", &failed.notice, Some(Act::Retry(failed.retry)), !self.model.prompt_busy());
         }
     }
 
@@ -368,7 +368,7 @@ impl Draw<'_> {
 
     fn card(&mut self, ui: &mut Ui) {
         let model = self.model;
-        let Some(card) = words::card(&model.snapshot, model.held_size) else {
+        let Some(card) = words::card(&model.snapshot, model.held_size, model.answering) else {
             self.waiting_row(ui);
             return;
         };
@@ -483,7 +483,7 @@ impl Draw<'_> {
             kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
         }
         self.prompt_failure(ui);
-        let busy = model.prompt_busy;
+        let busy = model.prompt_busy();
         ui.horizontal(|ui| {
             if discarding {
                 let cancel = kit::button(ui, self.kit, Kind::Quiet, "Cancel", !busy);
@@ -495,7 +495,7 @@ impl Draw<'_> {
                 }
                 if model.offers(&Act::Stop(true)) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.button(ui, Kind::Danger, "Discard", !busy) {
+                        if self.button(ui, Kind::Danger, words::discard_label(model.answering), !busy) {
                             self.act(Act::Stop(true));
                         }
                     });
@@ -507,7 +507,7 @@ impl Draw<'_> {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if model.offers(&Act::Stop(false)) {
-                    let save = kit::button(ui, self.kit, Kind::Primary, if model.quitting() { "Save And Quit" } else { "Save" }, !busy);
+                    let save = kit::button(ui, self.kit, Kind::Primary, words::save_label(model.quitting(), model.answering), !busy);
                     if ui.memory(|memory| memory.focused().is_none()) {
                         save.request_focus();
                     }
@@ -541,7 +541,7 @@ impl Draw<'_> {
         let model = self.model;
         let snapshot = &model.snapshot;
         let (Some(campaign), Some(view)) = (&snapshot.campaign, &model.settings) else { return };
-        if words::card(snapshot, None).is_none() || matches!(snapshot.phase, Phase::Saved | Phase::Discarded) {
+        if words::card(snapshot, None, None).is_none() || matches!(snapshot.phase, Phase::Saved | Phase::Discarded) {
             return;
         }
         self.group(ui, Some("This Campaign"), |draw, ui| {
