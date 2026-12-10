@@ -24,7 +24,7 @@ pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: Some("Casualties"), nothing: "No Manpower Lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: "Casualties", nothing: "No Manpower Lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
@@ -71,7 +71,7 @@ pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
 };
 
 const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'static> {
-    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: None, nothing, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: crate::equipment_losses_months::ITEMS, nothing, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
