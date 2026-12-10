@@ -492,7 +492,7 @@ fn event(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, Strin
     let labels = countries(source, hour);
     let cells = &row.occurrence.cells;
     let choice_value = match &cells[choice::OPTION] {
-        Cell::Value(Value::NotApplicable(_)) => TipValue::Text(native_politics::feed_logs::AWAITING.to_owned()),
+        Cell::Value(Value::NotApplicable(_)) => TipValue::Text(native_politics::feed_logs::NO_CHOICE.to_owned()),
         other => log_value(other),
     };
     let rows = vec![
@@ -861,7 +861,7 @@ mod tests {
         let facts = read(&Fake { tables: Vec::new(), page: Some(awaiting), runs: Vec::new() }, EVENT, "3-9@0", 20);
         assert_eq!(facts.title, "Spring Floods");
         let shown = values(&facts);
-        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::AWAITING.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
+        assert!(shown.contains(&(CHOICE.to_owned(), native_politics::feed_logs::NO_CHOICE.to_owned())) && shown.contains(&(CHOSEN.to_owned(), dash.clone())));
         assert!(shown.contains(&(DESCRIPTION.to_owned(), "Waters rise.".to_owned())));
 
         let decided = page(

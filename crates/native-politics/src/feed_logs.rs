@@ -44,7 +44,7 @@ pub const NO_SENDER: &str = "The event has no separate sender";
 pub const NO_DESCRIPTION: &str = "The event has no description in the recording's content";
 pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
-pub const AWAITING: &str = "Awaiting choice";
+pub const NO_CHOICE: &str = "No choice was recorded by this date";
 pub const NO_OPTION: &str = "The chosen option was not recorded";
 pub const NO_PLACE: &str = "No target state";
 pub const PLACE_NOT_RECORDED: &str = "Target state not recorded";
@@ -138,7 +138,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 3,
+    version: 4,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -524,7 +524,7 @@ pub fn option_letter(ordinal: u64) -> String {
 
 fn letter_cell(key: &NameKey) -> Option<Cell> {
     Some(Cell::Text(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => TextValue::NotApplicable(reason(AWAITING)),
+        [NameKey::Code(KEY_AWAITING)] => TextValue::NotApplicable(reason(NO_CHOICE)),
         [_, NameKey::Code(KEY_NONE)] => TextValue::NotRecorded(reason(NO_OPTION)),
         [_, NameKey::Id(ordinal)] => text_known(&option_letter(*ordinal)),
         _ => return None,
@@ -533,7 +533,7 @@ fn letter_cell(key: &NameKey) -> Option<Cell> {
 
 pub(crate) fn option_cell(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
-        [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
+        [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(NO_CHOICE))),
         [token, ordinal] => {
             let ordinal = match ordinal {
                 NameKey::Code(KEY_NONE) => None,
@@ -1395,7 +1395,7 @@ impl FeedLog {
                         kind,
                         receiver,
                         option,
-                        absent(AWAITING),
+                        absent(NO_CHOICE),
                         Cell::Empty,
                         sender,
                         description,

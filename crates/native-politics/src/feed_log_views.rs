@@ -18,6 +18,8 @@ pub const NO_CHOICES: &str = "No Matching Events";
 pub const EVENT_DETAIL: &str = "politics:event";
 pub const DECISION_DETAIL: &str = "politics:decision";
 pub const VIEW: &str = "View";
+pub const SINCE_FIRED: &str = "Since Fired";
+const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
 
@@ -147,6 +149,13 @@ fn day_of(hour: i32) -> i64 {
 
 fn days_text(days: i64) -> String {
     if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
+}
+
+fn since(from: i32, hour: i32) -> String {
+    match (i64::from(hour) - i64::from(from)).div_euclid(HOURS_PER_DAY) {
+        days if days < 1 => UNDER_A_DAY.to_owned(),
+        days => days_text(days),
+    }
 }
 
 fn known(words: &str) -> TextValue {
@@ -351,7 +360,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
-    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
+    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
     let description = t.text("description", "Description").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
@@ -377,7 +386,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
                 vec![TipLine::text("Timing", known(&format!("{} \u{2192} chosen {} \u{b7} {after}", format_day(when), format_day(at))))]
             }
-            (None, TextValue::NotApplicable(_)) => vec![TipLine::text("Status", known(&format!("Awaiting choice \u{b7} {} open", days_text((day_of(hour) - day_of(when)).max(0)))))],
+            (None, TextValue::NotApplicable(_)) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
             (None, _) => Vec::new(),
         };
         tips.extend(token_tip(&cells[choice::TOKEN]));
@@ -444,5 +453,5 @@ pub static CHOICES_VIEW: View = View {
     reads: CHOICE_READS,
     options: &[CHOSEN, ARTWORK],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: choices_table, filter: choice_filter })),
+    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter }),
 };
