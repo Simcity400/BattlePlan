@@ -123,7 +123,7 @@ fn first_word(name: &str) -> (&str, bool) {
     name.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| words(i)).find(|w| !w.is_empty()).map_or((name, false), |w| (w, true))
 }
 
-fn least_name_width(model: &TableModel, column: usize, rows: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+fn least_name_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| match model.rows.cell(i, column) {
         TableCell::Text(tv, _) => tv.text().map(|t| first_word(t.as_str())),
@@ -131,15 +131,7 @@ fn least_name_width(model: &TableModel, column: usize, rows: Option<&[usize]>, c
         TableCell::Status(s) => s.word.text().map(|t| first_word(t.as_str())),
         _ => None,
     };
-    let all: Vec<usize>;
-    let rows = match rows {
-        Some(rows) => rows,
-        None => {
-            all = (0..model.rows.len()).collect();
-            &all
-        }
-    };
-    let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
+    let mut lengths: Vec<(usize, usize)> = (0..model.rows.len()).filter_map(|i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
     let font = cx.ty(st.name_font);
     let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
     let widest = longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().map(|&(i, _)| drawn(i)).fold(0.0, f32::max);
@@ -469,7 +461,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             .iter()
             .map(|&(c, _)| {
                 let named = shrinks(c) && (names(c) || model.look(c).kind != Kind::Who);
-                let name = if named { least_name_width(model, c, drawn, cx) + lane(c) } else { 0.0 };
+                let name = if named { least_name_width(model, c, cx) + lane(c) } else { 0.0 };
                 st.slim_width.max(name)
             })
             .collect();
