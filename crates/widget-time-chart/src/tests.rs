@@ -1411,6 +1411,32 @@ fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() 
 }
 
 #[test]
+fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_the_line_the_key_and_the_end_label() {
+    let kit = Kit::new();
+    let st = &kit.styles.time_chart;
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
+    b.legend(true);
+    b.line("K~0", who("Korrland · Enemy Losses", 2)).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
+    b.line("K~1", who("Korrland · Own Losses", 2).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    let paired = (st.paired_dash, st.paired_gap);
+    let look: Vec<(&str, Option<(f32, f32)>, f32)> = d.layout.lines.iter().map(|l| (l.key.as_str(), l.dash, l.opacity)).collect();
+    assert_eq!(look, [("K~0", None, 1.0), ("K~1", Some(paired), 1.0)], "the pair differs by stroke, never by opacity");
+    assert_eq!(d.layout.lines[0].colour, d.layout.lines[1].colour, "both lines keep the country's hue");
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    let keyed: Vec<(widget_core::paint::Pattern, Option<(f32, f32)>)> = entries.iter().map(|e| (e.pattern, e.dash)).collect();
+    assert_eq!(keyed, [(widget_core::paint::Pattern::Stroke, None), (widget_core::paint::Pattern::Solid, Some(paired))], "the key draws a solid and a dashed line");
+    let samples: Vec<Option<crate::layout::Sample>> = d.layout.labels.iter().map(|e| e.sample).collect();
+    assert_eq!(samples, [Some(crate::layout::Sample::Solid), Some(crate::layout::Sample::Dashed(paired))], "each end label carries its line's stroke");
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
+    b.line("B", who("B", 1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    assert!(d.layout.lines.iter().all(|l| l.dash.is_none()) && d.layout.labels.iter().all(|e| e.sample.is_none()), "one line per country stays solid with no stroke sample");
+}
+
+#[test]
 fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
     let kit = Kit::new();
     for end in [87_599, 438_000] {

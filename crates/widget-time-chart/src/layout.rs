@@ -193,10 +193,17 @@ pub struct ThresholdPlace {
     pub label_text: Option<Arc<str>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    Solid,
+    Dashed((f32, f32)),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
+    pub sample: Option<Sample>,
     pub art: Option<Art>,
     pub unshown: Option<Arc<str>>,
     pub full_name: String,
@@ -560,12 +567,24 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
     } else {
         st.series_stroke
     });
-    let mut opacity = if role == Role::Comparison || (spec.form == Form::Lines && role == Role::Ceiling) { st.secondary_opacity } else { 1.0 };
+    let mut opacity = 1.0;
     if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
     }
     let area = spec.area && (spec.followed.is_none() || followed);
     (colour, width, opacity, area)
+}
+
+fn paired(model: &TimeChartModel) -> bool {
+    model.spec().form == Form::Lines && model.keys().any(|k| matches!(model.role(k), Role::Comparison | Role::Ceiling))
+}
+
+fn line_dash(model: &TimeChartModel, key: &RowKey, cx: &Ctx<'_>) -> Option<(f32, f32)> {
+    let st = &cx.styles.time_chart;
+    match model.role(key) {
+        Role::Comparison | Role::Ceiling if model.spec().form == Form::Lines => Some((st.paired_dash, st.paired_gap)),
+        _ => crate::model::dash(model.stroke(key), st),
+    }
 }
 
 fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken {
@@ -741,13 +760,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let art = model.art(k).cloned();
             let unshown = art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
+            let sample = paired(model).then(|| line_dash(model, k, cx).map_or(Sample::Solid, Sample::Dashed));
+            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap } + if sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
             let show_name = art.is_none() || (spec.form != Form::Lines && !small);
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, sample, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width;
@@ -798,7 +818,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             return (Vec::new(), Vec::new(), 0.0, None);
         }
         let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map(|(_, v)| f64::from(v.abs()));
-        let entries: Vec<LegendEntry> = all.iter().map(|k| LegendEntry { dash: crate::model::dash(model.stroke(k), &cx.styles.time_chart), ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))).collect();
+        let stroked = paired(model);
+        let entries: Vec<LegendEntry> = all
+            .iter()
+            .map(|k| {
+                let dash = line_dash(model, k, cx);
+                let pattern = if stroked && dash.is_none() { widget_core::paint::Pattern::Stroke } else { widget_core::paint::Pattern::Solid };
+                LegendEntry { dash, pattern, ..LegendEntry::new(name_of(model.name(k)).drawn, line_look(model, k, state, cx).0) }.toggles(k.0.clone(), &spec.hidden).sized(size(k))
+            })
+            .collect();
         let row_h = cx.styles.legend.row_height;
         let rows = |e: &[LegendEntry]| legend_rows_at(e, legend_space.0, None, placed, cx).len();
         let keyed = unread_key.then(|| months::unread_entry(cx));
@@ -1020,7 +1048,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             } else {
                 None
             };
-            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: crate::model::dash(model.stroke(key), &cx.styles.time_chart), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
+            LinePlace { index, key: key.clone(), role, lineage: model.lineage(key).unwrap_or_default(), colour, width, dash: line_dash(model, key, cx), opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken, top: on_top(model, key, state) }
         })
         .collect();
     let stack_key = Key::of((

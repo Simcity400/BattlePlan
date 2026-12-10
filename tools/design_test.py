@@ -35,11 +35,7 @@ def first(table):
     return f"{table}.{tokens()[table][0]['role']}"
 
 
-PENDING = [
-    "bars.needMark",
-    "timeChart.secondaryOpacity",
-    "timeChart.stackFillOpacity",
-]
+PENDING: list[str] = []
 
 
 class Design(unittest.TestCase):
@@ -261,7 +257,6 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 3)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):

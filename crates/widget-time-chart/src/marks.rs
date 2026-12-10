@@ -694,9 +694,13 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
     }
 }
 
+fn sample_x(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
+    if e.art.is_some() { cx.styles.time_chart.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap }
+}
+
 fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
     let st = &cx.styles.time_chart;
-    let art = if e.art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
+    let art = sample_x(e, cx) + if e.sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
     (art, art + e.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap))
 }
 
@@ -720,6 +724,15 @@ fn who_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     } else {
         let sw = cx.styles.legend.swatch;
         out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(e.colour).radius(cx.radius(RadiusRole::Mark)));
+    }
+    if let Some(sample) = e.sample {
+        let x = sample_x(e, cx);
+        let ends = (Point::new(x, 0.0), Point::new(x + cx.styles.time_chart.end_label_sample, 0.0));
+        let width = cx.stroke(cx.styles.time_chart.series_stroke);
+        match sample {
+            crate::layout::Sample::Solid => out.b.line(k.child("sample"), ends, width, e.colour),
+            crate::layout::Sample::Dashed(dash) => out.b.dashed(k.child("sample"), ends, width, e.colour, dash, 0.0),
+        }
     }
     if let Some(n) = &e.name {
         out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, cx.ink(cx.styles.time_chart.name_ink));
