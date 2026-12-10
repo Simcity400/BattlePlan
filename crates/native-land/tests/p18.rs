@@ -506,13 +506,15 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     let mut expected: Vec<(String, Option<i64>)> = [(jan, "ground", 1488), (jan, "air", 988), (jan, "navy", 908), (feb, "ground", 310), (feb, "air", 45), (feb, "navy", 0)]
         .into_iter()
         .map(|(month, part, amount)| (format!("s0/m{month}/{part}"), Some(amount)))
+        .chain([(format!("s1/m{jan}/"), None), (format!("s1/m{feb}/"), None)])
         .collect();
     expected.sort();
-    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts");
+    assert_eq!(rows, expected, "every month the log holds at the hour, by source; army groups are left out, and an army with a log but no order counts; a country with nothing in a month the recording began late in is not recorded for it, and its month in progress has a row of its own");
+    assert!(matches!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("first day")));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "slot"), Some(0));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "month"), Some(i64::from(jan)));
     assert_eq!(named(name_at(at, &format!("s0/m{feb}/air"))), Some("Air".to_owned()));
-    assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 3, "before February's row is written, only January is held");
+    assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 4, "before February's row is written, only January is held");
     assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.contains("Combat log manpower")), "an incomplete combat log refuses the hour");
     assert!(source[&(LOSSES_FEB_START + 8)].missing.is_some(), "a gap refuses the hour");
     let after = &source[&(LOSSES_FEB_START + 12)];
@@ -526,14 +528,18 @@ fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_a
     assert_eq!(whole_at(at, &format!("s0/m{jan}/{northern}"), "amount"), Some(515), "an army's three sources add up under its army group");
     assert_eq!(whole_at(at, &format!("s0/m{feb}/{northern}"), "amount"), Some(355));
     assert_eq!(whole_at(at, &format!("s0/m{jan}/unresolved"), "amount"), Some(2869), "armies whose group was never read, one with an unread parent and one with no order, share their own bucket");
-    assert_eq!(at.table.rows().len(), 3);
+    assert_eq!(at.table.rows().len(), 5, "the three army-group rows and MNN's two months, as by source");
     assert_eq!(named(name_at(at, &format!("s0/m{jan}/{northern}"))), Some("Northern Group".to_owned()));
     assert!(matches!(name_at(at, &format!("s0/m{jan}/unresolved")), Some(TextValue::NotRecorded(_))), "the unread army group has no name, never a guess");
 }
 
 fn campaign_slice(campaign: &Campaign, through: i32) -> Slice {
+    slice_from(campaign, LOSSES_JAN_END, through)
+}
+
+fn slice_from(campaign: &Campaign, first: i32, through: i32) -> Slice {
     let instance = LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults());
-    let mut read = dataset_fixtures::chart(campaign, Registration::Stream(&losses_months::DATASET), &instance, LOSSES_JAN_END, through, 0);
+    let mut read = dataset_fixtures::chart(campaign, Registration::Stream(&losses_months::DATASET), &instance, first, through, 0);
     let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains)
         .into_iter()
         .map(|g| {
@@ -544,7 +550,7 @@ fn campaign_slice(campaign: &Campaign, through: i32) -> Slice {
             (at, views::Gain::Series(g))
         })
         .collect();
-    Slice { window: Window::new(views::Base::Series(Box::new(read)), LOSSES_JAN_END, through, gains), through }
+    Slice { window: Window::new(views::Base::Series(Box::new(read)), first, through, gains), through }
 }
 
 type Chart = widget_data::model::Valid<widget_models::time_chart::TimeChartModel>;
@@ -649,6 +655,13 @@ impl dataset::definitions::DefinitionSource for EquipmentDefs {
         Ok(None)
     }
 
+    fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        match (section, name) {
+            ("NGame", "COMBAT_LOG_MAX_MONTHS") => Ok(12),
+            _ => Err(format!("{section}.{name} is not defined")),
+        }
+    }
+
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
         Ok(match token {
             "zq_rifle_1" => Some("zq_rifle".to_owned()),
@@ -663,6 +676,7 @@ impl dataset::definitions::DefinitionSource for EquipmentDefs {
 }
 
 const JAN_DATE: i32 = LOSSES_JAN_END - 20;
+const JAN_FIRST_DAY: i32 = 5;
 const LATE_FEB: i32 = LOSSES_FEB_START + 6;
 
 fn variant(id: u64) -> u64 {
@@ -707,7 +721,7 @@ fn equipment_campaign() -> Campaign {
     let mut names = dataset::Names::default();
     names.insert("zq_rifle", "Rifles");
     let facts = Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, LOSSES_JAN_END, LOSSES_FEB_START + 7)], span: Span::new(LOSSES_JAN_END, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
+    Campaign { facts, recording, stretches: vec![(0, JAN_FIRST_DAY, LOSSES_FEB_START + 7)], span: Span::new(JAN_FIRST_DAY, LOSSES_FEB_START + 7).unwrap(), witnessed: BTreeMap::new() }
 }
 
 fn amount_at(state: &State, key: &str) -> Option<widget_data::Value> {
@@ -730,7 +744,8 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     let combat = at("combat", "type");
     assert!(combat.missing.is_none(), "{:?}", combat.missing);
     let keys: Vec<&str> = combat.table.rows().iter().map(|row| row.key.as_str()).collect();
-    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert_eq!(keys.len(), 5, "{keys:?}");
+    assert_eq!(amount_at(&combat, &format!("s1/m{jan}/")), items(0), "a country whose log held nothing for a month read from its first day lost nothing in it");
     assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_rifle")), items(250_000), "a listed row and a kept dropped row of another army add up by type");
     assert_eq!(amount_at(&combat, &format!("s0/m{jan}/t:zq_truck")), items(250_000));
     assert_eq!(named(name_at(&combat, &format!("s0/m{jan}/t:zq_rifle"))), Some("Rifles".to_owned()));
@@ -748,12 +763,15 @@ fn land_equipment_losses_months_rolls_each_ledger_up_by_type_or_army_group_with_
     let enemy = at("enemy", "type");
     assert_eq!(amount_at(&enemy, &format!("s0/m{jan}/unclassified")), items(300_000), "the enemy ledger reads the enemy rows of its month's ordinal");
     assert!(matches!(name_at(&enemy, &format!("s0/m{jan}/unclassified")), Some(TextValue::NotRecorded(_))), "a design with no equipment type is unclassified, never guessed");
-    assert_eq!(enemy.table.rows().len(), 1);
+    assert_eq!(enemy.table.rows().len(), 4, "the enemy rows, and each country's months with nothing in the ledger");
 
-    assert_eq!(at("recovered", "type").table.rows().len(), 0, "a ledger with no month in the log lists nothing");
+    let recovered = at("recovered", "type");
+    let keys: Vec<&str> = recovered.table.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, [format!("s0/m{jan}/"), format!("s0/m{feb}/"), format!("s1/m{jan}/"), format!("s1/m{feb}/")], "a ledger the log holds no month of lists each month read as empty, the month in progress so far");
+    assert!(keys.iter().all(|key| amount_at(&recovered, key) == items(0)));
     let attrition = at("attrition", "type");
     assert!(attrition.missing.is_none());
-    assert_eq!(attrition.table.rows().len(), 0);
+    assert_eq!(attrition.table.rows().len(), 4);
 }
 
 #[test]
@@ -873,4 +891,92 @@ fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_mon
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
     let none = (stepping.project)(&options, &slice, &beside, hour).unwrap();
     assert_eq!((none.keys().len(), none.spec().empty.as_ref().map(|e| e.label())), (0, Some("Nothing Lost In Combat")), "a country with nothing in the ledger says so in a short label");
+}
+
+fn quiet_months_campaign(facts: Facts, stretches: Vec<(u32, i32, i32)>) -> Campaign {
+    let fought = game_model::calendar::month_first_hour(month_bucket(LOSSES_JAN_END)) + 100;
+    let recording = recording(5, move |synthetic, _| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::OrdersGroups, &[OrdersGroupRow { handle: 1u64 << 32 | 1, country: 100, is_army_group: 0, ..OrdersGroupRow::default() }]);
+        snapshot(synthetic, TableId::CombatLogGroups, &[CombatLogGroupRow { country: 100, group: 1u64 << 32 | 1, ordinal: 0 }]);
+        snapshot(synthetic, TableId::CombatLogManpower, &[CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: fought, losses_0: 420, losses_1: 80, losses_2: 15 }]);
+    });
+    let (first, last) = (stretches[0].1, stretches[stretches.len() - 1].2);
+    Campaign { facts, recording, stretches, span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn a_month_read_whole_with_nothing_in_the_combat_log_is_a_recorded_empty_month_and_a_month_the_recording_cannot_vouch_for_stays_not_recorded() {
+    use game_model::calendar::{month_first_hour, month_last_hour};
+    let jan = month_bucket(LOSSES_JAN_END);
+    let (feb, mar, apr) = (jan + 1, jan + 2, jan + 3);
+    let feb_close = month_last_hour(feb);
+    let resumed = month_first_hour(mar) + 30;
+    let last = month_first_hour(apr) + 5;
+    let stretches = vec![(0, month_first_hour(jan) + 5, feb_close - 10), (0, feb_close + 10, resumed - 20), (0, resumed, last)];
+    let retention = || Facts { definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(EquipmentDefs))), ..Facts::default() };
+    let campaign = quiet_months_campaign(retention(), stretches.clone());
+    let reg = Registration::Chain(&losses_month_totals::DATASET);
+    let states = dataset_fixtures::states(&campaign, reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    let at = &states[&last];
+    assert!(at.missing.is_none(), "{:?}", at.missing);
+    let mut keys: Vec<&str> = at.table.rows().iter().map(|row| row.key.as_str()).collect();
+    keys.sort_unstable();
+    let mut expected = [format!("s0/m{jan}/ground"), format!("s0/m{jan}/air"), format!("s0/m{jan}/navy"), format!("s1/m{jan}/")]
+        .into_iter()
+        .chain([feb, mar, apr].into_iter().flat_map(|month| [format!("s0/m{month}/"), format!("s1/m{month}/")]))
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    assert_eq!(keys, expected, "every month from the first, to the one in progress");
+    assert_eq!(whole_at(at, &format!("s0/m{jan}/ground"), "amount"), Some(420));
+    assert_eq!(amount_at(at, &format!("s1/m{jan}/")), Some(widget_data::Value::known(Fixed::ZERO)), "a country whose log held nothing at the last hour of a month read from its first day lost nothing in it");
+    for slot in [0, 1] {
+        assert!(
+            matches!(amount_at(at, &format!("s{slot}/m{feb}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("last hour was not read")),
+            "slot {slot}: February's last hour was not read, so nothing so far does not say nothing in the month"
+        );
+        assert!(
+            matches!(amount_at(at, &format!("s{slot}/m{mar}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("first day")),
+            "slot {slot}: March was read only from after its first day, so an army disbanded in the gap may be missing; it is not recorded, never zero"
+        );
+        assert_eq!(amount_at(at, &format!("s{slot}/m{apr}/")), Some(widget_data::Value::known(Fixed::ZERO)), "slot {slot}: April, read from its first day, has nothing so far");
+    }
+    assert_eq!(amount_at(&states[&(feb_close - 10)], &format!("s1/m{feb}/")), Some(widget_data::Value::known(Fixed::ZERO)), "while February runs, nothing so far reads as zero so far");
+
+    let unknown = dataset_fixtures::states(&quiet_months_campaign(Facts::default(), stretches.clone()), reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.defaults()));
+    assert!(
+        matches!(amount_at(&unknown[&last], &format!("s1/m{jan}/")), Some(widget_data::Value::NotRecorded(why)) if why.as_str().contains("COMBAT_LOG_MAX_MONTHS")),
+        "without the game's retention the recording cannot say the game did not delete the month's entries"
+    );
+
+    let view: &View = &losses_months_view::DEFAULT;
+    let Program::TimeChart(stepping) = view.program else { panic!("army losses by month is a time chart") };
+    let slice = slice_from(&campaign, stretches[0].1, last);
+    let holders = Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)));
+    let options = |tag: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let draw = |state: &State, tag: &str, hour: i32| {
+        let sides = [holders.clone(), Side::Read(Arc::new(state.clone()))];
+        (stepping.project)(&options(tag), &slice, &Beside::new(view.beside(), &sides), hour).unwrap()
+    };
+    let krr = draw(at, "KRR", last);
+    assert_eq!(bar(&krr, "ground", month_last_hour(jan)), Some(420));
+    assert!(matches!(krr.answer(&RowKey::new("ground"), month_last_hour(mar)), Some(Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "a month the recording cannot vouch for stays not recorded");
+    let mnn_quiet = draw(&states[&(feb_close - 10)], "MNN", feb_close - 10);
+    assert_eq!((mnn_quiet.keys().len(), mnn_quiet.spec().empty.as_ref().map(|e| e.label())), (0, Some("No Manpower Lost")), "a country that lost nothing is the empty state, not a chart of zeros");
+    let mnn = draw(at, "MNN", last);
+    assert_eq!((mnn.keys().len(), mnn.spec().empty.as_ref().map(|e| e.label())), (0, Some(widget_data::body::STATE_NOT_RECORDED)), "nothing lost in January does not say nothing was lost in a March the recording cannot vouch for");
+
+    let mut old = Table::new(LOSSES_MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for (part, amount) in [("ground", 420), ("air", 80), ("navy", 15)] {
+        let n = |v: i64| Cell::Value(widget_data::Value::known(Fixed::integer(i128::from(v))));
+        old.push(RowKey::new(format!("s0/m{jan}/{part}")), vec![n(0), n(i64::from(jan)), Cell::Text(known(part)), Cell::Text(known(part)), n(amount)]).unwrap();
+    }
+    let old = State::new(old);
+    let krr_old = draw(&old, "KRR", last);
+    assert_eq!(bar(&krr_old, "ground", month_last_hour(jan)), Some(420));
+    let mar_old = krr_old.answer(&RowKey::new("ground"), month_last_hour(mar));
+    assert!(!matches!(mar_old, Some(Answer::At { hour, .. }) if hour >= month_first_hour(mar)), "a version-1 form lists no quiet month, and none is read as zero: {mar_old:?}");
+    assert_eq!(draw(&old, "MNN", last).spec().empty.as_ref().map(|e| e.label()), Some("No Manpower Lost"), "a version-1 form reads as it did");
 }
