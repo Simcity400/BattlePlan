@@ -22,13 +22,17 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILT_FROM = "ci-built-from"
 UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/|$)")
 UNIT_NAME = re.compile(r"[0-9a-f]{16}")
+HASHED = re.compile(r"-[0-9a-f]{16}(?=\.|$)")
 DROP_SUFFIXES = (".exe", ".dll", ".pdb", ".dwp", ".dSYM")
 
 
 def live_units(messages: str) -> set[str]:
     """The unit hashes a Cargo build used, from its JSON messages: the unit folder
-    (`build/<package>/<hash>/`) holding each artifact and each build script's output."""
+    (`build/<package>/<hash>/`) holding each artifact and each build script's output. A binary,
+    a dylib or a library named on the command line is reported at the copy Cargo hard-links up
+    into the profile folder, which names no unit, so it counts for the unit holding the same file."""
     live: set[str] = set()
+    uplifted: list[Path] = []
     for line in messages.splitlines():
         try:
             message = json.loads(line)
@@ -38,8 +42,30 @@ def live_units(messages: str) -> set[str]:
         if message.get("reason") == "build-script-executed" and message.get("out_dir"):
             paths.append(message["out_dir"])
         for path in paths:
-            live.update(UNIT.findall(str(path).replace("\\", "/")))
-    return live
+            if found := UNIT.findall(str(path).replace("\\", "/")):
+                live.update(found)
+            else:
+                uplifted.append(Path(path))
+    return live | uplifted_units(uplifted)
+
+
+def uplifted_units(paths: list[Path]) -> set[str]:
+    """The units whose `out` holds the same file as each copy Cargo hard-linked up into a profile
+    folder (or its `examples`). A unit's library keeps a `-<hash>` its copy drops."""
+    outputs: dict[Path, dict[str, list[Path]]] = {}
+    units: set[str] = set()
+    for path in paths:
+        if not path.is_file():
+            continue
+        profile = next((folder for folder in path.parents[:2] if (folder / "build").is_dir()), None)
+        if profile is None:
+            continue
+        if profile not in outputs:
+            outputs[profile] = {}
+            for entry in profile.glob("build/*/*/out/*"):
+                outputs[profile].setdefault(HASHED.sub("", entry.name), []).append(entry)
+        units.update(entry.parent.parent.name for entry in outputs[profile].get(path.name, ()) if os.path.samefile(entry, path))
+    return units
 
 
 def profile_dirs(target: Path) -> list[Path]:
