@@ -7,6 +7,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
 use widget_core::missing::RECORDING_GAP;
 use widget_core::model::RowKey;
+use widget_core::natural::Natural;
 use widget_core::stamp;
 use widget_core::value::Direction;
 use widget_core::{Art, ListState, Previous, Rows, Shown, Text};
@@ -389,6 +390,7 @@ pub struct TableLayout {
     pub density: Density,
     pub chrome: Stamp,
     pub head_keys: Vec<Arc<str>>,
+    pub natural: Natural,
 }
 
 impl Placed {
@@ -706,6 +708,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
+    let tall = rows_top - body.y0 + extent;
     let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, extent, y)).tighten(0.0, cx.styles.frame.row_tighten) };
     if trim > 0.0 {
         for p in &mut panes {
@@ -750,6 +753,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fit::fit(model, pane_w, sorted, Some(&drawn), &state.choices, cx),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
+    let natural = match feed {
+        Some(_) => Natural::tall(tall),
+        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
+    };
     let max_scroll_x = (fit.content - pane_w).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
@@ -920,6 +927,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         density: state.choices.density(model),
         chrome,
         head_keys: model.columns().iter().map(|c| c.key.clone()).collect(),
+        natural,
     }
 }
 

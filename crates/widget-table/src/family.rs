@@ -104,6 +104,10 @@ impl Family for TableFamily {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &TableModel, layout: &TableLayout, _: &TableState) -> widget_core::natural::Natural {
+        layout.natural
+    }
+
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
         drawn(model, layout)
     }

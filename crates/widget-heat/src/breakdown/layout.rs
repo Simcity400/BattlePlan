@@ -138,6 +138,7 @@ pub struct BreakdownLayout {
     pub missing_root: Option<String>,
     pub tip_parts: usize,
     pub more: Option<widget_core::paint::LegendEntry>,
+    pub natural: widget_core::natural::Natural,
 }
 
 pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
@@ -533,6 +534,34 @@ pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<(Art, bool)> {
     Some((art, level::is_country(t, i)))
 }
 
+pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let specs = list_rows(c);
+    let value_w = specs
+        .iter()
+        .filter(|s| s.shown.amount.is_some() || s.shown.missing())
+        .map(|s| {
+            let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
+            cx.text.width(&c.amount_text(s.shown).drawn, &cx.ty(font))
+        })
+        .fold(0.0f32, f32::max);
+    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
+    let name_w = specs
+        .iter()
+        .map(|s| {
+            let indent = if s.sub { st.sub_indent } else { 0.0 };
+            let art = art_of(c, s.shown).map_or(0.0, |(_, country)| if country { st.flag_w } else { st.art_w } + st.art_gap);
+            let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some() || facts::lower(&s.shown.value).is_some();
+            let dot = if partial { st.dot_size + st.dot_gap } else { 0.0 };
+            let font = if s.bold { st.open_name_font } else { st.name_font };
+            indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font)) + dot
+        })
+        .fold(0.0f32, f32::max);
+    let height = specs.iter().map(|s| if s.sub { st.sub_row_height } else { st.row_height }).sum();
+    ((name_w + figures).ceil(), height)
+}
+
 pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
@@ -719,6 +748,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         missing_root: None,
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
         more: None,
+        natural: widget_core::natural::Natural::FILLS,
     }
 }
 

@@ -108,6 +108,10 @@ impl Family for Card {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &CardModel, layout: &CardLayout, _: &CardState) -> widget_core::natural::Natural {
+        layout.natural
+    }
+
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
         let mut all = Vec::new();
         if layout.head.flag.is_some() {

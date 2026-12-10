@@ -111,6 +111,7 @@ pub struct MeterLayout {
     pub visible: Vec<Placed>,
     pub folding: bool,
     pub arrived: Vec<Key>,
+    pub natural: widget_core::natural::Natural,
 }
 
 impl MeterLayout {
@@ -267,6 +268,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         chips[last].as_mut().expect("a placed chip").last = true;
     }
     let extent = y;
+    let natural = widget_core::natural::Natural::tall(extent + st.pad_y + st.pad_y);
     let rows_top = body.y0 + st.pad_y;
     let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
     let trim = widget_core::list::spans(&tops, extent, viewport).tighten(0.0, cx.styles.frame.row_tighten);
@@ -331,5 +333,5 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, folded: shut, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    MeterLayout { body, lane, cols, columns, tops, rows_top, viewport, window, extent, scroll, chips, owner, visible, folding, arrived }
+    MeterLayout { body, lane, cols, columns, tops, rows_top, viewport, window, extent, scroll, chips, owner, visible, folding, arrived, natural }
 }

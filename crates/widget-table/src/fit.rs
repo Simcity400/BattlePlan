@@ -38,6 +38,7 @@ pub struct Fit {
     pub content: f32,
     pub pinned_w: f32,
     pub hidden: Vec<usize>,
+    pub natural: f32,
 }
 
 pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::model::Who) -> Option<&'m str> {
@@ -330,6 +331,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         .collect();
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
+    let natural = total(&widths);
     let mut shown = widths;
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
         for (c, w) in &mut shown {
@@ -483,5 +485,5 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some(), compact: compacted.contains(&c) });
         x += width;
     }
-    Fit { cols, rank_w, markers, content: x, pinned_w, hidden }
+    Fit { cols, rank_w, markers, content: x, pinned_w, hidden, natural }
 }

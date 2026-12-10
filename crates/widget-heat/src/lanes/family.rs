@@ -156,6 +156,10 @@ impl Family for HeatLanes {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn natural(_: &LanesModel, layout: &LanesLayout, _: &LanesState) -> widget_core::natural::Natural {
+        layout.geo.natural
+    }
+
     fn drawn(model: &LanesModel, layout: &LanesLayout) -> Vec<Drawn> {
         let _ = model;
         let mut out = Vec::new();

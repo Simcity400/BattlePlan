@@ -279,6 +279,7 @@ pub struct CardLayout {
     pub visible: Vec<Placed>,
     pub folding: bool,
     pub arrived: Vec<Key>,
+    pub natural: widget_core::natural::Natural,
 }
 
 impl CardLayout {
@@ -783,6 +784,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let viewport = body.height().max(0.0);
+    let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
     let extent = {
         let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
         let full = end + st.pad_bottom;
@@ -853,5 +855,5 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived, natural }
 }
