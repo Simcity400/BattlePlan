@@ -58,7 +58,7 @@ pub struct CaptionText {
 
 impl CaptionText {
     pub fn lines(&self) -> usize {
-        if self.stacked { 2 } else { 1 }
+        if self.stacked { [&self.left, &self.right].into_iter().flatten().count() } else { 1 }
     }
 }
 

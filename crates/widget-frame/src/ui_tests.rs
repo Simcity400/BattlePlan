@@ -373,7 +373,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert_eq!(named.text(&reading).title, reading.loading_label, "a long wait says what it reads, in the time chip's words");
     let early = Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false };
     assert_eq!(early.text(&reading).title, None, "a brief wait is only the dots");
-    let late = states::said_after(&early, widget_core::pose::seconds(kit().styles.frame.loading_label_delay_ms), &kit().styles.frame);
+    let late = states::said_after(&early, true);
     assert_eq!(late, Some(named), "the wording comes once the wait passes the loading label delay");
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);

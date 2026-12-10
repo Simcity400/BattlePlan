@@ -139,6 +139,7 @@ pub struct Panel<F: Family> {
     steady: Option<TimeChip>,
     held_for: f32,
     loading_for: f32,
+    said: bool,
     playing: bool,
     reduced: bool,
     drilling: crate::drill::Drilling,
@@ -192,6 +193,7 @@ impl<F: Family> Panel<F> {
             steady: None,
             held_for: 0.0,
             loading_for: 0.0,
+            said: false,
             playing: false,
             reduced: false,
             drilling: crate::drill::Drilling::default(),
@@ -460,7 +462,7 @@ impl<F: Family> Panel<F> {
         self.out.begin();
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
-        let said = states::said_after(state_body, self.loading_for, &cx.styles.frame);
+        let said = states::said_after(state_body, self.said);
         let state_body = said.as_ref().unwrap_or(state_body);
         let shows = state_body.shows_picture();
         let held = self.held(cx);
@@ -589,14 +591,13 @@ impl<F: Family> Panel<F> {
         let clock = &Clock { reset: clock.reset || std::mem::take(&mut self.resized), ..*clock };
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
-        let said = crate::pose::seconds(cx.styles.frame.loading_label_delay_ms);
-        let waited = self.loading_for;
-        self.loading_for = if self.loading() { self.loading_for + clock.dt } else { 0.0 };
-        self.dirty |= (waited >= said) != (self.loading_for >= said);
         self.playing = clock.playing;
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
+        self.loading_for = if self.loading() { self.loading_for + clock.dt } else { 0.0 };
+        let said = self.loading_for >= crate::pose::seconds(frame.loading_label_delay_ms);
+        self.dirty |= said != std::mem::replace(&mut self.said, said);
         let rest_after = crate::pose::seconds(frame.scroll_rest_ms);
         if let Some(scroll) = F::scroll(&mut self.state) {
             self.dirty |= scroll.tick(clock.dt, cx.tokens.motion.get(frame.scroll_motion), rest_after, clock.reduced);
