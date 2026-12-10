@@ -107,7 +107,7 @@ name = "ui-copy"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "tools/check-ui-copy.py", "tools/check-label-case.py"]
+inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "crates/dataset/src/**", "crates/views/src/**", "crates/widget-models/src/**", "crates/recorder-forms/src/**", "crates/native-*/src/**", "tools/check-ui-copy.py", "tools/check-label-case.py"]
 command = ["{python}", "tools/check-ui-copy.py"]
 
 [[job]]
