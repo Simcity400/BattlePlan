@@ -7,11 +7,12 @@ use dataset::log_read::{Ask, Page};
 use dataset::fold::{self, Hour};
 use dataset::source::{Listings, StoreInputs};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State, StreamDataset};
+use dataset::keyed::{NameKey, Named};
+use dataset::{Arg, Facts, Holds, Identities, Identity, NameSource, Names, Registration, Scope, ScriptedSource, State, StreamDataset};
 use native_politics::feed_log_views::{CHOICES_VIEW, DECISIONS_VIEW, choices_table, decisions_table};
 use native_politics::feed_logs::{self, CHOICES, CHOICES_DATASET, DECISIONS, DECISIONS_DATASET, choice, decision};
 use replay_data::event_feed_rows::{
-    EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource,
+    EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScript, EventFeedScriptChange, EventFeedSource, EventFeedText,
     decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
 };
 use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, Recorded, TableId, TagNameRow};
@@ -75,8 +76,8 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort");
-        Ok(defined.then(|| definitions::Decision { category: "synth_cat_works".to_owned() }))
+        let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort" | "synth_dec_demand");
+        Ok(defined.then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: false }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -111,6 +112,7 @@ impl DefinitionSource for Content {
             "synth_dec_border" if tag == "MNN" => Ok(Some("MNN_synth_dec_border".to_owned())),
             "synth_dec_mission" => Ok(Some("synth_dec_mission".to_owned())),
             "synth_dec_abort" => Ok(Some("synth_dec_abort".to_owned())),
+            "synth_dec_demand" => Ok(Some("synth_dec_demand".to_owned())),
             _ => Ok(None),
         }
     }
@@ -122,6 +124,13 @@ impl DefinitionSource for Content {
                 description_key: Ok(Some("synth_event_flood.d".to_owned())),
                 picture: Ok(Some("GFX_synth_flood".to_owned())),
                 option_keys: vec![Ok(Some("synth_event_flood.a".to_owned())), Ok(Some("synth_event_flood.b".to_owned()))],
+                hidden: false,
+            })),
+            "synth_event_envoy" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_event_envoy.t".to_owned())),
+                description_key: Ok(Some("synth_event_envoy.d".to_owned())),
+                picture: Ok(None),
+                option_keys: vec![Ok(Some("synth_event_envoy.a".to_owned()))],
                 hidden: false,
             })),
             "synth_news_comet" => Ok(Some(definitions::Event {
@@ -369,6 +378,187 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     assert_eq!(words(&comet.cells[choice::NAME]).as_deref(), Some("Comet Sighted"));
     assert_eq!(words(&comet.cells[choice::KIND]).as_deref(), Some("News event"));
     assert_eq!(why(&comet.cells[choice::DESCRIPTION]).as_deref(), Some(feed_logs::NO_DESCRIPTION));
+}
+
+const ENVOY_TITLE: &str = "[From.GetNameDef] Sends an Envoy";
+const ENVOY_DESCRIPTION: &str = "The [ROOT.GetAdjective] court receives them.";
+const ENVOY_OPTION: &str = "Welcome the [From.GetAdjective] envoy";
+const DEMAND: &str = "Demand Tribute from [FROM.GetNameDef]";
+const WORKS: &str = "[ROOT.GetAdjective] Works";
+
+struct Scripted;
+
+impl Scripted {
+    fn text(key: &str) -> Option<&'static str> {
+        match key {
+            "synth_event_envoy.t" => Some(ENVOY_TITLE),
+            "synth_event_envoy.d" => Some(ENVOY_DESCRIPTION),
+            "synth_event_envoy.a" => Some(ENVOY_OPTION),
+            "synth_dec_demand" => Some(DEMAND),
+            "synth_cat_works" => Some(WORKS),
+            _ => None,
+        }
+    }
+}
+
+fn elided(text: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let close = rest[open..].find(']').map_or(rest.len(), |close| open + close + 1);
+        shown.push_str(&rest[..open]);
+        shown.push('\u{2026}');
+        rest = &rest[close..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
+impl NameSource for Scripted {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        match Self::text(key) {
+            Some(text) => Err(format!("localisation {key} holds the scripted expression \"{text}\"")),
+            None => Localised.lookup(key),
+        }
+    }
+
+    fn format(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        self.lookup(key)
+    }
+
+    fn elided(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        Self::text(key).map(elided)
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        Self::text(key).map(str::to_owned)
+    }
+
+    fn digest(&self, _: &mut definitions::Hasher) {}
+}
+
+struct InScopes;
+
+impl ScriptedSource for InScopes {
+    fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        let Scope::Occurrence(fired) = scope else { return Err(format!("{key} was not given an occurrence")) };
+        let name = |link: u32, which: usize| -> Result<String, String> {
+            let held = fired.scopes.get(link as usize).ok_or("a link outside the graph")?;
+            match (&held.holds, &held.names) {
+                (Holds::Country(_), Some(names)) => Ok(names[which].to_string()),
+                (Holds::Country(slot), None) => Ok(format!("slot {slot} at hour {hour}")),
+                (other, _) => Err(format!("{key}: {other:?}")),
+            }
+        };
+        let this = &fired.scopes[0];
+        Ok(text
+            .replace("[From.GetNameDef]", &name(this.from, 1)?)
+            .replace("[FROM.GetNameDef]", &name(this.from, 1)?)
+            .replace("[From.GetAdjective]", &name(this.from, 2)?)
+            .replace("[ROOT.GetAdjective]", &name(this.root, 2)?))
+    }
+}
+
+fn recorded_scope(id: u32, bindings: [u32; 3], names: Option<[&str; 3]>) -> EventFeedScope {
+    EventFeedScope {
+        country: id + 7,
+        bindings,
+        country_attempted: true,
+        country_id: Some(id),
+        country_names: names.map(|names| names.map(|name| EventFeedText::new(name.as_bytes()).unwrap())),
+        ..EventFeedScope::default()
+    }
+}
+
+fn envoys(hour: u32) -> Vec<FeedEventRow> {
+    let h = i32::try_from(hour).unwrap();
+    let graph = vec![
+        recorded_scope(KRR, [0, 1, 0], Some(["Korr Republic", "the Korr Republic", "Korran"])),
+        recorded_scope(MNN, [1, 1, 1], Some(["Menn Directorate", "the Menn Directorate", "Mennish"])),
+    ];
+    match hour {
+        1 => vec![
+            FeedEventRow { scopes: Recorded::Value(graph), ..edge(1, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy") },
+            edge(2, h, feed_logs::SCRIPT_EVENT, MNN, KRR, "synth_event_envoy"),
+            FeedEventRow { country_target: Some(MNN), ..edge(3, h, feed_logs::SELECTED, KRR, 0, "synth_dec_demand") },
+        ],
+        2 => vec![FeedEventRow { opener: Some(1), option: Some(0), ..edge(4, h, feed_logs::EVENT_OPTION, KRR, 0, "synth_event_envoy") }],
+        _ => Vec::new(),
+    }
+}
+
+fn envoy_campaign() -> Campaign {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..CountryAppearanceRow::default() }, CountryAppearanceRow { country: MNN, ..CountryAppearanceRow::default() }]);
+        snapshot(s, TableId::PoliticalParties, &[PoliticalPartyRow { country: KRR, id: 0, is_ruling: 1, token: b"zz_solar".to_vec(), ..PoliticalPartyRow::default() }]);
+        snapshot(s, TableId::EventFeedHistory, &history(ord));
+        snapshot(s, TableId::FeedEvents, &envoys(ord));
+    });
+    Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 4)],
+        span: Span::new(0, 4).unwrap(),
+        facts: Facts {
+            identities: Arc::new(identities()),
+            names: Arc::new(Names::with_source(Arc::new(Scripted))),
+            scripted: Arc::new(dataset::Scripted::with_source(Arc::new(InScopes))),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            ..Facts::default()
+        },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+fn partial(cell: &Cell) -> Option<String> {
+    match cell {
+        Cell::Text(TextValue::Partial { text, .. }) => Some(text.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
+    let campaign = envoy_campaign();
+    let mut choices = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let chosen = choices.page(2, all());
+    let scoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] == Cell::Int(2)).unwrap().occurrence;
+    assert_eq!(words(&scoped.cells[choice::NAME]).as_deref(), Some("the Menn Directorate Sends an Envoy"), "FROM is the sender the occurrence recorded, named as recorded");
+    assert_eq!(why(&scoped.cells[choice::NAME]), None);
+    assert_eq!(words(&scoped.cells[choice::DESCRIPTION]).as_deref(), Some("The Korran court receives them."), "ROOT is the receiver");
+    assert_eq!(words(&scoped.cells[choice::OPTION]).as_deref(), Some("Welcome the Mennish envoy"), "the chosen option is named in the scopes its event fired with");
+    let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2)).unwrap().occurrence;
+    assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2026} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
+
+    let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let demand = &decisions.page(1, all()).rows[0].occurrence;
+    assert_eq!(words(&demand.cells[decision::NAME]).as_deref(), Some("Demand Tribute from slot 1 at hour 1"), "a targeted decision's FROM is its target at the hour it was taken");
+    assert_eq!(words(&demand.cells[decision::CATEGORY]).as_deref(), Some("slot 0 at hour 1 Works"), "a category is named for the deciding country");
+}
+
+#[test]
+fn a_stored_form_from_before_scopes_were_kept_reads_as_it_did() {
+    let campaign = envoy_campaign();
+    let facts = &campaign.facts;
+    let event = NameKey::Recorded(Arc::from("synth_event_envoy"));
+    let option = NameKey::List(vec![event.clone(), NameKey::Id(0)]);
+    let old_choice = NameKey::List(vec![NameKey::Code(5), event.clone(), NameKey::Code(0), option.clone()]);
+    let Some(Named::Cells(cells)) = feed_logs::choices_named(facts, "", Some(&old_choice), 0) else { panic!("an old choice key reads") };
+    assert_eq!(partial(&cells[0]).as_deref(), Some("\u{2026} Sends an Envoy"), "title");
+    assert_eq!(partial(&cells[1]).as_deref(), Some("Welcome the \u{2026} envoy"), "option");
+    assert_eq!(partial(&cells[2]).as_deref(), Some("The \u{2026} court receives them."), "description");
+    let Some(child) = feed_logs::child_named(facts, &option) else { panic!("an old option key reads") };
+    assert_eq!(partial(&child[0]).as_deref(), Some("Welcome the \u{2026} envoy"));
+
+    let old_decision = NameKey::List(vec![NameKey::List(vec![NameKey::Code(3), NameKey::Spelling(Arc::from("synth_dec_demand")), NameKey::Recorded(Arc::from("KRR")), NameKey::Code(0), NameKey::Recorded(Arc::from("")), NameKey::Recorded(Arc::from("zz_solar"))]), NameKey::Code(0)]);
+    let Some(Named::Cells(cells)) = feed_logs::decisions_named(facts, "", Some(&old_decision), 0) else { panic!("an old decision key reads") };
+    assert_eq!(partial(&cells[0]).as_deref(), Some("Demand Tribute from \u{2026}"));
+    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2026} Works"));
+
+    let old_feed = NameKey::List(vec![NameKey::Hour(1), NameKey::List(vec![NameKey::Code(2), event])]);
+    let Some(Named::Cells(cells)) = native_politics::feed::named(facts, "", Some(&old_feed), 0) else { panic!("an old feed key reads") };
+    assert_eq!(partial(&cells[1]).as_deref(), Some("\u{2026} Sends an Envoy"));
 }
 
 #[test]

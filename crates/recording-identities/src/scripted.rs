@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use dashboard_text::scripted_text::ScriptedContent;
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
+use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent};
 use dashboard_text::triggers::inputs::{Inputs, Since, TableChange, TableChanges, TableRead};
 use dataset::ScriptedSource;
 use dataset::live::{At, Generation};
@@ -17,23 +17,35 @@ const CACHE_CAP: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedScope {
-    Empty,
     Country(u32),
     Tag(String),
-    State(u32),
     Faction(u64),
+    Occurrence(dataset::Occurrence),
 }
 
-impl From<Scope<'_>> for OwnedScope {
-    fn from(scope: Scope<'_>) -> Self {
-        match scope {
-            Scope::Empty => Self::Empty,
-            Scope::Country(slot) => Self::Country(slot),
-            Scope::Tag(tag) => Self::Tag(tag.to_owned()),
-            Scope::State(state) => Self::State(state),
-            Scope::Faction(faction) => Self::Faction(faction),
-        }
-    }
+const OCCURRENCE_RANDOM: &str = "the random values an event's text draws are not recorded";
+
+fn occurrence_scopes(occurrence: &dataset::Occurrence) -> EventScopes {
+    let link = |at: u32| match usize::try_from(at) {
+        Ok(at) if at < occurrence.scopes.len() => Link::Scope(at),
+        _ => Link::Unknown,
+    };
+    let recorded = |names: &Option<[Arc<str>; 3]>| names.as_ref().map_or(ScopeName::Hour, |names| ScopeName::Recorded(names.clone().map(|name| name.as_bytes().to_vec())));
+    let (scopes, names) = occurrence
+        .scopes
+        .iter()
+        .map(|held| {
+            let (this, name) = match &held.holds {
+                dataset::Holds::Country(slot) => (EventObject::Country(*slot), recorded(&held.names)),
+                dataset::Holds::CountryState { country, state } => (EventObject::CountryState { country: *country, state: *state }, recorded(&held.names)),
+                dataset::Holds::State(state) => (EventObject::State(*state), ScopeName::Hour),
+                dataset::Holds::Unproven(why) => (EventObject::Country(0), ScopeName::Unproven(why.to_string())),
+            };
+            let scope = EventScope { root: link(held.root), from: link(held.from), prev: link(held.prev), random_seed_refusal: Some(OCCURRENCE_RANDOM), ..EventScope::of(this) };
+            (scope, name)
+        })
+        .unzip();
+    EventScopes::occurrence(scopes, names)
 }
 
 type CacheKey = (OwnedScope, String, String);
@@ -162,7 +174,7 @@ impl<'a> Scripted<'a> {
             }
             slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
         };
-        expand_on(reader, line, scripting, content, held, Scope::Country(slot), key, text)
+        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text)
     }
 }
 
@@ -170,8 +182,9 @@ fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, script
     content.get_or_init(|| ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.to_owned())).as_ref()
 }
 
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &ScriptedContent, held: &mut HeldFrame, scope: Scope<'_>, key: &str, text: &str) -> Result<String, String> {
-    let cache_key: CacheKey = (OwnedScope::from(scope), key.to_owned(), text.to_owned());
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting<'_>, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str) -> Result<String, String> {
+    let (scope, owned) = scope;
+    let cache_key: CacheKey = (owned, key.to_owned(), text.to_owned());
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
@@ -226,10 +239,15 @@ impl ScriptedSource for OnLine {
         }
         let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
         let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        let occurrence;
         let scope = match scope {
-            dataset::Scope::Country(slot) => Scope::Country(slot),
-            dataset::Scope::Tag(tag) => Scope::Tag(tag),
-            dataset::Scope::Faction(faction) => Scope::Faction(faction),
+            dataset::Scope::Country(slot) => (Scope::Country(slot), OwnedScope::Country(slot)),
+            dataset::Scope::Tag(tag) => (Scope::Tag(tag), OwnedScope::Tag(tag.to_owned())),
+            dataset::Scope::Faction(faction) => (Scope::Faction(faction), OwnedScope::Faction(faction)),
+            dataset::Scope::Occurrence(held) => {
+                occurrence = occurrence_scopes(held);
+                (Scope::Occurrence(&occurrence), OwnedScope::Occurrence(held.clone()))
+            }
         };
         let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
         let held = match &mut *guard {

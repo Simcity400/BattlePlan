@@ -216,6 +216,7 @@ pub struct EventScopes {
     pub tooltip_targets: std::collections::BTreeMap<usize, Vec<(Vec<u8>, EventObject)>>,
     pub saved_targets: std::collections::BTreeMap<usize, Vec<(Vec<u8>, EventObject)>>,
     pub global_tooltip_targets: Vec<(Vec<u8>, EventObject)>,
+    pub occurrence: Option<Vec<ScopeName>>,
 }
 
 pub const SCRIPTED_GAP: char = '\u{FFFC}';
@@ -324,7 +325,12 @@ impl EventScopes {
             tooltip_targets: Default::default(),
             saved_targets: Default::default(),
             global_tooltip_targets: Vec::new(),
+            occurrence: None,
         }
+    }
+
+    pub fn occurrence(scopes: Vec<EventScope>, names: Vec<ScopeName>) -> Self {
+        Self { occurrence: Some(names), ..Self::new(scopes) }
     }
 
     pub fn empty() -> Self {
@@ -504,6 +510,14 @@ impl<'e, 'a> ExpansionScopes<'e, 'a> {
             valid_links,
             globals,
         })
+    }
+
+    fn occurrence(&self) -> bool {
+        self.targets.borrow().occurrence.is_some()
+    }
+
+    fn occurrence_name(&self, at: usize) -> Option<ScopeName> {
+        self.targets.borrow().occurrence.as_ref()?.get(at).cloned()
     }
 
     fn linked(&self, at: usize, link: Link, name: &str) -> Result<usize, String> {
@@ -1237,6 +1251,23 @@ impl<'a> ScriptedText<'a> {
         .ok_or_else(refused)
     }
 
+    fn occurrence_names(
+        &self,
+        object: Object,
+        property: &str,
+        promotions: &[&str],
+        scopes: &ExpansionScopes<'_, 'a>,
+        active: usize,
+    ) -> Result<Option<String>, String> {
+        let linked = promotions.last().is_some_and(|last| SCOPE_LINKS.iter().any(|link| named(last, link)));
+        match (linked, object, scopes.occurrence_name(active)) {
+            (true, Object::Country(slot), Some(ScopeName::Recorded(recorded))) => {
+                self.recorded_country_property(slot, property, &recorded)
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn recorded_country_property(
         &self,
         slot: u32,
@@ -1613,6 +1644,11 @@ impl<'a> ScriptedText<'a> {
                 return Err(refusal);
             }
             if let Some(variable) = inner.strip_prefix('?') {
+                if scopes.occurrence() {
+                    let reason = format!("[{inner}]: {OCCURRENCE_VARIABLES}");
+                    scopes.note(inner, || operands::Value::Refused(reason.clone()));
+                    return Err(reason);
+                }
                 let value = self.numeric(variable, scopes, start);
                 scopes.note(inner, || match &value {
                     Ok(numeric::Numeric::Number(value)) => operands::Value::Number(*value),
@@ -1650,6 +1686,10 @@ impl<'a> ScriptedText<'a> {
                 .map_err(|reason| scopes.refuse(inner, format!("[{inner}]: {reason}")))?;
         }
         let within = |reason: String| format!("[{inner}]: {reason}");
+        if let Some(text) = self.occurrence_names(object, property, promotions, scopes, active).map_err(within)? {
+            scopes.note(inner, || operands::Value::of_property(object, property, &text, false));
+            return Ok(text);
+        }
         let reread = scopes
             .recording()
             .then(|| self.rereads(object, property, scopes))
@@ -1672,6 +1712,13 @@ impl<'a> ScriptedText<'a> {
                 Ok(text)
             }
             Ok(None) => {
+                if promotions.is_empty()
+                    && let Some(ScopeName::Unproven(why)) = scopes.occurrence_name(active)
+                {
+                    let reason = within(format!("event scope {active}: {why}"));
+                    scopes.note(inner, || operands::Value::Refused(reason.clone()));
+                    return Err(reason);
+                }
                 let outer = scopes.begin_entry();
                 let value = self
                     .entry(object, property, scopes, active, event_active)
@@ -1789,6 +1836,9 @@ impl<'a> ScriptedText<'a> {
                     ));
                 }
                 let chosen = scopes.linked(*active, link, name)?;
+                if let Some(ScopeName::Unproven(why)) = scopes.occurrence_name(chosen) {
+                    return Err(format!("{segment}: event scope {chosen}: {why}"));
+                }
                 *active = chosen;
                 *event_active = true;
                 return self.event_object(scopes.scope(chosen).this, name);
@@ -1848,6 +1898,9 @@ impl<'a> ScriptedText<'a> {
             return Err(format!("state {segment} is unknown: states: {gap}"));
         }
         if object == Object::Event {
+            if scopes.occurrence() {
+                return Err(format!("{segment}: {OCCURRENCE_TARGETS}"));
+            }
             return self.saved_promotion(segment, scopes, *active);
         }
         if named(segment, "Country") && matches!(object, Object::Country(_)) {
@@ -2620,6 +2673,8 @@ pub fn probe_unselected_tables_with_inputs(
 const NO_FACTION: &str = "NO_FACTION";
 
 const SCOPE_LINKS: [&str; 4] = ["THIS", "Root", "From", "Prev"];
+const OCCURRENCE_VARIABLES: &str = "the variables an event read when it fired are not recorded";
+const OCCURRENCE_TARGETS: &str = "an event's saved and tooltip targets are not recorded";
 const DATES: [&str; 4] = ["GetDateText", "GetDate", "GetYear", "GetMonth"];
 const COUNTRY_NAMES: [&str; 8] = [
     "GetName",

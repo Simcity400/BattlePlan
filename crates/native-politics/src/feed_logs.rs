@@ -8,19 +8,21 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
 use game_model::decisions::{
     self, CardStatus, CostAccumulator, CostReading, CurrencyCost, EndKind, Lifecycle,
 };
 use replay_data::codec::Decoder;
 use replay_data::event_feed_rows::{
-    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScriptChange, columns as history_columns,
+    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScope, EventFeedScriptChange, columns as history_columns,
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
+
+use crate::occurrence::{self, DecisionScope, Naming};
 
 pub const SCRIPT_EVENT: u8 = 8;
 pub const NEWS_EVENT: u8 = 9;
@@ -59,7 +61,7 @@ pub const REMOVED_WORD: &str = "Removed";
 pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
 
-const FEED_FIELDS: [&str; 18] = [
+const FEED_FIELDS: [&str; 19] = [
     "hour",
     "read_hour",
     "kind",
@@ -78,6 +80,7 @@ const FEED_FIELDS: [&str; 18] = [
     "command_power",
     "coverage",
     "numeric_target",
+    "scopes",
 ];
 pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
 pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
@@ -105,7 +108,7 @@ const CHOICE_INPUTS: [Input; 3] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 1,
+    version: 2,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -135,7 +138,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 1,
+    version: 2,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -332,7 +335,11 @@ pub fn child_columns(_: &NameKey) -> Option<&'static [&'static str]> {
 }
 
 pub fn child_named(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
-    Some(vec![option_cell(&facts.definitions, &facts.names, key)?])
+    let (option, fired) = match key.list() {
+        [token, ordinal, fired] => (NameKey::List(vec![token.clone(), ordinal.clone()]), occurrence::fired(fired)?),
+        _ => (key.clone(), None),
+    };
+    Some(vec![option_cell(&facts.definitions, Naming::fired(&facts.names, &facts.scripted, fired.as_ref()), &option)?])
 }
 const UNOPENED: &str = "Decision naming tables were not opened";
 
@@ -362,17 +369,17 @@ impl DecisionLook {
         })
     }
 
-    fn text(&self, definitions: &Definitions, names: &Names, token: &str) -> TextValue {
+    fn text(&self, definitions: &Definitions, naming: Naming<'_>, token: &str) -> TextValue {
         if let (Some(tag), None) = (&self.tag, &self.missing) {
             return match definitions.decision_name_key(token, tag, &self.cosmetic, &self.ruling) {
-                Ok(Some(key)) => names.text(&key),
+                Ok(Some(key)) => naming.text(&key),
                 Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
                 Err(why) => TextValue::NotRecorded(reason(&why)),
             };
         }
         let missing_why = self.missing.as_deref().unwrap_or("Decision naming inputs were unavailable at this hour");
         match definitions.decision_name_key(token, self.tag.as_deref().unwrap_or(""), "", "") {
-            Ok(Some(key)) => match names.text(&key) {
+            Ok(Some(key)) => match naming.text(&key) {
                 TextValue::Known(text) => TextValue::Partial {
                     text,
                     reason: reason(&format!("{missing_why}; decision name overrides could not be checked")),
@@ -386,9 +393,9 @@ impl DecisionLook {
     }
 }
 
-pub(crate) fn decision_category(definitions: &Definitions, names: &Names, token: &str) -> Cell {
+pub(crate) fn decision_category(definitions: &Definitions, naming: Naming<'_>, token: &str) -> Cell {
     Cell::Text(match definitions.decision(token) {
-        Ok(Some(decision)) => names.text(&decision.category),
+        Ok(Some(decision)) => naming.text(&decision.category),
         Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     })
@@ -434,34 +441,43 @@ fn decision_key_token(key: &NameKey) -> Option<Option<&str>> {
     }
 }
 
-pub(crate) fn decision_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
+pub(crate) fn decision_cells(definitions: &Definitions, naming: Naming<'_>, owner: Naming<'_>, key: &NameKey) -> Option<(TextValue, Cell, Cell)> {
     let (token, name) = match key.list() {
         [NameKey::Code(KEY_NO_TOKEN)] => return Some((TextValue::NotRecorded(reason(NO_TOKEN)), Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty)),
         [NameKey::Code(KEY_UNOPENED), token] => (token.text()?, TextValue::NotRecorded(reason(UNOPENED))),
         [NameKey::Code(KEY_LOOKED), token, look @ ..] => {
             let token = token.text()?;
-            (token, DecisionLook::of_key(look)?.text(definitions, names, token))
+            (token, DecisionLook::of_key(look)?.text(definitions, naming, token))
         }
         _ => return None,
     };
     let art = decision_art(definitions, token, &name);
-    Some((name, decision_category(definitions, names, token), art))
+    Some((name, decision_category(definitions, owner, token), art))
 }
 
-fn decision_named_cells(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<[Cell; 5]> {
-    let [decision, place] = key.list() else { return None };
-    let (name, category, art) = decision_cells(definitions, names, decision)?;
+pub(crate) fn decision_scope(definitions: &Definitions, token: Option<&str>, actor: Option<u32>, target: Option<Option<u32>>, state_target: bool) -> DecisionScope {
+    let known = token.is_some_and(|token| matches!(definitions.decision(token), Ok(Some(decision)) if !decision.state_in_title));
+    DecisionScope { actor, target, state_in_title: state_target || !known }
+}
+
+fn decision_named_cells(definitions: &Definitions, names: &Names, scripted: &Scripted, key: &NameKey) -> Option<[Cell; 5]> {
+    let (decision, place, fired, owner) = match key.list() {
+        [decision, place] => (decision, place, None, None),
+        [decision, place, fired, owner] => (decision, place, occurrence::fired(fired)?, occurrence::fired(owner)?),
+        _ => return None,
+    };
+    let (name, category, art) = decision_cells(definitions, Naming::fired(names, scripted, fired.as_ref()), Naming::fired(names, scripted, owner.as_ref()), decision)?;
     Some([Cell::Text(name), category, art, place_cell(definitions, names, place)?, token_cell(decision_key_token(decision)?)])
 }
 
 pub fn decisions_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    Some(Named::Cells(decision_named_cells(&facts.definitions, &facts.names, key?)?.into()))
+    Some(Named::Cells(decision_named_cells(&facts.definitions, &facts.names, &facts.scripted, key?)?.into()))
 }
 
-fn event_cells(definitions: &Definitions, names: &Names, token: Option<&str>) -> (Cell, Cell, Cell) {
+fn event_cells(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>) -> (Cell, Cell, Cell) {
     match token {
         Some(token) => {
-            let resolved = resolve_event(definitions, names, token);
+            let resolved = resolve_event(definitions, naming, token);
             let description = resolved.description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
             (Cell::Text(resolved.title), description, resolved.art)
         }
@@ -501,7 +517,7 @@ fn letter_cell(key: &NameKey) -> Option<Cell> {
     }))
 }
 
-pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
+pub(crate) fn option_cell(definitions: &Definitions, naming: Naming<'_>, key: &NameKey) -> Option<Cell> {
     Some(match key.list() {
         [NameKey::Code(KEY_AWAITING)] => Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
         [token, ordinal] => {
@@ -510,7 +526,7 @@ pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKe
                 NameKey::Id(ordinal) => Some(i64::try_from(*ordinal).ok()?),
                 _ => return None,
             };
-            Cell::Text(resolve_event_option(definitions, names, text_of_key(token)?, ordinal))
+            Cell::Text(resolve_event_option(definitions, naming, text_of_key(token)?, ordinal))
         }
         _ => return None,
     })
@@ -528,10 +544,15 @@ pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
 }
 
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    let [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] = key?.list() else { return None };
-    let (title, description, art) = event_cells(&facts.definitions, &facts.names, text_of_key(event)?);
+    let (event, opened, option, fired) = match key?.list() {
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] => (event, opened, option, None),
+        [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option, fired] => (event, opened, option, occurrence::fired(fired)?),
+        _ => return None,
+    };
+    let naming = Naming::fired(&facts.names, &facts.scripted, fired.as_ref());
+    let (title, description, art) = event_cells(&facts.definitions, naming, text_of_key(event)?);
     let title = if *opened == 0 { title } else { opened_before_title(&title) };
-    Some(Named::Cells(vec![title, option_cell(&facts.definitions, &facts.names, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
+    Some(Named::Cells(vec![title, option_cell(&facts.definitions, naming, option)?, description, art, letter_cell(option)?, token_cell(text_of_key(event)?)]))
 }
 
 pub(crate) struct HistoryReader {
@@ -658,16 +679,16 @@ pub(crate) struct ResolvedEvent {
     pub(crate) options: Result<Vec<TextValue>, String>,
 }
 
-pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &str) -> ResolvedEvent {
+pub(crate) fn resolve_event(definitions: &Definitions, naming: Naming<'_>, token: &str) -> ResolvedEvent {
     match definitions.event(token) {
         Ok(Some(ev)) => {
             let title = match ev.title_key {
-                Ok(Some(key)) => names.text(&key),
+                Ok(Some(key)) => naming.text(&key),
                 Ok(None) => keyed(token),
                 Err(why) => partial(token, &why),
             };
             let description = match ev.description_key {
-                Ok(Some(key)) => Some(names.text(&key)),
+                Ok(Some(key)) => Some(naming.text(&key)),
                 Ok(None) => None,
                 Err(why) => Some(TextValue::NotRecorded(reason(&why))),
             };
@@ -684,7 +705,7 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
                 .map(|(ordinal, key)| {
                     let fallback = format!("Option {}", ordinal + 1);
                     match key {
-                        Ok(Some(key)) => names.text(&key),
+                        Ok(Some(key)) => naming.text(&key),
                         Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
                         Err(why) => partial(&fallback, &why),
                     }
@@ -710,7 +731,7 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
     }
 }
 
-pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
+pub(crate) fn resolve_event_option(definitions: &Definitions, naming: Naming<'_>, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
     let Some(ord) = ordinal.filter(|&o| o >= 0) else {
         return TextValue::NotRecorded(reason(NO_OPTION));
     };
@@ -723,7 +744,7 @@ pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, tok
     };
     match definitions.event(token) {
         Ok(Some(ev)) => match ev.option_keys.get(index) {
-            Some(Ok(Some(key))) => names.text(key),
+            Some(Ok(Some(key))) => naming.text(key),
             Some(Ok(None)) => partial(&fallback, "The event option has no localisation key in the recording's content"),
             Some(Err(why)) => partial(&fallback, why),
             None => partial(&fallback, &format!("Event {token} option {index} is absent from the recording's content")),
@@ -808,6 +829,7 @@ struct Edge {
     lifecycle: Option<i32>,
     political_power: Option<Option<i64>>,
     command_power: Option<Option<i64>>,
+    scopes: Option<Vec<EventFeedScope>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -837,11 +859,12 @@ pub struct FeedLog {
     which: Which,
     out: LogOut,
     names: Arc<Names>,
+    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     holding: Holding,
     look: LookTracker,
     history: HistoryReader,
-    fields: [usize; 18],
+    fields: [usize; 19],
     seen: Kept<u128, ()>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
@@ -1165,6 +1188,7 @@ impl FeedLog {
                 Which::Choices => &CHOICES,
             }),
             names: Arc::clone(&facts.names),
+            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             holding: Holding::default(),
             look: LookTracker::new(),
@@ -1206,7 +1230,7 @@ impl FeedLog {
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
-        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target] = self.fields;
+        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _, numeric_target, scopes] = self.fields;
         let n = |column: usize| rows.number(column, at);
         let id = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&id| id != 0);
         let slot_of = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&s| s != TagHolderRow::NONE);
@@ -1229,6 +1253,7 @@ impl FeedLog {
             lifecycle: n(lifecycle).and_then(|raw| i32::try_from(raw).ok()),
             political_power: read_optional_i64(rows, pp, at),
             command_power: read_optional_i64(rows, cp, at),
+            scopes: occurrence::scopes(rows, scopes, at),
         })
     }
 
@@ -1268,8 +1293,10 @@ impl FeedLog {
                     (Some(_), Some(appearance), Some(parties)) => Some(self.look.decision_look(&self.holding, appearance, parties, actor_u32, edge.actor)),
                     _ => None,
                 };
-                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge)]);
-                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &named).expect("a decision key the fold just made reads");
+                let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
+                let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target.is_some_and(|state| state > 0));
+                let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
+                let [name, category, art, place, token] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
                     _ => match (edge.target_slot, edge.target) {
@@ -1318,9 +1345,12 @@ impl FeedLog {
                 } else {
                     absent(NO_SENDER)
                 };
-                let (name, description, art) = event_cells(&self.definitions, &self.names, edge.token.as_deref());
+                let fired = occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding);
+                let held = occurrence::fired(&fired).flatten();
+                let naming = Naming::fired(&self.names, &self.scripted, held.as_ref());
+                let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
                 let awaiting = NameKey::Code(KEY_AWAITING);
-                let option = option_cell(&self.definitions, &self.names, &awaiting).expect("the awaiting key reads");
+                let option = option_cell(&self.definitions, naming, &awaiting).expect("the awaiting key reads");
                 let letter = letter_cell(&awaiting).expect("the awaiting key reads");
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
                 (
@@ -1339,7 +1369,7 @@ impl FeedLog {
                         token_cell(edge.token.as_deref()),
                     ],
                     slot,
-                    NameKey::List(vec![optional_text(edge.token.as_deref()), awaiting]),
+                    NameKey::List(vec![optional_text(edge.token.as_deref()), awaiting, fired]),
                 )
             }
         };
@@ -1475,11 +1505,16 @@ impl FeedLog {
                 let token = edge.token.as_deref().or(occurrence.token.as_deref());
                 let (child_option, child_key) = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
-                    let child_key = key.clone();
-                    let chosen = option_cell(&self.definitions, &self.names, &key).expect("an option key the fold just made reads");
+                    let fired = match occurrence.named.list() {
+                        [_, _, fired] => fired.clone(),
+                        _ => occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding),
+                    };
+                    let held = occurrence::fired(&fired).flatten();
+                    let chosen = option_cell(&self.definitions, Naming::fired(&self.names, &self.scripted, held.as_ref()), &key).expect("an option key the fold just made reads");
                     occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
+                    let child_key = NameKey::List(key.list().iter().cloned().chain([fired]).collect());
                     if let NameKey::List(named) = &mut occurrence.named
-                        && let Some(option) = named.last_mut()
+                        && let Some(option) = named.get_mut(1)
                     {
                         *option = key;
                     }
@@ -1598,7 +1633,7 @@ impl FeedLog {
                 cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
             }
             let named = match (which, occurrence.named.list()) {
-                (Which::Choices, [event, option]) => NameKey::List(vec![NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone()]),
+                (Which::Choices, [event, option, fired]) => NameKey::List(vec![NameKey::Code(KEY_CHOICE), event.clone(), NameKey::Code(u8::from(occurrence.unread.as_deref() == Some(OPENED_BEFORE))), option.clone(), fired.clone()]),
                 _ => occurrence.named.clone(),
             };
             self.keyed.set(&RowKey::new(id.to_string()), named);
@@ -1641,7 +1676,7 @@ impl Stream for FeedLog {
         let first = self.first.unwrap_or(at.hour);
         let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
-        let [_, read_col, kind_col, .., coverage_col] = self.fields;
+        let [_, read_col, kind_col, .., coverage_col, _, _] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
         let mut edges = Vec::new();
         for (slot, key) in rows {
@@ -1784,8 +1819,8 @@ mod tests {
         let mut names = Names::default();
         names.insert("zz_other.t", "Other");
         let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
-        assert_eq!(super::resolve_event(&definitions, &names, "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
+        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_unnamed.2").title, known("zz_unnamed.2.t"), "a title key the localisation lacks is shown as the key");
+        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_untitled.1").title, known("zz_untitled.1"), "an event with no title key is shown by its event id");
+        assert_eq!(super::resolve_event(&definitions, crate::occurrence::Naming::fired(&names, &dataset::Scripted::default(), None), "zz_gone.3").title.text().map(Text::as_str), Some("zz_gone.3"), "an event the content lacks is shown by its event id");
     }
 }
