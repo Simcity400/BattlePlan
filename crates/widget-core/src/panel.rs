@@ -138,6 +138,7 @@ pub struct Panel<F: Family> {
     rested: Option<Rested>,
     steady: Option<TimeChip>,
     held_for: f32,
+    loading_for: f32,
     playing: bool,
     reduced: bool,
     drilling: crate::drill::Drilling,
@@ -190,6 +191,7 @@ impl<F: Family> Panel<F> {
             rested: None,
             steady: None,
             held_for: 0.0,
+            loading_for: 0.0,
             playing: false,
             reduced: false,
             drilling: crate::drill::Drilling::default(),
@@ -342,6 +344,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    fn loading(&self) -> bool {
+        matches!(self.body, Body::Loading { .. }) || self.model.is_none() && self.body.shows_picture()
+    }
+
     fn held(&self, cx: &Ctx<'_>) -> HeldLook {
         match self.body {
             Body::Held { .. } => states::held_look(self.held_for, self.playing, &cx.styles.frame),
@@ -454,6 +460,8 @@ impl<F: Family> Panel<F> {
         self.out.begin();
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
+        let said = states::said_after(state_body, self.loading_for, &cx.styles.frame);
+        let state_body = said.as_ref().unwrap_or(state_body);
         let shows = state_body.shows_picture();
         let held = self.held(cx);
         let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
@@ -581,6 +589,10 @@ impl<F: Family> Panel<F> {
         let clock = &Clock { reset: clock.reset || std::mem::take(&mut self.resized), ..*clock };
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
+        let said = crate::pose::seconds(cx.styles.frame.loading_label_delay_ms);
+        let waited = self.loading_for;
+        self.loading_for = if self.loading() { self.loading_for + clock.dt } else { 0.0 };
+        self.dirty |= (waited >= said) != (self.loading_for >= said);
         self.playing = clock.playing;
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
@@ -780,6 +792,10 @@ impl<F: Family> Panel<F> {
             let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back { l.back } else { l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)) })?;
             let title = if control == FrameControl::Back { d.back(&self.frame.title) } else { d.path(&self.frame.title) };
             return Some(Tooltip::new(title, None, Vec::new(), anchor));
+        }
+        if self.hover == Some(FrameControl::Title) {
+            let anchor = self.frame_layout.as_ref().and_then(|l| l.title.as_ref().filter(|(_, t)| t.truncated).map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)))?;
+            return Some(Tooltip::new(self.frame.title.clone(), None, Vec::new(), anchor));
         }
         let (model, layout) = self.shown()?;
         let target = F::pointed(model, &self.state, layout)?;

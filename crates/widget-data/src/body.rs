@@ -735,6 +735,10 @@ fn failed_text(failure: &Failure, retry: Retry, subject: &Subject) -> StateText 
 impl Body {
     pub fn text(&self, subject: &Subject) -> StateText {
         match self {
+            Body::Loading { label_shown: true, .. } => StateText {
+                title: subject.loading_label.clone(),
+                ..StateText::default()
+            },
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
             Body::OutsideRecording { covers } => StateText {
                 title: Some(OUTSIDE_MESSAGE.to_owned()),

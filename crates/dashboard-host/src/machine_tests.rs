@@ -359,6 +359,7 @@ fn expected(clock: &Clock) -> Expected {
 struct Shown {
     body: Body,
     chip: Option<TimeChip>,
+    busy: bool,
     hour: Option<i32>,
     drawn: Option<Drawn>,
     lookahead: Option<i32>,
@@ -786,7 +787,7 @@ fn shown_on(page: &Page, index: usize) -> Shown {
         let model = page.panel_of::<TableFamily>(index).expect("a table widget").model();
         (model.map(|m| m.hour()), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
     };
-    Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: page.lookahead(index), fraction: page.fraction(index) }
+    Shown { body: hosted.body().clone(), chip: hosted.frame().time, busy: hosted.frame().busy, hour, drawn: value.and_then(Drawn::decode), lookahead: page.lookahead(index), fraction: page.fraction(index) }
 }
 
 fn stepped_is_projected(run: &Run, widget: usize) -> Result<(), String> {
@@ -866,13 +867,13 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
         }
         Body::Waiting => {
             let undrawable = run.delivered(source).any(|d| d.generation <= g && !drawable(widget, d.shows));
-            if !(told.is_some() || undrawable) || s.chip != Some(TimeChip::Reading { hour, spinner: true }) || !undrawn {
-                return Err(format!("waiting labelled {:?} at {hour} from {told:?}", s.chip));
+            if !(told.is_some() || undrawable) || s.chip != Some(TimeChip::Live { playing }) || !s.busy || !undrawn {
+                return Err(format!("waiting labelled {:?} (busy {}) at {hour} from {told:?}", s.chip, s.busy));
             }
         }
         Body::Loading { .. } => {
-            if told.is_some() || s.chip != Some(TimeChip::Reading { hour, spinner: true }) || !undrawn {
-                return Err(format!("loading labelled {:?} at {hour} from {told:?}", s.chip));
+            if told.is_some() || s.chip != Some(TimeChip::Live { playing }) || !s.busy || !undrawn {
+                return Err(format!("loading labelled {:?} (busy {}) at {hour} from {told:?}", s.chip, s.busy));
             }
         }
         other => return Err(format!("unexpected body {other:?}")),

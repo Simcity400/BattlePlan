@@ -131,6 +131,13 @@ pub fn opacity(body: &Body, held: HeldLook, cx: &Ctx<'_>) -> f32 {
     }
 }
 
+pub fn said_after(body: &Body, loading_for: f32, f: &scene_style::FrameStyle) -> Option<Body> {
+    match body {
+        Body::Loading { label, label_shown: false } if loading_for >= seconds(f.loading_label_delay_ms) => Some(Body::Loading { label: *label, label_shown: true }),
+        _ => None,
+    }
+}
+
 pub fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
     busy_dots_of(area, &cx.styles.frame)
 }
@@ -169,7 +176,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
     match body {
         Body::Picture | Body::Waiting | Body::Held { .. } => return,
         Body::Loading { .. } => {
-            busy(rect, cx, out);
+            loading(text.title.as_deref(), rect, cx, out);
             return;
         }
         _ => {}
@@ -257,6 +264,22 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
             x += w + btn_gap;
         }
     }
+}
+
+fn loading<T: Hash + Clone>(said: Option<&str>, rect: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    let Some(said) = said else {
+        busy(rect, cx, out);
+        return;
+    };
+    let pad = cx.space(SpaceRole::Lg);
+    let line = cx.ty(TypeRole::Body).line_height;
+    let t = cx.fit_whole(said, TypeRole::Body, f.state_max_width.min(rect.width() - pad - pad).max(0.0));
+    let y = (rect.centre().y - f32::midpoint(f.busy_dot_size + f.state_line_gap + line, 0.0)).round().max(rect.y0);
+    busy(Rect::new(rect.x0, y, rect.x1, y + f.busy_dot_size), cx, out);
+    let top = y + f.busy_dot_size + f.state_line_gap;
+    out.b.text(Key::of(("state", "title", 0)), Point::new((rect.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(top, line, &t)), &t, cx.ink(f.state_quiet_title_ink));
+    out.node(Node::new(Key::of(("state", "status")), Role::Status, rect).name(said.to_owned()));
 }
 
 fn failure_icon<T: Hash + Clone>(d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {

@@ -70,6 +70,11 @@ fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
     }
 }
 
+fn mark_slot(t: &TimeChip, busy: bool, form: Form, f: &FrameStyle) -> f32 {
+    let rest = mark_size(t.mark_in(false, form), f);
+    if busy && rest > 0.0 { rest } else { mark_size(t.mark_in(busy, form), f) }
+}
+
 struct Measure<'a, 'b> {
     cx: &'a Ctx<'b>,
 }
@@ -131,7 +136,7 @@ impl Measure<'_, '_> {
                 return chip_slot.height;
             }
             let mut parts: Vec<f32> = Vec::new();
-            let ms = mark_size(t.mark_in(busy, form), f);
+            let ms = mark_slot(t, busy, form, f);
             if ms > 0.0 {
                 parts.push(ms);
             }
@@ -142,7 +147,7 @@ impl Measure<'_, '_> {
             return (f.time_gap + parts.iter().sum::<f32>() + gaps + f.time_gap).ceil();
         }
         let mut parts: Vec<f32> = Vec::new();
-        let ms = mark_size(t.mark_in(busy, form), f);
+        let ms = mark_slot(t, busy, form, f);
         if ms > 0.0 {
             parts.push(ms);
         }
@@ -183,25 +188,36 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     if let Some(shown) = content.exported {
         return exported_layout(content, shown, width, height, cx);
     }
-    let expand = expand_of(content).is_some();
-    if width < cx.styles.frame.fold_time_width && (content.time.is_some() || expand) {
-        let timed = content.time.is_some();
-        let folded = FrameContent { time: None, expand: None, ..content.clone() };
-        let mut l = laid(&folded, width, height, show_summary, cx);
-        let whole = cx.text.width(&shown_title(content), &cx.ty(cx.styles.frame.title_font));
-        if folded.icon.is_some() && l.title.as_ref().is_some_and(|(_, t)| t.width + cx.styles.frame.fit_slack < whole) {
-            l = laid(&FrameContent { icon: None, ..folded }, width, height, show_summary, cx);
+    let f = &cx.styles.frame;
+    let whole = cx.text.width(&shown_title(content), &cx.ty(f.title_font));
+    let cut = |l: &FrameLayout| l.title.as_ref().is_some_and(|(_, t)| t.width + f.fit_slack < whole);
+    let timed = content.time.is_some() || expand_of(content).is_some();
+    let narrow = width < f.fold_time_width && timed;
+    let steps = [
+        (!narrow).then(|| content.clone()),
+        timed.then(|| FrameContent { time: None, expand: None, ..content.clone() }),
+        content.icon.is_some().then(|| FrameContent { time: None, expand: None, icon: None, ..content.clone() }),
+        content.country.is_some().then(|| FrameContent { time: None, expand: None, icon: None, country: None, ..content.clone() }),
+    ];
+    let mut tried = steps.into_iter().flatten().map(|shown| (laid(&shown, width, height, show_summary, cx), shown)).peekable();
+    let (mut l, shown) = loop {
+        let step = tried.next().expect("the header always lays out its own content");
+        if !cut(&step.0) || tried.peek().is_none() {
+            break step;
         }
-        if timed {
-            l.folded.push(FrameControl::Time);
-            l.stage = TIME_FOLDED;
-        }
-        if expand {
-            l.folded.push(FrameControl::Expand);
-        }
-        return l;
+    };
+    if shown.time.is_none() && content.time.is_some() {
+        l.folded.push(FrameControl::Time);
+        l.stage = TIME_FOLDED;
     }
-    laid(content, width, height, show_summary, cx)
+    if shown.expand.is_none() && expand_of(content).is_some() {
+        l.folded.push(FrameControl::Expand);
+    }
+    if shown.country.is_none() && content.country.is_some() {
+        l.folded.push(FrameControl::Country);
+        l.stage = COUNTRY_FOLDED;
+    }
+    l
 }
 
 fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
@@ -209,6 +225,7 @@ fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
 }
 
 pub const TIME_FOLDED: u8 = DropStage::ViewFolded as u8 + 1;
+pub const COUNTRY_FOLDED: u8 = TIME_FOLDED + 1;
 
 fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = &cx.styles.frame;
@@ -449,7 +466,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::Time => {
             let t = content.time.expect("time chip");
             let label = time_text(&t, content.window.as_deref(), st.time);
-            let size = mark_size(t.mark_in(content.busy, st.time), f);
+            let size = mark_slot(&t, content.busy, st.time, f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {
                 let x = if is_static && label.is_empty() {
@@ -659,7 +676,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         }
                         Some(Mark::Spinner) => {
                             let c = r.centre();
-                            let outer = f32::midpoint(r.width(), 0.0);
+                            let outer = f32::midpoint(f.spinner_size, 0.0);
                             let turn = if reduced { 0.0 } else { widget_core::pose::seconds(f.spinner_turn_ms) };
                             out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, turn, cx.ink(f.spinner_mark));
                         }

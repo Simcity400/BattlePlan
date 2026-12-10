@@ -238,7 +238,9 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
         if drawn {
             assert_eq!(shown, (Body::Held { since: 23 }, Some(TimeChip::Held { hour: 23 }), Some(23)), "the hour-23 model is lost to a tentative reading");
         } else {
-            assert_eq!(shown, (Body::Waiting, Some(TimeChip::Reading { hour: 48, spinner: true }), None), "the chip still says Held from hour 47 over an empty widget");
+            assert_eq!(shown, (Body::Waiting, Some(TimeChip::Live { playing: false }), None), "the chip still says Held from hour 47 over an empty widget");
+            assert!(panel.frame().busy, "the live chip keeps its place and spins while the widget reads");
+            assert_eq!(panel.subject().loading_label, Some(TimeChip::Reading { hour: 48, spinner: true }.label()), "the body is told what the widget reads, in the chip's old words");
         }
     }
 }
