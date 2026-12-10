@@ -520,6 +520,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
     }
     map_settings(&ctx, kit, shown, acts);
+    crate::chrome::failed_saves_over(&ctx, kit, shown.app, egui_rect(laid.main), acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
